@@ -277,8 +277,6 @@ const enActivity = {
     runningLimit: "Showing {shown} of {total} running sessions.",
     runningUnavailable: "Running sessions unavailable",
     runningRetry: "Retry running sessions",
-    automationGroup: "{count} automation sessions",
-    automation: "Automation",
     recap: "Session recap",
     recapMissing: "No recap yet",
     recapUpdating: "Updating recap…",

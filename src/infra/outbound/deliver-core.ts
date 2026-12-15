@@ -655,7 +655,7 @@ export async function deliverOutboundPayloadsCore(
             embeddedCaption ??= resolved?.embeddedCaption;
             mediaResults.push(
               !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
-                ? undefined
+                ? "rejected"
                 : (resolved?.media[0] ?? placement),
             );
           }
@@ -746,11 +746,9 @@ export async function deliverOutboundPayloadsCore(
             !permanent &&
             payloadSummary.text &&
             mediaProgress &&
-            mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted &&
             receipt?.parts.length &&
             content !== payloadSummary.text
           ) {
-            caption = "missing";
             const source = payloadSummary.text;
             const reportedPages = mediaProgress.captionPages;
             if (
@@ -780,8 +778,14 @@ export async function deliverOutboundPayloadsCore(
                 captionPlan = plan;
               }
             }
-            if (content && !captionPlan && source.startsWith(content)) {
-              captionRemainder = payloadSummary.text.slice(content.length);
+            if (
+              captionPlan ||
+              mediaProgress.accepted + (mediaProgress.replaced ?? 0) === mediaProgress.attempted
+            ) {
+              caption = "missing";
+              if (content && !captionPlan && source.startsWith(content)) {
+                captionRemainder = source.slice(content.length);
+              }
             }
           }
           if (mediaProgress && receipt?.parts.length) {
