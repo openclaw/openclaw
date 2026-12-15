@@ -435,7 +435,7 @@ export async function redactAiSnapshotFieldValues(
       const maskName = () => {
         lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
       };
-      fragments.add(depth, name, maskName);
+      fragments.add(depth, name, maskName, role);
       if (
         sensitive.redact(name) !== name ||
         localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE

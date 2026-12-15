@@ -224,6 +224,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         <input type="password" value="SnowBirch">
         <a href="https://example.test/one" aria-label="SnowBirch">Snow</a>
         <a href="https://example.test/two" aria-label="SnowBirch">Birch</a>
+        <input type="password" value="GoldPine">
+        <a href="https://example.test/a" aria-label="GoldPine">Gold ↗</a>
+        <a href="https://example.test/b" aria-label="GoldPine">Pine ↗</a>
+        <a href="https://example.test/c" aria-label="GoldPine Account">Account</a>
+        <a href="https://example.test/d">Account settings</a>
         <a href="https://example.test/clean">Proceed</a>
         <input aria-label="PIN" type="password" value="SECRET-PIN">
         <select aria-label="Action">
@@ -265,8 +270,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
         expect(JSON.stringify(response.body)).toContain("1. [redacted] -> https://example.test/");
         expect(JSON.stringify(response.body)).toContain("Proceed -> https://example.test/clean");
+        expect(JSON.stringify(response.body)).toContain(
+          "Account settings -> https://example.test/d",
+        );
         expect(JSON.stringify(response.body)).not.toMatch(
-          /SECRET-|Alpha|Beta|Gamma|123 456|Frost|Cedar|Snow|Birch/,
+          /SECRET-|Alpha|Beta|Gamma|123 456|Frost|Cedar|Snow|Birch|Gold|Pine/,
         );
         await page.getByLabel("Password").evaluate((input) => input.setAttribute("type", "text"));
         await page

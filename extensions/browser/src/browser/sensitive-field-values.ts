@@ -101,6 +101,10 @@ function normalizeSnapshotText(text: string): string {
   return text.replace(/[\u200b\u00ad]/g, "").replace(/\s+/g, " ");
 }
 
+function linkLabelKey(text: string): string {
+  return normalizeSnapshotText(text).trim().slice(0, 121).replaceAll(" ", "");
+}
+
 function compactSnapshotPart(part: string, boundaries: Set<number>, start: number): string {
   let offset = start;
   const words = normalizeSnapshotText(part).split(" ");
@@ -116,7 +120,7 @@ export const SNAPSHOT_FIELD_EXPRESSION = `(element) => (${describeSnapshotFields
 export class SensitiveSnapshotValues {
   private readonly values = new Set<string>();
   private missingValue = false;
-  private linkPieces?: SensitiveSnapshotValues;
+  private readonly maskedLinkLabels = new Set<string>();
   private readonly budget: { remaining: number };
 
   constructor(capture?: SensitiveSnapshotValues) {
@@ -232,16 +236,17 @@ export class SensitiveSnapshotValues {
     return matched;
   }
 
-  rememberLinkPiece(piece: string) {
-    (this.linkPieces ??= new SensitiveSnapshotValues(this)).add(piece);
+  rememberMaskedLink(text: string) {
+    const label = linkLabelKey(text);
+    if (label) {
+      this.maskedLinkLabels.add(label);
+    }
   }
 
   redactLinkText(text: string): string {
-    // DOM link text can omit the image alternative that completed the accessible name.
-    if (this.linkPieces?.redactLabel(text, 120) === REDACTED_FIELD_VALUE) {
-      return REDACTED_FIELD_VALUE;
-    }
-    return this.redactLabel(text, 120);
+    // Match the complete display text. A masked "Account" must not hide "Account settings".
+    const label = linkLabelKey(text);
+    return this.maskedLinkLabels.has(label) ? REDACTED_FIELD_VALUE : this.redactLabel(text, 120);
   }
 
   redactLabel(text: string, limit: number): string {
@@ -506,6 +511,7 @@ type LabelFragment = {
   depth: number;
   text: string;
   mask: () => void;
+  image: boolean;
   first: number;
   children?: LabelFragment[];
   start?: number;
@@ -539,11 +545,17 @@ export class SnapshotLabelFragments {
     return independent;
   }
 
-  add(depth: number, text: string, mask: () => void) {
+  add(depth: number, text: string, mask: () => void, role?: string) {
     const scope = this.scopes.at(-1)!;
     const { fragments } = scope;
     const parent = this.ancestors.at(-1);
-    const fragment: LabelFragment = { depth, text, mask, first: fragments.length };
+    const fragment: LabelFragment = {
+      depth,
+      text,
+      mask,
+      image: role === "img" || role === "image",
+      first: fragments.length,
+    };
     const owner = parent && fragments[parent.first] === parent ? parent : scope;
     (owner.children ??= []).push(fragment);
     fragments.push(fragment);
@@ -596,9 +608,6 @@ export class SnapshotLabelFragments {
           (part, piece) => {
             matched.add(parts[part]!.first);
             pieces.add(piece);
-            if (scope.role === "link" && piece) {
-              this.sensitive.rememberLinkPiece(piece);
-            }
           },
           breaks,
         );
@@ -621,6 +630,21 @@ export class SnapshotLabelFragments {
       if (!matched.size) {
         continue;
       }
+      if (scope.role === "link") {
+        // The optional Links list uses DOM text, which can differ from the accessible
+        // name. Keep that alternate rendering masked within the same capture.
+        for (const fragment of fragments) {
+          this.sensitive.rememberMaskedLink(fragment.text);
+          fragment.mask();
+        }
+        this.sensitive.rememberMaskedLink(
+          leaves
+            .filter((leaf) => !leaf.image)
+            .map((leaf) => leaf.text)
+            .join(""),
+        );
+        continue;
+      }
       // A matched caption can itself be split across several formatted children.
       pieces.matchText(
         leaves.map(({ text }) => text),
@@ -631,10 +655,6 @@ export class SnapshotLabelFragments {
           matched.has(fragment.first) ||
           (fragment.children && pieces.redact(fragment.text) !== fragment.text)
         ) {
-          // The Links list can use a shorter child folded into the accessible name.
-          if (scope.role === "link" && fragment.start !== undefined && !fragment.children) {
-            this.sensitive.rememberLinkPiece(fragment.text);
-          }
           fragment.mask();
         }
       }
@@ -666,7 +686,7 @@ export function redactSnapshotLabels<T>(
     const inherited = maskText && !independent;
     const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
     if (name && role !== "inlinetextbox") {
-      fragments.add(depth, name, () => setName(node, REDACTED_FIELD_VALUE));
+      fragments.add(depth, name, () => setName(node, REDACTED_FIELD_VALUE), role);
     }
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
