@@ -19,6 +19,9 @@ function firstSentenceEnd(text: string): number {
     if (depth > 0 || quoted) {
       continue;
     }
+    if (char === "。" || char === "！" || char === "？") {
+      return index + 1;
+    }
     const next = text[index + 1];
     if ((char === "." || char === "!" || char === "?") && (next === undefined || next === " ")) {
       if (char === "." && ABBREVIATION.test(text.slice(0, index + 1))) {

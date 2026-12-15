@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectElement, renderAnalyzedFormFixture } from "../test-helpers/config-form-fixtures.tsx";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
+import "../styles/settings.css";
+import "../styles/settings-controls.css";
 
 const LONG_HELP =
   "Queue mode for active runs. Use steer to inject prompts into the active run, or collect to batch them.";
@@ -63,6 +65,19 @@ describe("config field help", () => {
       "Queue mode for runs.",
     );
     expect(container.querySelector(".config-field-help")).toBeNull();
+  });
+
+  it("lets a single sentence wrap when there is no help button", () => {
+    const description = "仅在调试时临时启用，并在调试结束后禁用，以减少日志中留存的敏感信息。";
+    render({ trace: { type: "string", title: "Trace", description } });
+    const summary = expectElement(
+      container.querySelector<HTMLElement>(".config-field__summary"),
+      "summary",
+    );
+    summary.style.width = "6em";
+    expect(summary.clientHeight).toBeGreaterThan(0);
+    expect(container.querySelector(".config-field-help")).toBeNull();
+    expect(summary.scrollHeight).toBeLessThanOrEqual(summary.clientHeight);
   });
 
   it("keeps the default on demand instead of in the row", async () => {

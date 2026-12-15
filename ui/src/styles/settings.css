@@ -665,15 +665,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   height: 14px;
 }
 
-.config-field__summary {
+.settings-row__text:has(.config-field-help) .config-field__summary {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
-}
 
-@media (max-width: 640px) {
-  .config-field__summary {
+  @media (max-width: 640px) {
     -webkit-line-clamp: 2;
   }
 }

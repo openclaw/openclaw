@@ -15,6 +15,15 @@ describe("summarizeConfigHelp", () => {
     ).toEqual({ summary: "Queue mode for active runs.", clipped: true });
   });
 
+  it.each(["。", "！", "？"])("recognizes %s without a following space", (mark) => {
+    const first = `记录缓存跟踪快照${mark}`;
+    expect(summarizeConfigHelp(`${first}请仅在调试时启用。`)).toEqual({
+      summary: first,
+      clipped: true,
+    });
+    expect(summarizeConfigHelp(first)).toEqual({ summary: first, clipped: false });
+  });
+
   it("stops before a list of values", () => {
     expect(
       summarizeConfigHelp('Controls provider catalog behavior: "merge" keeps built-ins.').summary,
