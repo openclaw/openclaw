@@ -34,10 +34,11 @@ export function runManagedStateTransaction<T>(
         managedStateTransactions.add(database);
       }
       try {
+        if (options.singleStatement === "concurrent" && isPostgresSqlConnection(database)) {
+          return database.runTransaction(operation, { concurrent: true });
+        }
         return options.singleStatement
-          ? runSqliteSingleStatementSync(database, operation, {
-              concurrent: options.singleStatement === "concurrent" ? true : undefined,
-            })
+          ? runSqliteSingleStatementSync(database, operation)
           : runSqliteImmediateTransactionSync(database, operation, options);
       } finally {
         if (outer) {

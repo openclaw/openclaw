@@ -548,20 +548,9 @@ export function runSqliteImmediateTransactionSync<T>(
 export function runSqliteSingleStatementSync<T>(
   db: DatabaseSync | PostgresSqlConnection,
   statement: () => T,
-  options?: { concurrent?: true },
-): T;
-export function runSqliteSingleStatementSync<T>(
-  db: DatabaseSync,
-  statement: () => T,
-  options?: { concurrent?: true },
-): T;
-export function runSqliteSingleStatementSync<T>(
-  db: DatabaseSync | PostgresSqlConnection,
-  statement: () => T,
-  options?: { concurrent?: true },
 ): T {
   if (isPostgresSqlConnection(db)) {
-    return db.runTransaction(statement, options);
+    return db.runTransaction(statement);
   }
   assertTransactionUsable(db);
   return withSqlitePostCommitPublications(db, () => {

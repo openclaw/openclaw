@@ -1,5 +1,7 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
+import { runSqliteSingleStatementSync as sdkSingle } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { expect, it, vi } from "vitest";
+import { runManagedStateTransaction } from "../../state/openclaw-state-db-transaction.js";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -8,7 +10,6 @@ import {
   runSqliteImmediateTransaction as prepared,
   runSqliteImmediateTransactionSync as immediate,
   runSqliteReservedTransactionSync as reserved,
-  runSqliteSingleStatementSync as single,
   runSqliteWorkerTransactionSync as worker,
 } from "../sqlite-transaction.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
@@ -41,6 +42,48 @@ function transactionFixture() {
   };
   return { db, statements };
 }
+
+it("ignores surplus JavaScript arguments on the SDK single-statement path", () => {
+  const { db, statements } = transactionFixture();
+  const dispatch = vi.spyOn(db, "runTransaction");
+  const statement = vi.fn(() => 7);
+
+  expect(Reflect.apply(sdkSingle, undefined, [db, statement, { sentinel: "unused" }])).toBe(7);
+  expect(statement).toHaveBeenCalledOnce();
+  expect(dispatch.mock.calls.map(([, options]) => options)).toEqual([undefined]);
+  expect(statements).toEqual([writeBegin, "COMMIT"]);
+});
+
+it.each([true, "concurrent"] as const)(
+  "selects the managed PostgreSQL single-statement lock for %s",
+  (singleStatement) => {
+    const { db, statements } = transactionFixture();
+    const statement = vi.fn(() => 7);
+    expect(runManagedStateTransaction(db, statement, { singleStatement })).toBe(7);
+    expect(statement).toHaveBeenCalledOnce();
+    expect(statements).toEqual([
+      singleStatement === "concurrent"
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "COMMIT",
+    ]);
+  },
+);
+
+it("keeps managed SQLite single statements in autocommit even on the opt-in route", () => {
+  const db = harness.nativeDatabase();
+  db.exec("CREATE TABLE entries (value INTEGER)");
+  const result = runManagedStateTransaction(
+    db,
+    () => {
+      expect(db.isTransaction).toBe(false);
+      return db.prepare("INSERT INTO entries VALUES (7)").run();
+    },
+    { singleStatement: "concurrent" },
+  );
+  expect(result.changes).toBe(1);
+  expect(db.prepare("SELECT value FROM entries").all()).toEqual([{ value: 7 }]);
+});
 
 function transportFixture(
   initialMode:
@@ -430,8 +473,7 @@ it.each([
     observeSqliteWorkerCommittedFacts(admission, ({ facts }) => receipts.push(facts));
     const write = () =>
       withAdmission(owner, () =>
-        single(
-          db,
+        db.runTransaction(
           () => {
             deferReceipt(db, { value: 7 });
             assertPending(db);
@@ -483,9 +525,12 @@ it.each(["immediate", "reserved"] as const)(
     const { db, statements } = transactionFixture();
     const nested = vi.fn(() => 7);
     expect(() =>
-      single(db, () => (mode === "reserved" ? reserved(db, nested, {}) : immediate(db, nested)), {
-        concurrent: true,
-      }),
+      db.runTransaction(
+        () => (mode === "reserved" ? reserved(db, nested, {}) : immediate(db, nested)),
+        {
+          concurrent: true,
+        },
+      ),
     ).toThrow("A concurrent PostgreSQL statement cannot contain a nested transaction");
     expect(nested).not.toHaveBeenCalled();
     expect(db.isTransaction).toBe(false);
@@ -499,8 +544,7 @@ it("keeps concurrent statements inside their exclusive outer rollback", () => {
   const published = vi.fn();
   expect(() =>
     immediate(db, () => {
-      single(
-        db,
+      db.runTransaction(
         () =>
           stageSqliteTransactionState(db, {
             commit: published,
@@ -546,8 +590,7 @@ it.each([false, true])(
     const fixture = transportFixture("normal");
     const phases: string[] = [];
     expect(() =>
-      single(
-        fixture.db,
+      fixture.db.runTransaction(
         () => {
           stageSqliteTransactionState(fixture.db, {
             prepareCommit: () => phases.push("prepare"),
@@ -633,8 +676,7 @@ it.each([false, true])(
     const rollback = vi.fn();
     const invalidate = vi.fn();
     expect(() =>
-      single(
-        fixture.db,
+      fixture.db.runTransaction(
         () => {
           stageSqliteTransactionState(fixture.db, { commit: vi.fn(), rollback, invalidate });
           fixture.command("ROLLBACK");
@@ -657,8 +699,7 @@ it.each([false, true])(
     const cleanup = new Error("authority invalidation failed");
     let failure: unknown;
     try {
-      single(
-        fixture.db,
+      fixture.db.runTransaction(
         () => {
           stageSqliteTransactionState(fixture.db, {
             commit: vi.fn(),
