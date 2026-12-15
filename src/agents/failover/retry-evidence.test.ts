@@ -84,6 +84,24 @@ it("captures full prose timing independently of correlation metadata", () => {
   expect(projectedBody(projection)).toMatchObject({ error: { message } });
 });
 
+it("does not let optional correlation metadata displace plain-text retry advice", () => {
+  const message = "429 " + "x".repeat(3980) + " Please retry in 120 seconds.";
+  expect(message.length + "; Retry-After: 30 seconds".length).toBeLessThanOrEqual(4096);
+  const projection = projectProviderError(
+    Object.assign(new Error(message), {
+      status: 429,
+      headers: new Headers({ "retry-after": "30", "x-request-id": "r".repeat(128) }),
+    }),
+  );
+  const signal = projectedSignal(projection);
+  expect(signal.retryAfterMs).toBe(120_000);
+  expect(classifyRateLimitWindow(signal)).toEqual({ kind: "long" });
+  expect(
+    shouldRetryFailoverSignal({ signal, classification: classifyFailoverSignal(signal) }),
+  ).toBe(false);
+  expect(projection.errorMessage).toBe(`${message}; Retry-After: 30 seconds`);
+});
+
 it.each([30, 120, Infinity])(
   "keeps projected structured retry timing with request metadata: %s",
   (seconds) => {

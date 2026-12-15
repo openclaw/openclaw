@@ -3,6 +3,7 @@ import {
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
+import { isPrivateOrLoopbackIpAddress, isUnspecifiedIpAddress } from "@openclaw/net-policy/ip";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
@@ -64,6 +65,10 @@ type AssistantRequestFailureCopyFacts = {
 };
 
 function redactProviderFailureText(value: string): string {
+  const redactAddress = (address: string) =>
+    isPrivateOrLoopbackIpAddress(address) || isUnspecifiedIpAddress(address)
+      ? "[host redacted]"
+      : address;
   return redactSensitiveText(
     value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, redactSensitiveUrlLikeString),
     { mode: "tools" },
@@ -79,13 +84,10 @@ function redactProviderFailureText(value: string): string {
       "[host redacted]",
     )
     .replace(
-      /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|127\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)\b/gu,
-      "[host redacted]",
+      /(?<![\w:])\[?(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?\]?(?!\w)/giu,
+      redactAddress,
     )
-    .replace(
-      /\[?(?:f[cd][\da-f]{2}|fe[89ab][\da-f])(?::[\da-f]*){2,}(?:%[\w.-]+)?\]?|\[?::1\]?(?![\da-f:])/giu,
-      "[host redacted]",
-    )
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, redactAddress)
     .replace(/(\bgetaddrinfo\s+E(?:NOTFOUND|AI_AGAIN)\s+)(?!\[)[\w.-]+/giu, "$1[host redacted]");
 }
 

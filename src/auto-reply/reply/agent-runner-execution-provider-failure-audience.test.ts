@@ -107,6 +107,7 @@ function expectMemberNotice(text: string | undefined) {
 describe("provider failures in configured shared rooms", () => {
   it.each([
     "connect ECONNREFUSED 10.20.30.40:443",
+    "connect ECONNREFUSED 100.100.20.30:443",
     "getaddrinfo ENOTFOUND model.home.arpa",
     "connect ECONNREFUSED [fd00::1234]:443",
     "Connection refused at http://model.internal:8080/v1",
@@ -122,7 +123,9 @@ describe("provider failures in configured shared rooms", () => {
     const text = payload.text?.replaceAll("\\", "");
     expect(text).toContain("fixture-proxy/fixture");
     expect(text).toMatch(/ECONNREFUSED|ENOTFOUND|Connection refused/u);
-    expect(text).not.toMatch(/10\.20\.30\.40|model\.home\.arpa|fd00|model\.internal/u);
+    expect(text).not.toMatch(
+      /10\.20\.30\.40|100\.100\.20\.30|model\.home\.arpa|fd00|model\.internal/u,
+    );
   });
 
   it.each([

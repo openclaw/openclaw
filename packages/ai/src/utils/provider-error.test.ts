@@ -163,7 +163,7 @@ describe("projectProviderError", () => {
     expect(projectProviderError(error).errorMessage).toBe("Provider unavailable");
   });
 
-  it("preserves both request ID and retry timing after truncating the provider message", () => {
+  it("omits optional request IDs rather than displacing a bounded provider message", () => {
     const projection = projectProviderError(
       new APIError(
         429,
@@ -173,7 +173,8 @@ describe("projectProviderError", () => {
       ),
     );
     expect(projection.errorMessage).toHaveLength(4096);
-    expect(projection.errorMessage).toMatch(/; Retry-After: 7 seconds; request ID: req_long$/u);
+    expect(projection.errorMessage).toMatch(/; Retry-After: 7 seconds$/u);
+    expect(projection.errorMessage).not.toContain("req_long");
   });
 
   it("reserves room for retry timing after truncating a long SDK message", () => {
