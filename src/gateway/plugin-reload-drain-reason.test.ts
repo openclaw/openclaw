@@ -12,7 +12,7 @@ const format = (holds: Parameters<typeof formatPluginReloadDrainReason>[0]["hold
 describe("plugin reload drain reason", () => {
   it("says turns hand over at their next step for plugins that declare it", () => {
     expect(format([{ pluginId: "swap", count: 1, turnHandover: true }])).toBe(
-      "Plugin replacement queued behind 1 retained work item(s) for plugin swap. Running turns on swap continue on the new version at their next step. New agent runs wait up to the 60s drain budget.",
+      "Plugin replacement queued behind 1 retained work item(s) for plugin swap. Running turns on swap continue on the new version at their next step. Reload waits up to the 60s drain budget.",
     );
   });
 

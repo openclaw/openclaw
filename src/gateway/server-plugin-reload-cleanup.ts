@@ -69,7 +69,7 @@ export class PluginAdmittedWorkTimeoutError extends PluginAdmittedWorkDeferredEr
   ) {
     const ids = [...pluginIds].join(", ");
     super(
-      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active. Retry \`openclaw plugins reload ${[...pluginIds].join(" ")}\` after the work finishes, or use --wait for a bounded 10-minute drain that blocks new agent runs. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
+      `plugin ${ids} admitted work did not settle within ${timeoutMs / 1_000}s; the previous plugin generation stays active. Retry \`openclaw plugins reload ${[...pluginIds].join(" ")}\` after the work finishes, or use --wait for a bounded 10-minute drain. If an agent turn holds this plugin, end that turn first or use the plugins tool with action reloadAndResume; waiting inside the same turn cannot make progress.`,
       instances,
       { cause },
     );
@@ -146,6 +146,9 @@ export function createPluginReloadCleanup({
     const observation = new AbortController();
     const currentSignal = AbortSignal.any([signal, observation.signal]);
     try {
+      if (performance.now() >= deadlineAtMs) {
+        throw new PluginHostCleanupTimeoutError(`plugin host cleanup timed out: ${label}`);
+      }
       await withPluginHostCleanupTimeout(
         label,
         () => run(currentSignal),
@@ -468,6 +471,10 @@ export function createPluginReloadCleanup({
       );
     },
     drainRetainedWork,
+    hasPendingHandoffWork: (pluginIds: ReadonlySet<string>) =>
+      previousInstances(pluginIds).some(
+        (instance) => instance.hasRetainedWork || instance.ordinaryCallCount > 0,
+      ),
     stopPreviousServices: async (
       services: PluginServicesHandle | null,
       strict: boolean,

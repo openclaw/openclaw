@@ -265,6 +265,10 @@ export class PluginInstance {
     );
   }
 
+  get hasRetainedWork(): boolean {
+    return this.retainedWork.size > 0;
+  }
+
   get retainedWorkCount(): number {
     return (
       this.retainedWork.size +

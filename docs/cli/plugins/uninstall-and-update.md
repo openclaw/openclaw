@@ -212,9 +212,10 @@ canonical file URL. Other databases sharing the worker remain open.
 AOT hosts admit embedded plugins only. See
 [Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).
 
-Busy plugins admit replacement and fence new retained work on the old instance.
-Existing agent runs keep their original callbacks while new runs wait for the
-replacement. Before stopping services or channels, replacement waits up to
+While an explicit reload waits for running turns and calls, new agent runs can
+start on the published generation. New work that uses the plugin can extend the
+wait, but does not reset its deadline. Before stopping services or channels,
+replacement waits up to
 60 seconds for retained work and in-flight calls to finish. The previous generation
 keeps serving during this drain, so a pending reload does not make `/readyz` fail.
 Gateway status and logs show the queued work count and deadline; the command waits
@@ -223,9 +224,8 @@ logs the applied replacement. If work exceeds the budget, the reload fails once
 and the previous generation resumes serving; unfinished runs are not forcibly
 disposed. Retry `openclaw plugins reload <id>` after that work finishes, or use
 `openclaw plugins reload <id> --wait` for a longer, ten-minute drain budget.
-New agent runs across the Gateway wait behind either reload until it finishes
-or rolls back; with `--wait`, admitted-work draining alone can delay scheduled
-work for ten minutes. Later cleanup and recovery have their own deadlines.
+Once the Gateway closes admission for the swap, new runs wait for publication
+or rollback. Later cleanup and recovery have their own deadlines.
 
 Plugins that declare `reload.turnHandover` in their manifest don't hold the
 reload for whole turns: running turns stop at their next model step and continue
@@ -233,13 +233,13 @@ on the new version, so the reload finishes in seconds. Reload status says which
 plugins' turns hand over and which plugins keep turns waiting. See
 [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).
 
-`--wait` keeps new runs behind the same replacement gate. Press Ctrl+C to cancel
+With `--wait`, press Ctrl+C to cancel
 the wait; disconnecting its Gateway request also cancels it. Before publication,
 cancellation restores the previous generation when recovery succeeds, without
 cancelling admitted runs. Once publication commits, cancellation does not undo it.
 Service shutdown, resource cleanup, and recovery keep their existing deadlines.
 `openclaw status` and `status --json` (`pluginReload`) expose the pending reload,
-its drain deadline, and why new runs are waiting.
+its drain deadline, and why the reload is waiting.
 The ten-minute budget is shared across drain stages. On expiry, the reload fails
 and restores the previous generation without cancelling its admitted work.
 Incoming messages retain their channel's existing queue and replay

@@ -144,6 +144,7 @@ export async function reloadGatewayPlugins(
     drainInstances,
     drainMemory,
     drainRetainedWork,
+    hasPendingHandoffWork,
     drainBeforeReplacement,
     quiesceInstances,
     resumeInstances,
@@ -263,7 +264,9 @@ export async function reloadGatewayPlugins(
             !params.pluginLifecycle,
           );
         }
+        const allowFreshRuns = !overlap && params.pluginLifecycle?.reason === "reload";
         const configEffects = params.prepareConfigEffects({
+          allowFreshRuns,
           pluginIds: changedPluginIds,
           channels: channelTargets,
         });
@@ -274,15 +277,21 @@ export async function reloadGatewayPlugins(
           pluginIds: [...changedPluginIds],
         });
         if (!overlap) {
-          await drainRetainedWork(
-            resourceHandoffIds,
-            drainSignal,
-            pluginRuntimeGeneration.setReloadStatus,
-          );
-          await checkpoint();
+          do {
+            await drainRetainedWork(
+              resourceHandoffIds,
+              drainSignal,
+              pluginRuntimeGeneration.setReloadStatus,
+              { includeCalls: allowFreshRuns },
+            );
+            await checkpoint();
+          } while (allowFreshRuns && hasPendingHandoffWork(resourceHandoffIds));
           decisionReplacement = prepareDecisionProviderReload(previousRegistry, changedPluginIds);
           channels.pause();
           quiesceInstances();
+          if (allowFreshRuns) {
+            configEffects.retire();
+          }
           await drainRetainedWork(
             resourceHandoffIds,
             drainSignal,
@@ -292,7 +301,9 @@ export async function reloadGatewayPlugins(
             },
           );
           await checkpoint();
-          configEffects.retire();
+          if (!allowFreshRuns) {
+            configEffects.retire();
+          }
           for (const sidecar of runtimeState.gatewayLifetimeSidecars.snapshot()) {
             const prepared = sidecar.preparePluginReload?.({
               previousRegistry,

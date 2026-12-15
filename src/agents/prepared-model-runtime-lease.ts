@@ -60,6 +60,7 @@ type PreparedModelRuntimeLeaseContext = {
   getGatewayLifecycleActive(): boolean;
   getPendingReplacement(
     input?: PreparedModelRuntimeInput,
+    waitForPublication?: boolean,
   ): PreparedModelRuntimeReplacement | undefined;
   ensureReady(params: { agentId: string; abortSignal?: AbortSignal }): Promise<void>;
 };
@@ -232,14 +233,14 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     await prepareSharedAuthStoreOwnership(rawInput.env);
   }
   assertAdmission();
-  let replacement = context.getPendingReplacement(rawInput);
+  let replacement = context.getPendingReplacement(rawInput, options.waitForReplacementPublication);
   const maxWaits = options.waitForReplacementPublication ? Number.POSITIVE_INFINITY : 3;
   for (let waits = 0; replacement && waits < maxWaits; waits += 1) {
     assertPreparedModelRuntimeAdmissionCanWait();
     const awaited = replacement;
     await racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
     assertAdmission();
-    replacement = context.getPendingReplacement(rawInput);
+    replacement = context.getPendingReplacement(rawInput, options.waitForReplacementPublication);
     if (replacement === awaited && options.waitForReplacementPublication) {
       break;
     }

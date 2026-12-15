@@ -123,7 +123,7 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
         .spyOn(cleanupTimeout, "withPluginHostCleanupTimeout")
         .mockImplementation(
           <T>(label: string, cleanup: () => T | Promise<T>, timeoutMs?: number) => {
-            if (label === "retained plugin work" && !instance.acceptingCalls) {
+            if (label === "retained plugin work" && instance.replacementPending) {
               draining.resolve();
               return deadlineScope.run(true, () => withCleanupDeadline(label, cleanup, timeoutMs));
             }
@@ -168,9 +168,9 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
       phase: "reloading",
       pluginIds: ["instance-binding-probe"],
       deadlineAtMs: expect.any(Number),
-      reason: expect.stringContaining("New agent runs wait"),
+      reason: expect.stringContaining("Reload waits"),
     });
-    expect(instance.acceptingCalls).toBe(false);
+    expect(instance.acceptingCalls).toBe(true);
     await expectReady();
     const during = await withinTest(reads(), signal);
     expect(reloadSettled).toBe(false);

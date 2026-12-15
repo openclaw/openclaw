@@ -51,6 +51,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
+  readonly hasRetainedWork: boolean;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(

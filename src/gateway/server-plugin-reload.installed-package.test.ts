@@ -551,7 +551,8 @@ async function verifyInstalledPackageRetention(
           return error;
         });
         try {
-          await vi.waitFor(() => expect(retiredInstance.acceptingCalls).toBe(false));
+          await vi.waitFor(() => expect(owner.getReloadStatus()?.deadlineAtMs).toBeDefined());
+          expect(retiredInstance.acceptingCalls).toBe(true);
           await vi.advanceTimersByTimeAsync(5_000);
           expect(failedSettled).toBe(false);
           expect(owner.getReloadStatus()).toMatchObject({
@@ -904,7 +905,7 @@ async function verifyInstalledPackageRetention(
         await drainEntered.promise;
         expect(owner.getReloadStatus()).toMatchObject({
           phase: "reloading",
-          reason: expect.stringContaining("queued behind 2 retained work"),
+          reason: expect.stringContaining("queued behind 2 admitted work"),
         });
         expect(await listedVersion()).toBe("1.0.0");
         expect(await probe("installed-probe")).toEqual(configured);
