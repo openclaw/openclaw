@@ -131,7 +131,7 @@ describe("CronService failure alerts", () => {
           mode === "webhook"
             ? ["Cause: model_not_found", `Last error: ${error}`]
             : [
-                "OpenClaw couldn’t find the model this automation uses.",
+                "OpenClaw couldn’t use this automation’s model.",
                 "In Automations, check this automation’s model and choose an available one.",
                 "OpenClaw couldn't confirm whether a message was delivered.",
               ];
@@ -347,7 +347,7 @@ describe("CronService failure alerts", () => {
   it.each([
     [
       "model_not_found",
-      "OpenClaw couldn’t find the model this automation uses.",
+      "OpenClaw couldn’t use this automation’s model.",
       "choose an available model",
     ],
     [
@@ -521,7 +521,7 @@ describe("CronService failure alerts", () => {
             ...(mode === "webhook"
               ? ["Cause: model_not_found", `Last error: ${error}`]
               : [
-                  "Latest run: OpenClaw couldn’t find the model this automation uses.",
+                  "Latest run: OpenClaw couldn’t use this automation’s model.",
                   "In Automations, check this automation’s model and choose an available one.",
                 ]),
           ].join("\n"),
@@ -804,7 +804,10 @@ describe("CronService failure alerts", () => {
         await runJob(job, 1);
 
         await runJob(job, 2, timeoutFailure);
-        expectAlertTextContaining(sendCronFailureAlert, "The automation ran out of time.");
+        expectAlertTextContaining(
+          sendCronFailureAlert,
+          "The run was interrupted before it finished.",
+        );
 
         await runJob(job, 2, { status: "ok" });
 

@@ -296,6 +296,7 @@ it("keeps a job with no usable account on its schedule and alerts once without a
   await runSessionFallback({ primary: "removed", backup: "none" }, async (run) => {
     expect(run.hits.primary).toEqual([]);
     expect(run.result.status).toBe("error");
+    expect(run.result.terminalAuthRecovery).toEqual({ kind: "none" });
     const { apply, deferredNotifications, startedAt } = applyRun(run);
     expect(run.job.enabled).toBe(true);
     expect(run.job.state.autoDisabled).toBeUndefined();
@@ -305,9 +306,8 @@ it("keeps a job with no usable account on its schedule and alerts once without a
     expect(notice?.kind === "auto-disabled" ? notice.text : "").toBe(
       [
         'Automation "test" failed',
-        "OpenClaw couldn’t sign in to the model provider.",
-        "Check the provider account under Models in the OpenClaw app.",
-        "OpenClaw will check again on a later scheduled run.",
+        "OpenClaw didn’t have the access this automation needed.",
+        "Check automation history for details.",
       ].join("\n"),
     );
     apply();

@@ -625,7 +625,7 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
-    "The automation ran out of time.",
+    "The run was interrupted before it finished.",
   );
   expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
 });

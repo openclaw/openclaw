@@ -13,8 +13,8 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     GENERIC_FAILURE_DETAIL,
   ],
   format: ["OpenClaw couldn’t get a usable reply."],
-  rate_limit: ["The model provider’s rate limit blocked the model request."],
-  overloaded: ["The model provider was too busy to handle the request."],
+  rate_limit: ["A rate limit interrupted the model request."],
+  overloaded: ["The model wasn’t available to finish this run."],
   billing: [
     "The model provider reported a billing problem.",
     "Ask the provider account owner to check billing.",
@@ -27,14 +27,14 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     "The configured connection couldn’t serve this model.",
     "Choose another model in Automations.",
   ],
-  timeout: ["The automation ran out of time."],
+  timeout: ["The run was interrupted before it finished."],
   tls_certificate: ["OpenClaw couldn’t verify the model provider’s security certificate."],
   context_overflow: [
     "The input was too large for the model.",
     "In Automations, choose a model that supports larger inputs.",
   ],
   model_not_found: [
-    "OpenClaw couldn’t find the model this automation uses.",
+    "OpenClaw couldn’t use this automation’s model.",
     "In Automations, check this automation’s model and choose an available one.",
   ],
   session_expired: [
@@ -42,7 +42,7 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     GENERIC_FAILURE_DETAIL,
   ],
   empty_response: ["OpenClaw didn’t get a reply from this run.", GENERIC_FAILURE_DETAIL],
-  no_error_details: ["The model request failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
+  no_error_details: ["The run failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
   unclassified: undefined,
   unknown: undefined,
 };
@@ -95,6 +95,15 @@ export function cronFailureDetailLines(
   options: { latestRun?: boolean; modelTarget?: "automation" | "conversation" } = {},
 ): readonly string[] {
   if (errorReason) {
+    if (
+      errorReason === "timeout" &&
+      ((failureNotificationDetail?.kind === "command-timeout" &&
+        failureNotificationDetail.mode === "wall-clock") ||
+        (failureNotificationDetail?.kind === "agent-stall" &&
+          failureNotificationDetail.classification === "execution_deadline"))
+    ) {
+      return ["The automation ran out of time."];
+    }
     const detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
     if (!detail) {
       return [GENERIC_FAILURE_DETAIL];

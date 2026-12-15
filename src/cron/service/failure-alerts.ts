@@ -353,6 +353,7 @@ function buildFailureAlertPayload(params: {
       )
     : undefined;
   const keyHint = params.route.mode === "webhook" ? undefined : recovery?.keyHint;
+  const unconfirmedAuth = errorReason === "auth" && params.terminalAuthRecovery?.kind === "none";
   const providerLoginRecovery = recovery?.login;
   const payloadKind = params.job.payload.kind;
   const modelTarget =
@@ -378,7 +379,7 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : cronFailureDetailLines(
-            keyHint ? "auth_permanent" : errorReason,
+            keyHint || unconfirmedAuth ? "auth_permanent" : errorReason,
             params.failureNotificationDetail,
             {
               modelTarget,
@@ -405,7 +406,9 @@ function buildFailureAlertPayload(params: {
   const accessHint =
     keyHint ??
     (signInFailure &&
-    (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
+    ((errorReason === "auth" && !unconfirmedAuth) ||
+      providerLoginRecovery ||
+      params.route.mode === "webhook")
       ? [
           providerLoginRecovery?.hint ??
             (params.route.mode === "webhook"
@@ -569,7 +572,7 @@ function maybeEmitFailureAlert(
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: (keyHint || params.errorReason === "auth_permanent"
+        text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines("auth_permanent"),
