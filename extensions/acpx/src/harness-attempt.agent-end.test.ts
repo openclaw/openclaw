@@ -5686,6 +5686,42 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(agentEnd).toHaveBeenCalledOnce();
   });
 
+  it("keeps the reply instead of revising after a native question was answered", async () => {
+    const answer = { action: "accept", content: { q1: "2" } };
+    const handler = vi.fn(async () => answer);
+    streamMock.createElicitationHandler.mockReset().mockReturnValue(handler);
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const response = await params.turn.onElicitation?.(
+          { sessionId: "native-session-1", mode: "form", message: "Which file?" },
+          { requestId: "1", signal: new AbortController().signal },
+        );
+        expect(response).toEqual(answer);
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Use file 2.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Ask again.",
+    });
+
+    const result = await runAttempt(makeInput());
+
+    expect(beforeFinalize).toHaveBeenCalledOnce();
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Use file 2."]);
+    expect(transcriptMock.appendStrict).toHaveBeenCalledOnce();
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
   const noEffects = {
     didSendViaMessagingTool: false,
     acceptedSessionSpawns: [],

@@ -592,6 +592,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let userQuestionDelivered = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -1768,6 +1769,7 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
+        userQuestionDelivered = true;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -2288,7 +2290,8 @@ export async function runAcpHarnessAttempt(params: {
         !toolFacts?.acceptedSessionSpawns.length &&
         !toolFacts?.successfulCronAdds &&
         !toolFacts?.hadPotentialSideEffects &&
-        !ranOutsideHost
+        !ranOutsideHost &&
+        !userQuestionDelivered
       ) {
         beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
       }
