@@ -274,17 +274,18 @@ const outside: boolean = BUILD_FLAG;
 
   it("copies canonical session assets and relocates their URLs without erasing typed source", async () => {
     const { sourceRoot, runtimeRoot, write } = fixture();
-    const fonts = [
+    const assets = [
+      "roboclaw.jpg",
       "Lato-Regular.ttf",
       "Lato-Bold.ttf",
       "InstrumentSerif-Regular.ttf",
       "IBMPlexMono-Regular.ttf",
     ];
     const licenses = ["Lato-OFL.txt", "InstrumentSerif-OFL.txt", "IBMPlexMono-OFL.txt"];
-    for (const name of [...fonts, ...licenses]) {
+    for (const name of [...assets, ...licenses]) {
       write(`src/gateway/assets/session-card/${name}`, `bytes:${name}`);
     }
-    const source = `const size: number = 3;\nconst fonts = [${fonts.map((name) => `new URL("./assets/session-card/${name}", import.meta.url)`).join(",")}];`;
+    const source = `const size: number = 3;\nconst assets = [${assets.map((name) => `new URL("./assets/session-card/${name}", import.meta.url)`).join(",")}];`;
     const filename = write("src/gateway/control-ui-public-session-card-render.ts", source);
     const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
     const result = await adapter.transform({
@@ -294,15 +295,17 @@ const outside: boolean = BUILD_FLAG;
     });
     expect(result.contents).toContain("const size: number = 3");
     expect(result.contents).not.toContain("ROLLUP_FILE_URL");
-    expect(result.contents).toContain(
-      'new URL("dist/assets/session-card/Lato-Regular.ttf", globalThis.__openclawStandaloneRootUrl).href',
-    );
-    for (const name of [...fonts, ...licenses]) {
+    for (const asset of assets) {
+      expect(result.contents).toContain(
+        `new URL("dist/assets/session-card/${asset}", globalThis.__openclawStandaloneRootUrl).href`,
+      );
+    }
+    for (const name of [...assets, ...licenses]) {
       expect(
         fs.readFileSync(path.join(runtimeRoot, "dist/assets/session-card", name), "utf8"),
       ).toBe(`bytes:${name}`);
     }
-    expect(result.emitted).toHaveLength(7);
+    expect(result.emitted).toHaveLength(8);
   });
 
   it("registers inventory companions through the graph owner without adding eager imports", async () => {

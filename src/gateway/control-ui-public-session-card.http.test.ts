@@ -29,18 +29,20 @@ const renderer = vi.hoisted(() => ({
 }));
 
 vi.mock(import("./control-ui-public-session-card.js"), async (importOriginal) => {
-  const { renderPublicSessionCardPng } = await import("./control-ui-public-session-card-render.js");
+  const original = await importOriginal();
   return {
-    ...(await importOriginal()),
-    createPublicSessionCardRenderer: () => ({
-      async render(card: Parameters<typeof renderPublicSessionCardPng>[0]) {
-        const png = renderPublicSessionCardPng(card);
+    ...original,
+    createPublicSessionCardRenderer: () => {
+      const worker = original.createPublicSessionCardRenderer();
+      const render = worker.render;
+      worker.render = async (card) => {
+        const png = await render(card);
         renderer.calls++;
         await renderer.beforeReturn?.();
         return png;
-      },
-      async dispose() {},
-    }),
+      };
+      return worker;
+    },
   };
 });
 
@@ -49,11 +51,23 @@ const FALLBACK = Buffer.from(
   "base64",
 );
 
-it.for([false, true])("serves and revokes cards: work order %s", async (branded, ctx) => {
+const slug = "x-2119233044204929269-boat-support";
+const cases = [
+  { branded: false, label: slug, expectedTitle: slug },
+  { branded: true, label: slug, expectedTitle: "Boat support" },
+  { branded: true, label: "Work session", expectedTitle: "Please add support for Boat" },
+  { branded: true, label: undefined, expectedTitle: "Please add support for Boat" },
+];
+it.for(cases)("serves and revokes $expectedTitle ($label)", async (scenario, ctx) => {
+  const { branded, label, expectedTitle } = scenario;
   const { signal } = ctx;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const workOrder = branded
-      ? { postId: "2119233044204929269", authorHandle: "requester" }
+      ? {
+          postId: "2119233044204929269",
+          authorHandle: "requester",
+          requestTitle: "Please add support for Boat",
+        }
       : undefined;
     const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
@@ -71,7 +85,7 @@ it.for([false, true])("serves and revokes cards: work order %s", async (branded,
         await upsertSessionEntryCore(locator, {
           sessionId: locator.sessionId,
           updatedAt: 1,
-          label: "x-2119233044204929269-boat-support",
+          label,
           ...(name === "private" ? { incognito: true } : {}),
           ...(name === "unpublished"
             ? {}
@@ -156,7 +170,6 @@ it.for([false, true])("serves and revokes cards: work order %s", async (branded,
       expect(document.status).toBe(200);
       const html = await document.text();
       expect(html).toContain("The published response is visible.");
-      const expectedTitle = branded ? "Boat support" : "x-2119233044204929269-boat-support";
       expect(html).toContain(`<meta property="og:title" content="${expectedTitle}">`);
       expect(html).toContain("/control/share/session/card.png?token=");
       const etag = document.headers.get("etag");

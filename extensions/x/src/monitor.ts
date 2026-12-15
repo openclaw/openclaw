@@ -25,7 +25,7 @@ import { openXGuestUsage, XGuestUsageUnavailableError } from "./guest-usage.js";
 import { getXGuestStatus, resolveXGuestContainmentError } from "./guests.js";
 import { createXPublicationPreparation, resolveXIngress, xMentionFacts } from "./ingress.js";
 import { readXReplyOutcome, type XReplyOutcome } from "./outcome.js";
-import { verifyPublicXThread } from "./public-thread.js";
+import { publicXRequestTitle, verifyPublicXThread } from "./public-thread.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import type { XVisibleWorkSession } from "./send.js";
@@ -303,7 +303,13 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           ? {
               audience: "public" as const,
               ...(publicationConfig.roboClawWorkOrders && publicHandle
-                ? { workOrder: { postId: post.id, authorHandle: publicHandle } }
+                ? {
+                    workOrder: {
+                      postId: post.id,
+                      authorHandle: publicHandle,
+                      requestTitle: publicXRequestTitle(post.text),
+                    },
+                  }
                 : {}),
               prepare: createXPublicationPreparation({
                 accountId: account.accountId,

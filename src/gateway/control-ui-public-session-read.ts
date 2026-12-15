@@ -230,6 +230,26 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
   return { messages, totalMessages, truncated, olderOffset };
 }
 
+function publicWorkTitle(
+  title: string,
+  order: NonNullable<SessionPublicShareGrant["workOrder"]>,
+): string {
+  const prefix = `x-${order.postId}-`;
+  const slug = title.startsWith(prefix)
+    ? title.slice(prefix.length).replaceAll("-", " ").trim()
+    : "";
+  const name = slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : title;
+  if (
+    !name ||
+    name === `x-${order.postId}` ||
+    name === prefix ||
+    /^(?:(?:work|shared|new) session|untitled(?: session)?)$/i.test(name)
+  ) {
+    return order.requestTitle ?? `Request from @${order.authorHandle}`;
+  }
+  return name;
+}
+
 function readAuthorizedTarget(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -339,14 +359,9 @@ export async function readPublicSessionShare(
       "Shared session"
     ).trim();
     const { workOrder } = current;
-    const prefix = workOrder && `x-${workOrder.postId}-`;
-    const slug =
-      prefix && title.startsWith(prefix)
-        ? title.slice(prefix.length).replaceAll("-", " ").trim()
-        : "";
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : title || "Shared session",
+      title: workOrder ? publicWorkTitle(title, workOrder) : title || "Shared session",
       ...(workOrder ? { workOrder } : {}),
       messages: history.messages,
       totalMessages: history.totalMessages,

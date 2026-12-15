@@ -86,7 +86,7 @@ it.each([
     const message = ingressMessage(channel, `agent:main:${channel}:direct:123`, "123", {
       messageId: "501",
     });
-    const workOrder = { postId, authorHandle };
+    const workOrder = { postId, authorHandle, requestTitle: "Add Boat support" };
     const channelIngress = await host.ingress.resolveStable(
       ingressInput(message, {
         childSessionPublication: { audience: "public", assertCurrent: () => {}, workOrder },

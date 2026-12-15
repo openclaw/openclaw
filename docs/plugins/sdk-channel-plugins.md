@@ -101,6 +101,13 @@ publication. For public publication,
 owner; never derive this field from message text, stored permalinks, or model
 arguments. The ordinary decision-only resolver does not grant authority.
 
+The X plugin can also supply optional `childSessionPublication.workOrder`
+metadata for [RoboClaw previews](/channels/x#roboclaw-link-previews). The host
+accepts this only from X for the bound message ID. `postId` and `authorHandle`
+identify the verified public request and `requestTitle` is an optional excerpt
+of at most 100 characters. These fields do not grant publication. Other channels
+should omit `workOrder`.
+
 For mutable source policy, the intent may also supply
 `prepare: async () => assertCurrent`. The host invokes it once at run admission
 and retains the returned synchronous guard for child publication. The channel

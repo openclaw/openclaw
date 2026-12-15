@@ -467,7 +467,11 @@ export type SessionScheduledMemoryParent = {
   senderIsOwner: boolean;
 };
 
-export type PublicWorkOrder = Readonly<{ postId: string; authorHandle: string }>;
+export type PublicWorkOrder = Readonly<{
+  postId: string;
+  authorHandle: string;
+  requestTitle?: string;
+}>;
 
 export type InternalSessionEntryCore = SessionEntryCore & {
   pendingFirstRunWelcome?: {

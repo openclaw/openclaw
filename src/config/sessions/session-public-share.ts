@@ -13,7 +13,17 @@ export function resolvePublicWorkOrder(value: unknown): PublicWorkOrder | undefi
   ) {
     return undefined;
   }
-  return { postId: value.postId, authorHandle: value.authorHandle };
+  const requestTitle =
+    typeof value.requestTitle === "string" &&
+    value.requestTitle.length <= 200 &&
+    Array.from(value.requestTitle).length <= 100
+      ? value.requestTitle.trim()
+      : undefined;
+  return {
+    postId: value.postId,
+    authorHandle: value.authorHandle,
+    ...(requestTitle ? { requestTitle } : {}),
+  };
 }
 
 export function clearSessionPublicShare(entry: InternalSessionEntry): InternalSessionEntry {

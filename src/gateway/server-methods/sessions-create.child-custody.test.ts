@@ -35,7 +35,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { PublicWorkOrder, SessionEntry } from "../../config/sessions/types.js";
 import { initializeGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/types.js";
@@ -352,7 +352,7 @@ async function createHostedChildFixture({
     parent.close();
   };
   return {
-    enablePublicIngress: (workOrder?: { postId: string; authorHandle: string }) => {
+    enablePublicIngress: (workOrder?: PublicWorkOrder) => {
       const ingressContext = {};
       bindChildSessionPublication(
         ingressContext,
@@ -450,7 +450,11 @@ describe("hosted creation transfers accepted child input", () => {
     "initializes the immediate public child before its first turn with %s",
     async (_name, gateway, url) => {
       await using fixture = await createHostedChildFixture({ system: true });
-      const workOrder = { postId: "501", authorHandle: "requester" };
+      const workOrder = {
+        postId: "501",
+        authorHandle: "requester",
+        requestTitle: "Please add support for Boat",
+      };
       fixture.enablePublicIngress(workOrder);
       setRuntimeConfigSnapshot({ ...getRuntimeConfig(), gateway });
       const reportEntered = createDeferred();

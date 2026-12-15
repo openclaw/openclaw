@@ -4,6 +4,18 @@ export function hasPublicXPostMetadata(post: XPost, authors: ReadonlyMap<string,
   return !post.withheld && authors.get(post.author_id)?.protected === false;
 }
 
+export function publicXRequestTitle(text: string): string | undefined {
+  const words = text.trim().split(/\s+/u);
+  const first = words.findIndex((word) => !/^@[A-Za-z0-9_]{1,15}[,:]?$/u.test(word));
+  if (first < 0) {
+    return undefined;
+  }
+  const title = Array.from(words.slice(first).join(" "));
+  return title.length > 100
+    ? `${title.slice(0, 99).join("").trimEnd()}…`
+    : title.join("") || undefined;
+}
+
 export async function verifyPublicXThread(
   api: Pick<XApiClient, "getPublicPosts">,
   posts: readonly XPost[],
