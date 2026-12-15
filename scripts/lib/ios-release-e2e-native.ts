@@ -156,7 +156,6 @@ export async function createNativeDependencies(options: {
           !`${stdout}\n${stderr}`.matchAll(IOS_RELEASE_TEST_FAILURE_LOCATION).next().done
         ) {
           const timing = `failure-evidence-at-ms:${Math.round(performance.now() - started)}`;
-          // Snapshot at the assertion, before XCTest's potentially lengthy teardown; always join below.
           failureContext = Promise.resolve()
             .then(capture)
             .then(
@@ -245,7 +244,6 @@ export async function createNativeDependencies(options: {
         throw new OperationError("source-head", "identity-mismatch");
       }
     }
-    // The harness owns fixtures; the candidate owns the Gateway and the release owns native code.
     const sources = [{ root: cwd, sha: harnessSha }];
     if (options.clientRoot) {
       sources.push({ root: clientRoot, sha: clientSha });
@@ -318,7 +316,6 @@ export async function createNativeDependencies(options: {
   });
   const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-ios-release-e2e-"));
   let disposeGateway: (() => Promise<void>) | undefined;
-  // Never export raw xcresults or fixture logs: they can contain pairing credentials.
   const cleanup = async () => {
     await disposeGateway?.();
     if (retainRoot) {
@@ -380,7 +377,6 @@ export async function createNativeDependencies(options: {
             sharedStateMode: "read-only",
             method: "device.pair.setupStatus",
             params: { setupId: randomUUID() },
-            // Pairing methods are intentionally unadvertised; prove setupStatus by calling it.
             requiredMethods: ["chat.send", "chat.history"],
             timeoutMs: 30_000,
             signal: options.signal,
@@ -413,7 +409,6 @@ export async function createNativeDependencies(options: {
       "-showBuildTimingSummary",
       `ARCHS=${process.arch}`,
       "COMPILER_INDEX_STORE_ENABLE=NO",
-      // Simulator Keychain access needs entitlements, but no signing certificate.
       "CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_IDENTITY=-",
       "CODE_SIGN_STYLE=Manual",
@@ -673,7 +668,6 @@ export async function createNativeDependencies(options: {
                   }
                 },
               );
-              // Observe eager failures, then join this same owner during cleanup.
               void mockDone.catch(() => {});
               const readinessAbort = new AbortController();
               let port: number;
@@ -758,9 +752,7 @@ export async function createNativeDependencies(options: {
                             slowDiagnostics = captureSetupDiagnostics(
                               "setup-code-slow",
                               true,
-                            ).catch(() => {
-                              // Observation must not fail an otherwise successful setup.
-                            });
+                            ).catch(() => {});
                           }, 10_000)
                         : undefined;
                     try {
@@ -798,8 +790,6 @@ export async function createNativeDependencies(options: {
                           timings.responseReceivedMs = elapsed();
                           return response;
                         } catch (error) {
-                          // A stalled handshake may close before setupCode is sent.
-                          // Only reconnect when the transport confirms no request was dispatched.
                           if (
                             operation !== "setup-code" ||
                             rpcEvidence.attempts >= 3 ||
@@ -820,7 +810,6 @@ export async function createNativeDependencies(options: {
                     } finally {
                       timings.elapsedMs = elapsed();
                       clearTimeout(slowTimer);
-                      // A started observer must finish before the fixture can be cleaned up.
                       await slowDiagnostics;
                     }
                   });
@@ -853,7 +842,6 @@ export async function createNativeDependencies(options: {
                     if (error.kind === "closed") {
                       failure.diagnostic.context.push(
                         `rpc-close-code:${error.code ?? "unknown"}`,
-                        // Arbitrary close reasons can contain credentials.
                         `rpc-close-reason:${error.reason === "invalid-handshake" ? error.reason : "withheld"}`,
                       );
                     }
@@ -862,13 +850,10 @@ export async function createNativeDependencies(options: {
                   throw operationError(operation, error);
                 }
               };
-              // Prepare the real setup handler and worker before cold Simulator boot.
-              // Status prunes expired completion records but issues no credential.
               await callSetupRpc("setup-status", { setupId: randomUUID() });
               await captureSetupDiagnostics("before-simulator");
               try {
                 if (!options.gatewayOnly) {
-                  // Capture the created device before reacting to Gateway death; cleanup needs its identity.
                   udid = await command("simulator-create", "xcrun", [
                     "simctl",
                     "create",
@@ -925,7 +910,6 @@ export async function createNativeDependencies(options: {
                 }
                 throw error;
               }
-              // Issue the consumed credential after boot so preparation cannot spend its TTL.
               await captureSetupDiagnostics("after-simulator");
               const setup = await callSetupRpc<DevicePairSetupCodeResult>("setup-code", {
                 publicUrl: readyInstance.url,
@@ -1058,6 +1042,20 @@ export async function createNativeDependencies(options: {
                               ]) {
                                 if (appLog.value.includes(`] chat.ui ${event}`)) {
                                   facts.add(`app-send-stage:${stage}`);
+                                }
+                              }
+                              for (const code of [
+                                "INVALID_REQUEST",
+                                "FORBIDDEN",
+                                "NOT_PAIRED",
+                                "UNAVAILABLE",
+                              ]) {
+                                if (
+                                  appLog.value.includes(
+                                    `] chat.send failed error=chat.send: [${code}] `,
+                                  )
+                                ) {
+                                  facts.add(`app-send-rpc-error:${code}`);
                                 }
                               }
                               facts.add("app-evidence-read");

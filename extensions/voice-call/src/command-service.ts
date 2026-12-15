@@ -1,4 +1,3 @@
-// Voice Call command service owns operations shared by gateway and model-tool adapters.
 import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { CallBriefSchema } from "./call-brief.js";
 import type { VoiceCallRuntime } from "./runtime.js";
@@ -81,7 +80,6 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
       params: Omit<OutboundCallOptions, "brief"> & {
         to?: string;
         sessionKey?: string;
-        /** Untrusted brief input; validated against the call brief schema below. */
         brief?: unknown;
       },
       missingToMessage = "to required",

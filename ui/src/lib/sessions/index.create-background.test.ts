@@ -3,16 +3,10 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import {
-  createGatewayRequestMock,
-  createTestGatewayClient,
-} from "../../test-helpers/gateway-client.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { createTestSessionCapability, sessionsResult } from "./session-capability.test-support.ts";
+import { sessionChanged, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const listed = (key: string, fields: Partial<GatewaySessionRow>, ts: number) =>
   sessionsResult([{ key, kind: "direct", ...fields }], ts);
@@ -42,24 +36,11 @@ async function createPrepared(
 }
 
 function changed(key: string, fields: Partial<GatewaySessionRow>): GatewayEventFrame {
-  return {
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: key, key, kind: "direct", ...fields },
-  };
+  return sessionChanged({ sessionKey: key, key, kind: "direct", ...fields });
 }
 
-function harness(routes: Record<string, (params?: unknown) => unknown>) {
-  const request = createGatewayRequestMock(async (method, params) => {
-    const handler = routes[method];
-    if (!handler) {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return await handler(params);
-  });
-  const gateway = createGatewayHarness(createTestGatewayClient(request));
-  return { ...gateway, request, sessions: createTestSessionCapability(gateway.gateway) };
-}
+const harness = (routes: Parameters<typeof sessionRpcHarness>[0]) =>
+  sessionRpcHarness(routes, createTestGatewayClient);
 
 it.each(["current", "key-only", "cancelled", "replaced"])(
   "keeps creation failure attached to its request (%s)",

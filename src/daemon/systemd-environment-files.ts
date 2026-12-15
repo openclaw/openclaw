@@ -15,6 +15,7 @@ import type {
 export type SystemdEnvironmentFileSpec = [pathname: string, optional: boolean];
 export type SystemdEnvironmentFilesParams = {
   environmentFileSpecs: SystemdEnvironmentFileSpec[];
+  checkDeadline?: () => void;
   failOnUnavailable?: boolean;
   onUnavailable?: () => void;
 };
@@ -31,11 +32,13 @@ export function parseSystemdEnvironmentFileSpec(
 ): SystemdEnvironmentFileSpec | undefined {
   const optional = value.startsWith("-");
   const pathname = expandSystemdSpecifier(optional ? value.slice(1) : value, env);
-  // Native systemd ignores relative declarations rather than resolving them beside the unit.
   return path.posix.isAbsolute(pathname) ? [pathname, optional] : undefined;
 }
 
-async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<string[]> {
+async function expandSystemdEnvironmentFilePattern(
+  pattern: string,
+  checkDeadline?: () => void,
+): Promise<string[]> {
   const [parts] = new Minimatch(pattern, {
     nobrace: true,
     noext: true,
@@ -49,8 +52,6 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
   if (parts.every((part) => typeof part === "string")) {
     return [parts.join("/")];
   }
-  // Node's fs.glob treats backslashes as separators. Match the parsed POSIX
-  // components instead, preserving escaped literals and symlink-sensitive parent segments.
   let pathnames = ["/"];
   for (const part of parts.slice(1)) {
     const matches: string[] = [];
@@ -60,6 +61,7 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
         matches.push(`${prefix}${part}`);
         continue;
       }
+      checkDeadline?.();
       try {
         for (const entry of await fs.readdir(parent)) {
           if (part instanceof RegExp && part.test(entry)) {
@@ -76,6 +78,7 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
   }
   const existing: string[] = [];
   for (const pathname of pathnames) {
+    checkDeadline?.();
     if (await lstatIfExists(pathname)) {
       existing.push(pathname);
     }
@@ -84,7 +87,6 @@ async function expandSystemdEnvironmentFilePattern(pattern: string): Promise<str
 }
 
 function serializeSystemdEnvironmentFileValue(value: string): string {
-  // Quote only systemd's supported escapes so credential bytes survive EnvironmentFile parsing.
   if (!/[\s\\'"`$]/u.test(value)) {
     return value;
   }
@@ -124,7 +126,6 @@ export async function readSystemdEnvironmentFile(pathname: string) {
       | "double-quoted"
       | "double-quoted-escape";
 
-    // Match systemd parse_env_file_internal: closing quotes return to pre ("foo"bar -> foobar).
     let state: ParseState = "pre";
     let decoded = "";
     let literalDollar = false;
@@ -207,9 +208,10 @@ export async function resolveSystemdEnvironmentFiles(
     }
   };
   for (const [pattern, optional] of params.environmentFileSpecs) {
+    params.checkDeadline?.();
     let pathnames: string[];
     try {
-      pathnames = await expandSystemdEnvironmentFilePattern(pattern);
+      pathnames = await expandSystemdEnvironmentFilePattern(pattern, params.checkDeadline);
     } catch (error) {
       failIfUnavailable(error, optional);
       continue;
@@ -219,11 +221,11 @@ export async function resolveSystemdEnvironmentFiles(
       failIfUnavailable(new Error("Missing systemd environment file"), optional);
     }
     for (const filePath of pathnames) {
+      params.checkDeadline?.();
       try {
         Object.assign(resolved, (await readSystemdEnvironmentFile(filePath)).environment);
       } catch (error) {
         failIfUnavailable(error, optional);
-        // Diagnostics skip unavailable files, including non-optional ones.
         continue;
       }
     }

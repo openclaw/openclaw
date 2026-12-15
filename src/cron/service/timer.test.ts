@@ -201,7 +201,6 @@ describe("cron service timer seam coverage", () => {
       expect(runScriptJob).not.toHaveBeenCalled();
       expect(runIsolatedAgentJob).not.toHaveBeenCalled();
     } finally {
-      // Abort before releasing evaluation so failed assertions cannot start payload work.
       controller.abort(new Error("operator cancelled the scheduled run"));
       evaluation.resolve({ kind: "evaluated", fire: true, state: { revision: 2 } });
       await result.catch(() => undefined);

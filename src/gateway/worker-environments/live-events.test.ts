@@ -871,10 +871,6 @@ describe("worker live events", () => {
 
   it("joins a visible dispatch-owned run context without blocking its terminal", async () => {
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
-    // A worker-routed turn keeps its dispatch-owned Control UI visibility. The
-    // gateway claims the run context (isControlUiVisible: true for a visible
-    // turn) before handing the turn to the remote worker; joining live events
-    // must inherit that visibility without excluding the outer terminal.
     claimAgentRunContext(RUN, {
       ...LOCAL,
       isControlUiVisible: true,
@@ -985,8 +981,6 @@ describe("worker live events", () => {
       if (!write) {
         throw new Error("expected an accepted terminal trajectory write");
       }
-      // Registered after apply's Promise.all reaction, this runs after the
-      // write settles but before apply resumes ACK validation.
       competing = write.then(() =>
         rx.apply({
           identity: farmIdentity(2),
@@ -1055,7 +1049,6 @@ describe("worker live events", () => {
   it("keeps a claimed run id exclusive against a later untracked local claim", async () => {
     const worker = "run-worker-first";
     await ack(msg(1, "worker", 0, worker));
-    // A same-identity untracked claim cannot hijack a run live events already own.
     claimAgentRunContext(worker, LOCAL);
     clearAgentRunContext(worker);
     emitAgentEvent({

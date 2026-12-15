@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -231,8 +231,8 @@ export OPENCLAW_CURRENT_PACKAGE_TGZ="$PACKAGE_TGZ"
 
 docker_e2e_build_or_reuse "$IMAGE_NAME" compose-setup "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" functional
 
-# Allocate after image preparation to minimize the release-to-bind race with Compose.
-# Persist the host port like setup.sh so env_file exercises both internal-port overrides.
+
+
 OPENCLAW_GATEWAY_PORT="$(node <<'NODE'
 const server = require("node:net").createServer();
 server.listen(0, "0.0.0.0", () => {

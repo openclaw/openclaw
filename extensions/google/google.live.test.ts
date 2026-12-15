@@ -1,4 +1,3 @@
-// Google tests cover google plugin behavior.
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   completeSimple,
@@ -192,7 +191,6 @@ describeLive("google plugin live", () => {
     expect(call.arguments).toEqual({ value: "argon" });
     expect(call.thoughtSignature).toBeTruthy();
 
-    // Cross-model/transcript history lacks Google's signature; the transport must repair it.
     const unsignedCall = {
       type: "toolCall" as const,
       id: call.id,
@@ -410,8 +408,6 @@ describeLive("google plugin live", () => {
 
     try {
       await bridge.connect();
-      // Gemini 3.1 can omit transcription.finished. Wait for output to go idle
-      // before close terminalizes the buffered transcript.
       await waitForGoogleLive(
         "assistant response drain",
         () =>
@@ -488,8 +484,6 @@ describeLive("google plugin live", () => {
     bridge.sendUserMessage?.("Reply with exactly: OpenClaw lazy bridge ready.");
     try {
       await bridge.connect();
-      // Gemini 3.1 can omit transcription.finished. Wait for output to go idle
-      // before close terminalizes the buffered transcript.
       await waitForGoogleLive(
         "queued assistant response drain",
         () =>

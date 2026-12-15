@@ -153,7 +153,6 @@ describe("gateway bonjour advertiser", () => {
   ] as const)(
     "advertises a loopback-only minimal beacon only when this host %s",
     async (_, sshOn) => {
-      // A real loopback listener stands in for Remote Login; a closed port refuses at once.
       const ssh = net.createServer((socket) => socket.destroy()).listen(0, "127.0.0.1");
       await once(ssh, "listening");
       const { port } = ssh.address() as net.AddressInfo;

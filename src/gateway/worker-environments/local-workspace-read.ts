@@ -6,7 +6,6 @@ import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lif
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
 
-/** Read the live backing without capturing, publishing, or stopping guest writers. */
 export async function readLocalWorkspacePath(params: {
   cwd: string;
   worktreeId: string;

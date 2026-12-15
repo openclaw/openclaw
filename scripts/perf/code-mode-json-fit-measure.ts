@@ -1,10 +1,3 @@
-/**
- * Owner attribution, supplementary to code-mode-json-gateway-measure.ts.
- * Bundle src/agents/code-mode-json.ts with esbuild (node/esm, packages external)
- * for each pinned revision, then run:
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-json-fit-measure.ts <bundle.mjs>
- * --allocations samples collected objects separately from untraced CPU/timing.
- */
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
@@ -94,7 +87,6 @@ try {
         includeObjectsCollectedByMinorGC: true,
       });
     }
-    // Amplify the small-result control above CPU clock granularity.
     const iterations = small ? 20_000 : 200;
     const samples = [];
     for (let sample = 0; sample < 5; sample++) {

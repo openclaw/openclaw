@@ -10,8 +10,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* The footer allocation owner may retain this height during mobile editing.
-     The outer scrollport always follows the actual space above the composer. */
   height: var(--chat-history-resting-height, 100%);
   min-height: 260px;
   padding: 24px;

@@ -114,7 +114,6 @@ describe("OpenAI Responses reasoning replay", () => {
         };
         const block = { ...thinking(item), openclawReasoningReplay: metadata };
         const input = convert({ messages: [createAssistant([block])] });
-        // Ciphertext replays without its ID; the ID may name no stored record.
         const { id: _id, ...wire } = item;
         expect(input).toEqual(encryptedContent ? [wire] : []);
 

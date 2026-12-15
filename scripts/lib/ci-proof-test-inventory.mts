@@ -1,7 +1,5 @@
 import { isOwnerSelectedUiE2eTest } from "./ci-test-tier-policy.mts";
 
-// TV1 high-value inventory from 2026-09-27, plus verified post-window regressions.
-// Owner-area changes retain these tests alongside ordinary targeted PR coverage.
 export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidLicenseNoticesTest.kt",
   "apps/android/app/src/test/java/ai/openclaw/app/AndroidScreenshotFixtureRuntimeTest.kt",
@@ -816,8 +814,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/agents/bash-tools.process.delivery.test.ts",
   "src/agents/bash-tools.process.liveness.test.ts",
   "src/agents/bash-tools.test.ts",
-  "src/agents/btw.images.test.ts",
-  "src/agents/btw.test.ts",
   "src/agents/cli-runner.before-agent-reply-cron.test.ts",
   "src/agents/cli-runner.context-engine.test.ts",
   "src/agents/cli-runner.execution-owner-attribution.test.ts",
@@ -2213,7 +2209,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/gateway/gateway.chat-redaction.test.ts",
   "src/gateway/github-personal-publication-outcomes.test.ts",
   "src/gateway/github-publication-admission.test.ts",
-  "src/gateway/github-publication-boundaries.test.ts",
   "src/gateway/github-publication-deferred-profile.test.ts",
   "src/gateway/github-publication-personal-pending.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",
@@ -3283,7 +3278,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "src/status/status-text.test.ts",
   "src/system-agent/agent-turn.terminal.test.ts",
   "src/system-agent/agent-turn.test.ts",
-  "src/system-agent/approval-intent.resources.test.ts",
   "src/system-agent/chat-turn-router.approval.test.ts",
   "src/system-agent/config-write-validation.test.ts",
   "src/system-agent/inference-route-runtime.test.ts",
@@ -3752,7 +3746,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/lib/sessions/session-roster-refresh.test.ts",
   "ui/src/lib/sessions/swarm-activity.integration.test.ts",
   "ui/src/lib/toast.test.ts",
-  "ui/src/pages/activity/current-work.test.ts",
   "ui/src/pages/activity/session-activity-view.browser.test.ts",
   "ui/src/pages/agents-home/agents-home-page-orphans.test.ts",
   "ui/src/pages/agents-home/agents-home-page.test.ts",

@@ -518,7 +518,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
       inGateway(
         () =>
           Promise.all([
-            // Arrival order may differ from Promise.all result order.
             firstDispatch.promise.then(() =>
               spawn({
                 task: "queued collector",

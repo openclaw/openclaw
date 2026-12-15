@@ -47,12 +47,10 @@ export function resolveSkillConfig(
   return config?.skills?.entries?.[skillKey];
 }
 
-/** Returns whether cold startup isolated this exact skill's configured secret. */
 export function isSkillSecretOwnerUnavailable(skillKey: string): boolean {
   return Boolean(findActiveDegradedSecretOwner("capability", `skill:${skillKey}`));
 }
 
-/** Returns whether cold startup isolated any configured skill secret. */
 export function hasUnavailableSkillSecretOwners(): boolean {
   return listActiveDegradedSecretOwners().some(
     (owner) =>
@@ -90,7 +88,6 @@ export function isBundledSkillAllowed(entry: SkillEntry, allowlist?: ReadonlySet
   return allowlist.has(key) || allowlist.has(entry.skill.name);
 }
 
-/** Learned Workshop skills bypass agent allowlists and session toggles; archiving hides them. */
 export function isSkillEntrySelected(
   entry: SkillEntry,
   skillFilter: readonly string[] | undefined,

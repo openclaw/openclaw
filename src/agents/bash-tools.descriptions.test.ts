@@ -1,4 +1,3 @@
-/** Model-facing description contracts at the public Bash/process tool factory boundary. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
@@ -14,6 +13,12 @@ const processTool = createProcessTool();
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
+  it("describes workdir as the command's working directory", () => {
+    expect(execTool.parameters.properties.workdir).toMatchObject({
+      description: expect.stringMatching(/working directory/i),
+    });
+  });
+
   it.each(["auto", "ask"] as const)(
     "includes denial guidance only for auto review through finalization: %s",
     (mode) => {

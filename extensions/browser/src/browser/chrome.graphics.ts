@@ -1,9 +1,3 @@
-/**
- * Managed Chrome graphics diagnostics.
- *
- * Reads the browser-level SystemInfo domain and caches normalized facts on the
- * exact RunningChrome instance that owns the process.
- */
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
@@ -123,8 +117,6 @@ async function inspectChromeGraphicsDiagnostics(
     } else if (description.trim()) {
       acceleration = "hardware";
     } else {
-      // Chrome omits renderer/device text when GPU use is disabled, but its core
-      // feature states still distinguish the effective software rendering path.
       const coreFeatureStatuses = ["2d_canvas", "gpu_compositing", "rasterization", "webgl"].map(
         (feature) => featureStatus[feature]?.toLowerCase() ?? "",
       );

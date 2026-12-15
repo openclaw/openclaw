@@ -3,7 +3,6 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 
-// The Gateway owns live agent databases; whole-database inspection copies stall it.
 it("keeps Gateway code out of whole agent-database copy reads", async () => {
   const root = path.resolve(import.meta.dirname, "../gateway");
   const offenders: string[] = [];

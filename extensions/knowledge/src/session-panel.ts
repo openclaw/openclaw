@@ -5,6 +5,7 @@ import { coalesceChanges } from "./change-refresh.js";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
 import { markdownView } from "./markdown-view.js";
+import { recordPageTarget } from "./page-location.js";
 import type { ActivityOutput } from "./session-activity.js";
 import { viewingClient } from "./store-view-client.js";
 import { icon } from "./ui-icons.js";
@@ -191,7 +192,7 @@ export function registerSessionPanel(host: ControlUiHost) {
         older.hidden = true;
         return true;
       }
-      const pageTarget = (id: string) => ({ id: "overview", params: { agent, vault, record: id } });
+      const pageTarget = (id: string) => recordPageTarget(agent, vault, id);
       function render() {
         const focused = document.activeElement;
         const focusedEvent =
@@ -383,7 +384,6 @@ export function registerSessionPanel(host: ControlUiHost) {
           void load();
         }
       });
-      // Do not collapse loaded history on every poll. Reopening returns to the newest window.
       const changes = coalesceChanges(
         () => {
           if (rows.length <= 40 && !selected) {
@@ -403,7 +403,6 @@ export function registerSessionPanel(host: ControlUiHost) {
         update(nextContext) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
-          // Key or agent changes remount the panel; host publications track same-key replacements.
           if (opened) {
             void load();
           }

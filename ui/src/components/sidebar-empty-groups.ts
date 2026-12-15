@@ -13,7 +13,6 @@ type PreferenceContext = {
   };
 };
 
-/** Personal presentation only: filter transitions never persist an effective value. */
 export class SidebarEmptyGroupsPreference {
   mode: SidebarEmptyGroupsMode = "filtering";
   private storageKey: string | null = null;
@@ -30,12 +29,9 @@ export class SidebarEmptyGroupsPreference {
       if (this.storageKey) {
         getSafeLocalStorage()?.setItem(this.storageKey, mode);
       }
-    } catch {
-      // A blocked browser store must not prevent changing the current view.
-    }
+    } catch {}
   }
 
-  /** Called before the sidebar caches its rendered sections, not after rendering. */
   reconcile(): boolean {
     const gateway = this.getContext()?.gateway;
     const origin = gateway ? gatewayOriginScope(gateway.connection.gatewayUrl) : "";
@@ -50,9 +46,6 @@ export class SidebarEmptyGroupsPreference {
       this.mode = "filtering";
       this.connectionKey = connectionKey;
     }
-    // Transport retries clear selfUser but keep the same connection revision.
-    // Preserve that viewer until a new hello resolves identity; stop/credential
-    // changes above retire it immediately.
     if (!gateway || gateway.snapshot.phase !== "connected") {
       return changed;
     }
@@ -70,17 +63,13 @@ export class SidebarEmptyGroupsPreference {
         this.mode = stored;
         return true;
       }
-      // Adopt the old browser choice once, for the first resolved viewer only.
-      // Leaving it as a fallback would copy that person's choice to every account.
       const legacy = storage?.getItem(LEGACY_STORAGE_KEY);
       if (stored == null && (legacy === "true" || legacy === "false")) {
         this.mode = legacy === "true" ? "always" : "filtering";
         storage?.setItem(key, this.mode);
         storage?.removeItem(LEGACY_STORAGE_KEY);
       }
-    } catch {
-      // Keep the resolved/default value when local persistence is unavailable.
-    }
+    } catch {}
     return true;
   }
 }

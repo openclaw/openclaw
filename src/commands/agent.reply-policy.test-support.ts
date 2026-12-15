@@ -1,4 +1,3 @@
-// Registered in the command suite to reuse its runtime and database fixture.
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";

@@ -134,7 +134,6 @@ describe("agent harness lifecycle hook helpers", () => {
       { logger: { warn: () => undefined, error: (message) => outcomes.push(message) } },
     );
     const evidence = [{ role: "custom", content: "nested tool activity" }];
-    // Nested tool activity hydrates from the transcript store after the turn's own work settles.
     const event = bindAgentHarnessHookMessages({ ...EVENT }, async () => {
       await setImmediate();
       return evidence;
@@ -142,8 +141,6 @@ describe("agent harness lifecycle hook helpers", () => {
     try {
       await scope.run(() => runAgentEndSideEffectsAsync({ event, ctx, hookRunner }));
     } finally {
-      // The foreground turn releases its prepared plugin scope once finalization returns;
-      // the late handler then takes ordinary counted admission on its live instance.
       scope.release();
     }
     await vi.waitFor(() => expect(outcomes).toHaveLength(1));
@@ -270,8 +267,6 @@ describe("agent harness lifecycle hook helpers", () => {
   });
 
   it("deduplicates malformed retry keys by full instruction without prefix collisions", async () => {
-    // Fallback keys include a digest of the full instruction. Prefix-only
-    // truncation would spend unrelated long retry requests together.
     const sharedPrefix = "x".repeat(180);
     const firstInstruction = `${sharedPrefix} first`;
     const secondInstruction = `${sharedPrefix} second`;

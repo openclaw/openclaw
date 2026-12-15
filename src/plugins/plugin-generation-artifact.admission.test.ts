@@ -215,7 +215,6 @@ it("keeps deferred native admission publication with its original state director
       }
     } finally {
       await retirePluginCache(cache);
-      // The fixture owns this second database in addition to its primary state directory.
       await closeOpenClawStateDatabaseByPathAsync(
         resolveOpenClawStateSqlitePath({ ...state.env, OPENCLAW_STATE_DIR: replacementState }),
       );
@@ -398,7 +397,6 @@ it.each(["npm", "clawhub"] as const)(
         expect(warm.value.sourceDigest).toBe(first.value.sourceDigest);
         expect(fs.realpathSync(warm.value.resolve(fixture.filename))).toBe(retainedNativePath);
         expectBytes(warm.value.resolve(fixture.filename), fixture.bytes);
-        // A native executable resolves a sibling helper from its real installed image path.
         const readChildSdk = (artifact: Artifact) => {
           const native = fs.realpathSync(artifact.resolve(fixture.filename));
           return createRequire(native)(path.join(path.dirname(native), "child.cjs"));
@@ -413,7 +411,6 @@ it.each(["npm", "clawhub"] as const)(
           const installed = fs.statSync(installedPath);
           const retained = fs.statSync(retainedPath);
           if (companion === "child.cjs") {
-            // Public-surface files retain the existing independent-copy safety contract.
             expect(installed.nlink).toBe(1);
             expect([retained.dev, retained.ino]).not.toEqual([installed.dev, installed.ino]);
           } else {
@@ -526,7 +523,6 @@ it("readmits a retained native capture after a package swap strands its host lin
     );
     expect(fs.realpathSync(nextHostLink)).toBe(fs.realpathSync(nextHost));
 
-    // Restoring the original package must recover the previous generation without relinking it.
     fs.unlinkSync(logicalHost);
     fs.symlinkSync(firstHost, logicalHost, "junction");
     fs.renameSync(heldHost, firstHost);
@@ -643,7 +639,6 @@ it.each(["direct", "transitive"] as const)(
       await writePersistedInstalledPluginIndex(fixture.index, { stateDir: state.stateDir });
       const caches = [resources.cache(), resources.cache()];
       const capture = (cache: Cache) => {
-        // Independent readers can begin from the same index before either publishes its receipt.
         preparePluginNativeAdmissions(fixture.index, cache);
         return resources.capture(cache, fixture.root);
       };
@@ -774,7 +769,6 @@ it("snapshots a mutable native edit once while retained generations keep their p
       expect(readHelper(first.value)).toBe("module.exports = 'original helper';");
       expect(readHelper(changed.value)).toBe("module.exports = 'replacement helper';");
 
-      // A companion edit must replace the namespace even when the native inode is unchanged.
       fs.writeFileSync(helper, "module.exports = 'helper-only edit';");
       const helperChanged = capture();
       expectNativeCopy(helperChanged.io, false);

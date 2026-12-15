@@ -362,7 +362,6 @@ it("keeps journal polling responsive while a Gateway recovery probe is pending",
   callGatewayFromCli.mockRejectedValueOnce(closeError).mockImplementationOnce(
     (...args: Parameters<typeof import("./gateway-rpc.js").callGatewayFromCli>) =>
       new Promise<never>((_resolve, reject) => {
-        // Model the RPC cancellation contract: final teardown joins the probe.
         const signal = args[3]?.signal;
         signal?.addEventListener(
           "abort",

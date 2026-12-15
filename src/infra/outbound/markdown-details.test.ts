@@ -84,8 +84,6 @@ describe("flattenMarkdownDetails", () => {
   );
 
   it("stays responsive on a long blank-line run inside a details body", () => {
-    // A blank-line run that ends on anything else made the previous
-    // `(?:\r?\n[ \t]*)+$` restart from every position in the run.
     const body = `a${"\n".repeat(60_000)}X`;
     const started = process.hrtime.bigint();
     const flattened = flattenMarkdownDetails(`<details>${body}</details>`);

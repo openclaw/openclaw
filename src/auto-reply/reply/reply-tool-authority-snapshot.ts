@@ -3,7 +3,6 @@ import { copyToolAllowlist } from "../../agents/tool-policy-shared.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 
-/** Own the policy snapshot without retaining unrelated attempt payloads or callbacks. */
 export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
@@ -14,7 +13,6 @@ export function captureReplyToolAuthorityInput(
     toolsAllow: run.toolsAllow && copyToolAllowlist(run.toolsAllow),
     disableTools: run.disableTools === true,
     run: {
-      // Attempts also carry prompts, replay state, and callbacks; retain only policy inputs.
       sessionId: run.run.sessionId,
       sessionFile: run.run.sessionFile,
       workspaceDir: run.run.workspaceDir,
@@ -55,7 +53,6 @@ export function captureReplyToolAuthorityInput(
       inputProvenance: structuredClone(run.run.inputProvenance),
       scheduledToolPolicy: structuredClone(run.run.scheduledToolPolicy),
       runtimePluginToolGrant: structuredClone(run.run.runtimePluginToolGrant),
-      // Copy policy facts while retaining the settle owner's live revocation check.
       trustedInternalHandoff: handoff
         ? {
             ...handoff,

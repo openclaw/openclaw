@@ -180,7 +180,6 @@ test.for([
     });
     expect(await successor).toMatchObject({ ok: true });
     expect(createGatewayActiveWorkSnapshot().counts.sessionMutations).toBe(0);
-    // Client closure does not settle detached connect work.
     expect(await waitForGatewayActiveWork(5_000)).toMatchObject({
       drained: true,
       snapshot: { idle: true, blockers: [] },
@@ -563,7 +562,6 @@ test("sessions.create replays an identical creation once and rejects conflicting
     expectOk(differentOwner);
     expect(differentOwner.payload?.key).not.toBe(first.payload?.key);
     expect(chatSend).toHaveBeenCalledTimes(2);
-    // Initial-input custody must stay distinct when two owners reuse the public key.
     expect(chatSend.mock.calls[1]?.[0].params.idempotencyKey).not.toBe(
       chatSend.mock.calls[0]?.[0].params.idempotencyKey,
     );
@@ -659,8 +657,6 @@ test.each(["new-session", "reset"] as const)(
       ok: true,
       payload: { key: first.key, sessionId: first.sessionId },
     });
-    // Advance only the persisted retention deadline. Both incarnations and receipts
-    // still come from the public handlers; the independent warm cache stays live.
     const scope = resolveSqliteStoreScope(storePath, { agentId: "main" });
     await runExclusiveSqliteSessionWrite(
       scope,
@@ -738,7 +734,6 @@ test.each([
       }),
     });
     parentOperation.setPhase("running");
-    // Model a producer that releases custody when reset requests cancellation.
     parentOperation.abortSignal.addEventListener("abort", () => parentOperation.complete(), {
       once: true,
     });

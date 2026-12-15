@@ -1,14 +1,3 @@
-/**
- * Internal session patch owner benchmark; no Gateway or production state access.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-internal-patch-measure.ts \
- *   --label candidate --iterations 1000 --state-dir .local/internal-patch/candidate-1
- * Repeat on base, alternating arms; add --allocations for a separate sampling pass.
- * Accept identical final entry digests, fewer writer requests, and lower main-thread
- * CPU/allocation. GC/timing from allocation passes is context, not an acceptance gate.
- * Four warm synthetic entries carry 40 skill/tool records. Each simulated turn
- * repeats channel metadata/route, progress, lifecycle and cron producers. This is
- * an owner workload, not evidence of production producer frequency or Gateway tails.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -131,7 +120,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
       preserveActivity: true,
       skipMaintenance: true,
       replaceEntry,
-      // Lifecycle callers consume commit effects even when the terminal event repeats.
       onCommitted: name === "lifecycle" ? () => {} : undefined,
     });
   async function run(count: number, offset = 0) {

@@ -5,6 +5,8 @@ import {
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { describe, expect, it } from "vitest";
+import { resolveCodeModeConfig } from "./code-mode-runtime.js";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
@@ -65,6 +67,15 @@ function prepareFixture(
   });
 }
 
+function captureProfileError(resolve: () => unknown): unknown {
+  try {
+    resolve();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected profile selection to fail");
+}
+
 describe("OpenClaw model profiles", () => {
   it("uses the authored base pack as the Tool Search defaults", () => {
     expect(BASE_MODEL_PROFILE_YAML).toBe(
@@ -89,6 +100,36 @@ describe("OpenClaw model profiles", () => {
       inherited: false,
     });
     expect(resolveToolSearchConfig({ tools: { toolSearch: {} } }).enabled).toBe(false);
+  });
+
+  it("projects Code Mode inheritance and field origins only for embedded chat", () => {
+    const codeProfile = (codeMode: Record<string, unknown>) =>
+      fixtureProfile("code", {
+        "openclaw.ai": {
+          schemaVersion: 1,
+          embedded: { chat: { defaults: { tools: { codeMode } } } },
+        },
+      });
+    const resolve = prepareFixture([codeProfile({ timeoutMs: 2345 })]);
+    expect(resolve(selectedContext).codeMode.defaults).toEqual(resolveCodeModeConfig());
+    const selection = { agent: "openclaw/code" };
+    const { codeMode } = resolve(selectedContext, selection);
+    expect(codeMode.defaults).toMatchObject({
+      enabled: "auto",
+      timeoutMs: 2345,
+      maxSearchLimit: 50,
+    });
+    expect(codeMode.origins).toMatchObject({
+      timeoutMs: { kind: "profile", profileId: "openclaw/code", inherited: false },
+      executor: { kind: "base", profileId: baseProfileId, inherited: true },
+    });
+    expect(Object.isFrozen(codeMode.defaults)).toBe(true);
+    expect(Object.isFrozen(codeMode.origins)).toBe(true);
+    const native = resolve({ ...selectedContext, runtime: "native-fixture" }, selection);
+    expect(native).not.toHaveProperty("codeMode");
+    expect(() => prepareFixture([codeProfile({ timeoutMs: 0 })])).toThrow(
+      "Invalid openclaw.ai settings in model profile openclaw/code.",
+    );
   });
 
   it("binds the authored Opus 5.5 default only to embedded Anthropic chat", () => {
@@ -151,7 +192,6 @@ describe("OpenClaw model profiles", () => {
         baseProfileId,
       );
     }
-    // The host wrapper accepts chat only; the portable resolver owns task applicability.
     const portable = prepareAgentProfileRegistryV2({
       schemaVersion: 2,
       profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],
@@ -492,9 +532,13 @@ describe("OpenClaw model profiles", () => {
       [leaf],
       [{ profileId: "openclaw/unavailable", selector: { canonicalModelId: "model" } }],
     );
-    expect(() => resolve(selectedContext)).toThrow(
-      "Model profile openclaw/unavailable requires unsupported owner external.example schema version 1.",
-    );
+    const error = captureProfileError(() => resolve(selectedContext));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message:
+        "Model profile openclaw/unavailable requires unsupported owner external.example schema version 1.",
+    });
+    expect(isRecordedModelFallbackStop(error)).toBe(true);
   });
 
   it("keeps an ancestor's explicit owner requirement mandatory for native chat", () => {
@@ -525,9 +569,13 @@ describe("OpenClaw model profiles", () => {
       [leaf],
       [{ profileId: "openclaw/needs-capability", selector: { canonicalModelId: "model" } }],
     );
-    expect(() => resolve({ ...selectedContext, runtime })).toThrow(
-      "The selected route does not satisfy model profile openclaw/needs-capability requirements.",
-    );
+    const error = captureProfileError(() => resolve({ ...selectedContext, runtime }));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message:
+        "The selected route does not satisfy model profile openclaw/needs-capability requirements.",
+    });
+    expect(isRecordedModelFallbackStop(error)).toBe(true);
     const supportedCapabilities = new Set(["tool-calls"]);
     expect(
       resolve(

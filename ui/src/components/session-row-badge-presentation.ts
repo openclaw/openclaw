@@ -1,5 +1,3 @@
-// Deep import on purpose: the protocol barrel carries typebox and every
-// schema, which must stay out of the Control UI startup bundle.
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
 import type {
   SessionPlacementDiskSpace,
@@ -21,8 +19,6 @@ export function sidebarSessionBadgeFacts(
   const attention = row.attention;
   return (
     row.snapshot ?? {
-      // An approval the leading icon already shows needs no second badge; a question
-      // carrying approval requests leads with the question, so the badge adds the approval.
       hasApproval:
         (attention.kind === "question" &&
           attention.requests.some((request) => request.kind === "approval")) ||
@@ -199,9 +195,6 @@ export function resolveSessionRowBadges(
   return trimSessionRowBadges(badges);
 }
 
-// The trailing column holds two context signals at most. Badges asking for action
-// outrank passive context, and a healthy placement yields to the pull request; the
-// survivors keep their reading order.
 const SESSION_ROW_BADGE_LIMIT = 2;
 const SESSION_ROW_BADGE_PRIORITY = [
   "attention",

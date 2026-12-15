@@ -23,7 +23,6 @@ import { buildPluginBundle } from "./plugins-build-bundle.js";
 
 export type PluginsPackOptions = { root?: string; out?: string; json?: boolean };
 
-/** Produce one reviewable import: bundled code, immutable UI assets, no install scripts. */
 async function packFeaturePlugin(opts: PluginsPackOptions) {
   const rootDir = await fs.realpath(path.resolve(opts.root ?? process.cwd()));
   const validation = await collectPluginsValidationResult({ root: rootDir });
@@ -91,8 +90,6 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       runtimeSetupEntry: _runtimeSetup,
       ...openclaw
     } = packageManifest.openclaw;
-    // Only runtime package metadata travels with the archive. Build-time dependencies
-    // and scripts cannot trigger additional executable downloads after approval.
     const packedPackage = {
       name: packageManifest.name,
       version: packageManifest.version,
@@ -116,7 +113,6 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       "openclaw.plugin.json",
       await source.readBytes("openclaw.plugin.json"),
     );
-    // One build keeps modules shared by setup and runtime in the same artifact graph.
     const files = await buildPluginBundle({
       absWorkingDir: rootDir,
       entryPoints: { index: entry, ...(setupEntry ? { setup: setupEntry } : {}) },
@@ -162,7 +158,6 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     if (bytes.length > 32 * 1024 * 1024) {
       throwExpectedCliError("Plugin artifacts must be at most 32 MiB.");
     }
-    // Exclusive creation preserves existing artifacts and their approval digests.
     const output = await fs.open(outputPath, "wx", 0o600);
     try {
       await fs.writeFile(output, bytes);

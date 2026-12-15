@@ -44,8 +44,6 @@ function resolveTurnAdoptionLifecycleDeliveryKey(
     return "";
   }
   const explicitOwnerKey = lifecycle.ownerKey ?? "";
-  // Closed admission marker — never infer exclusive from onAbandoned presence.
-  // Cancel-only owners share collect identity via ownerKey alone.
   if (lifecycle.admission !== "exclusive") {
     return explicitOwnerKey;
   }
@@ -57,12 +55,6 @@ function resolveTurnAdoptionLifecycleDeliveryKey(
   return JSON.stringify([explicitOwnerKey, admissionOwnerKey]);
 }
 
-// Keep this key aligned with the fields that affect per-message authorization or
-// exec-context propagation in collect-mode batching. Display-only sender fields
-// stay out of the key so profile/name drift does not force conservative splits.
-// Fields like authProfileId, elevatedLevel, ownerNumbers, and config are
-// intentionally excluded because they are session-level or not consulted in
-// per-message authorization checks.
 export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
   const execution = run.run;
   return JSON.stringify([
@@ -104,18 +96,18 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
     run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
+    run.originatingReplyThreading?.implicitCurrentMessage ?? "default",
+    normalizeMessageChannel(run.messageIdChannel ?? undefined) ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
   ]);
 }
 
-/** Storage grouping is policy-independent; drain prepares current screen/theme authority. */
 export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
   const execution = run.run;
   const provenance = execution.inputProvenance;
   return JSON.stringify([
     resolveFollowupReplyDeliveryKey(run),
     hasPreparedCurrentTurnImages(run),
-    // Approved sources skip the write hook; never carry unstaged input past it.
     Boolean(run.userTurnTranscriptRecorder?.getPendingInputMessage?.()),
     run.originatingChatId ?? "",
     resolveFollowupAuthorizationKey(run),
@@ -151,6 +143,7 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     provenance?.sourceSessionKey ?? "",
     provenance?.sourceChannel ?? "",
     provenance?.sourceTool ?? "",
+    provenance?.internalPluginId ?? "",
     stableStringify(execution.trustedInternalHandoff ?? null),
     stableStringify(execution.scheduledToolPolicy ?? null),
     stableStringify(execution.runtimePluginToolGrant ?? null),
@@ -196,7 +189,6 @@ export async function prepareNextDeliveryGroup(
   const first = items[0]!.run;
   const hasPersonalTools = (item: FollowupRun) =>
     Boolean(item.run.gatewayUiCommandTarget && !item.disableTools);
-  // Identical captured sandbox inputs need no store read unless personal tools need a target.
   const needsSandboxRead = items.some((item) => {
     const { run } = item;
     return (
@@ -278,10 +270,11 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
     typeof threadId === "number"
       ? Number.isFinite(threadId)
       : normalizeOptionalString(threadId) !== undefined;
-  // Slack standalone turns have no parent reply id, but enabled reply policies
-  // still need the message id so collect groups cannot cross independent roots.
-  // A routed thread already owns that boundary and remains collectable across turns.
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
+}
+
+export function queuedContextLabel(index: number) {
+  return `Queued #${index + 1} context:`;
 }
 
 function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
@@ -296,7 +289,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
       const value = assessed
         ? (context.participationAssessed?.text ?? context.text)
         : context[field];
-      return value ? [`Queued #${index + 1} context:\n${value}`] : [];
+      return value ? [`${queuedContextLabel(index)}\n${value}`] : [];
     });
     return blocks.length > 0 ? blocks.join("\n\n") : undefined;
   };
@@ -316,7 +309,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
           participationAssessed: {
             text: renderField("text", true)!,
             fragments: contexts.flatMap(({ context, index }) => [
-              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
+              { kind: "runtime-instruction" as const, text: queuedContextLabel(index) },
               ...(context.participationAssessed?.fragments ??
                 context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
             ]),
@@ -325,7 +318,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
       : {}),
     fragments: contexts.flatMap(({ context, index }) => {
       const fragments: RuntimeContextFragment[] = [
-        { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
+        { kind: "runtime-instruction", text: queuedContextLabel(index) },
       ];
       return fragments.concat(
         context.fragments ?? [{ kind: "conversation-data", text: context.text }],
@@ -356,7 +349,6 @@ function collectReplyDisposition(
           await deliver?.(batch);
           return;
         }
-        // The content owner publishes once; every consumed source receives the outcome.
         const results = await Promise.allSettled([
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
           Promise.resolve().then(() => deliver?.(batch)),
@@ -387,8 +379,6 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
       item.currentInboundAudio === true ||
       Boolean(item.currentInboundContext),
   );
-  // Delivery-key equality proves every source has the same turn authority.
-  // Preserve the exact carrier (including hidden intersections); never derive it from identity evidence.
   const authoritySource = items.at(-1);
   const terminalObservers = items.flatMap((item) =>
     item.runObservers?.onAgentRunTerminalOutcome

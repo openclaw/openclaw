@@ -1,11 +1,3 @@
-/**
- * Synthetic SQLite owner microbenchmark, 40 recommendations per saved workspace.
- * Run on base, then candidate with the same Node runtime:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/onboarding-readback-measure.ts
- * Five warm passes of 2,000 reads; timing and sampled allocation run separately.
- * Fixtures and imports are outside measurement. This measures the worker kernel,
- * not Gateway latency or worker transport. No operator state or credentials.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

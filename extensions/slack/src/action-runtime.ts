@@ -16,6 +16,10 @@ import {
   createLazyRuntimeMethodBinder,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "openclaw/plugin-sdk/media-store";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { listSlackReadableConversations } from "./action-channel-list.js";
@@ -58,6 +62,7 @@ const messagingActions = new Set([
 const reactionsActions = new Set(["react", "reactions"]);
 const pinActions = new Set(["pinMessage", "unpinMessage", "listPins"]);
 const SLACK_REACTION_RESULT_LIMIT = 100;
+const SLACK_INLINE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 
 function readSlackResultLimit(params: Record<string, unknown>) {
   return Math.min(
@@ -211,7 +216,6 @@ async function assertSlackReadTargetAllowed(params: {
 type SlackActionChannelTarget = {
   channelId: string;
   teamId?: string;
-  /** Workspace for policy when the caller's target is unqualified; identity keeps teamId. */
   policyTeamId?: string;
 };
 
@@ -425,7 +429,6 @@ export async function handleSlackAction(
             }
           : {}),
       });
-      // Injected adapters may expose only their complete delivery result.
       if (replyReference) {
         replyReference.value = true;
       }
@@ -493,8 +496,6 @@ export async function handleSlackAction(
         };
         const sendContentAndBlocks = async () => {
           if (content && content.length > SLACK_TEXT_LIMIT && !hasSlackNativeDataBlock(blocks)) {
-            // Reuse the resolved thread for both sends. Invoking the action twice
-            // could consume replyToMode=first and move the full text off-thread.
             const { replyBroadcast: _replyBroadcast, ...blockSendOpts } = sendOpts;
             await sendSlackMessage(destination, "", {
               ...blockSendOpts,
@@ -649,29 +650,40 @@ export async function handleSlackAction(
         const { channelId } = target;
         await assertReadTargetAllowed(target);
         const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
-        const maxBytes = account.config?.mediaMaxMb
-          ? account.config.mediaMaxMb * 1024 * 1024
-          : 20 * 1024 * 1024;
+        const mediaLimit = resolveChannelMediaLimit({
+          cfg,
+          channel: "slack",
+          accountId: account.accountId,
+        });
+        const overLimitReason = formatChannelMediaLimitExceeded(mediaLimit);
+        let overLimit = false;
         const readOpts = buildActionOpts("read", target.teamId);
         const downloaded = await slackActionRuntime.downloadSlackFile(fileId, {
           ...readOpts,
-          maxBytes,
+          maxBytes: mediaLimit.maxBytes,
+          overLimitReason,
+          onOverLimit: () => {
+            overLimit = true;
+          },
           channelId,
           threadId,
         });
         if (!downloaded) {
           return jsonResult({
             ok: false,
-            error:
-              "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible and within the size limit.",
+            error: overLimit
+              ? `File could not be downloaded: ${overLimitReason}.`
+              : "File could not be downloaded. Confirm the fileId came from the requested Slack channel or explicit thread and that the file is accessible.",
           });
         }
-        if (!downloaded.contentType?.trim().toLowerCase().startsWith("image/")) {
+        const isImage = downloaded.contentType?.trim().toLowerCase().startsWith("image/");
+        if (!isImage || downloaded.size > SLACK_INLINE_IMAGE_MAX_BYTES) {
           return jsonResult({
             ok: true,
             fileId,
             path: downloaded.path,
             contentType: downloaded.contentType,
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             placeholder: downloaded.placeholder,
             media: {
               mediaUrl: downloaded.path,
@@ -688,6 +700,7 @@ export async function handleSlackAction(
             fileId,
             path: downloaded.path,
             ...(downloaded.contentType ? { contentType: downloaded.contentType } : {}),
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             media: { outbound: false },
           },
           imageSanitization: { maxDimensionPx: cfg.agents?.defaults?.imageMaxDimensionPx },

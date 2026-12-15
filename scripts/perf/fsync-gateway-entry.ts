@@ -1,4 +1,3 @@
-// Synthetic Gateway entry for attributing main-thread synchronous fsync calls.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -52,7 +51,6 @@ if (isMainThread) {
     if (recorded !== undefined || process.platform !== "linux") {
       return recorded;
     }
-    // Native fs-safe opens do not pass through the JavaScript open wrappers.
     try {
       return inboundPath(fs.readlinkSync(`/proc/self/fd/${fd}`));
     } catch {

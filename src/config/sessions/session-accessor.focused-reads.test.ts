@@ -29,7 +29,6 @@ test("ignores unrelated corrupt blobs in focused reads", async ({ store }) => {
       { identity: { type: "agent", id: childSessionKey }, promptedAt: 43 },
     );
   }
-  // Admit the reader before injecting an unrelated corrupt row.
   expect(loadSessionEntry(scope)?.sessionId).toBe("focused-session");
   const unrelatedEntryJson = "{ unrelated, intentionally invalid JSON";
   database.db

@@ -26,9 +26,7 @@ it("distinguishes physical moves from rebuilt descendants while retaining shell 
   audit.start();
   shell.append(sidebar);
   page.replaceWith(replacement);
-  // A later cleanup must not erase the snapshot captured at physical removal.
   page.replaceChildren();
-  // Solid can insert a replacement before retiring the old subtree.
   const inserted = replacement.cloneNode(true);
   shell.insertBefore(inserted, replacement);
   shell.removeChild(replacement);

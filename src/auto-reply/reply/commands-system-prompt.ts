@@ -81,8 +81,6 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       watch: false,
     });
     if (sandboxed) {
-      // Sandboxed prompt inspection must not fall back to host skill snapshots:
-      // those paths can be unreadable inside the container.
       const sandboxWorkspace = await ensureSandboxWorkspaceForSession({
         skillsSnapshot,
         config,
@@ -110,8 +108,6 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
         });
         return prompt;
       }
-      // Existing third-party backends may not expose the optional workdir
-      // resolver yet. Preserve their previous host-snapshot inspection path.
     }
 
     return skillsSnapshot.prompt;

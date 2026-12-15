@@ -304,7 +304,6 @@ export async function applyTemplateAddPlanStateless(
         await rm(workspace, { recursive: true, force: false });
         workspaceCreated = false;
         if (bootstrapSeededAt) {
-          // A retry must not mistake this rolled-back seed for a consumed bootstrap.
           await rollbackWorkspaceBootstrapSeedForAdd(workspace, bootstrapSeededAt, options);
         }
       } catch (error) {
@@ -314,8 +313,6 @@ export async function applyTemplateAddPlanStateless(
     return errors;
   };
   const fail = async (error: unknown, code: string): Promise<StatelessTemplateAddResult> => {
-    // Exposure is a one-way custody transfer, not a reason to delete a usable agent.
-    // Keep its workspace, chat, requirements and actual routine outcomes on later failure.
     if (retained) {
       if (!configCommitted && rollbackWorkspaceFiles) {
         try {
@@ -329,8 +326,6 @@ export async function applyTemplateAddPlanStateless(
         }
       }
       if (!configCommitted && options.admittedAgent?.discardOnFailure) {
-        // The workspace is about to be removed with its admission; a later agent
-        // at this path must seed its own bootstrap.
         await releaseBootstrapDeferral?.();
         throw error;
       }
@@ -515,8 +510,6 @@ export async function applyTemplateAddPlanStateless(
         const agent = listAgentEntries(current).find(
           (entry) => normalizeAgentId(entry.id) === normalizeAgentId(plan.agent.finalId),
         );
-        // A refused write leaves the original admitted agent in place. It is
-        // not a configured checkpoint, so only this attempt's instructions roll back.
         const admissionUnchanged =
           options.admittedAgent &&
           isDeepStrictEqual(
@@ -549,8 +542,6 @@ export async function applyTemplateAddPlanStateless(
         sourceIntegrity: initialSourceIntegrity!,
       };
       await assertConfigured(configuredCheckpoint);
-      // The canonical pending session now owns this configured incarnation, even
-      // if persistence acknowledgement is lost. Only its owner may reconcile it.
       retained = true;
       rollbackAgentSession = undefined;
       await options.onAgentConfigured(configuredCheckpoint);
@@ -628,7 +619,6 @@ export async function applyTemplateAddPlanStateless(
     if (error instanceof TemplateCronInstallError) {
       cronJobs = error.cronJobs;
       if (error.code === "cron_scratch_import_incomplete") {
-        // A scratch conflict or lost write acknowledgement may contain user edits.
         return await receipts.settle(
           result("partial", {
             code: error.code,

@@ -281,7 +281,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       expect(child.requesterSettleWake?.status).toBe("dispatching");
 
       sibling.execution = { status: "terminal", endedAt: 4_000, outcome: { status: "ok" } };
-      // Later result reads must not reconstruct the already admitted request.
       child.completion = completion("updated child result");
       expect(await wake()).toBe(true);
       const replay = deliverSpy.mock.calls[1]?.[0];
@@ -317,7 +316,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       expect(onDescendantsPending).toHaveBeenLastCalledWith(300_000);
       expect(transitionBatch).not.toHaveBeenCalled();
       expect(deliverSpy).not.toHaveBeenCalled();
-      // Reopening the durable rows cannot recharge the deadline.
       const restored = structuredClone(child);
       setChildren([restored]);
       await vi.advanceTimersByTimeAsync(300_000);
@@ -353,7 +351,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     }
   });
   it("includes the whole connected drained wave for a staggered fan-out", async () => {
-    // A overlaps B and B overlaps C, but A never overlaps C.
     const resultPrefix = "<result>".repeat(700);
     const timings = [
       ["run-a", 1_000, 1_000, 2_000],

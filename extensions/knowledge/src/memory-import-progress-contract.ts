@@ -1,9 +1,8 @@
+import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
 import { Type } from "typebox";
 import { RememberInput } from "./remember-contract.js";
 
-const MemoryImportPath = Type.String({
-  pattern: "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$",
-});
+const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
 const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
@@ -28,6 +27,7 @@ export const MemoryImportProgressInput = Type.Union([
     {
       operation: Type.Literal("complete"),
       file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
+      readReceipt: Type.Optional(Type.String()),
       result: Type.Optional(Type.Union([learning, reviewed])),
     },
     { additionalProperties: false },
@@ -44,9 +44,42 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
+export const SavedMemoryImportInput = Type.Union([
+  ...MemoryImportProgressInput.anyOf,
+  Type.Object({ operation: Type.Literal("import_lancedb") }, { additionalProperties: false }),
+]);
+
+const lanceDbRecovery = Type.Union([
+  Type.Literal("migration-required"),
+  Type.Literal("plugin-required"),
+  Type.Literal("source-changed"),
+]);
+export const LanceDbImportRecovery = Type.Object({ lanceDbStatus: lanceDbRecovery });
+export const LanceDbImportPage = Type.Object({
+  entries: Type.Array(
+    Type.Object({
+      id: Type.String({ minLength: 1 }),
+      text: Type.String({ minLength: 1 }),
+      createdAt: Type.Number(),
+      category: Type.String(),
+    }),
+  ),
+  nextCursor: Type.Optional(Type.String({ minLength: 1 })),
+});
+
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
-  completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
+  completed: Type.Array(Type.Union([MemoryImportPath, Type.Literal("lancedb")]), {
+    maxItems: MEMORY_IMPORT_CHECK_LIMIT,
+  }),
+  lanceDbStatus: Type.Optional(
+    Type.Union([
+      Type.Literal("unavailable"),
+      Type.Literal("failed"),
+      Type.Literal("incomplete"),
+      lanceDbRecovery,
+    ]),
+  ),
   nextAction: Type.Optional(Type.String()),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),

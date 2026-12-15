@@ -74,7 +74,6 @@ function parseCommand(cmdStr: string): { cmd: string; initialArgs: string[] } {
         current += char;
       }
     } else if (char === '"' || char === "'") {
-      // Quotes can start an intentional empty argument, not just wrap text.
       tokenStarted = true;
       inQuote = true;
       quoteChar = char;
@@ -112,7 +111,6 @@ function hasMpegFrameHeader(buffer: Buffer, offset: number): boolean {
     (mpegHeader & 0xe0) === 0xe0 &&
     (mpegHeader & 0x18) !== 0x08 &&
     (mpegHeader & 0x06) !== 0 &&
-    // Bitrate index zero is valid MPEG free format; only 0xf is forbidden.
     (mpegFormat & 0xf0) !== 0xf0 &&
     (mpegFormat & 0x0c) !== 0x0c
   );
@@ -329,7 +327,6 @@ export function buildCliSpeechProvider(): SpeechProviderPlugin {
       return resolveCliProviderConfig(ctx.rawConfig);
     },
 
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
 

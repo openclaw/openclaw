@@ -75,7 +75,6 @@ it.each(["empty", "unreadable"])("re-probes an inconclusive %s snapshot", (snaps
     return true;
   });
 
-  // The last zombie is reaped between the existence probe and the /proc scan.
   expect(
     isQaPosixProcessGroupAlive(123, () => {
       present = false;

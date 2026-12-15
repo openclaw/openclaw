@@ -1,15 +1,3 @@
-/**
- * WAL sidecar scan responsiveness under synthetic metadata writeback latency.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-wal-scan-measure.mjs
- *   [--owner /path/to/sqlite-wal-split-brain.ts] [--iterations 2000] [--delay-ms 5]
- *
- * Run unchanged on base/candidate in alternating order. A synthetic Linux proc
- * table models 128 process descriptors, including a database's WAL and SHM.
- * Timing/CPU and sampled allocation passes exclude injected latency; a separate
- * delayed scan reports how long a queued main-thread heartbeat is held up.
- * These are owner costs and a fault-injection reproduction, not Gateway load.
- * No actual database, process descriptor, or operator state is modified.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -67,7 +55,6 @@ const originals = {
   readlink: fs.promises.readlink,
   stat: fs.promises.stat,
 };
-// Import the owner after instrumentation so its promisified fstat uses this layer.
 fs.readdirSync = (pathname, ...args) =>
   pathname === "/proc/self/fd" ? sync([...names]) : originals.readdirSync(pathname, ...args);
 fs.readlinkSync = (pathname, ...args) =>

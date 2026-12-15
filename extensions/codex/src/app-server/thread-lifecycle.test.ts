@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -995,13 +994,11 @@ describe("Codex plugin binding recovery", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     ]);
   });
 
@@ -1129,7 +1126,6 @@ describe("Codex plugin binding recovery", () => {
       "thread/read",
       "thread/resume",
       "app/installed",
-      "thread/inject_items",
     ]);
     expect(threadStarts).toHaveLength(3);
     expect(threadStarts[1]?.config).toMatchObject({
@@ -1255,8 +1251,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         result = { status: "unsubscribed" };
       } else if (request.method === "thread/archive") {
-        // A native catalog scan can outlive the cleanup deadline. Leave this
-        // request unanswered so the real client owns cancellation/uncertainty.
         return written;
       } else {
         throw new Error(`unexpected method: ${request.method}`);
@@ -1469,7 +1463,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       dynamicTools,
       environments: [{ environmentId: "local", cwd: workspaceDir }],
     });
-    // Reports adopt the base rendered for the probed native model, not the pre-probe estimate.
     expect(startParams.baseInstructions).toEqual(expect.stringContaining("## Codex Runtime"));
     expect(materialized.preparedOpenClawBaseInstructions).toBe(startParams.baseInstructions);
     for (const config of [forkParams.config, startParams.config] as Array<
@@ -2628,7 +2621,47 @@ describe("resolveCodexAppServerReasoningEffort (#71946)", () => {
   });
 });
 
-describe("native Codex Ultra turn mapping", () => {
+describe("native Codex turn modes", () => {
+  it("does not silently replace a withdrawn Persistent selection", () => {
+    expect(() =>
+      resolveCodexAppServerReasoningEffort({
+        modelId: "gpt-6.3-astra",
+        thinkLevel: "persistent",
+        supportedReasoningEfforts: ["medium", "high"],
+      }),
+    ).toThrow(/does not list Persistent/);
+  });
+  it.each(["xhigh", "max", "ultra", "persistent"] as const)(
+    "passes Astra's resolved %s to both turn settings",
+    async (thinkLevel) => {
+      const modelId = "gpt-6.3-astra";
+      const params = createAttemptParams({ provider: "openai", modelId });
+      params.thinkLevel = thinkLevel;
+      params.model = {
+        ...createCodexTestModel("openai"),
+        id: modelId,
+        compat: {
+          supportedReasoningEfforts: [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+          ],
+        },
+      };
+      const request = await buildTurnStartParams(params, {
+        threadId: "thread-astra",
+        cwd: "/repo",
+        appServer: createAppServerOptions() as never,
+      });
+      expect(request.effort).toBe(thinkLevel);
+      expect(request.collaborationMode?.settings.reasoning_effort).toBe(thinkLevel);
+    },
+  );
+
   it("preserves resolved ultra for gpt-5.6-sol with direct OpenAI API metadata", async () => {
     const modelId = "gpt-5.6-sol";
     const params = createAttemptParams({

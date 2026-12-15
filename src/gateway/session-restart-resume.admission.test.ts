@@ -19,6 +19,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   beginGatewayBootLifecycle,
@@ -45,6 +46,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -97,6 +99,82 @@ it("recovers an interrupted run after one transient discovery worker exit", () =
       "The original requester's sign-in was not saved",
     );
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
+
+it("processes saved restart markers after the full inventory read queue drains", async (test) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:restart-after-inventory-overload",
+      sessionId: "restart-after-inventory-overload",
+    };
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {},
+    });
+    const release = createDeferredCore();
+    const refused = createDeferredCore<WorkerTaskError>();
+    const pool = sessionStoreLane.pool;
+    const blockers = Array.from({ length: 128 }, () =>
+      pool.run(
+        async () => {
+          await release.promise;
+          throw new Error("Synthetic capacity holder released");
+        },
+        { inputBytes: 1, timeoutMs: 60_000 },
+      ),
+    );
+    const holders = Promise.allSettled(blockers);
+    const realRun = pool.run.bind(pool);
+    using _ = vi.spyOn(pool, "run").mockImplementation((input, options) =>
+      realRun(input, options).catch((error: unknown) => {
+        if (
+          options.diagnosticOperation === "session-target-inventory" &&
+          error instanceof WorkerTaskError &&
+          error.code === "overloaded"
+        ) {
+          refused.resolve(error);
+        }
+        throw error;
+      }),
+    );
+    const recovery = resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    const outcome = Promise.allSettled([recovery]);
+    try {
+      const error = await withinTest(
+        Promise.race([
+          refused.promise,
+          recovery.then(() => {
+            throw new Error("Restart recovery did not encounter the full inventory queue");
+          }),
+        ]),
+        test.signal,
+      );
+      expect(error.message).toContain("pendingTasks=128 maxPendingTasks=128");
+      expect(error.capacityAvailable).toBeInstanceOf(Promise);
+      expect(pool.getSnapshot().pendingTasks).toBe(128);
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+      release.resolve();
+      await withinTest(recovery, test.signal);
+      const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+      expect(report.ok && report.value?.content).toContain(
+        "The original requester's sign-in was not saved",
+      );
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+      await holders;
+      expect(pool.getSnapshot().pendingTasks).toBe(0);
+    } finally {
+      release.resolve();
+      await holders;
+      await outcome;
+    }
   }));
 
 it.for(["current-writer", undefined] as const)(
@@ -459,7 +537,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
       });
     };
     try {
-      // No completion for the first boot represents SIGKILL, with no shutdown markers.
       const failed = await beginGatewayBootLifecycle(process.env, 200);
       expect(failed.id).toBeDefined();
       expect(failed.restartResumeWindow).toEqual({ startedAt: 100, endedAt: 200 });
@@ -506,8 +583,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
     }
   }));
 
-// The harness supplies a fixed tool-policy fingerprint; requester and channel authorization,
-// durable shutdown markers, restoration, and event-target admission are production owners.
 it.each([
   "shared-main",
   "different-owner",
@@ -548,7 +623,6 @@ it.each([
               },
             }),
       });
-      // Another accepted participant must not replace the interrupted turn owner.
       const otherTurn = await context(other.identity.senderId);
       const otherAuthority = expectDefined(
         prepareInternalGetReplyOptions(undefined, otherTurn)?.operatorAuthority,
@@ -676,11 +750,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           grant.grantId = "newly-admitted";
         }
         const effect = vi.fn();
-        const restart = async () => {
+        const restart = async (assertCurrent?: () => void) => {
           const restored = expectDefined(
             await prepareSessionSystemTurnAuthority({
               context: fixture.context,
               ...fixture.target,
+              assertCurrent,
               operatorSource: { kind: "gateway", snapshot: fixture.snapshot },
             }),
             "restored original requester",
@@ -693,6 +768,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           }
         };
         if (allowed) {
+          authorize.mockImplementationOnce(() => {
+            queueMicrotask(fixture.retire);
+            return grant;
+          });
+          await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
+          expect(readUserProfileIdentity(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();

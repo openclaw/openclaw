@@ -53,7 +53,6 @@ export async function readLaunch(
   receipts: FixtureReceiptChannel,
   signal: AbortSignal,
 ) {
-  // Enrollment writes node.pid before completing; the child publishes JSON before its receipt.
   const pid = fs.readFileSync(path.join(stateDir, "node.pid"), "utf8").trim();
   await withinTest(receipts.waitFor(stateDir, `launched:${pid}:ready`), signal);
   return JSON.parse(fs.readFileSync(path.join(stateDir, "launch.json"), "utf8")) as {
@@ -129,7 +128,6 @@ if (args[0] === "--version") {
     fs.writeFileSync(path.join(packageRoot, name), contents);
   }
   if (build === "same-node-resume") {
-    // The private handoff runs the shipped launcher owner, not a fixture acknowledgement.
     for (const name of [
       "node-host-launcher.mjs",
       "cli-invocation.mjs",
@@ -191,7 +189,6 @@ if (args[0] === "--version") {
   visit(packageRoot);
   fs.writeFileSync(path.join(packageRoot, "node-runtime.manifest.json"), JSON.stringify(inventory));
   const archive = path.join(root, "package.tgz");
-  // Match the production producer's regular-file-only archives.
   const archiveFiles: string[] = [];
   const collect = (directory: string) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -208,7 +205,6 @@ if (args[0] === "--version") {
   return fs.readFileSync(archive);
 }
 
-/** Fixed external HTTP contract for guest-script tests; server-owner tests use its real route. */
 export async function runtimeDeltaFixtureResponse(
   archive: Buffer,
   request: IncomingMessage,
@@ -273,7 +269,6 @@ export async function expectSetupPhases(
     .trim()
     .split("\n")
     .filter((line) => !installation || !line.startsWith("openclaw.runtime-installed:"));
-  // Successful bootstrap emits only the bounded diagnostics consumed by the Gateway.
   for (const line of lines) {
     expect(line).toMatch(
       /^(?:CRABBOX_PHASE:[a-z.-]{1,80}|CRABBOX_TIMING:[a-z.-]{1,80}:\d+|CRABBOX_WARNING:openclaw-bootstrap-unlocked-install:[a-zA-Z0-9 _-]+)$/,
@@ -383,7 +378,6 @@ fs.writeFileSync = (file, data, ...rest) => {
 };
 `,
     );
-    // A temporary-file change is not completion; only the published entry contains the whole PID.
     const exited = Promise.withResolvers<void>();
     const watch = fs.watch(home, (_event, filename) => {
       if (filename === path.basename(childExitFile)) {

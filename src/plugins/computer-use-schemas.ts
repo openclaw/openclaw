@@ -157,7 +157,6 @@ const ComputerActV1ParamsSchema = Type.Union([
   }),
 ]);
 
-/** Canonical inner payload accepted by the `computer.act` node command. */
 export const ComputerActParamsSchema = Type.Union([
   ...ComputerActV1ParamsSchema.anyOf,
   actionObject(["list_apps", "list_windows", "get_cursor_position"], {}),
@@ -302,7 +301,6 @@ export const ComputerActParamsSchema = Type.Union([
   }),
 ]);
 
-// Bound provider-controlled result collections before they cross the node-host wire contract.
 const COMPUTER_ACT_RESULT_MAX_ELEMENTS = 2_000;
 const COMPUTER_ACT_RESULT_MAX_DETAIL_KEYS = 64;
 
@@ -336,7 +334,6 @@ const ComputerObservationSchema = closedObject({
 
 export const ComputerActResultSchema = closedObject({
   ok: Type.Boolean(),
-  // v2026.8.1 nodes return these coordinates after input and upgrade independently.
   cursorX: Type.Optional(Type.Number()),
   cursorY: Type.Optional(Type.Number()),
   effect: Type.Optional(
@@ -390,7 +387,6 @@ export const ComputerUseCapabilityDescriptorSchema = closedObject({
   }),
 });
 
-/** Canonical inner payload accepted by the `screen.snapshot` node command. */
 export const ScreenSnapshotParamsSchema = closedObject({
   executionId: Type.Optional(Type.String({ pattern: COMPUTER_EXECUTION_ID_PATTERN })),
   screenIndex: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -399,7 +395,6 @@ export const ScreenSnapshotParamsSchema = closedObject({
   format: Type.Optional(Type.Enum(["jpeg", "png"], { type: "string" })),
 });
 
-/** Canonical inner payload returned by the `screen.snapshot` node command. */
 export const ScreenSnapshotResultSchema = Type.Object({
   format: Type.Enum(["jpeg", "png"], { type: "string" }),
   base64: Type.String({ minLength: 1 }),

@@ -173,7 +173,6 @@ it.each<{
     evidence: true,
   },
   {
-    // An ordinary local Docker or Podman conversation adopts a managed workspace.
     name: "unmanaged local sandbox",
     sandbox: { workspaceSource: undefined },
     prepare: true,
@@ -272,7 +271,6 @@ it.each([
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-// Unbound sandboxed conversations yield first; github-publish-tool.handoff.test.ts owns that path.
 it.each([
   {},
   { conflictsResolved: false },

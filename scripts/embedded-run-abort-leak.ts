@@ -1,21 +1,3 @@
-/**
- * Heap-leak harness for the runEmbeddedAttempt abort path. Loops aborted runs
- * in a function-shaped scope that mimics the runner, snapshots the heap, and
- * computes a PASS/FAIL verdict from RSS delta + tracked-instance retention.
- *
- * Usage:
- *   node --import tsx --expose-gc scripts/embedded-run-abort-leak.ts \
- *     --mode production --iters 50 --batches 5
- *
- * Modes:
- *   production (default):        imports the real abortable from src; PASS proves the fix works.
- *   closure-extracted:           self-contained module-scope helper (mirrors production shape).
- *   closure-inline:              pre-fix shape (closure inside runner scope).
- *   synthetic-leak:              deliberately retains via module-level bucket
- *                                (sanity check that the harness detects leaks).
- *
- * Exit code: 0 if PASS, 1 if FAIL (leak detected).
- */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";

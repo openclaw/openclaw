@@ -76,7 +76,6 @@ export function channelSnapshotEntryIsActive(
   );
 }
 
-/** Matches the Channels hub's definition of a transport the operator already uses. */
 export function channelSnapshotHasActiveChannel(snapshot: ChannelsStatusSnapshot | null): boolean {
   if (!snapshot) {
     return false;
@@ -193,8 +192,6 @@ export function createChannelCapability(gateway: {
   let pairingGeneration = 0;
 
   function invalidatePairingRefresh(): void {
-    // A mutation must supersede any list that started before it; otherwise that
-    // stale list can put the resolved request back until the next poll.
     state.pairingRefreshSeq += 1;
     state.pairingLoading = false;
   }
@@ -283,8 +280,6 @@ export function createChannelCapability(gateway: {
       if (isCurrent()) {
         state.pairingError = formatUiError(error);
       }
-      // The caller owns the prompt lifetime. A connection loss retires state writes,
-      // not the result needed to tell the current prompt that the action is unconfirmed.
       throw error;
     } finally {
       if (isCurrent()) {
@@ -349,7 +344,6 @@ export function createChannelCapability(gateway: {
     state.channelsRead = { completion: promise };
     try {
       if (!currentChannelReadAccess) {
-        // The Gateway refuses channels.status without operator.read; show that denial without the call.
         const message = await formatMissingOperatorReadScopeMessage(
           "channel status",
           "missing scope: operator.read",
@@ -364,7 +358,7 @@ export function createChannelCapability(gateway: {
         probe,
         timeoutMs: 8000,
       });
-      if (!isCurrent()) {
+      if (!isCurrent() || channelsInvalidated) {
         return;
       }
       state.channelsSnapshot = res;
@@ -384,7 +378,7 @@ export function createChannelCapability(gateway: {
         }
         state.channelsSnapshot = null;
         state.channelsError = message;
-      } else {
+      } else if (!channelsInvalidated) {
         state.channelsError = formatUiError(err);
       }
     } finally {
@@ -405,7 +399,6 @@ export function createChannelCapability(gateway: {
     refreshChannels,
     publish,
   });
-  // Gateway changes retire pairing and WhatsApp epochs independently, so pairing scope changes cannot cancel logins.
   const stopGateway = gateway.subscribe((snapshot) => {
     const clientChanged = state.client !== snapshot.client;
     const connected = snapshot.phase === "connected";
@@ -476,6 +469,10 @@ export function createChannelCapability(gateway: {
             event.returnValue = "";
           }
         });
+  function invalidateStatus() {
+    channelsInvalidated = true;
+    void refreshChannels();
+  }
   const stopEvents = gateway.subscribeEvents((event) => {
     if (
       event.event !== "config.changed" ||
@@ -485,8 +482,7 @@ export function createChannelCapability(gateway: {
     ) {
       return;
     }
-    channelsInvalidated = true;
-    void refreshChannels();
+    invalidateStatus();
   });
 
   return {
@@ -494,7 +490,7 @@ export function createChannelCapability(gateway: {
       return state;
     },
     refresh: refreshChannels,
-    /** Review reopens this channel on the page; a plain return shows the list instead. */
+    invalidateStatus,
     requestConfigReview(channelId: string) {
       configReview = channelId;
       publish();
@@ -504,7 +500,6 @@ export function createChannelCapability(gateway: {
       configReview = null;
       return channelId;
     },
-    /** A different Gateway never inherits edits made against the previous one. */
     syncConfigEditsScope(scope: number) {
       if (state.configEditsScope !== scope) {
         state.configEditsScope = scope;
@@ -513,7 +508,6 @@ export function createChannelCapability(gateway: {
         }
       }
     },
-    /** The first edit at a path keeps its base: later edits there never saw a newer value. */
     editConfig(channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) {
       const bases = settingsDraftFor(drafts.bases, channelId);
       const key = base ? JSON.stringify(base.path) : null;
@@ -532,7 +526,6 @@ export function createChannelCapability(gateway: {
     ) {
       drafts.replace(channelId, edits.length ? edits : undefined, edits.length ? bases : undefined);
     },
-    /** Drops the edits to one field, leaving what's saved in place. */
     restoreConfigField(channelId: string, path: ChannelConfigEdit["path"]) {
       const key = JSON.stringify(path);
       const remaining = settingsDraftFor(drafts.edits, channelId)?.filter(

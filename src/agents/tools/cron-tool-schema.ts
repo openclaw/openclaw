@@ -1,4 +1,3 @@
-/** Model-facing schema and input validation for the cron tool. */
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { Type, type TSchema } from "typebox";
 import {
@@ -21,7 +20,6 @@ import {
 import type { CronToolOptions } from "./cron-tool.types.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 
-/** Only config and session facts shape the listing; execution enforces each turn's authority. */
 export function resolveCronToolListing(
   opts: CronToolOptions | undefined,
   config: CronToolOptions["config"],
@@ -52,11 +50,6 @@ export const CronCreationSlotsSchema = Type.Array(
 export const REMINDER_CONTEXT_MESSAGES_MAX = 10;
 export const CRON_TOOL_LIST_MAX_LIMIT = 200;
 
-// Spell out job properties for the model-facing schema; runtime validation
-// still happens in normalizeCronJob* to avoid nested union schemas. One object
-// schema serves both add (full job) and update (partial patch; null clears) so
-// the near-duplicate shape ships once per prompt instead of twice.
-
 const CRON_ACTIONS = [
   "status",
   "list",
@@ -78,9 +71,6 @@ const CRON_ACTIONS = [
 const CRON_SELF_ACTIONS = ["status", "list", "get", "remove", "runs"] as const;
 
 const CRON_SCHEDULE_KINDS = ["at", "every", "cron", "stream", "event"] as const;
-// When cron.triggers.enabled is explicitly false, the scheduler rejects
-// stream schedules, script payloads, and condition triggers, so the
-// model-facing schema must not advertise them.
 const CRON_SCHEDULE_KINDS_TRIGGERS_DISABLED = ["at", "every", "cron"] as const;
 const CRON_WAKE_MODES = ["now", "next-heartbeat"] as const;
 const CRON_PAYLOAD_KINDS = ["systemEvent", "agentTurn", "script"] as const;
@@ -90,19 +80,11 @@ const CRON_RUN_MODES = ["due", "force"] as const;
 
 type CronToolSchemaOptions = {
   agentSessionKey?: string;
-  /** Gateway-wide management fields; omitted when config limits every turn to caller scope. */
   management?: boolean;
   allowCommandJobs?: boolean;
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
-  /**
-   * Whether cron.triggers.enabled is on for this deployment. When false, the
-   * trigger-gated surfaces (job trigger, script payloads, stream
-   * schedules) are omitted from the advertised schema so models cannot be
-   * tempted into calls the scheduler always rejects. Defaults to true so
-   * config-less callers keep the full surface.
-   */
   triggersEnabled?: boolean;
 };
 
@@ -382,8 +364,6 @@ function createCronDeliverySchema(): TSchema {
   );
 }
 
-// Keep the policy object first for restricted-provider projections; runtime
-// validation must still accept the documented false sentinel.
 function createCronFailureAlertSchema(): TSchema {
   return Type.Optional(
     Type.Union(
@@ -414,7 +394,6 @@ function createCronFailureAlertSchema(): TSchema {
   );
 }
 
-// Flattened schema: runtime validates per-action requirements.
 export function createCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   return cronToolSchemas(options);
 }
@@ -509,7 +488,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           management: management && options?.allowCommandJobs !== false,
         }),
         delivery: createCronDeliverySchema(),
-        // Session-scoped updates reject retargeting; do not advertise it to the model.
         ...(management || !options?.agentSessionKey?.trim()
           ? { agentId: nullableStringSchema("Agent id, or null to clear it") }
           : {}),

@@ -435,12 +435,10 @@ describe("login-qr", () => {
     expect(logoutWebMock).not.toHaveBeenCalled();
   });
 
-  // The one-question setup cannot ask for the owner's number; the link supplies it.
   it.each<{ name: string; account: WhatsAppAccountConfig; expected?: string[] }>([
     {
       name: "adds the linked number to a personal phone's allowlist once",
       account: { selfChatMode: true, dmPolicy: "allowlist", allowFrom: ["+15550000001"] },
-      // Stored the way the terminal setup stores a typed number.
       expected: ["+15550000001", "15551234567"],
     },
     {
@@ -456,7 +454,6 @@ describe("login-qr", () => {
     configWrites.current = cfg;
     configWrites.written = [];
     const owner = { cfg, accountId, e164: "+15551234567" };
-    // A start that no QR link preceded is not a link.
     await recordQrLinkedOwner(owner);
     const login = Promise.withResolvers<void>();
     waitForWaConnectionMock.mockReturnValueOnce(login.promise);

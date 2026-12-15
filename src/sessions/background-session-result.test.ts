@@ -97,8 +97,6 @@ const lookupResult = { role: "toolResult", toolCallId: "lookup-call", isError: f
 const automationResult = { role: "assistant", model: "automation-result" };
 const BACKGROUND_RESULT_LABEL = "[OpenClaw background result]";
 
-// Embedded attempts project model context at dispatch (attempt-session-prepare.ts).
-// This harness session runs without an attempt, so install the same boundary.
 function dispatchThroughLlmBoundary(agent: Agent) {
   const convert = agent.convertToLlm.bind(agent);
   agent.convertToLlm = (messages) =>
@@ -242,7 +240,6 @@ it("deduplicates background output without breaking live or replayed tool result
 
 it("places a GitHub publication receipt that lands during a tool call after the tool result", async () => {
   const target = await createTarget();
-  // The receipt writer resolves its session store through the runtime config.
   setRuntimeConfigSnapshot(target.config);
   const manager = await SessionManager.openAsync(target.scope);
   const requests: Message[][] = [];
@@ -700,7 +697,6 @@ it("refuses an archived conversation", async () => {
 
 it("follows a message edit to the conversation's current transcript", async () => {
   const target = await createTarget();
-  // Rewind and branch switch rotate the transcript id inside the same incarnation.
   await target.replace({ sessionId: "edited-session" });
 
   await expect(target.commit()).resolves.toMatchObject({ ok: true });

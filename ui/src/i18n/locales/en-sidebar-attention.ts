@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Notification diagnostics follow their lazy presenters; the loader label stays eager.
 const enSidebarAttention = {
   connection: {
     scopeUpgrade: {

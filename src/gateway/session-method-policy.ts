@@ -1,7 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-// Static method policy is shared by metadata discovery and runtime target resolution.
-// Keep it independent of session storage so scope/profile classification does not load the runtime.
 type SessionMutationTargetField = "key" | "parentSessionKey" | "requesterSessionKey" | "sessionKey";
 
 type SessionTargetPolicy = {
@@ -16,7 +14,6 @@ type SessionTargetPolicy = {
 
 const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["worktrees.recoverFile", { fields: ["sessionKey"], required: true }],
-  // The restore handler supplies the owning session from the worktree record.
   ["worktrees.restore", { fields: ["sessionKey"] }],
   ["skills.library.activate", { fields: ["sessionKey"], required: true }],
   ["agent", { fields: ["sessionKey"], runStart: true }],
@@ -41,6 +38,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["mcp.app.updateModelContext", { fields: ["sessionKey"], required: true }],
   ["message.action", { fields: ["sessionKey"], runStart: true }],
   ["plugins.sessionAction", { fields: ["sessionKey"] }],
+  ["openclaw.setup.welcome.start", { fields: ["sessionKey"], required: true, runStart: true }],
   ["progressCard.get", { fields: ["sessionKey"], required: true }],
   ["progressCard.put", { fields: ["sessionKey"], required: true }],
   ["progressCard.refresh", { fields: ["sessionKey"], required: true, runStart: true }],
@@ -49,7 +47,6 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["sessions.processes.stop", { fields: ["key"], required: true }],
   ["sessions.abort", { fields: ["key"], required: true }],
   ["sessions.assignOwner", { fields: ["key"], required: true }],
-  // This changes a personal list preference, not the shared session.
   ["sessions.setInvolvement", { fields: ["key"], readOnly: true }],
   ["sessions.companion.ask", { fields: ["sessionKey"], readOnly: true }],
   ["sessions.companion.reset", { fields: ["sessionKey"], required: true }],
@@ -101,8 +98,6 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["talk.session.appendAudio", { profileIndependent: true }],
   ["talk.session.close", { profileIndependent: true }],
   ["talk.dictation.recovery", { fields: ["sessionKey"], required: true, profileIndependent: true }],
-  // Voice Call forks requesterSessionKey into the call's session and reports back to it. The
-  // call's own sessionKey keeps the direct-key check: the plugin creates that session itself.
   ["voicecall.initiate", { fields: ["requesterSessionKey"] }],
   ["voicecall.start", { fields: ["requesterSessionKey"] }],
   ["wake", { fields: ["sessionKey"], profileIndependent: true, runStart: true }],
@@ -173,12 +168,10 @@ export function isSessionTargetMethod(method: string): boolean {
   );
 }
 
-/** Only these reads are wholly bounded by their direct session keys. */
 export function isDirectSessionReadMethod(method: string): boolean {
   return DIRECT_SESSION_READ_METHODS.has(method);
 }
 
-/** Read admission is separate from whether direct keys wholly bound authorization. */
 export function sessionMethodDatabaseAdmission(method: string): "read" | "write" {
   return isDirectSessionReadMethod(method) ||
     method === "sessions.messages.subscribe" ||
@@ -212,7 +205,6 @@ export function isSessionProfileDependentMethod(method: string): boolean {
   return SESSION_TARGET_POLICY_BY_METHOD.has(method) || method === "sessions.patchMany";
 }
 
-/** Run starts require participation even when the operator has admin scope. */
 export function isAgentRunStartMethod(method: string, requestParams: unknown): boolean {
   return (
     SESSION_TARGET_POLICY_BY_METHOD.get(method)?.runStart === true ||
@@ -234,7 +226,6 @@ export function isSessionArchiveMutation(method: string, requestParams: unknown)
   return isRecord(patch) && typeof patch.archived === "boolean";
 }
 
-/** Target admission is separate: this list never grants a scope or management authority. */
 export function isParticipantPublicationMethod(method: string, params: unknown): boolean {
   const request = isRecord(params) ? params : undefined;
   if (!request || request.publishingSessionKey !== undefined) {

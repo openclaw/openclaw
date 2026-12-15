@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { verifySourceWitness, type FrozenSource } from "../../scripts/crabbox-staging-witness.mts";
+import type { RunManagedCommandOptions } from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
@@ -32,16 +33,24 @@ vi.mock("node:child_process", async (importOriginal) => {
           stdout: Buffer.from(version ? "git version 2.49.0\n" : ""),
         };
       }
-      if (!args.includes("fsck")) {
-        return original.spawnSync(command, args, options);
-      }
-      fsck.budgets.push(options.timeout);
-      if (fsck.timeOut) {
-        return {
-          error: Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" }),
-        };
-      }
       return original.spawnSync(command, args, options);
+    },
+  };
+});
+
+vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../scripts/lib/managed-child-process.mts")>();
+  return {
+    ...original,
+    runManagedCommand: (options: RunManagedCommandOptions) => {
+      if (options.args?.includes("fsck")) {
+        fsck.budgets.push(options.timeoutMs);
+        if (fsck.timeOut) {
+          throw Object.assign(new Error("Managed command timed out"), { code: "ETIMEDOUT" });
+        }
+      }
+      return original.runManagedCommand(options);
     },
   };
 });
@@ -87,7 +96,6 @@ function fixture(bytes = 0) {
     deleted: ["history.txt"],
   };
   if (bytes) {
-    // Sparse sizing exercises the large-store budget without allocating 4 GiB.
     const sizing = join(repository, ".git/objects/info/sizing");
     writeFileSync(sizing, "");
     truncateSync(sizing, bytes);

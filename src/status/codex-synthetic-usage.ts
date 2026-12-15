@@ -10,7 +10,6 @@ import type {
 const CODEX_SYNTHETIC_USAGE_PROVIDER = "openai";
 const CODEX_SYNTHETIC_USAGE_HOOK_PROVIDER = "codex";
 
-/** Maps a provider auth label onto the usage credential type buckets. */
 export function resolveUsageCredentialType(
   authLabel?: string,
 ): "oauth" | "token" | "api_key" | undefined {
@@ -92,7 +91,6 @@ function mergeUsageSnapshots(
     entries.set(billingEntryKey(entry), entry);
   }
   const billing = entries.size > 0 ? [...entries.values()] : undefined;
-  // Preserve complementary plan/billing data while the preferred source owns windows/errors.
   return {
     ...secondary,
     ...preferred,
@@ -126,7 +124,6 @@ export function mergeUsageSummaries(
       providersById.set(provider.provider, provider);
       continue;
     }
-    // Preserve concrete endpoint errors; synthetic data wins equal displayable ranks.
     providersById.set(provider.provider, mergeUsageSnapshots(provider, existing));
   }
   return {

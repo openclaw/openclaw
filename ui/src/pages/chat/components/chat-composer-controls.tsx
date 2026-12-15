@@ -25,7 +25,6 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
   export: "MicrophoneMenu",
 });
 
-// The device affordance and microphone hint share one pointer-intent window.
 const MICROPHONE_HOVER_DELAY_MS = 250;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
@@ -103,13 +102,11 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   );
 }
 
-// New Session shares the microphone without run controls or a Talk session.
 type ComposerVoiceButtonProps = {
   connected: boolean;
   disabled?: boolean;
   readDictation?: () => ComposerDictationOwner;
   microphonePicker?: JSX.Element;
-  /** Dictation-only surfaces must not promise Talk. */
   idleLabel?: string;
   onDirectDictationStart?: () => void;
 };

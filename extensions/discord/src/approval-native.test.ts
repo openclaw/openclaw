@@ -156,9 +156,7 @@ describe("createDiscordNativeApprovalAdapter", () => {
     ).toEqual([{ to: "user:555555555" }]);
     expect(await authorize("555555555")).toBe(true);
     expect(await authorize("666666666")).toBe(false);
-    // Explicit account approvers still replace the global owner fallback.
     expect(await authorize("555555555", { accountId: "ops" })).toBe(false);
-    // Authority is read from the config current at decision time.
     expect(
       await authorize("555555555", {
         cfg: { ...cfg, commands: { ownerAllowFrom: ["discord:user:888888888"] } },

@@ -6,7 +6,9 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { validateUpdateRunResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayTool } from "../../agents/tools/gateway-tool.js";
@@ -15,6 +17,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createGatewayUpdateLifecycle,
@@ -26,6 +29,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import { resolvePrefix } from "../../update/store.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveGatewayScopedTools } from "../tool-resolution.js";
 
@@ -120,6 +124,10 @@ async function invoke(
     context,
   } as unknown as Parameters<NonNullable<(typeof routedUpdateHandlers)["update.run"]>>[0]);
   expect(respond).toHaveBeenCalledOnce();
+  if (respond.mock.calls[0]?.[0] === true) {
+    const valid = validateUpdateRunResult(respond.mock.calls[0][1]);
+    expect(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
+  }
   return { respond, payload: respond.mock.calls[0]?.[1], broadcast };
 }
 
@@ -268,22 +276,82 @@ it("refuses before preparing a release when the Gateway may not replace its proc
   expect(prepareUpdate).not.toHaveBeenCalled();
 });
 
-it("shows a Control UI update in the app instead of the conversation", async () => {
-  const { payload, broadcast } = await invoke(
-    { requester: { channel: INTERNAL_MESSAGE_CHANNEL } },
-    {
-      connect: {
-        client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+it.each([
+  GATEWAY_CLIENT_IDS.CONTROL_UI,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.IOS_APP,
+  GATEWAY_CLIENT_IDS.ANDROID_APP,
+])("keeps a %s chat request in its originating conversation", async (id) => {
+  const sessionKey = "agent:main:dashboard:requesting-chat";
+  const { payload } = await invoke(
+    { sessionKey, requester: { channel: INTERNAL_MESSAGE_CHANNEL } },
+    { connect: { client: { id, mode: GATEWAY_CLIENT_MODES.UI } } },
+  );
+  expect(payload.noticeInApp).toBeUndefined();
+  const run = expectDefined(await getUpdateRunAsync(payload.runId), "chat update");
+  expect(run.origin.sessionKey).toBe(sessionKey);
+  expect(run.origin.noticeSurface).toBeUndefined();
+  expect(run.origin.deliveryContext).toEqual({ channel: INTERNAL_MESSAGE_CHANNEL });
+});
+
+it.each([GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_IDS.CLI])(
+  "ignores the selected session on a non-chat %s request, including restart",
+  async (id) => {
+    prepareUpdate.mockResolvedValueOnce({ status: "current", pluginsChanged: true } as never);
+    const { payload, broadcast } = await invoke(
+      { sessionKey: "agent:main:dashboard:selected", deliveryContext: { channel: "webchat" } },
+      {
+        connect: {
+          client: {
+            id,
+            mode:
+              id === GATEWAY_CLIENT_IDS.CLI
+                ? GATEWAY_CLIENT_MODES.CLI
+                : GATEWAY_CLIENT_MODES.WEBCHAT,
+          },
+        },
       },
+    );
+    const run = expectDefined(await getUpdateRunAsync(payload.runId), "non-chat update");
+    expect(run.origin.sessionKey).toBeUndefined();
+    expect(run.origin.deliveryContext).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(scheduleGatewayRestart).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: undefined }),
+      ),
+    );
+    if (id === GATEWAY_CLIENT_IDS.CONTROL_UI) {
+      expect(run.origin.noticeSurface).toBe("app");
+      expect(payload).toMatchObject({ ok: true, noticeInApp: true });
+      expect(payload.acknowledgement).toBeUndefined();
+      expect(broadcast).toHaveBeenCalledWith(
+        "update.run.changed",
+        expect.objectContaining({ runId: payload.runId, status: "running" }),
+      );
+    } else {
+      expect(run.origin.noticeSurface).toBeUndefined();
+    }
+  },
+);
+
+it("uses the originating chat for a mobile agent tool request", async () => {
+  await preparePolicyCase({});
+  const sessionKey = "agent:main:main";
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey,
+      turnSourceChannel: INTERNAL_MESSAGE_CHANNEL,
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "owner",
+        clientId: GATEWAY_CLIENT_IDS.IOS_APP,
+        scopes: ["operator.admin"],
+      }),
     },
+    () => createGatewayTool({ senderIsOwner: true }).execute("update", { action: "update.run" }),
   );
-  expect(payload).toMatchObject({ ok: true, noticeInApp: true });
-  expect(payload.acknowledgement).toBeUndefined();
-  expect((await getUpdateRunAsync(payload.runId))?.origin.noticeSurface).toBe("app");
-  expect(broadcast).toHaveBeenCalledWith(
-    "update.run.changed",
-    expect.objectContaining({ runId: payload.runId, status: "running" }),
-  );
+  expect(result.details).not.toHaveProperty("noticeInApp");
+  expect((await listUpdateRunsAsync())[0]?.origin.sessionKey).toBe(sessionKey);
 });
 
 it.each(["git", "package"] as const)(
@@ -505,6 +573,73 @@ async function expectPolicyAccepted(
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 }
 
+it("reports skipped completion notices when an owner updates from a Discord guild channel", async () => {
+  const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["discord:owner"] } });
+  notifier.mockRestore();
+  const sessionKey = "agent:main:discord:channel:123456789012345678";
+  const route = { channel: "discord", to: "channel:123456789012345678", accountId: "primary" };
+  const entry = {
+    sessionId: "guild-update",
+    updatedAt: 1,
+    delivery: normalizeSessionDeliveryState({
+      context: route,
+      origin: { provider: "discord", chatType: "channel" },
+    }),
+  };
+  await upsertSessionEntryCore(
+    {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(home.home, ".openclaw", "agents", "main", "sessions", "sessions.json"),
+    },
+    entry,
+  );
+  const transport = await import("../server-restart-sentinel-notice.js");
+  vi.spyOn(transport, "resolveGatewayLifecycleNoticeRoute").mockResolvedValue(route);
+  const send = vi.spyOn(transport, "sendGatewayLifecycleNotice").mockResolvedValue(false);
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey,
+      turnSourceChannel: route.channel,
+      turnSourceTo: route.to,
+      turnSourceAccountId: route.accountId,
+    },
+    () =>
+      createGatewayTool({ senderIsOwner: true, requesterSenderId: "owner" }).execute("update", {
+        action: "update.run",
+      }),
+  );
+  await expectPolicyAccepted(
+    policyHost.payload,
+    { channel: "discord", accountId: "primary", senderId: "owner" },
+    "chat",
+    sessionKey,
+  );
+  const [run] = await listUpdateRunsAsync();
+  const reason = "target is not a current command owner";
+  expect(run?.steps).toContainEqual(
+    expect.objectContaining({ step: "notice:ack", status: "skipped", detail: reason }),
+  );
+  expect(send).not.toHaveBeenCalled();
+  const valid = validateUpdateRunResult(policyHost.payload);
+  expect.soft(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
+  expect.soft(policyHost.payload).toMatchObject({
+    ackDelivered: false,
+    ackQueued: false,
+    acknowledgement: expect.stringMatching(
+      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+    ),
+  });
+  expect.soft(result.details).toMatchObject({
+    ok: true,
+    next: expect.stringMatching(/Reply with the update acknowledgement.+Do not wait/u),
+  });
+  expect(result.details).not.toMatchObject({
+    next: expect.stringContaining("Wait for the automatic"),
+  });
+});
+
 it.each(["revoked", "reassigned", "unchanged", "webchat", "channel-less"])(
   "uses current owner policy after tool construction: %s",
   async (change) => {
@@ -546,7 +681,7 @@ it.each(["revoked", "reassigned", "unchanged", "webchat", "channel-less"])(
         change === "channel-less"
           ? { senderId: "owner" }
           : { channel, accountId: "primary", senderId: "owner" },
-        change === "channel-less" ? "api" : change === "webchat" ? "control-ui" : "chat",
+        change === "channel-less" ? "api" : "chat",
         change === "channel-less" ? undefined : sessionKey,
       );
       expect(result.details).toMatchObject({ ok: true, status: "ok" });
@@ -632,11 +767,6 @@ it.each([
     expect(payload.message).toContain("commands.restart");
     expect(notifier).not.toHaveBeenCalled();
   } else {
-    await expectPolicyAccepted(
-      payload,
-      requester,
-      source === "chat" ? "chat" : source === "api" ? "api" : "control-ui",
-      sessionKey,
-    );
+    await expectPolicyAccepted(payload, requester, source === "api" ? "api" : "chat", sessionKey);
   }
 });

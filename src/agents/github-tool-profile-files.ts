@@ -13,14 +13,12 @@ import {
 import { managedGitHubHosts } from "./github-tool-account.js";
 import { notifyManagedGitHubProfileChanged } from "./github-tool-identity-lifecycle.js";
 
-/** Write gh's external file contract without touching its OS keyring or verifying again. */
 export async function writeManagedGitHubProfileFiles(
   profileDir: string,
   identity: { login: string; token: string },
   options?: { assertCurrent: () => void },
 ): Promise<void> {
   if (process.platform === "win32") {
-    // Worker profiles live under OS temp, outside the node's restricted state ACL.
     const parentDir = path.dirname(profileDir);
     await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
     const parent = await fsRoot(parentDir);
@@ -40,7 +38,6 @@ export async function writeManagedGitHubProfileFiles(
   notifyManagedGitHubProfileChanged({ profileDir, kind: "updated" });
 }
 
-/** Refresh the stable external profile through fs-safe's pinned atomic publication. */
 export async function refreshManagedGitHubProfileFiles(
   profileDir: string,
   identity: { login: string; token: string },
@@ -82,7 +79,6 @@ export async function isPrivateManagedGitHubProfile(profileDir: string): Promise
   }
 }
 
-/** The worker owns every path check and bounded read; callers retain live authority. */
 export function readManagedGitHubProfileToken(profileDir: string): string | undefined {
   try {
     const profile = fsSync.lstatSync(profileDir);
@@ -112,8 +108,6 @@ export function readManagedGitHubProfileToken(profileDir: string): string | unde
         maxBytes: GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES,
         rejectSymlink: true,
       });
-      // parse() logs YAML warnings containing file contents. Inspect the document
-      // instead so corrupt credentials never escape into parser diagnostics.
       const document = parseDocument(raw, { prettyErrors: false });
       if (document.errors.length || document.warnings.length) {
         return undefined;
@@ -127,8 +121,6 @@ export function readManagedGitHubProfileToken(profileDir: string): string | unde
       }
     }
     const host = hosts?.["github.com"];
-    // gh reads the active host token before considering the global keyring.
-    // User-keyed entries alone cannot prove isolation from native auth.
     return isRecord(host) && typeof host.oauth_token === "string"
       ? normalizeGitHubToken(host.oauth_token)
       : undefined;

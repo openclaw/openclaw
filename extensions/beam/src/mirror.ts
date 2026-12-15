@@ -37,21 +37,13 @@ import {
 import type { BeamMirrorV2Head } from "./mirror-v2.js";
 import { BEAM_MAX_ITEMS, BEAM_MAX_SESSIONS, BEAM_RETENTION_MS, type BeamUpload } from "./types.js";
 
-// Strictest transcript-read cap across catalog providers (the Claude Code
-// provider rejects limits above 50); asking for more fails the whole read.
 const MIRROR_READ_LIMIT = 50;
-// Active work and terminal work have separate per-tick budgets. V1 selects
-// recent sources; v2 rotates existing enrollments across durable checkpoints.
 const MIRROR_MAX_SESSIONS = 32;
-// Keeping twice the receiver capacity prevents independent clocks and foreign
-// writers from making the sender under-retain retry ownership.
 const MIRROR_RETRY_CAP = 2 * BEAM_MAX_SESSIONS;
-// One warning per source per interval keeps a broken endpoint from flooding logs.
 const MIRROR_WARN_INTERVAL_MS = 5 * 60_000;
 const MIRROR_UPLOAD_TIMEOUT_MS = 15_000;
 
 function resolveMirrorAgentId(config: ReturnType<PluginRuntime["config"]["current"]>): string {
-  // Selection only reads the live snapshot. Both discovery and dispatch must resolve the same owner.
   return resolveSessionAgentIdsStrict({ config: config as OpenClawConfig }).defaultAgentId;
 }
 
@@ -87,13 +79,9 @@ export function createBeamMirrorRunner(params: {
   let redirectBlocked = false;
   const stopError = new Error("Beam mirror stopped");
 
-  // Catalog work cannot be cancelled, so detach its late result after stop.
-  // Guarded transport cleanup remains joined to the active scan in upload().
   const raceCatalog = <T>(operation: Promise<T>): Promise<T> =>
     racePromiseWithAbortSignal(operation, signal, () => stopError);
 
-  // Retry state keeps a bounded sender-owned superset until the receiver's TTL.
-  // The extra capacity prevents independent clocks from dropping a live row.
   const trackSuccessfulUpload = (
     key: string,
     candidate: BeamMirrorCandidate,
@@ -105,7 +93,6 @@ export function createBeamMirrorRunner(params: {
       ...delivery,
       expiresAt: now() + BEAM_RETENTION_MS,
     });
-    // At capacity, retry order is best effort; retain the just-acknowledged upload.
     pruneMapToMaxSize(tracked, MIRROR_RETRY_CAP);
   };
 
@@ -124,8 +111,6 @@ export function createBeamMirrorRunner(params: {
     if (signal.aborted || redirectBlocked) {
       return false;
     }
-    // Check consent again at dispatch; a pending read may have outlived its agent
-    // or catalog selection even when the receiver and credential still match.
     const config = params.runtime.config.current();
     const current = parseBeamMirrorConfig(config);
     if (
@@ -149,8 +134,6 @@ export function createBeamMirrorRunner(params: {
         signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(endpoint),
         auditContext: "beam.mirror_upload",
-        // Only the configured receiver can acknowledge delivery. Following a redirect
-        // could fingerprint a payload that the receiver never accepted.
         maxRedirects: 0,
         init: {
           method: "POST",
@@ -164,9 +147,6 @@ export function createBeamMirrorRunner(params: {
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof GuardedFetchRedirectError) {
-        // Repeating the same poll cannot satisfy direct-only delivery. Hold this exact
-        // endpoint for this service instance; a fresh instance probes once so a receiver
-        // fixed in place can recover without a meaningless config change.
         redirectBlocked = true;
         params.logger.warn(
           `beam mirror upload blocked for ${payload.source}: receiver returned redirect (${error.status}); redirects are not followed; configure the final endpoint`,
@@ -207,8 +187,6 @@ export function createBeamMirrorRunner(params: {
       }
       return response.ok;
     } finally {
-      // The mirror uses only the status; cancel the ignored payload so slow
-      // receiver responses cannot retain connection slots across poll retries.
       await response.body?.cancel().catch(() => undefined);
       await release();
     }
@@ -336,8 +314,6 @@ export function createBeamMirrorRunner(params: {
       binding?.sourceSalt ?? mirrorCandidateKey(candidate),
     );
     assertCurrent();
-    // Only an acknowledged input from this runner and credential can be reused.
-    // Never trust catalog timestamps: two edits can share one native timestamp.
     const credential = createHmac("sha256", config.token ?? "")
       .update(mirrorCandidateKey(candidate))
       .digest("hex");
@@ -372,8 +348,6 @@ export function createBeamMirrorRunner(params: {
       }
       return receipt ? { acknowledged: { credential, inputDigest, receipt } } : undefined;
     }
-    // The v1 receiver accepts only its historical ID and role/text fields. All
-    // visible bytes have already passed through the same native sanitizer as v2.
     const legacy: BeamUpload = {
       ...packet,
       version: 1,
@@ -382,8 +356,6 @@ export function createBeamMirrorRunner(params: {
     };
     const fingerprint = mirrorFingerprint(legacy);
     if (previous?.receipt === fingerprint) {
-      // This credential's earlier v1 upload covers the same sanitized content.
-      // Remember this input without extending the receiver's actual acknowledgement TTL.
       if (previous.credential === credential) {
         previous.inputDigest = inputDigest;
       }
@@ -412,7 +384,6 @@ export function createBeamMirrorRunner(params: {
         return;
       }
       if (endpoint !== mirror.endpoint) {
-        // Acknowledgements, terminal retries, and redirect blocks belong to one receiver.
         endpoint = mirror.endpoint;
         tracked.clear();
         redirectBlocked = false;
@@ -431,12 +402,9 @@ export function createBeamMirrorRunner(params: {
         return;
       }
       const activeSinceMs = now() - mirror.activeWindowMinutes * 60_000;
-      const catalogs = params.catalogExports.listCatalogs().filter(
-        (catalog) =>
-          // Never mirror the local beam receiver back out: a two-gateway pair
-          // would otherwise re-mirror each other's rows forever.
-          catalog.id !== "beam" && mirror.catalogs.includes(catalog.id),
-      );
+      const catalogs = params.catalogExports
+        .listCatalogs()
+        .filter((catalog) => catalog.id !== "beam" && mirror.catalogs.includes(catalog.id));
       if (
         !warnedProcessHomeIsolation &&
         catalogs.some((catalog) => !catalog.processHomeFallbackAllowed)
@@ -505,7 +473,6 @@ export function createBeamMirrorRunner(params: {
           );
           signal.throwIfAborted();
           for (const host of hosts) {
-            // Remote machines and failed local scans are not authoritative observations.
             if (host.kind !== "gateway" || !host.connected || host.error) {
               continue;
             }
@@ -536,8 +503,6 @@ export function createBeamMirrorRunner(params: {
                 !session.exportPolicy.stableHostThreadIdentity ||
                 (earlier !== undefined && earlier !== key)
               ) {
-                // An old ID may already name a released conversation. Never mint a
-                // second ID or write through a selection the producer cannot identify.
                 fenced.add(legacyId);
                 continue;
               }
@@ -582,8 +547,6 @@ export function createBeamMirrorRunner(params: {
           warnThrottled(`beam mirror upload failed for ${candidate.catalogId}: ${String(error)}`);
         }
       }
-      // Sessions that left the active window get one final completed upload so
-      // remote rows flip from live to completed instead of lingering until TTL.
       const tickNow = now();
       const terminalEntries: Array<[string, TrackedMirrorSession]> = [];
       for (const [key, entry] of tracked) {
@@ -603,15 +566,12 @@ export function createBeamMirrorRunner(params: {
           continue;
         }
         const candidate = observed.get(key);
-        // A listed idle row is conclusive even on a partial page. Only an absent
-        // row requires a complete scan, so active overflow never becomes terminal.
         const confirmedInactive = candidate
           ? candidate.recencyAt < activeSinceMs
           : fullyObservedHosts.has(`${entry.candidate.catalogId}\0${entry.candidate.hostId}`);
         if (!confirmedInactive) {
           continue;
         }
-        // A terminal retry cannot update a receiver row after this shared deadline.
         if (entry.expiresAt <= tickNow) {
           tracked.delete(key);
         } else if (terminalEntries.length < MIRROR_MAX_SESSIONS) {
@@ -624,8 +584,6 @@ export function createBeamMirrorRunner(params: {
         const catalog = catalogById.get(entry.candidate.catalogId);
         if (catalog) {
           try {
-            // Unlisted rows cannot donate a stale grant. Re-select this exact
-            // source before a terminal read, including after a partial retry.
             const hosts = await raceCatalog(
               catalog.list({
                 agentId: entry.candidate.agentId,
@@ -656,7 +614,6 @@ export function createBeamMirrorRunner(params: {
         }
         tracked.delete(key);
         if (!uploaded) {
-          // Move failed work behind later entries so one broken session cannot starve them.
           tracked.set(key, entry);
         }
       }
@@ -734,8 +691,6 @@ export function createBeamMirrorRunner(params: {
     await authority.revalidate();
     return binding.enroll(cleaned.packet.beamId, cleaned.raw, confirmGeneration);
   };
-  // Each catalog enumeration retires earlier grants. An operator enrollment may
-  // supersede a poll, but a later timer must not revoke that same enrollment.
   let enrolling = false;
   return {
     async tick() {

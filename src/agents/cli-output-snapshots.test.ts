@@ -49,7 +49,6 @@ describe("Claude CLI assistant snapshots", () => {
       ),
     );
     parser.finish();
-    // The snapshot's own text belongs to its native row, not to the cut-off tail.
     expect(replies).toEqual([
       { text: "Hello", cliSessionId: "native", externalId: "a-1", timestamp: expect.any(Number) },
     ]);
