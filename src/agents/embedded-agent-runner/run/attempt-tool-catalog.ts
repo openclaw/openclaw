@@ -160,7 +160,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       pinToolListing?.(currentTools, refreshListing) ?? currentTools;
     const abortSignal = preparedToolBase.toolAbortSignal ?? input.abortSignal;
     let effectiveTools = attempt.toolExecutionAllow
-      ? gateToolExecution(uncompactedEffectiveTools, attempt.toolExecutionAllow)
+      ? gateToolExecution(
+          uncompactedEffectiveTools,
+          attempt.toolExecutionAllow,
+          attempt.sessionForkRequest?.toolRefusalNote,
+        )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
     const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
@@ -517,12 +521,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
 function gateToolExecution(
   tools: readonly AnyAgentTool[],
   allowNames: readonly string[],
+  refusalNote: string | undefined,
 ): AnyAgentTool[] {
   const executionAllowed = createToolExecutionMatcher(allowNames);
   return tools.map((tool) =>
     TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)
       ? tool
       : (restrictToolOperations(tool, executionAllowed) ??
-        gateAgentToolExecution(tool, formatToolExecutionGatedMessage(tool.name, allowNames))),
+        gateAgentToolExecution(
+          tool,
+          [
+            formatToolExecutionGatedMessage(tool.name, allowNames),
+            ...(refusalNote ? [refusalNote] : []),
+          ].join(" "),
+        )),
   );
 }

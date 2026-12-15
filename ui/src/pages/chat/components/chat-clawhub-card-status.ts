@@ -14,6 +14,7 @@ export type CardPresentation = Pick<
 export type CardStatus = CardPresentation & {
   installed: boolean;
   canInstall: boolean;
+  preview?: true;
   install?: PluginInstallRequest;
   restricted: boolean;
   disabled: boolean;

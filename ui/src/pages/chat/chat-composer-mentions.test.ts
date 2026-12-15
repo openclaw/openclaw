@@ -397,6 +397,14 @@ it("blocks unsupported sends until editing removes the selected mention binding"
   expect(view.send).toHaveBeenCalledWith({ draft: "Alex", mentions: [] });
 });
 
+function chooseInviteOption(container: HTMLElement, index: number) {
+  const options = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+  );
+  expect(options.map((option) => option.textContent?.trim())).toEqual(["Can read", "Can suggest"]);
+  options[index]!.click();
+}
+
 const invitable: UsersMentionableResult["users"][number] = {
   ...peter,
   inviteAccessOptions: ["read", "suggest"],
@@ -417,14 +425,7 @@ it.each(["chat", "new-session"] as const)(
     expect(view.container.textContent).toContain("Invite Peter Steinberger");
     view.query<HTMLButtonElement>(".chat-invite-access button")!.click();
     await vi.dynamicImportSettled();
-    const options = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    );
-    expect(options.map((option) => option.textContent?.trim())).toEqual([
-      "Can read",
-      "Can suggest",
-    ]);
-    options[1]!.click();
+    chooseInviteOption(view.container, 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(view.value().mentions[0]?.access).toBe("suggest");
     await view.search("@Peter Steinberger @Peter");
@@ -455,14 +456,7 @@ it.each(["new-session"] as const)(
     view.query<HTMLButtonElement>(".chat-invite-access button")!.click();
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    const options = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    );
-    expect(options.map((option) => option.textContent?.trim())).toEqual([
-      "Can read",
-      "Can suggest",
-    ]);
-    options[0]!.click();
+    chooseInviteOption(view.container, 0);
     await vi.advanceTimersByTimeAsync(0);
     expect(view.value().mentions[0]?.access).toBe("read");
   },
