@@ -402,6 +402,7 @@ struct ChatAssistantIdentity: Equatable {
 extension EnvironmentValues {
     @Entry var openClawAssistantIdentity = ChatAssistantIdentity()
     @Entry var openClawChatUserAccent: Color?
+    @Entry var openClawQueueContinues = false
     @Entry var openClawChatGateway: ChatGatewayResources?
 }
 
@@ -540,6 +541,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     /// Compared by send phase only: SwiftUI diffs this Equatable view with `==` even without the
     /// render gate, so a phase left out of it would keep a confirmed message dimmed.
     var userBubbleAccessories: ChatUserBubbleAccessories?
+    @Environment(\.openClawQueueContinues) private var queueContinues
     @Environment(\.openClawChatPluginTile) private var pluginTile
     @Environment(\.chatInlineVideos) private var inlineVideos
     @Environment(\.openClawReadingPosition) private var readingPosition
@@ -606,6 +608,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
                 .accessibilityValue(
                     Text("Sending") + Text(verbatim: self.clock.map { ", " + $0.spoken } ?? ""),
                     isEnabled: self.userBubbleAccessories?.send?.phase == .sending)
+                .accessibilityValue(ChatUserMessageStatus.queuedLabel, isEnabled: self.queueContinues)
                 #endif
                 #if !os(iOS)
                 // On iOS the text bubble and attachments are measured separately.
@@ -742,7 +745,7 @@ extension ChatMessageBubble {
                                 .frame(maxWidth: self.column.bubbleAndMediaMaxWidth, alignment: self.userEdge)
                                 .opacity(send?.isPending == true ? ChatUIConstants.pendingOpacity : 1)
                         }
-                        if let status = ChatUserMessageStatus(send: send) {
+                        if let status = ChatUserMessageStatus(send: send, queueContinues: self.queueContinues) {
                             status
                                 .padding(.trailing, self.style == .onboarding ? 8 : 0)
                         }
@@ -991,7 +994,7 @@ extension ChatMessageBubble {
     private var footer: some View {
         #if os(iOS)
         if self.isUser {
-            ChatUserMessageStatus(send: self.userBubbleAccessories?.send)
+            ChatUserMessageStatus(send: self.userBubbleAccessories?.send, queueContinues: self.queueContinues)
         }
         #else
         let usage = self.usagePresentation
