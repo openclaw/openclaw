@@ -9,6 +9,7 @@ import {
   createWorkboardTestClient,
 } from "../../lib/workboard/test/index-helpers.ts";
 import { waitForFast } from "../../test/wait-for.ts";
+import * as viewHelpers from "./view-helpers.tsx";
 import {
   type AgentPicker,
   openTestPopover,
@@ -427,6 +428,42 @@ describe("WorkboardView", () => {
     expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
     expect(health.mock.calls.map(([card]) => card.id)).toContain("main-stale");
     health.mockRestore();
+  });
+
+  it("does not run text search on out-of-scope cards while the board renders", () => {
+    const search = vi.spyOn(viewHelpers, "matchesCardQuery");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.query = "alpha";
+    state.cards = [
+      createWorkboardCard({ id: "writer-alpha", title: "Alpha writer card", agentId: "writer" }),
+      createWorkboardCard({ id: "main-alpha", title: "Alpha main card", agentId: "main" }),
+    ];
+    renderView();
+    expectDefined(container.querySelector('[data-card-id="writer-alpha"]'), "writer card tile");
+    expect(search.mock.calls.map(([card]) => card.id)).not.toContain("main-alpha");
+    search.mockRestore();
+  });
+
+  it("runs the inverted-scope search for the count in the filtered empty state", () => {
+    const search = vi.spyOn(viewHelpers, "matchesCardQuery");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.query = "alpha";
+    state.cards = [
+      createWorkboardCard({ id: "main-alpha", title: "Alpha main card", agentId: "main" }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(search.mock.calls.map(([card]) => card.id)).toContain("main-alpha");
+    search.mockRestore();
   });
 
   it("keeps list group actions independent of its disclosure while collapsed", () => {
