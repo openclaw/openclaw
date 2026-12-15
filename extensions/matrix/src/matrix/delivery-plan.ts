@@ -394,15 +394,16 @@ function assertCompletePartTopology(
   }
   const partCount = plans[0]!.partCount;
   const hasPartial = plans.some((plan) => isMatrixMissingAttachmentPlan(plan));
-  const storedPrefix =
-    (!hasPartial || partCount === (attachmentCount || 1)) &&
-    plans.every((plan, index) => plan.partIndex === index && plan.partCount === partCount);
+  const storedPrefix = plans.every(
+    (plan, index) => plan.partIndex === index && plan.partCount === partCount,
+  );
   const complete = plans.length === partCount;
   const partialPrefix = plans.length < partCount && hasPartial;
   const attachmentPartsValid =
     attachmentCount === 0
       ? !hasPartial
-      : plans.every(
+      : partCount === attachmentCount &&
+        plans.every(
           (plan) =>
             isMatrixMissingAttachmentPlan(plan) ||
             plan.events.some(

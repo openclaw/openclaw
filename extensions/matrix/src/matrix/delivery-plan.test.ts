@@ -514,20 +514,50 @@ it("rejects a shortened part count without a terminal fallback", async () => {
   ).rejects.toThrow("no longer matches the active delivery target");
 });
 
-it("fails closed when recovery expects more parts than the stored plan count", async () => {
-  await persist({ queueId: "queue-short-recovery", partIndex: 0, partCount: 1 });
-
-  await expect(
-    reconcileMatrixUnknownSend({
-      ...reconciliationContext("queue-short-recovery"),
-      payloads: [
-        {
-          text: "caption",
-          mediaUrls: ["https://example.org/a.pdf", "https://example.org/b.pdf"],
-        },
-      ],
+it("fails closed when the stored part count differs from the attachment count", async () => {
+  await persist({
+    queueId: "queue-short-recovery",
+    partIndex: 0,
+    partCount: 1,
+    receiptKind: "media",
+  });
+  await persist({
+    queueId: "queue-long-recovery",
+    partIndex: 0,
+    partCount: 2,
+    receiptKind: "media",
+  });
+  await persist({
+    queueId: "queue-long-recovery",
+    partIndex: 1,
+    partCount: 2,
+    receiptKind: "media",
+  });
+  await seedPlan(
+    await persist({
+      queueId: "queue-partial-count-mismatch",
+      partIndex: 0,
+      partCount: 2,
+      partialDelivery: "missing-attachment",
     }),
-  ).resolves.toMatchObject({ status: "unresolved", retryable: false });
+  );
+
+  for (const [queueId, mediaUrls] of [
+    ["queue-short-recovery", ["https://example.org/a.pdf", "https://example.org/b.pdf"]],
+    ["queue-long-recovery", ["https://example.org/a.pdf"]],
+    ["queue-partial-count-mismatch", ["https://example.org/a.pdf"]],
+  ] as const) {
+    await expect(
+      reconcileMatrixUnknownSend({
+        ...reconciliationContext(queueId),
+        payloads: [{ text: "caption", mediaUrls: [...mediaUrls] }],
+      }),
+    ).resolves.toMatchObject({
+      status: "unresolved",
+      retryable: false,
+      error: expect.stringContaining("incomplete event plan"),
+    });
+  }
   expect(client.sendMessage).not.toHaveBeenCalled();
 });
 
