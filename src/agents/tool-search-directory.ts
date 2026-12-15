@@ -414,26 +414,36 @@ function renderMcpToolDirectory(
   }
   const controls = layout.controls ?? TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES;
   const search = controls.has(TOOL_SEARCH_RAW_TOOL_NAME);
-  const describe = controls.has(TOOL_DESCRIBE_RAW_TOOL_NAME);
   if (omitted && search) {
     rows.push("Use tool_search to find tools whose names are omitted.");
   }
-  const heading = [
-    withInput > 0
+  const heading = mcpDirectoryHeading(controls, withInput > 0, withoutInput > 0, guided);
+  return [heading, ...rows].join("\n");
+}
+
+function mcpDirectoryHeading(
+  controls: ReadonlySet<string>,
+  withInput: boolean,
+  withoutInput: boolean,
+  guided: boolean,
+): string {
+  const search = controls.has(TOOL_SEARCH_RAW_TOOL_NAME);
+  const describe = controls.has(TOOL_DESCRIBE_RAW_TOOL_NAME);
+  return [
+    withInput
       ? search
         ? MCP_TOOL_DIRECTORY_CALL_WITH_INPUT
         : "Deferred MCP tools. Call dispatch_action with a listed name as id and args matching its listed input."
       : describe
         ? MCP_TOOL_DIRECTORY_DESCRIBE_FIRST
         : "Deferred MCP tool schemas.",
-    withInput > 0 && withoutInput > 0 && describe ? MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT : "",
+    withInput && withoutInput && describe ? MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT : "",
     guided && describe ? MCP_TOOL_DIRECTORY_GUIDED : "",
-    !describe && (guided || withoutInput > 0) ? "Only call tools with a listed input." : "",
+    !describe && (guided || withoutInput) ? "Only call tools with a listed input." : "",
     MCP_TOOL_DIRECTORY_UNTRUSTED,
   ]
     .filter(Boolean)
     .join(" ");
-  return [heading, ...rows].join("\n");
 }
 
 function fitsMcpToolDirectory(text: string): boolean {
@@ -548,10 +558,10 @@ function withInputs(
   }
   const signed = new Set<McpDirectoryRow>();
   const result: McpDirectoryLayout = { ...layout, signed: (row) => signed.has(row) };
+  const controls = layout.controls ?? TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES;
   const headingGrowth =
-    Buffer.byteLength(
-      `${MCP_TOOL_DIRECTORY_CALL_WITH_INPUT} ${MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT}`,
-    ) - Buffer.byteLength(MCP_TOOL_DIRECTORY_DESCRIBE_FIRST);
+    Buffer.byteLength(mcpDirectoryHeading(controls, true, true, false)) -
+    Buffer.byteLength(mcpDirectoryHeading(controls, false, true, false));
   let remaining =
     MAX_MCP_TOOL_DIRECTORY_BYTES -
     Buffer.byteLength(renderMcpToolDirectory(servers, result)) -

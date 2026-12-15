@@ -426,6 +426,20 @@ describe("MCP directory in the system prompt", () => {
       );
     });
 
+    it("budgets the signed heading when tool_describe is unavailable", () => {
+      const { config, catalogRef } = apply(
+        Array.from({ length: 150 }, (_, i) => mcpTool("demo", `op_${i}`, "Read a demo item.")),
+      );
+      const prompt = buildToolSchemaDirectoryPrompt(
+        { config, catalogRef },
+        { controlNames: new Set(["dispatch_action", "tool_search"]) },
+      );
+      const directory = prompt.slice(prompt.indexOf(MCP_HEADING));
+      expect(directory).toContain("demo__op_0 {}");
+      expect(directory).not.toContain("tool_describe");
+      expect(Buffer.byteLength(directory)).toBeLessThanOrEqual(4_096);
+    });
+
     it("stays within the byte budget with an instruction row when names barely fit", () => {
       for (let size = 90; size <= 130; size += 1) {
         const guided = tool("guided", "query");
