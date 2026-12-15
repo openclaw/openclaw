@@ -19,7 +19,7 @@ import {
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
-import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
+import type { OpenAIWireServiceTier } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -279,7 +279,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     firstEventAbort = firstEvent;
     let started = false;
     let admittedRequest: OpenAIResponsesRequestParams | undefined;
-    let requestedTier: unknown;
+    let requestedTier: OpenAIWireServiceTier | undefined;
     let responseHeaders: Headers | undefined;
     const requestOptions: ResponsesRequestOptions = {
       signal: firstEvent.signal,
@@ -296,9 +296,9 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       buildItemConflictRequest: () => recovery.retry(buildRequest),
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-      async wrapStream({ stream: openaiStream, response, attempt }) {
+      async wrapStream({ stream: openaiStream, response, attempt, requestServiceTier }) {
         responseHeaders = response.headers;
-        requestedTier = attempt.request.service_tier;
+        requestedTier = requestServiceTier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
         await prepareProviderResponseStream({
           signal: firstEvent.signal,
@@ -334,8 +334,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier) =>
-        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
+      resolveServiceTier: (responseTier) => responseTier ?? requestedTier,
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),

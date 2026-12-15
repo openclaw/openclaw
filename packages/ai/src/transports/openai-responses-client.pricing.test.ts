@@ -1,6 +1,7 @@
 import type { Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimpleOpenAIResponses } from "../providers/openai-responses.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   responsesServiceTierObserver,
   type ResponsesServiceTierObservation,
@@ -10,6 +11,7 @@ import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 const sseState = vi.hoisted(() => ({
   outcomes: [] as Array<Error | SdkResponse>,
   requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
 }));
 
 vi.mock("openai", async () => {
@@ -81,6 +83,7 @@ describe("managed Responses transport service-tier pricing", () => {
   afterEach(() => {
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+    sseState.requestBodies.length = 0;
   });
 
   it.each([
@@ -173,6 +176,8 @@ describe("managed Responses transport service-tier pricing", () => {
   it.each([
     { route: "managed", tier: "flex", expected: 6 },
     { route: "simple", tier: "flex", expected: 6 },
+    { route: "managed", tier: "fast", expected: 30 },
+    { route: "simple", tier: "fast", expected: 30 },
     { route: "managed", tier: undefined, expected: 12 },
     { route: "simple", tier: undefined, expected: 12 },
   ] as const)(
@@ -207,6 +212,49 @@ describe("managed Responses transport service-tier pricing", () => {
       expect(result.usage.cost.total).toBeCloseTo(expected, 6);
     },
   );
+
+  it.each([
+    { route: "managed", encoder: "toJSON" },
+    { route: "simple", encoder: "toJSON" },
+    { route: "managed", encoder: "final encoder" },
+    { route: "simple", encoder: "final encoder" },
+  ])("prices $route from the bytes after $encoder removes the tier", async ({ route, encoder }) => {
+    sseState.outcomes.push(completedResponse(undefined));
+    const options = {
+      apiKey: "test-key",
+      transport: "sse" as const,
+      onPayload: (payload: unknown) => ({
+        ...(payload as Record<string, unknown>),
+        service_tier: "ultrafast",
+        ...(encoder === "toJSON"
+          ? {
+              toJSON(this: Record<string, unknown>) {
+                const wire = { ...this };
+                delete wire.toJSON;
+                delete wire.service_tier;
+                return wire;
+              },
+            }
+          : {}),
+      }),
+    };
+    if (encoder === "final encoder") {
+      modelRequestBodyState(options).encode = async (payload, finalize) => {
+        const wire = { ...((finalize ? finalize(payload) : payload) as Record<string, unknown>) };
+        delete wire.service_tier;
+        return { body: new TextEncoder().encode(JSON.stringify(wire, null, 2)), stream: true };
+      };
+    }
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn({ ...model, id: "gpt-6.1-sol" }, { messages: [] }, options)
+    ).result();
+    const wire = JSON.parse(new TextDecoder().decode(sseState.requestBodies[0]));
+    expect(wire).not.toHaveProperty("service_tier");
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.total).toBe(12);
+  });
 
   it.each([
     { route: "managed", ttl: "30m", expectedWrite: 2.5 },

@@ -13,10 +13,9 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
-import { readSerializedModelRequestProperty } from "../transports/model-request-body.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
-import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
+import { readOpenAIRequestServiceTier } from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
   isInvalidEncryptedContentError,
@@ -406,7 +405,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           sessionId,
         );
         const bodyJson = JSON.stringify(activeAttempt.request);
-        dispatchedServiceTier = readCodexRequestServiceTier(bodyJson);
+        dispatchedServiceTier = readOpenAIRequestServiceTier(bodyJson);
         const canCompressSseBody =
           model.provider === "openai" && !sseHeaders.has("content-encoding");
         const compressedBody = canCompressSseBody ? compressRequestBodyZstd(bodyJson) : null;
@@ -594,13 +593,6 @@ function resolveCodexServiceTier(
     return requestServiceTier;
   }
   return responseServiceTier ?? requestServiceTier;
-}
-
-function readCodexRequestServiceTier(
-  bodyJson: string,
-): ResponseCreateParamsStreaming["service_tier"] | undefined {
-  const tier = readSerializedModelRequestProperty(bodyJson, "service_tier");
-  return tier === "fast" ? tier : normalizeOpenAIServiceTier(tier);
 }
 
 type CodexProviderRefusalCategory = "bio" | "cyber" | "misalignment";
@@ -1108,7 +1100,7 @@ async function processWebSocketStream(
       lifecycle.assertCurrent();
     }
     const bodyJson = JSON.stringify({ type: "response.create", ...requestBody });
-    const requestServiceTier = readCodexRequestServiceTier(bodyJson);
+    const requestServiceTier = readOpenAIRequestServiceTier(bodyJson);
     socket.send(bodyJson);
     onRequestSent?.(requestBody);
     const terminal = await processStream(

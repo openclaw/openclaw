@@ -46,9 +46,9 @@ import {
   sanitizeOpenAICodexResponsesParams,
 } from "./openai-responses-params-internal.js";
 import {
-  normalizeOpenAIServiceTier,
   readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
+  type OpenAIWireServiceTier,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import {
@@ -383,7 +383,7 @@ function createResponsesTransportExecutor(config: {
         const responseModelTracker = createResponseModelTracker(isOpenAICodexResponsesModel(model));
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
-        let requestedTier: unknown;
+        let getRequestedTier: () => OpenAIWireServiceTier | undefined = () => undefined;
         let responseHeaders: Headers | undefined;
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
@@ -418,9 +418,9 @@ function createResponsesTransportExecutor(config: {
             buildItemConflictRequest,
             canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-            async wrapStream({ stream: rawResponseStream, response, attempt }) {
+            async wrapStream({ stream: rawResponseStream, response, attempt, requestServiceTier }) {
               responseHeaders = response.headers;
-              requestedTier = attempt.request.service_tier;
+              getRequestedTier = () => requestServiceTier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
               continuationBaseline =
                 persistent || attempt.request.previous_response_id
@@ -502,7 +502,7 @@ function createResponsesTransportExecutor(config: {
                 ),
             });
             finishWebSocket = websocket.finish;
-            requestedTier = websocket.request.service_tier;
+            getRequestedTier = () => websocket.requestServiceTier;
             websocketBaseline = websocket.fullRequest;
             recordResponsesInputReplay(output, websocket.inputReplay);
             observePrompt?.(websocket.request, {
@@ -570,10 +570,9 @@ function createResponsesTransportExecutor(config: {
                 ),
               ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
-              resolveServiceTier: (responseTier) =>
-                responseTier ?? normalizeOpenAIServiceTier(requestedTier),
+              resolveServiceTier: (responseTier) => responseTier ?? getRequestedTier(),
               onServiceTier: (tier, response) =>
-                responsesServiceTierObserver.observe(options, requestedTier, tier, response),
+                responsesServiceTierObserver.observe(options, getRequestedTier(), tier, response),
               firstEventTimeoutMs:
                 getFirstStreamEventTimeoutMs(options) ?? config.firstEventTimeoutMs,
               abortFirstEventStream: firstEvent.abort,

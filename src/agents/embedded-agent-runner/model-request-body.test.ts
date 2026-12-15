@@ -36,21 +36,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("reads a root request field without reparsing the entire payload", () => {
-  const wire = JSON.stringify({
-    input: [{ service_tier: "nested", content: 'quoted " text, [brackets] and 🦊' }],
-    service_tier: "fast",
-  });
-  const parse = vi.spyOn(JSON, "parse");
-  expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("fast");
-  expect(parse).not.toHaveBeenCalledWith(wire);
-  expect(
-    readSerializedModelRequestProperty(
-      JSON.stringify({ input: [{ service_tier: "nested" }] }),
-      "service_tier",
-    ),
-  ).toBeUndefined();
-});
+it.each([undefined, 2])(
+  "reads a root request field without reparsing the entire payload (space=%s)",
+  (space) => {
+    const wire = JSON.stringify(
+      {
+        input: [{ service_tier: "nested", content: 'quoted " text, [brackets] and 🦊' }],
+        service_tier: "fast",
+      },
+      null,
+      space,
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    expect(readSerializedModelRequestProperty(wire, "service_tier")).toBe("fast");
+    expect(parse).not.toHaveBeenCalledWith(wire);
+    expect(
+      readSerializedModelRequestProperty(
+        JSON.stringify({ input: [{ service_tier: "nested" }] }),
+        "service_tier",
+      ),
+    ).toBeUndefined();
+  },
+);
 
 it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async (count) => {
   const options = {};

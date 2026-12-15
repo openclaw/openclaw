@@ -36,7 +36,16 @@ class ModelRequestJson {
     }
     let index = 1;
     let item = 0;
+    const skipWhitespace = () => {
+      while (index < this.json.length && " \t\r\n".includes(this.json.charAt(index))) {
+        index++;
+      }
+    };
     while (index < this.json.length - 1) {
+      skipWhitespace();
+      if (index >= this.json.length - 1) {
+        break;
+      }
       let key = String(item++);
       if (object) {
         const end = this.valueEnd(index);
@@ -44,11 +53,16 @@ class ModelRequestJson {
         key = encodedKey.includes("\\")
           ? (JSON.parse(this.json.slice(index, end)) as string) // SAFETY: This is a JSON.stringify object key.
           : encodedKey;
-        index = end + 1;
+        index = end;
+        skipWhitespace();
+        index++;
       }
+      skipWhitespace();
       const end = this.valueEnd(index);
       yield [key, new ModelRequestJson(this.json.slice(index, end))];
-      index = end + 1;
+      index = end;
+      skipWhitespace();
+      index++;
     }
   }
 
@@ -88,7 +102,7 @@ class ModelRequestJson {
 }
 
 export function readSerializedModelRequestProperty(json: string, property: string): unknown {
-  for (const [key, value] of new ModelRequestJson(json).members()) {
+  for (const [key, value] of new ModelRequestJson(json.trim()).members()) {
     if (key === property) {
       return JSON.parse(value.json);
     }

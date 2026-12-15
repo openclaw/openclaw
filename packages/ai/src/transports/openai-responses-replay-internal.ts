@@ -18,6 +18,10 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
+import {
+  readOpenAIRequestServiceTier,
+  type OpenAIWireServiceTier,
+} from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -200,6 +204,7 @@ export async function createResponsesStreamWithRecovery(params: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
+    requestServiceTier: OpenAIWireServiceTier | undefined;
   }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
@@ -390,6 +395,7 @@ export async function createResponsesStreamWithRecovery(params: {
         payloadVariant: attempt.kind,
       });
       const bodyOptions = await encodeBody(attempt.request);
+      const requestServiceTier = readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses
@@ -407,7 +413,7 @@ export async function createResponsesStreamWithRecovery(params: {
           data instanceof Stream && response.body
             ? streamWithTerminalDrain(response, response.body)
             : data;
-        return { stream, response, attempt };
+        return { stream, response, attempt, requestServiceTier };
       } catch (error) {
         let nextAttempt = responseAccepted
           ? undefined
