@@ -137,17 +137,20 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
 });
 
-it("uses the nested request URL rather than a Gradle artifact display name", () => {
-  const facts = commandFacts(
-    "node",
-    ["scripts/run-android-gradle.mts"],
-    "",
-    "Could not download private-1.2.jar (group:private:1.2)\n> Could not GET 'https://private-host/group/private/1.2/private-1.2.jar'.\n> Read timed out",
-  );
-  expect(facts.buildResolutionStage).toBe("artifact");
-  expect(facts.buildResolutionCause).toBe("timeout");
-  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
-});
+it.each(["private-1.2.jar", "private.jar"])(
+  "uses the nested request URL rather than display name %s",
+  (name) => {
+    const facts = commandFacts(
+      "node",
+      ["scripts/run-android-gradle.mts"],
+      "",
+      `Could not download ${name} (group:private:1.2)\n> Could not GET 'https://private-host/group/private/1.2/private-1.2.jar'.\n> Read timed out`,
+    );
+    expect(facts.buildResolutionStage).toBe("artifact");
+    expect(facts.buildResolutionCause).toBe("timeout");
+    expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+  },
+);
 
 it.each([
   [

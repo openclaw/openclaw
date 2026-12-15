@@ -36,19 +36,21 @@ function gradleResolutionTarget(output: string, statusIndex: number | undefined)
     if (ambiguous) {
       return undefined;
     }
-    if (!request || request === target) {
+    if (!request) {
       continue;
     }
-    if (target) {
-      const label = target.includes("://") ? request : target;
-      const url = label === request ? target : request;
-      if (label.includes("/") || !url.split(/[?#]/u, 1)[0]?.endsWith(`/${label}`)) {
+    if (target && request !== target) {
+      const nestedDownload =
+        !target.includes("/") &&
+        /^https?:\/\//iu.test(request) &&
+        /^\r?\n$/u.test(output.slice(previousEnd, line.index)) &&
+        /^\s*(?:>|Caused by:)/iu.test(text);
+      if (!nestedDownload) {
         return undefined;
       }
-      target = url;
-    } else {
-      target = request;
     }
+    target = request;
+    previousEnd = line.index + text.length;
   }
   return target;
 }
@@ -73,12 +75,11 @@ export function androidReleaseCommandFacts(
   stdout: string,
   stderr: string,
 ) {
-  const output = `${stdout}\n${stderr}`;
+  const output = `${stdout}\n\n${stderr}`;
   const httpStatus =
     /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
       output,
     );
-  const statusInStderr = httpStatus && httpStatus.index > stdout.length;
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
     basename,
@@ -97,12 +98,7 @@ export function androidReleaseCommandFacts(
     tool,
     operation,
     buildResolutionStage: args.includes("scripts/run-android-gradle.mts")
-      ? gradleResolutionStage(
-          gradleResolutionTarget(
-            httpStatus ? (statusInStderr ? stderr : stdout) : output,
-            statusInStderr ? httpStatus.index - stdout.length - 1 : httpStatus?.index,
-          ),
-        )
+      ? gradleResolutionStage(gradleResolutionTarget(output, httpStatus?.index))
       : undefined,
     buildFailure:
       (
