@@ -4953,7 +4953,21 @@ process.on("exit", () => {
       git(origin, ["add", "-f", "tracked.ignored"]);
       writeFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
-        'import fs from "node:fs"; import { execFileSync } from "node:child_process"; if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2))); if (process.env.TRANSPORT_FIXTURE_GIT) { const git = args => execFileSync("git", args, { encoding: "utf8" }).trim(); fs.writeFileSync(process.env.TRANSPORT_FIXTURE_GIT, JSON.stringify({ tree: git(["rev-parse", "HEAD^{tree}"]), status: git(["status", "--porcelain=v1"]) })); } process.stdout.write("transport fixture reached\\n");\n',
+        [
+          'import fs from "node:fs";',
+          'import { execFileSync } from "node:child_process";',
+          "if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2)));",
+          "if (process.env.TRANSPORT_FIXTURE_GIT) {",
+          '  const git = args => execFileSync("git", args, { encoding: "utf8" }).trim();',
+          '  const parent = git(["rev-parse", "HEAD^"]);',
+          '  const baseArg = process.argv.indexOf("--base");',
+          '  const commands = [["rev-parse", "HEAD^"], ["rev-list", "--count", "HEAD"], ["rev-parse", "HEAD"], ["ls-tree", "HEAD", "alias"], ["ls-tree", "HEAD", "mode.sh"], ["ls-tree", "HEAD", "source-dir"], ["ls-files", "-z"], ["ls-files", "--others", "--exclude-standard"], ["diff", "--no-renames", "--name-only", parent, "HEAD"]];',
+          '  if (baseArg !== -1) commands.push(["rev-parse", process.argv[baseArg + 1]]);',
+          '  fs.writeFileSync(process.env.TRANSPORT_FIXTURE_GIT, JSON.stringify({ tree: git(["rev-parse", "HEAD^{tree}"]), status: git(["status", "--porcelain=v1"]), commands: Object.fromEntries(commands.map(args => [JSON.stringify(args), git(args)])) }));',
+          "}",
+          'process.stdout.write("transport fixture reached\\n");',
+          "",
+        ].join("\n"),
       );
       copyFileSync(
         path.join(origin, "scripts/check-changed.mjs"),
@@ -5938,7 +5952,7 @@ require('node:module').syncBuiltinESMExports();`,
           expect(accepted.result.status, failureDetail(accepted.result)).toBe(0);
           expect(accepted.result.stdout).toBe("transport fixture reached\n");
           expect(readJson(argvPath)).toEqual([special]);
-          expect(readJson(gitPath)).toEqual({
+          expect(readJson(gitPath)).toMatchObject({
             tree: git(producer, ["rev-parse", "HEAD^{tree}"]),
             status: "",
           });
@@ -6358,8 +6372,11 @@ require('node:module').syncBuiltinESMExports();`,
         writeFileSync(path.join(receiver, newerCaches[1]!), "changed cache bytes\n");
         writeFileSync(path.join(receiver, newerCaches[3]!), "changed cache bytes\n");
       };
+      const candidateGitPath = path.join(root, "candidate-git.json");
+      let nativeGitBefore: { inode: number; head: string; index: Buffer } | undefined;
       const imported = receive("candidate", candidate, {
         extraEnv: {
+          TRANSPORT_FIXTURE_GIT: candidateGitPath,
           GIT_DIR: path.join(root, "unrelated-git"),
           GIT_WORK_TREE: root,
           GIT_INDEX_FILE: path.join(root, "unrelated-index"),
@@ -6367,7 +6384,17 @@ require('node:module').syncBuiltinESMExports();`,
           GIT_OBJECT_DIRECTORY: path.join(root, "unrelated-objects"),
           GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(root, "unrelated-alternates"),
         },
-        prepareReceiver: provider === "blacksmith-testbox" ? prepareNewerReceiver : undefined,
+        prepareReceiver: (receiver) => {
+          if (provider === "blacksmith-testbox") {
+            prepareNewerReceiver(receiver);
+          } else {
+            nativeGitBefore = {
+              inode: lstatSync(path.join(receiver, ".git")).ino,
+              head: git(receiver, ["rev-parse", "HEAD"]),
+              index: readFileSync(path.join(receiver, ".git", "index")),
+            };
+          }
+        },
       });
       expect(imported.result.status, failureDetail(imported.result)).toBe(0);
       expect(imported.result.stdout).toBe("transport fixture reached\n");
@@ -6385,16 +6412,27 @@ require('node:module').syncBuiltinESMExports();`,
         }
         expectFileText(imported.receiver, "newer-private.ignored", "changed private bytes\n");
       }
-      expect(git(imported.receiver, ["rev-parse", "HEAD^"])).toBe(base);
-      expect(git(imported.receiver, ["rev-list", "--count", "HEAD"])).toBe("3");
+      // Carrier Git belongs to the running payload; AWS restores its native Git
+      // afterward, while retaining the verified source bytes for the next run.
+      const payloadGit = (args: string[]): string =>
+        readJson(candidateGitPath).commands[JSON.stringify(args)];
+      expect(payloadGit(["rev-parse", "HEAD^"])).toBe(base);
+      expect(payloadGit(["rev-list", "--count", "HEAD"])).toBe("3");
       if (alias) {
-        expect(git(imported.receiver, ["rev-parse", alias])).toBe(base);
+        expect(payloadGit(["rev-parse", alias])).toBe(base);
+      }
+      if (nativeGitBefore) {
+        expect(lstatSync(path.join(imported.receiver, ".git")).ino).toBe(nativeGitBefore.inode);
+        expect(git(imported.receiver, ["rev-parse", "HEAD"])).toBe(nativeGitBefore.head);
+        expect(readFileSync(path.join(imported.receiver, ".git", "index"))).toEqual(
+          nativeGitBefore.index,
+        );
       }
       expectFileBytes(imported.receiver, hiddenPath, hiddenBytes);
       expectFileBytes(imported.receiver, "unchanged.bin", unchanged);
       expectFileText(imported.receiver, "renamed.txt", "base\n");
       expect(imported.result.stderr).toContain(headBefore);
-      expect(git(imported.receiver, ["rev-parse", "HEAD"])).not.toBe(headBefore);
+      expect(payloadGit(["rev-parse", "HEAD"])).not.toBe(headBefore);
       expect(existsSync(path.join(imported.receiver, "deleted.txt"))).toBe(false);
       expect(existsSync(path.join(imported.receiver, "rename-before.txt"))).toBe(false);
       for (const file of deletedOwned) {
@@ -6414,24 +6452,22 @@ require('node:module').syncBuiltinESMExports();`,
         expectFileText(imported.receiver, "keep.txt", "eligible under the local override\n");
         expect(existsSync(path.join(imported.receiver, "exclusion-policy"))).toBe(false);
       }
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "alias"])).toMatch(/^120000 blob /u);
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "mode.sh"])).toMatch(/^100755 blob /u);
-      const remotePaths = git(imported.receiver, ["ls-files", "-z"]).split("\0").filter(Boolean);
+      expect(payloadGit(["ls-tree", "HEAD", "alias"])).toMatch(/^120000 blob /u);
+      expect(payloadGit(["ls-tree", "HEAD", "mode.sh"])).toMatch(/^100755 blob /u);
+      const remotePaths = payloadGit(["ls-files", "-z"]).split("\0").filter(Boolean);
       expect(
         sourceManifest(imported.receiver, remotePaths).toSorted((left, right) =>
           left[0].localeCompare(right[0]),
         ),
       ).toEqual(expectedManifest);
-      expect(git(imported.receiver, ["ls-files", "--others", "--exclude-standard"])).toBe("");
+      expect(payloadGit(["ls-files", "--others", "--exclude-standard"])).toBe("");
       for (const file of privatePaths) {
         expect(existsSync(path.join(imported.receiver, file)), file).toBe(false);
       }
       expectFileText(external, "canary.txt", "external referent must stay local\n");
       expectFileText(external, "kept.txt", "shadowed tracked referent must stay local\n");
-      expect(git(imported.receiver, ["ls-tree", "HEAD", "source-dir"])).toMatch(/^120000 blob /u);
-      expect(
-        git(imported.receiver, ["diff", "--no-renames", "--name-only", base, "HEAD"]).split("\n"),
-      ).toEqual(
+      expect(payloadGit(["ls-tree", "HEAD", "source-dir"])).toMatch(/^120000 blob /u);
+      expect(payloadGit(["diff", "--no-renames", "--name-only", base, "HEAD"]).split("\n")).toEqual(
         expect.arrayContaining([
           "raw-crlf.txt",
           "tracked.ignored",
