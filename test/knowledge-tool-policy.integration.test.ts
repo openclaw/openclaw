@@ -208,6 +208,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     ["Gallery2025 opened in Apr 2025.", "2025-04", "2025-04"],
     ["The café opened on\n2025-04-01.", "2025-04-01", "2025-04-01"],
     [year, "2025", "2025"],
+    ["Opened on 2025-04-01T00:00:00Z.", "2025-04-01T00:00:00.000Z", "2025-04-01T00:00:00.000Z"],
     ["The library opened in Mar 2025.", "2025", undefined],
     ["The store opened on April 1, 2025.", "2025-04-01", "2025-04-01"],
     ["The pier opened on 1 April 2025.", "2025-04", undefined],
@@ -219,13 +220,14 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const due = "The annual report is due on 2026-12-16.";
   const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
   const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
+  const pass = { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00.000Z" };
   const reference = "The audit fixture uses 2025-05-01T00:00:00Z as its reference value.";
   const filename = "The audit filename is 2025-05-01T00:00:00Z.json.";
   const items = [
     ...events.map(([text, occurred_at]) => ({ kind: "event", text, occurred_at })),
     { kind: "commitment", text: due, due_at: "2026-12-16" },
     { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
-    { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00Z" },
+    pass,
     { kind: "fact", text: reference },
     { kind: "fact", text: filename },
   ];
@@ -234,6 +236,9 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
   const { f, file } = await openImport(excerpt);
   const batch = await f.tool(progress, { operation: "save", file, result: { excerpt, items } });
   expect(batch).toMatchObject({ saved: items.length, unresolvedDate: true });
+  const result = { excerpt, items: [{ ...pass, occurred_at: "2025-05-01" }] };
+  const repeat = await f.tool(progress, { operation: "save", file, result });
+  expect(repeat).toMatchObject({ alreadyKnown: 1, unresolvedDate: true });
   const hits = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
   const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
   const dates = Object.fromEntries(
@@ -249,7 +254,7 @@ it("keeps a proposed date on its own Memory sentence and preserves its precision
     ...Object.fromEntries(events.map(([text, , expected]) => [text, { event: expected }])),
     [due]: { due: "2026-12-16" },
     [start]: { start: "2025-01-01T00:00:00Z" },
-    [expiry]: { expiry: "2035-01-01T00:00:00Z" },
+    [expiry]: { expiry: "2035-01-01T00:00:00.000Z" },
     [reference]: {},
     [filename]: {},
   });

@@ -475,9 +475,9 @@ export function planRemember(
     }
     const existing = current ?? correction ?? otherAttribution ?? retained;
     const unresolved = retained && retained === existing ? datedImport : omitted;
-    if (unresolved && existing && (item.valid_from || item.expires_at)) {
+    if (retained && retained === existing && (item.valid_from || item.expires_at)) {
       throw new Error(
-        `${NOTHING_SAVED} Review the undated claim ${existing.id} before importing this validity window. Leave the file pending.`,
+        `${NOTHING_SAVED} Review the undated claim ${retained.id} before importing this validity window. Leave the file pending.`,
       );
     }
     const passage =

@@ -64,6 +64,17 @@ function calendarValue(text: string, token: string, index: number) {
   return token;
 }
 
+function matchesDate(source: string | undefined, proposed: string) {
+  return (
+    source === proposed ||
+    (source !== undefined &&
+      source.includes("T") &&
+      proposed.includes("T") &&
+      validSourceDate(source) &&
+      Date.parse(source) === Date.parse(proposed))
+  );
+}
+
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 
 export function memoryImportQuote(
@@ -129,7 +140,7 @@ export function memoryImportDates(
           (bound) =>
             bound.endsWith("Z") &&
             validSourceDate(bound) &&
-            (timestamps.includes(bound) ||
+            (timestamps.some((date) => matchesDate(date, bound)) ||
               (terminalDay === bound.slice(0, 10) &&
                 Date.parse(terminalDay) === Date.parse(bound))),
         ) &&
@@ -162,12 +173,14 @@ export function memoryImportDates(
       key === "occurred_at" &&
       item.kind === "event" &&
       Array.from(segmenter.segment(item.text)).length === 1 &&
-      (entries.includes(value + " — " + item.text) ||
-        entries.includes("- " + value + " — " + item.text));
+      entries.some((line) => {
+        const match = /^(?:- )?(\S+) — (.+)$/u.exec(line);
+        return match !== null && match[2] === item.text && matchesDate(match[1], value);
+      });
     if (
       dates.length === 0
         ? structured
-        : (structured || unique) && dates.length === 1 && dates[0] === value
+        : (structured || unique) && dates.length === 1 && matchesDate(dates[0], value)
     ) {
       item[key] = value;
     }
