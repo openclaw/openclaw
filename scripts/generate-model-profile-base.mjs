@@ -22,6 +22,11 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 // default or expose a new built-in profile.
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
+  [
+    "AZURE_SPEECH",
+    "extensions/azure-speech/model-profiles/speech.yml",
+    { provider: "azure-speech", task: "speech-synthesis" },
+  ],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
