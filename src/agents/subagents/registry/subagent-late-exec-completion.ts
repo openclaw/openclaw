@@ -1,3 +1,4 @@
+import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
 import { matchesSessionGeneration } from "../../../config/sessions/session-delivery-generation.types.js";
 import { readSessionSubmittedInput } from "../../../config/sessions/session-pending-input-source.js";
@@ -30,7 +31,6 @@ import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { reserveSubagentControllerSource } from "../announce/subagent-announce-controller-source.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
-import { sendSubagentAnnounceDirectly } from "../announce/subagent-announce-direct-delivery.js";
 import { readSubagentRunFinalAnswerEvidence } from "../announce/subagent-announce-output.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
@@ -103,7 +103,7 @@ export async function bindLateExecCompletion(params: {
   continuationRunId: string;
   child: ChatRef;
   assertCurrent: () => void;
-}): Promise<(() => Promise<void>) | undefined> {
+}): Promise<((result: AgentTurnExecutionResult) => Promise<void>) | undefined> {
   const { child, continuationRunId, sourceRunId } = params;
   const sources = [...getSubagentRunsForChildSession(child.sessionKey, child.agentId)].filter(
     (entry) =>
@@ -234,7 +234,18 @@ export async function bindLateExecCompletion(params: {
   if (!(await Promise.race([linked, retrying.promise]))) {
     return undefined;
   }
-  return async () => {
+  return async (result) => {
+    const { outcome } = result;
+    if (
+      outcome.kind !== "settled" ||
+      outcome.status !== "ok" ||
+      outcome.result.meta?.yielded ||
+      outcome.result.meta?.continuationPending ||
+      outcome.result.unfinishedPlanSaved ||
+      outcome.result.meta?.terminalReply?.disposition !== "visible"
+    ) {
+      return;
+    }
     const captured = runWithGatewayDetachedWorkContinuation(async () => {
       if (await linked) {
         try {
@@ -429,6 +440,11 @@ export async function deliverLateExecCompletion(
       childCurrent!.assertCurrent();
       return isCurrent() && entry !== undefined && permitsLateExecCompletion(entry);
     };
+    if (!sourceCurrent()) {
+      return;
+    }
+    const { sendSubagentAnnounceDirectly } =
+      await import("../announce/subagent-announce-direct-delivery.js");
     if (!sourceCurrent()) {
       return;
     }

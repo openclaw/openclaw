@@ -6,10 +6,7 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
-import {
-  captureCompletedLateExecResult,
-  runAgentTurnWithOutcome,
-} from "../../../auto-reply/reply/agent-runner-execution-outcome.js";
+import { runAgentTurnWithOutcome } from "../../../auto-reply/reply/agent-runner-execution-outcome.js";
 import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
 import { createTypingSignaler } from "../../../auto-reply/reply/typing-mode.js";
@@ -222,8 +219,7 @@ describe("late command completion", () => {
         },
       },
       status: "ok" | "failed" = "ok",
-    ) =>
-      captureCompletedLateExecResult(settledResult(runId, result, status), completions.get(runId));
+    ) => completions.get(runId)?.(settledResult(runId, result, status));
     const deliver = () => deliverLateExecCompletion(current(), () => context);
     const stop = async () => {
       const respond = await invokeChatAbortHandler({

@@ -124,25 +124,6 @@ async function recordSessionEventTerminalOutcome(
   );
 }
 
-export async function captureCompletedLateExecResult(
-  result: AgentTurnExecutionResult,
-  capture: (() => Promise<void>) | undefined,
-): Promise<void> {
-  const { outcome } = result;
-  if (
-    !capture ||
-    outcome.kind !== "settled" ||
-    outcome.status !== "ok" ||
-    outcome.result.meta?.yielded ||
-    outcome.result.meta?.continuationPending ||
-    outcome.result.unfinishedPlanSaved ||
-    outcome.result.meta?.terminalReply?.disposition !== "visible"
-  ) {
-    return;
-  }
-  await capture();
-}
-
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -151,7 +132,7 @@ export async function runAgentTurnWithOutcome(
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
-  let completeLateExec: (() => Promise<void>) | undefined;
+  let completeLateExec: ((result: AgentTurnExecutionResult) => Promise<void>) | undefined;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
@@ -217,7 +198,7 @@ export async function runAgentTurnWithOutcome(
           run,
         ),
     );
-    await captureCompletedLateExecResult(result, completeLateExec);
+    await completeLateExec?.(result);
     const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)
