@@ -7,6 +7,7 @@ import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
+import type { CronJob } from "../types.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
@@ -174,11 +175,11 @@ export async function finalizeCompletedCronRunOutcomes(
         finalized.push(outcome);
         const toMs = plan.nextOccurrenceAtMs ?? plan.job.state.nextRunAtMs;
         const previous = outcome.job.state.nextRunAtMs;
-        let from: number | ReadonlySet<string> | undefined =
+        let from: CronJob | ReadonlySet<string> | undefined =
           outcome.activeJobMarker?.deferredNoticeIds;
         if (outcome.request?.preserveCadence) {
           const recovered = outcome.status === "ok" && previous !== undefined;
-          from = recovered && toMs !== undefined && toMs < previous ? previous : undefined;
+          from = recovered && toMs !== undefined && toMs < previous ? outcome.job : undefined;
         }
         if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
           try {
