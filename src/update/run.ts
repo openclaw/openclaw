@@ -48,7 +48,6 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import type { checkRelease } from "./check-release.js";
@@ -121,7 +120,6 @@ export async function prepareUpdate(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
-  forecastStateCheck?: boolean;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -546,17 +544,7 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
-        const warnings = [...(verdict.candidate.warnings ?? [])];
-        const stateCheck =
-          verdict.ok &&
-          params.forecastStateCheck &&
-          verdict.candidate.stateDatabase &&
-          runningRoot === (await fs.realpath(params.runningRoot))
-            ? forecastStateDatabaseCheck(verdict.candidate.stateDatabase)
-            : undefined;
-        if (stateCheck) {
-          warnings.unshift(stateCheck);
-        }
+        const warnings = verdict.candidate.warnings ?? [];
         await recordPhase("validating", {
           origin: {
             releaseAdmission: {
