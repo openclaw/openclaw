@@ -18,6 +18,17 @@ export function buildSessionTranscriptTurnExpectedState(
   };
 }
 
+export function adoptCommittedTranscriptTurnWriter(
+  working: SessionEntry | undefined,
+  committed: SessionEntry | undefined,
+): void {
+  if (!working || !committed || working.sessionId !== committed.sessionId) {
+    return;
+  }
+  working.lifecycleRevision = committed.lifecycleRevision;
+  working.activeWriterRunId = committed.activeWriterRunId;
+}
+
 export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionEntry }>(
   selected: T | undefined,
   expected: {
