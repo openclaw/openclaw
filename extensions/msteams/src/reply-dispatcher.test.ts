@@ -86,6 +86,7 @@ describe("createMSTeamsReplyDispatcher", () => {
     conversationType = "personal",
     msteamsConfig: Record<string, unknown> = {},
     onSentMessageIds?: (ids: string[]) => void,
+    sharePoint: { sharePointSiteId?: string; sharePointFolder?: string } = {},
   ) {
     const contextSendActivity = vi.fn(async () => ({ id: "activity-1" }));
     const streamMock = conversationType === "personal" ? createStreamMock() : undefined;
@@ -109,6 +110,7 @@ describe("createMSTeamsReplyDispatcher", () => {
       replyStyle: "thread",
       textLimit: 4000,
       onSentMessageIds,
+      ...sharePoint,
     });
     return {
       ...dispatcher,
@@ -367,6 +369,22 @@ describe("createMSTeamsReplyDispatcher", () => {
     expect(dispatcher.replyOptions.onPartialReply).toBeUndefined();
     expect(dispatcher.stream().emit).not.toHaveBeenCalled();
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the SharePoint site and folder to channel media sends", async () => {
+    renderMessagesMock.mockReturnValue([{ mediaUrl: "/synthetic/report.txt" }] as never);
+    sendMessagesMock.mockResolvedValue(["media-id"] as never);
+    const dispatcher = createDispatcher("channel", {}, undefined, {
+      sharePointSiteId: "site-1",
+      sharePointFolder: "BotUploads",
+    });
+
+    await dispatcher.send({ mediaUrl: "/synthetic/report.txt" });
+    await dispatcher.dispatcherOptions.onSettled?.();
+
+    expect(sendMessagesMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sharePointSiteId: "site-1", sharePointFolder: "BotUploads" }),
+    );
   });
 
   it("preserves acknowledged text when a media-only final has no logical text", async () => {

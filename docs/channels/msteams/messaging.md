@@ -146,7 +146,7 @@ If OpenClaw cannot look up the group chat's members, the send fails. It never fa
 
 ### Files stored location
 
-Files are stored in the `/OpenClawShared/` folder of the SharePoint site's default document library.
+Files are stored in the `/OpenClawShared/` folder (or `sharePointFolder`) of the SharePoint site's default document library.
 
 ## Formatting
 
