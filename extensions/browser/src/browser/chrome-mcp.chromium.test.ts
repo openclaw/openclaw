@@ -313,24 +313,38 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
           expect(JSON.stringify(caption)).toContain("visible@example.test");
         }
 
-        await page.setContent(
-          '<input type=password value="SECRET-PIN"><button>Copy SECRET-PIN</button>',
-        );
-        const unresolved = page.locator("input");
-        await unresolved.evaluate((input) => {
-          Object.defineProperty(input, "nodeType", {
-            configurable: true,
-            get() {
-              throw new Error("unavailable");
-            },
+        for (const initial of ["", "SECRET-PIN"]) {
+          await page.setContent(
+            '<input type=password><button onclick="document.title=2">Copy</button><input type=email value="visible@example.test">',
+          );
+          const unresolved = page.locator("input[type=password]");
+          await unresolved.fill(initial);
+          await unresolved.evaluate((input) => {
+            Object.defineProperty(input, "nodeType", {
+              configurable: true,
+              get() {
+                throw new Error("unavailable");
+              },
+            });
           });
-        });
-        await expect(capture()).rejects.toThrow(/retry.*before revealing/i);
-        await unresolved.evaluate((input) => Reflect.deleteProperty(input, "nodeType"));
-        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
-        expect(await unresolved.getAttribute("data-openclaw-password")).toBe("");
-        await unresolved.evaluate((input) => input.setAttribute("type", "text"));
-        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
+          await expect(capture()).rejects.toThrow(/retry.*before revealing/i);
+          await unresolved.evaluate((input) => Reflect.deleteProperty(input, "nodeType"));
+          expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
+          expect(await unresolved.getAttribute("data-openclaw-password")).toBe("");
+          await unresolved.fill("SECRET-PIN");
+          await unresolved.evaluate((input) => input.setAttribute("type", "text"));
+          await page.locator("button").evaluate((button) => {
+            button.textContent = "Copy SECRET-PIN";
+          });
+          const revealed = await capture();
+          expect(JSON.stringify(revealed)).not.toContain("SECRET-PIN");
+          expect(JSON.stringify(revealed)).toContain("visible@example.test");
+          await clickChromeMcpElement({
+            ...target,
+            uid: snapshotRef(revealed, "button", REDACTED_FIELD_VALUE),
+          });
+          expect(await page.title()).toBe("2");
+        }
 
         await page.setContent(
           `<input id="bad" value="stale">

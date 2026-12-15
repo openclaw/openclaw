@@ -654,6 +654,14 @@ describe("chrome MCP page parsing", () => {
           ),
         );
       }
+      if (
+        call.name === "evaluate_script" &&
+        Array.isArray(call.arguments?.args) &&
+        call.arguments.args.length === 3
+      ) {
+        const input = { tagName: "INPUT", type: "text", autocomplete: null };
+        return textResult(JSON.stringify([input, input]));
+      }
       if (call.name === "take_screenshot") {
         await fs.writeFile(`${String(call.arguments?.filePath)}.png`, Buffer.from("png"));
         return textResult("saved");

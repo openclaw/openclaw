@@ -54,9 +54,14 @@ async function redactChromeMcpSensitiveFieldValues(
   let retries = 32;
   const fieldsToMask: ChromeMcpSnapshotNode[] = [];
   const collect = (node: ChromeMcpSnapshotNode, descriptor: FieldDescriptor | null = null) => {
-    if (!descriptor && isPasswordPlaceholder(node.value)) {
+    // Before first fill, an uninspected password looks like any other empty textbox.
+    if (
+      !descriptor &&
+      (isPasswordPlaceholder(node.value) ||
+        (node.role?.trim().toLowerCase() === "textbox" && !String(node.value ?? "")))
+    ) {
       throw new Error(
-        "Could not inspect a masked input. Retry the snapshot before revealing the password.",
+        "Could not inspect a possible password field. Retry the snapshot before revealing any password.",
       );
     }
     if (sensitive.addField(node, descriptor)) {
