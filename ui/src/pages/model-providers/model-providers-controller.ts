@@ -627,8 +627,6 @@ export function createModelProviders(
     );
     const { configuredDefaults, cards, noSelectableAgents, rosterError, agentLabel, values } =
       presentation();
-    // Without operator.read, ensureInitialData never loads, so state.data stays null.
-    // Surface the missing-scope message instead of leaving the skeleton up forever.
     const missingReadAccess =
       gatewaySnapshot.phase === "connected" &&
       state.data === null &&
