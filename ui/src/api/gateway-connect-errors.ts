@@ -67,7 +67,7 @@ export function resolveBrowserPairingEvent(
   pending: PendingBrowserPairing | null,
 ) {
   if (event.event !== "device.pair.resolved" || !pending) {
-    return;
+    return undefined;
   }
   const payload = event.payload;
   if (
@@ -75,11 +75,11 @@ export function resolveBrowserPairingEvent(
     payload.requestId !== pending.requestId ||
     payload.deviceId !== pending.deviceId
   ) {
-    return;
+    return undefined;
   }
   const decision = payload.decision;
   if (decision !== "approved" && decision !== "rejected" && decision !== "expired") {
-    return;
+    return undefined;
   }
   const failure =
     decision === "rejected" || decision === "expired"
