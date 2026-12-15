@@ -8,14 +8,6 @@ export function usesRealAccessorStore(storePath?: string): boolean {
   return Boolean(storePath && storePath !== "/tmp/store.json");
 }
 
-/**
- * In-memory stand-in for the SQLite accessor `patchSessionEntryCore` used by the
- * cron persist path. Prod flips real session storage to per-agent SQLite, but
- * these orchestration tests must stay off disk. The store keys on
- * storePath+sessionKey so successive persists in one run observe the row the
- * previous persist committed, mirroring the accessor's read-modify-write and
- * letting the lifecycle claim guard prove ownership without real SQLite.
- */
 export function createSessionEntryPatchStore(
   loadSessionEntry: (storePath: string | undefined, sessionKey: string) => SessionEntry | undefined,
   replaceSessionEntry: SessionAccessorModule["replaceSessionEntry"],
@@ -37,7 +29,6 @@ export function createSessionEntryPatchStore(
     const patch = await update(structuredClone(writeBase), {
       existingEntry: existingEntry ? structuredClone(existingEntry) : undefined,
     });
-    // Partial auth updates must preserve session identity just like the real accessor.
     const committed = mergeSessionEntryPatch({
       existing: existingEntry,
       writeBase,

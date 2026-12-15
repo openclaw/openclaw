@@ -1,5 +1,5 @@
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   createChannelInboundEnvelopeBuilderAsync,
   recordChannelBotPairLoopAndCheckSuppression,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -46,7 +46,7 @@ export async function handleClickClackInbound(params: {
   message: ClickClackMessage;
   access?: ClickClackInboundAccess;
   correlationId?: string;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const runtime = getClickClackRuntime();
   const message = params.message;
@@ -128,7 +128,6 @@ export async function handleClickClackInbound(params: {
           .warn(`[${modelAccount.accountId}] ClickClack model reply produced no sendable text`);
         return;
       }
-      // Direct completions bypass agent dispatch; use its prefix/model-context owner.
       const replyPipeline = createChannelMessageReplyPipeline({
         cfg: modelConfig,
         agentId: route.agentId,
@@ -141,7 +140,6 @@ export async function handleClickClackInbound(params: {
         thinkLevel: undefined,
       });
       const responsePrefix = replyPipeline.resolveResponsePrefix?.();
-      // An operator-owned system prompt may already ask the model to emit this prefix.
       const text =
         responsePrefix && !completion.startsWith(responsePrefix)
           ? `${responsePrefix} ${completion}`
@@ -160,12 +158,6 @@ export async function handleClickClackInbound(params: {
     }
     return;
   }
-  // Durable activity rows (streamed commentary + tool progress) are a
-  // per-account opt-in: they need a ClickClack bot token carrying the
-  // agent_activity:write scope. Publishing is best-effort and must never
-  // break final text delivery.
-  // Resolved model/thinking for this turn (from onModelSelected); stamped as
-  // attribution metadata onto activity rows and the final reply message.
   let turnProvenance: ClickClackMessageProvenance | undefined;
   let activity: ClickClackActivityPublisher | undefined;
   if (params.account.agentActivity) {
@@ -187,8 +179,6 @@ export async function handleClickClackInbound(params: {
     });
   }
   const senderName = message.author?.display_name || message.author_id;
-  // Preserve both normalized channel fields and ClickClack-native ids so reply
-  // routing, session recovery, and command authorization see the same message.
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
     cfg: params.config as OpenClawConfig,
     route,
@@ -199,7 +189,7 @@ export async function handleClickClackInbound(params: {
     timestamp: new Date(message.created_at),
     body: message.body,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channelIngress: access.channelIngress,
     channel: CHANNEL_ID,
     accountId: route.accountId ?? params.account.accountId,
@@ -259,9 +249,6 @@ export async function handleClickClackInbound(params: {
             return false;
           },
           commentaryProgressEnabled: true,
-          // ClickClack owns the native progress rendering, so item events must flow
-          // even when session verbose mode is off and default tool-progress texts
-          // stay suppressed.
           suppressDefaultToolProgressMessages: true,
           allowProgressCallbacksWhenSourceDeliverySuppressed: true,
         }
@@ -336,9 +323,6 @@ export async function handleClickClackInbound(params: {
   try {
     await dispatch();
   } finally {
-    // Clear transient UI before awaiting optional durable activity writes:
-    // their transport has separate failure/latency characteristics and must
-    // not leave the native progress indicator behind after final delivery.
     await progress?.finalize();
     await activity?.finalize();
   }

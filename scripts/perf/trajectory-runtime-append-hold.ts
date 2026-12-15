@@ -1,20 +1,3 @@
-/**
- * Synthetic schema-39 append-owner benchmark. Never reads production state.
- * Save pre-fix runtime-store.sqlite.ts/runtime-retention.sqlite.ts alongside their
- * originals as runtime-store.baseline-2045.ts/runtime-retention.baseline-2045.ts,
- * changing only the baseline store's retention import to the baseline module.
- * nice -n 19 node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/trajectory-runtime-append-hold.ts --state-dir .local/append-hold
- * Default: 1M 36-KiB transcript rows (~35 GiB), 10k sessions, 100k hot trajectory rows.
- * --transcript-rows 100 --sessions 100 --hot-rows 1000 is a setup smoke.
- * A/A then five counterbalanced pairs; timing and allocation run separately.
- * Acceptance: no per-append retention aggregate, reduced active-sweep hold, preserved
- * accounting, no material total CPU/allocation regression including deferred selection.
- * Excludes worker transport/live grants, startup, seeding, and global sweep discovery.
- * --reuse reuses only a matching completed synthetic fixture; --profile adds CPU traces.
- * --bulk-only adds a focused whole-window discard probe to an existing fixture.
- * Includes native COMMIT. No btrfs, filesystem-workspace or Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -78,7 +61,6 @@ const {
 } = await import("../../src/state/openclaw-agent-db.js");
 const currentStore = await import("../../src/trajectory/runtime-store.sqlite.js");
 const currentRetention = await import("../../src/trajectory/runtime-retention.sqlite.js");
-// Pre-fix modules are temporary evidence, not production imports or test seams.
 const beforeStore: typeof currentStore = await import(
   pathToFileURL(path.resolve("src/trajectory/runtime-store.baseline-2045.ts")).href
 );
@@ -247,7 +229,6 @@ async function measure(
   assert.equal(facts.nextSeq, hotRows + batch);
   assert.equal(facts.retainedBytes, ((discard ? 0 : hotRows) + batch) * bytes);
   if (selected) {
-    // Protected target never deletes; all other fixture runs are deliberately old.
     const outcome = transaction(
       () => api.deleteTrajectoryRuntimeRetention(database, { ...selected, runs: [] }),
       options,

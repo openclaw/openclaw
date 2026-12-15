@@ -242,7 +242,11 @@ describe("agents tools panel (browser)", () => {
       ...toolPreview,
       groups: [{ id: "core", label: "Built-in tools", source: "core", tools: [] }],
     };
-    view.update({ ...params, effective: emptyPreview, effectivePreview: emptyPreview });
+    view.update({
+      ...params,
+      effective: emptyPreview,
+      effectiveTools: { result: emptyPreview, pending: false, failed: false },
+    });
     expect(container.querySelectorAll(".settings-kv dd")[3]?.textContent?.trim()).toBe("0");
     expect(container.textContent).toContain("No tools in this preview.");
     expect(container.querySelector(".agent-tools-runtime-chip")).toBeNull();
@@ -304,7 +308,6 @@ describe("agents tools panel (browser)", () => {
         expect(section.textContent).toContain("repo, workflow");
         expect(section.textContent).toContain("Uses the shared agent account");
       }
-      // Accounts are set in Profile; this panel only reads the agent's account.
       expect(section.querySelector(".settings-secret input")).toBeNull();
       expect(section.textContent).not.toContain("Continue with GitHub");
       expect(section.textContent).not.toContain("Use a PAT instead");
@@ -604,7 +607,7 @@ describe("agents tools panel (browser)", () => {
         agents: { entries: { main: { tools: { profile: "full", deny: ["alpha"] } } } },
       },
       effective: preview,
-      effectivePreview: preview,
+      effectiveTools: { result: preview, pending: false, failed: false },
     });
 
     await waitForSolid(() => expect(alphaSwitch()?.checked).toBe(false));

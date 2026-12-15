@@ -8,7 +8,7 @@ import { captureEnv } from "../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { resolveSessionGitCoauthorPrompt } from "./git-coauthor-prompt.js";
 import { resolveAgentRuntimePrompt } from "./runtime-prompt.js";
-import { detectRuntimeShell, resolveRuntimeShell } from "./shell-utils.js";
+import { resolveRuntimeShell } from "./shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 
 const {
@@ -44,7 +44,6 @@ vi.mock("../config/channel-capabilities.js", async (importOriginal) => ({
 
 // mock-isolation: Fix host shell facts; shell-utils tests cover actual resolution.
 vi.mock("./shell-utils.js", () => ({
-  detectRuntimeShell: vi.fn(() => "zsh"),
   resolveRuntimeShell: vi.fn(async () => "zsh"),
 }));
 
@@ -67,7 +66,6 @@ describe("resolveAgentRuntimePrompt", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(detectRuntimeShell).mockReset().mockReturnValue("zsh");
     vi.mocked(resolveRuntimeShell).mockReset().mockResolvedValue("zsh");
     vi.mocked(resolveSessionGitCoauthorPrompt).mockResolvedValue(gitCoauthorPrompt);
   });
@@ -125,18 +123,7 @@ describe("resolveAgentRuntimePrompt", () => {
     { name: "node exec", config: { tools: { exec: { host: "node" } } } },
     { name: "remote workspace", remoteWorkspace: true },
   ] as const)("reports the headless shell only for $name", async (scenario) => {
-    const keys = [
-      "SHELL",
-      "PATH",
-      "OPENCLAW_SHELL",
-      "POWERSHELL_DISTRIBUTION_CHANNEL",
-      "BASH_VERSION",
-      "ZSH_VERSION",
-      "FISH_VERSION",
-      "KSH_VERSION",
-      "NU_VERSION",
-      "NUSHELL_VERSION",
-    ];
+    const keys = ["SHELL", "PATH"];
     const env = captureEnv(keys);
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-headless-shell-"));
     onTestFinished(() => {
@@ -149,7 +136,6 @@ describe("resolveAgentRuntimePrompt", () => {
     fs.symlinkSync("/bin/sh", path.join(bin, "sh"));
     process.env.PATH = bin;
     const actual = await vi.importActual<typeof import("./shell-utils.js")>("./shell-utils.js");
-    vi.mocked(detectRuntimeShell).mockReturnValueOnce(undefined);
     vi.mocked(resolveRuntimeShell).mockImplementationOnce(actual.resolveRuntimeShell);
     const options: {
       config?: OpenClawConfig;

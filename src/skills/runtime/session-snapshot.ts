@@ -18,7 +18,6 @@ import { prepareSkillReadIndex } from "./skill-read-index.js";
 import { recordSkillRootsExecutionFileHost } from "./skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "./snapshot-config-fingerprint.js";
 
-// Fresh sessions rebuild eligibility before sharing an equal completed projection.
 const skillSnapshotCache = new Map<string, SkillSnapshot>();
 const pendingSkillSnapshots = new Map<
   string,
@@ -29,7 +28,6 @@ const pendingSkillSnapshots = new Map<
 >();
 const SKILL_SNAPSHOT_CACHE_MAX = 10;
 
-/** Inputs that make a resolved skill snapshot reusable within a process. */
 type ReusableSkillSnapshotParams = {
   librarySelections?: SkillSnapshot["librarySelections"];
   workspaceDir: string;
@@ -76,7 +74,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
   const versionBeforePreparation = getSkillsSnapshotVersion(watcherWorkspaceDir);
   await prepareRemoteSkillConnections();
   params.assertCurrent?.();
-  // A caller's explicit version predates any source changes while authority was preparing.
   const requestedSnapshotVersion =
     getSkillsSnapshotVersion(watcherWorkspaceDir) === versionBeforePreparation
       ? params.snapshotVersion
@@ -206,7 +203,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       params.agentId,
       eligibility,
       fingerprintSkillSnapshotConfig(params.config),
-      // Cache the completed hydration, including its original prompt and selection.
       retainedSnapshot,
     ]);
     const cachedSnapshot = skillSnapshotCache.get(snapshotCacheKey);
@@ -235,7 +231,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
         assertLiveWaiter();
         const sharedSnapshot =
           cachedSnapshot && isDeepStrictEqual(cachedSnapshot, snapshot) ? cachedSnapshot : snapshot;
-        // Mid-build catalog changes are picked up by the next request's revision key.
         skillSnapshotCache.set(snapshotCacheKey, sharedSnapshot);
         pruneMapToMaxSize(skillSnapshotCache, SKILL_SNAPSHOT_CACHE_MAX);
         return sharedSnapshot;
@@ -251,7 +246,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       return snapshot;
     } catch (error) {
       assertCurrent();
-      // An abandoned build must drain before a new live caller starts its replacement.
       if (pending.waiters.size === 0) {
         return undefined;
       }
@@ -269,9 +263,7 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     const currentVersion = getSkillsSnapshotVersion(watcherWorkspaceDir);
     return resolveReusableWorkspaceSkillSnapshot({
       ...params,
-      // Capacity fallback invalidates on reconciliation; retry only the prepared source work.
       watch: false,
-      // An explicit version describes the original request, never a later rebuilt source tree.
       snapshotVersion: currentVersion,
     });
   }

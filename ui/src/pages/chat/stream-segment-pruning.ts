@@ -22,9 +22,6 @@ function pruneAccumulatedStreamSegments(
     if (!shouldPrune(segment, index)) {
       return [segment];
     }
-    // Durable rows replace display, not the producer's cumulative baseline.
-    // A segment owned by a different run than the active one has no future
-    // deltas to trim, so retaining it would leak sibling-run state.
     const foreignRun = Boolean(segment.runId && activeRunId && segment.runId !== activeRunId);
     return !foreignRun && streamSegmentUsesAccumulatedText(segment)
       ? [{ ...segment, persisted: true as const }]
@@ -32,8 +29,6 @@ function pruneAccumulatedStreamSegments(
   });
 }
 
-/** A durable commentary row immediately replaces its keyed live projection.
- * Waiting for terminal cleanup renders both copies throughout the active run. */
 export function prunePersistedAssistantStreamSegments(
   state: Pick<ToolStreamState, "chatStreamSegments">,
   message: unknown,
@@ -44,8 +39,6 @@ export function prunePersistedAssistantStreamSegments(
   }
   const segments = state.chatStreamSegments.filter((segment) => {
     const runId = normalizeOptionalString(segment.runId);
-    // Client-materialized commentary can be untagged; known run ownership
-    // must still prevent a reused item id from pruning a sibling run.
     const sameRun = !identity.runId || !runId || identity.runId === runId;
     return normalizeOptionalString(segment.itemId) !== identity.itemId || !sameRun;
   });

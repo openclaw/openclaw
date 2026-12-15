@@ -55,6 +55,28 @@ enum ExecInlineCommandParser {
         "+o",
     ])
 
+    /// Bash accepts one-dash long options only before its first short option.
+    /// A later -rcfile is still a short-option cluster.
+    private static let bashLongOptions: Set<String> = [
+        "debug", "debugger", "dump-po-strings", "dump-strings", "help", "init-file",
+        "login", "noediting", "noprofile", "norc", "posix", "pretty-print", "protected",
+        "rcfile", "restricted", "verbose", "version", "wordexp",
+    ]
+
+    private static func bashLongOptionPrefixEnd(_ argv: [String]) -> Int {
+        let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
+        guard shell == "bash" || shell == "sh" else { return 1 }
+        var index = 1
+        while index < argv.count {
+            let token = argv[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = token.hasPrefix("--") ? String(token.dropFirst(2)) :
+                token.hasPrefix("-") ? String(token.dropFirst()) : ""
+            guard self.bashLongOptions.contains(name) else { break }
+            index += name == "init-file" || name == "rcfile" ? 2 : 1
+        }
+        return index
+    }
+
     static func hasPosixInteractiveStartupBeforeInlineCommand(
         _ argv: [String],
         flags: Set<String>) -> Bool
@@ -114,9 +136,12 @@ enum ExecInlineCommandParser {
         allowCombinedC: Bool,
         visitOption: (String) -> Void = { _ in }) -> Match?
     {
+        let longOptionPrefixEnd = allowCombinedC ? self.bashLongOptionPrefixEnd(argv) : 1
         var idx = 1
         while idx < argv.count {
-            let token = argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawToken = argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = idx < longOptionPrefixEnd && rawToken.hasPrefix("-") && !rawToken.hasPrefix("--")
+                ? "-" + rawToken : rawToken
             if token.isEmpty {
                 idx += 1
                 continue

@@ -1,8 +1,5 @@
-/**
- * Locates expected old lines with tolerant matching, applies chunks in order,
- * and retains source bytes that the patch does not change.
- */
 import { formatErrorMessage } from "../infra/errors.js";
+import { getCandidateHint } from "./sessions/tools/edit-diff.js";
 import { ToolInputError } from "./tool-input-error.js";
 
 const DASH_PUNCTUATION = /[\u2010-\u2015\u2212]/g;
@@ -37,14 +34,14 @@ type Replacement = [number, number, SourceLine[]];
 export async function applyUpdateHunk(
   filePath: string,
   chunks: UpdateFileChunk[],
-  options: { readFile: (filePath: string) => Promise<string> },
+  options: { readFile: (filePath: string) => Promise<string>; staged?: boolean },
 ): Promise<string> {
   const originalContents = await options.readFile(filePath).catch((err: unknown) => {
     throw new Error(`Failed to read file to update ${filePath}: ${formatErrorMessage(err)}`);
   });
 
   const source = parseSourceFile(originalContents);
-  const replacements = computeReplacements(source, filePath, chunks);
+  const replacements = computeReplacements(source, filePath, chunks, options.staged !== true);
   const newLines = applyReplacements(source.lines, replacements);
   ensureInteriorEndings(newLines, source.preferredEnding);
   return source.bom + newLines.map((line) => line.text + line.ending).join("");
@@ -54,6 +51,7 @@ function computeReplacements(
   source: SourceFile,
   filePath: string,
   chunks: UpdateFileChunk[],
+  detectApplied: boolean,
 ): Replacement[] {
   const originalLines = source.lines.map((line) => line.text);
   const replacements: Replacement[] = [];
@@ -64,7 +62,7 @@ function computeReplacements(
       const contextSearch = seekSequence(originalLines, [chunk.changeContext], lineIndex, false);
       if (contextSearch.kind === "ambiguous") {
         throw new ToolInputError(
-          `Found ${contextSearch.occurrences} occurrences of context '${chunk.changeContext}' in ${filePath}. The context must be unique; use a more specific @@ context line.`,
+          `Found ${contextSearch.occurrences} occurrences of context '${chunk.changeContext}' in ${filePath} ${describeLines(contextSearch)}. The context must be unique; use a more specific @@ context line.`,
         );
       }
       if (contextSearch.kind === "missing") {
@@ -101,8 +99,6 @@ function computeReplacements(
     let search = seekSequence(originalLines, pattern, lineIndex, chunk.isEndOfFile);
 
     if (search.kind === "missing" && pattern[pattern.length - 1] === "") {
-      // Parsed hunks may carry an EOF sentinel as a blank trailing line. Retry
-      // without it so equivalent file contents still match.
       pattern = pattern.slice(0, -1);
       if (newSlice.length > 0 && newSlice[newSlice.length - 1] === "") {
         newSlice = newSlice.slice(0, -1);
@@ -112,12 +108,27 @@ function computeReplacements(
 
     if (search.kind === "ambiguous") {
       throw new ToolInputError(
-        `Found ${search.occurrences} occurrences of these lines in ${filePath}. The lines must be unique; include more surrounding lines in the hunk:\n${chunk.oldLines.join("\n")}`,
+        `Found ${search.occurrences} occurrences of these lines in ${filePath} ${describeLines(search)}. The lines must be unique; include more surrounding lines in the hunk or add an @@ context line:\n${chunk.oldLines.join("\n")}`,
       );
     }
     if (search.kind === "missing") {
+      const applied =
+        detectApplied && chunk.contextOldIndexes.slice(0, newSlice.length).includes(undefined)
+          ? seekSequence(originalLines, newSlice, lineIndex, chunk.isEndOfFile, true)
+          : undefined;
+      const hintStart = chunk.isEndOfFile
+        ? Math.max(lineIndex, originalLines.length - pattern.length, 0)
+        : lineIndex;
+      const hint =
+        applied?.kind === "found"
+          ? `\nThe hunk's new lines already appear at line ${applied.index + 1}; this hunk may already be applied.`
+          : getCandidateHint(
+              originalLines.slice(hintStart).join("\n"),
+              chunk.oldLines.join("\n"),
+              hintStart + 1,
+            );
       throw new ToolInputError(
-        `Failed to find expected lines in ${filePath}:\n${chunk.oldLines.join("\n")}`,
+        `Failed to find expected lines in ${filePath}:\n${chunk.oldLines.join("\n")}${hint}`,
       );
     }
     const found = search.index;
@@ -128,8 +139,6 @@ function computeReplacements(
     let oldStart = 0;
     let newStart = 0;
 
-    // Tolerant matching may ignore whitespace or punctuation. Reuse matched
-    // context records so bytes outside each explicit change stay untouched.
     for (const [newContext, oldContext] of contextOldIndexes.entries()) {
       if (
         oldContext === undefined ||
@@ -171,7 +180,6 @@ function computeReplacements(
   return replacements;
 }
 
-// Spreading a large hunk into push() exceeds the engine's call argument limit.
 function appendLines(target: SourceLine[], items: SourceLine[]) {
   for (const item of items) {
     target.push(item);
@@ -207,8 +215,6 @@ function buildChangedLines(params: {
 
 function applyReplacements(lines: SourceLine[], replacements: Replacement[]): SourceLine[] {
   let result = lines;
-  // Apply from the end of the file backward so earlier replacement indexes stay
-  // stable while later replacements rebuild the array.
   for (const [startIndex, oldLen, newLines] of replacements.toReversed()) {
     result = result.slice(0, startIndex).concat(newLines, result.slice(startIndex + oldLen));
   }
@@ -242,8 +248,6 @@ function ensureInteriorEndings(
   lines: SourceLine[],
   preferredEnding: Exclude<LineEnding, "">,
 ): void {
-  // An insertion can move an unterminated line inward. Only that interior
-  // boundary needs a terminator; the final record already owns EOF state.
   for (const line of lines.slice(0, -1)) {
     line.ending ||= preferredEnding;
   }
@@ -251,14 +255,22 @@ function ensureInteriorEndings(
 
 type SequenceSearch =
   | { kind: "found"; index: number }
-  | { kind: "ambiguous"; occurrences: number }
+  | { kind: "ambiguous"; occurrences: number; sample: number[] }
   | { kind: "missing" };
+
+const AMBIGUOUS_SAMPLE_LIMIT = 10;
+
+function describeLines(search: { occurrences: number; sample: number[] }): string {
+  const shown = search.sample.map((index) => index + 1).join(", ");
+  return `at lines ${shown}${search.occurrences > search.sample.length ? ", ..." : ""}`;
+}
 
 function seekSequence(
   lines: string[],
   pattern: string[],
   start: number,
   eof: boolean,
+  exact = false,
 ): SequenceSearch {
   if (pattern.length === 0) {
     return { kind: "found", index: start };
@@ -273,27 +285,28 @@ function seekSequence(
     return { kind: "missing" };
   }
 
-  // Fall back through increasingly tolerant comparisons. This preserves normal
-  // exact matching while accepting whitespace/punctuation differences common in
-  // generated patch text.
   const normalizers = [
     (value: string) => value,
     (value: string) => value.trimEnd(),
     (value: string) => value.trim(),
     (value: string) => normalizePunctuation(value.trim()),
   ];
-  for (const normalize of normalizers) {
-    let index: number | null = null;
+  for (const normalize of exact ? normalizers.slice(0, 1) : normalizers) {
+    const sample: number[] = [];
     let occurrences = 0;
     for (let i = searchStart; i <= maxStart; i += 1) {
       if (linesMatch(lines, pattern, i, normalize)) {
-        index ??= i;
         occurrences += 1;
+        if (sample.length < AMBIGUOUS_SAMPLE_LIMIT) {
+          sample.push(i);
+        }
       }
     }
-    if (index !== null) {
-      // Later tiers are broader, so only the first tier with any matches decides.
-      return occurrences === 1 ? { kind: "found", index } : { kind: "ambiguous", occurrences };
+    if (occurrences === 1) {
+      return { kind: "found", index: sample[0]! };
+    }
+    if (occurrences > 1) {
+      return { kind: "ambiguous", occurrences, sample };
     }
   }
 

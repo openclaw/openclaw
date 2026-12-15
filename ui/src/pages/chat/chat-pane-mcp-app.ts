@@ -31,8 +31,6 @@ import type { SessionWorkspacePreview } from "./components/chat-sidebar-content-
 
 registerMcpAppEnglish();
 
-// These are host-created DOM events. The sandbox bridge and catalog producers own
-// their payloads; the handlers below still check the receiving pane and live client.
 declare global {
   interface HTMLElementEventMap {
     [WIDGET_PROMPT_EVENT]: CustomEvent<WidgetPromptEventDetail>;
@@ -59,19 +57,16 @@ type ChatPaneMcpAppState = ChatComposerScope &
     | "sidebarContent"
   >;
 
-/** Read at delivery, not subscription time: retained panes can change presentation/connection. */
 export type ChatPaneMcpAppOwner = {
   context: ApplicationContext;
   state: ChatPaneMcpAppState;
   presented: boolean;
   agentId?: string;
   launch?: McpAppOpenDetail;
-  /** Captures this state; the workspace owner still owns file admission and rendering. */
   openFile: (path: string) => void | Promise<SessionWorkspacePreview | undefined>;
   openAppPanel?: (slot: "detail" | "workspace") => void;
 };
 
-/** Create inside the mounted pane's Solid owner. */
 export function createChatPaneMcpApps(options: {
   element: HTMLElement;
   current: () => ChatPaneMcpAppOwner | null;
@@ -151,7 +146,11 @@ export function createChatPaneMcpApps(options: {
     const detail = event.detail;
     const text = typeof detail?.text === "string" ? detail.text.trim() : "";
     if (text) {
-      void options.current()?.state.handleSendChat(text);
+      if (detail.widgetPrompt === true) {
+        void options.current()?.state.handleSendChat(text, { widgetPrompt: true });
+      } else {
+        void options.current()?.state.handleSendChat(text);
+      }
     }
   }
 
@@ -203,6 +202,7 @@ export function createChatPaneMcpApps(options: {
       try {
         await state.handleSendChat(turn.text, {
           attachmentsOverride: turn.attachments,
+          widgetPrompt: true,
           onOutboxAdmitted: () => {
             admitted = true;
           },
@@ -267,8 +267,6 @@ export function createChatPaneMcpApps(options: {
       openLaunch(owner, detail, `:${detail.filePath ?? ""}`);
     }
   }
-
-  // Pane-local listeners keep split-view prompts with their iframe.
 
   const element = options.element;
   const stopEvents = [

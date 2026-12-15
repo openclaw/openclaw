@@ -54,6 +54,7 @@ beforeEach(async () => {
     vi.stubEnv(`OPENCLAW_${key}`, undefined);
   }
   vi.stubEnv("HOME", home);
+  vi.stubEnv("XDG_CONFIG_HOME", undefined);
   unitPath = path.join(home, ".config", "systemd", "user", "openclaw-gateway.service");
   await fs.mkdir(path.dirname(unitPath), { recursive: true });
 });

@@ -7,7 +7,6 @@ import type { PrepareDispatchOperationReadyState } from "./dispatch-from-config.
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 
-/** Only an eligible ACP takeover may consume an answer before acquiring a normal turn. */
 export async function resolveAcpQuestionTakeover(state: PrepareDispatchOperationReadyState) {
   const sessionKey = state.acpDispatchSessionKey;
   if (
@@ -34,7 +33,6 @@ export async function resolveAcpQuestionTakeover(state: PrepareDispatchOperation
   };
 }
 
-/** Acquires the dispatch-phase reply operation, or returns the refused dispatch result. */
 export async function acquireDispatchTurn(state: PrepareDispatchOperationReadyState) {
   const phase = state.activeRunSafeCommandTurn ? "command_resolution" : "dispatch";
   const acquisition = await state.traceReplyPhase(`reply.admit_${phase}`, () =>
@@ -52,16 +50,10 @@ export async function acquireDispatchTurn(state: PrepareDispatchOperationReadySt
   return undefined;
 }
 
-/**
- * The ACP takeover runs its turn, so it is admitted before the takeover. Admission leaves a
- * busy session's source unclaimed for queue policy, which ACP does not apply; the source
- * waits for its own mailbox claim instead, so its turn never queues behind it.
- */
 export async function acquireAcpDispatchTurn(state: PrepareDispatchOperationReadyState) {
   const refusal = await acquireDispatchTurn(state);
   const replyOptions = state.params.replyOptions;
   const input = readReplySourceInput(replyOptions);
-  // Controls resolve before any target turn; releasing a speculative claim would retire their source.
   if (
     refusal ||
     state.activeRunSafeCommandTurn ||
@@ -77,7 +69,6 @@ export async function acquireAcpDispatchTurn(state: PrepareDispatchOperationRead
     return { status: "complete" as const, result: state.finishReplyOperationAbortedDispatch() };
   }
   const claimedRefusal = await acquireDispatchTurn(state);
-  // A claim no operation adopted would hold the mailbox after this dispatch ends.
   if (!state.getDispatchReplyOperation() && input.claim) {
     releaseSessionControllerClaim(input.claim);
   }

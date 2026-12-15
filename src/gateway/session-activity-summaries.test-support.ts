@@ -112,7 +112,6 @@ export async function createActivityRecapSessionFixture(cfg: OpenClawConfig = {}
       lifecycleRevision: "lifecycle-1",
       updatedAt: 1,
     });
-    // Cleanup closes each test's database handle even when the worker survives.
     await prewarmSessionHistoryWorker({ agentId: scope.agentId, env: state.env });
     return state;
   } catch (error) {

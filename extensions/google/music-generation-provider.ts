@@ -46,7 +46,7 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
         `Google music generation supports at most ${GOOGLE_MAX_INPUT_IMAGES} reference images.`,
       );
     }
-    const apiKey = await resolveGoogleGenerationApiKey(req);
+    const apiKey = await resolveGoogleGenerationApiKey(req, "music-generation");
 
     const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_MUSIC_MODEL;
     if (req.format) {
@@ -65,8 +65,6 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       timeoutMs: operationTimeoutMs,
       label: "Google music generation",
     });
-    // Lyria promises audio for successful Clip responses, but has returned
-    // unblocked text-only payloads transiently. Never retry explicit stops.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const client = createGoogleGenAI({
         apiKey,

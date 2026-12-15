@@ -32,8 +32,11 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  groupHistoryScope,
+  isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
+  snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
 import {
@@ -101,20 +104,15 @@ export async function processMessage(params: {
   replyResolver: typeof getReplyFromConfig;
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
-  groupHistory?: GroupHistoryEntry[];
+  groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
   groupHistoryLimit?: number;
-  suppressGroupHistoryClear?: boolean;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
-  /** Pre-computed audio transcript from a caller-level preflight, used to avoid
-   * re-transcribing the same voice note once per broadcast agent.
-   * - string  → transcript obtained; use it directly, skip internal STT
-   * - null    → preflight was attempted but failed / returned nothing; skip internal STT
-   * - undefined (omitted) → caller did not attempt preflight; run internal STT as normal */
   preflightAudioTranscript?: string | null;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
+  onDirectDispatch?: () => void;
 }) {
   const admission = params.msg.admission;
   if (admission.ingress.admission !== "dispatch" && admission.ingress.admission !== "observe") {
@@ -140,7 +138,6 @@ export async function processMessage(params: {
       agentId: params.route.agentId,
       sessionKey: params.route.sessionKey,
     });
-  // A caller's null result is a completed preflight, so broadcast agents must not retry it.
   let audioTranscript: string | undefined = params.preflightAudioTranscript ?? undefined;
   if (
     params.preflightAudioTranscript === undefined &&
@@ -148,20 +145,14 @@ export async function processMessage(params: {
     params.msg.payload.media?.path
   ) {
     try {
-      audioTranscript = await transcribeWhatsAppAudioMessage(
-        params.cfg,
-        params.msg,
-        params.route.accountId,
-      );
+      audioTranscript = await transcribeWhatsAppAudioMessage(params.cfg, params.msg, params.route);
     } catch {
-      // Transcription failure is non-fatal: keep the empty caption and structured audio fact.
       if (shouldLogVerbose()) {
         logVerbose("whatsapp: audio preflight transcription failed, keeping structured audio");
       }
     }
   }
 
-  // Commands retain the original body; media facts and the transcript prevent duplicate STT.
   const msgForAgent: AdmittedWebInboundMessage =
     audioTranscript !== undefined
       ? {
@@ -203,17 +194,31 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
-  const visibleGroupHistory =
+  using snapshot =
+    conversationKind === "group" && params.groupHistory === undefined
+      ? snapshotGroupHistory(
+          params.groupHistories,
+          params.groupHistoryKey,
+          admission.ingress.admission === "dispatch",
+        )
+      : undefined;
+  const historySnapshot = params.groupHistory ?? snapshot;
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyVisibility = {
+    mode: contextVisibilityMode,
+    groupPolicy: inboundPolicy.groupPolicy,
+    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
+    authDir: account.authDir,
+  };
+  const visibleRows =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey) ?? [],
-          mode: contextVisibilityMode,
-          groupPolicy: inboundPolicy.groupPolicy,
-          groupAllowFrom: inboundPolicy.groupAllowFrom,
-          authDir: account.authDir,
+          history: historySnapshot?.entries ?? [],
+          ...historyVisibility,
         })
       : undefined;
 
+  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
     if (history.length > 0) {
@@ -238,9 +243,6 @@ export async function processMessage(params: {
     }
   }
 
-  // When statusReactions.enabled, a StatusReactionController takes over lifecycle
-  // signaling (queued → thinking → tool → done/error). The plain ackReaction is
-  // skipped so the same message slot isn't used for two competing systems.
   const statusReactionController =
     params.statusReactionController ??
     (params.cfg.messages?.statusReactions?.enabled === true && !params.ackAlreadySent
@@ -257,10 +259,6 @@ export async function processMessage(params: {
     void statusReactionController.setQueued();
   }
 
-  // Send ack reaction immediately upon message receipt (post-gating). Callers
-  // that do preflight work before processMessage can send it first and set
-  // ackAlreadySent so slow STT does not delay user-visible receipt feedback.
-  // Skip if the status reaction controller is handling lifecycle signaling.
   if (!statusReactionController && !params.ackReaction && params.ackAlreadySent !== true) {
     await maybeSendAckReaction({
       cfg: params.cfg,
@@ -355,8 +353,6 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  const shouldClearGroupHistory =
-    conversationKind === "group" && params.suppressGroupHistoryClear !== true;
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
@@ -428,10 +424,16 @@ export async function processMessage(params: {
       ingest: () => turnInput,
       preflight: () => ({ admission: turnAdmission }),
       onFinalize: (result) => {
-        // The shared history option also clears during failure cleanup. WhatsApp keeps pending
-        // context when dispatch fails so a later message can retry it.
-        if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          params.groupHistories.set(params.groupHistoryKey, []);
+        if (
+          historySnapshot &&
+          result.dispatched &&
+          turnAdmission.kind === "dispatch" &&
+          !result.dispatchResult.commandReply &&
+          !result.dispatchResult.queueCapRejected &&
+          !result.dispatchResult.collaborativeSteeringRefused &&
+          !result.dispatchResult.beforeAgentRunBlocked
+        ) {
+          historySnapshot.markConsumed();
         }
       },
       resolveTurn: () => {
@@ -478,9 +480,37 @@ export async function processMessage(params: {
             },
           },
           ...replyPlan,
+          replyOptions: {
+            ...replyPlan.replyOptions,
+            ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
+              ? {
+                  pendingGroupHistory: {
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
+                    ),
+                    limit: historyLimit,
+                    rowCount: visibleRows.length,
+                    includesSender: isWhatsAppGroupHistorySenderVisible.bind(
+                      null,
+                      historyVisibility,
+                    ),
+                  },
+                }
+              : {}),
+          },
         };
       },
     },
   });
-  return turnResult.dispatched ? (finalizeReply?.(turnResult.dispatchResult) ?? false) : false;
+  if (!turnResult.dispatched) {
+    return false;
+  }
+  if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
+    params.onDirectDispatch?.();
+  }
+  return finalizeReply?.(turnResult.dispatchResult) ?? false;
 }

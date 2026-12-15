@@ -2,6 +2,7 @@ import {
   buildMediaGenerationNormalizationMetadata,
   normalizeDurationToClosestMax,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type {
@@ -28,27 +29,33 @@ import type {
 const log = createSubsystemLogger("music-generation");
 
 type MusicGenerationRuntimeDeps = {
-  getProvider: typeof getMusicGenerationProvider;
-  listProviders: typeof listMusicGenerationProviders;
+  getProvider?: typeof getMusicGenerationProvider;
+  listProviders?: typeof listMusicGenerationProviders;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Generate music with provider fallback and capability-aware request normalization. */
 export async function generateMusic(
   params: GenerateMusicParams,
-  deps?: MusicGenerationRuntimeDeps,
+  deps: MusicGenerationRuntimeDeps = {},
 ): Promise<GenerateMusicRuntimeResult> {
-  if (deps) {
-    return runMusicGeneration(params, deps);
+  const { getProvider, listProviders, operatorAuthority } = deps;
+  if (getProvider && listProviders) {
+    return runMusicGeneration(params, { getProvider, listProviders, operatorAuthority });
   }
   return withAcquiredPluginCapabilityProviders(
     { key: "musicGenerationProviders", cfg: params.cfg },
-    (providers) => runMusicGeneration(params, createCapabilityProviderLookup(providers)),
+    (providers) =>
+      runMusicGeneration(params, {
+        ...createCapabilityProviderLookup(providers),
+        operatorAuthority,
+      }),
   );
 }
 
 async function runMusicGeneration(
   params: GenerateMusicParams,
-  deps: MusicGenerationRuntimeDeps,
+  deps: Required<Pick<MusicGenerationRuntimeDeps, "getProvider" | "listProviders">> &
+    Pick<MusicGenerationRuntimeDeps, "operatorAuthority">,
 ): Promise<GenerateMusicRuntimeResult> {
   const timeoutMs =
     params.timeoutMs ??
@@ -59,6 +66,7 @@ async function runMusicGeneration(
     listProviders: deps.listProviders,
     capability: "music",
     getProvider: (providerId) => deps.getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       log.warn(
         `music-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -128,7 +136,6 @@ async function runMusicGeneration(
           if (format) {
             const supportedFormats =
               caps.supportedFormatsByModel?.[candidate.model] ?? caps.supportedFormats ?? [];
-            // An empty list means the provider validates formats internally.
             if (
               !caps.supportsFormat ||
               (supportedFormats.length > 0 && !supportedFormats.includes(format))

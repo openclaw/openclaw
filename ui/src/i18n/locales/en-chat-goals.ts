@@ -14,9 +14,7 @@ const enChatGoals = {
       annotationUnsupported: "Send or remove annotations first. Your draft is unchanged.",
       actionPending: "Wait for the pending goal action.",
       invalidRequest: "Couldn’t update the goal. Check the objective and try again.",
-      outcomeUnknown: "Goal update not confirmed. Check its outcome before changing it.",
-      recoveryUnavailable:
-        "Couldn’t save the recovery request. Free browser storage and try again. Your goal update wasn’t sent.",
+      outcomeUnknown: "Couldn’t confirm the goal update. Try again; repeating it is safe.",
       admissionImmutable: "Retry or remove this request. To edit it, start a new goal.",
       replace: "Replace objective",
       resuming: "Resuming goal…",

@@ -113,7 +113,6 @@ function describeSpawnFailure(
   result: ReturnType<typeof spawnSync>,
   timeoutMs: number,
 ): string {
-  // Output-limit and timeout errors can also carry the signal used to stop the child.
   switch ((result.error as NodeJS.ErrnoException | undefined)?.code) {
     case "ENOBUFS":
       return `${label} exceeded its output limit`;
@@ -140,7 +139,6 @@ function withoutPackageScripts<T>(packageRoot: string, run: () => T): T {
   }
   delete packageJson.scripts;
 
-  // Callers provide unique disposable extracted trees, so this synchronous mutation is isolated.
   try {
     if ((originalMode & 0o200) === 0) {
       fs.chmodSync(packageJsonPath, originalMode | 0o200);
@@ -200,7 +198,6 @@ export function collectNpmPackInventory(packageRoot: string, options: NpmPackInv
   const startedAt = Date.now();
   try {
     const versionRunner = resolveNpm(["--version"]);
-    // npm reports this manifest's version; avoid booting its CLI just for diagnostics.
     const manifest: unknown = versionRunner.packageJsonPath
       ? JSON.parse(fs.readFileSync(versionRunner.packageJsonPath, "utf8"))
       : undefined;

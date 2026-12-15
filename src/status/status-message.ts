@@ -14,7 +14,6 @@ import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
@@ -23,7 +22,7 @@ import {
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
-import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
+import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
 import type {
@@ -91,6 +90,7 @@ type QueueStatus = {
 
 type StatusArgs = StatusMessageUsageArgs & {
   preparedUsage?: ReturnType<typeof resolveStatusMessageUsage>;
+  preparedTextVerbosity?: OpenAITextVerbosity;
   estimatedCostUsd?: number;
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
@@ -115,7 +115,6 @@ type StatusArgs = StatusMessageUsageArgs & {
   resolvedElevated?: ElevatedLevel;
   modelAuth?: string;
   selectedEndpoint?: string;
-  /** "not sent" when the session's last request to this OpenAI-style route had no prompt cache key. */
   selectedCacheKey?: string;
   activeModelAuth?: string;
   usageLine?: string;
@@ -307,8 +306,6 @@ export type StatusMessageParts = ReturnType<typeof buildStatusMessageParts>;
 
 export function buildStatusMessageParts(args: StatusArgs) {
   const now = Date.now();
-  // Derive the live wall clock here so both /status and session_status expose
-  // the same configured timezone without duplicating formatting at each caller.
   const cronNow = resolveCronStyleNow(args.config, now);
   const uptimeLine = args.uptimeValue ? `⏱️ Uptime: ${args.uptimeValue}` : undefined;
   const entry = args.sessionEntry;
@@ -468,9 +465,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
     initialFallbackState.active ||
     hasSessionAutoModelFallbackProvenance(entry) ||
     runtimeAliasModelEquivalent;
-  // A transcript-derived previous model must not pin a newly selected model to
-  // its old window. Once fallback provenance is established, the shared
-  // projector owns authored caps, runtime telemetry, and locked-session state.
   const useSelectedContext =
     entry?.modelSelectionLocked !== true &&
     runtimeDiffersFromSelected &&
@@ -561,26 +555,12 @@ export function buildStatusMessageParts(args: StatusArgs) {
         ? "elevated"
         : `elevated:${elevatedLevel}`
       : null;
-  const textVerbosityProvider = activeProvider?.trim();
-  const textVerbosityModel = activeModel?.trim();
-  const textVerbosity =
-    textVerbosityProvider === "openai" && textVerbosityModel
-      ? resolveOpenAITextVerbosity(
-          resolveExtraParams({
-            cfg: args.config,
-            provider: textVerbosityProvider,
-            modelId: textVerbosityModel,
-            agentId: args.agentId,
-          }),
-        )
-      : undefined;
+  const textVerbosity = args.preparedTextVerbosity;
   const fastModeValue = formatFastModeStatusValue({
     mode: fastMode,
     fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
   });
   const optionFlagsValue = [verboseLabel, traceLabel, elevatedLabel].filter(Boolean).join(" · ");
-  // Mode switches are individually tiny; one shared line keeps them scannable
-  // in both the plain body and the presentation table.
   const modesValue = [
     args.requestedThink && args.requestedThink !== thinkLevel
       ? `think ${thinkLevel} (requested ${args.requestedThink}; clamped)`
@@ -639,8 +619,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
       ? ` · pinned session; config primary ${configuredDefaultModelLabel} · clear /model default`
       : ` · auto fallback; config primary ${configuredDefaultModelLabel} · check provider`
     : "";
-  // A user-driven live switch that no completed turn has applied yet: surface
-  // it so /status does not imply the new selection is already running.
   const liveSwitchNote = entry?.liveModelSwitchPending ? " · ⏳ live switch pending" : "";
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
@@ -673,7 +651,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const cacheValue = formatCacheHitValue(inputTokens, cacheRead, cacheWrite);
   const cacheLine = cacheValue ? `🗄️ Cache: ${cacheValue}` : null;
   const costLine = costLabel ? `💵 Cost: ${costLabel}` : null;
-  // Show queue details only for a nonempty queue or explicit overrides.
   const queueHasSignal = (args.queue?.depth ?? 0) > 0 || args.queue?.showDetails === true;
   const compactionValue = formatCompactionStatus(entry);
   const contextPct =
@@ -758,9 +735,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   const contextBlock = (value: string | null | undefined): MessagePresentationBlock[] =>
     value?.trim() ? [{ type: "context", text: value }] : [];
-  // Presentation-only curation: the reference-UTC line and the rich-messages
-  // feature hint stay in the plain text body, where they are diagnostic; native
-  // renders keep one compact time-and-uptime line under the table.
   const presentationClockValue = cronNow
     ? `${cronNow.formattedTime} (${cronNow.userTimezone})`
     : undefined;
@@ -770,12 +744,8 @@ export function buildStatusMessageParts(args: StatusArgs) {
   ]
     .filter(Boolean)
     .join(" · ");
-  // Silence means nominal: the pressure line renders only when the context
-  // window is running hot, so its presence alone is the signal.
   const contextPressureLine =
     contextPct !== null && contextPct >= 80 ? `⚠️ Context ${contextPct}% full` : null;
-  // Lead with the product/version title and the clock so the card does not open
-  // straight into a table; the header row then just labels the two columns.
   const presentation: MessagePresentation = {
     title: versionLine,
     blocks: [
@@ -787,7 +757,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
         rows: statusRows,
         rowHeaderColumnIndex: 0,
       },
-      // A warning is not low-emphasis context; keep it a plain text block.
       ...(contextPressureLine ? [{ type: "text", text: contextPressureLine } as const] : []),
       ...contextBlock(mediaLine),
       ...contextBlock(args.usageLine),

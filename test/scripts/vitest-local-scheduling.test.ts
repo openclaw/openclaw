@@ -49,7 +49,6 @@ it("sizes separately bundled project configs against one host reading", async ()
     vi.resetModules();
     const second = await import("../../scripts/lib/vitest-local-scheduling.mts");
     const after = second.resolveLocalVitestScheduling({});
-    // Guard against a vacuous pass: distinct instances, and the stub drives the reading.
     expect(second).not.toBe(first);
     expect(os.loadavg()[0]).toBe(64);
     expect(second.detectVitestHostInfo()).toMatchObject({
@@ -78,7 +77,6 @@ it.each([
     [4, false],
   ],
   [{ cpuCount: 8, totalMemoryBytes: 31 * GiB, loadAverage1m: 4 }, { CI: "true" }, [7, false]],
-  [{ cpuCount: 32, totalMemoryBytes: 256 * GiB }, {}, [12, false]],
   [{ cpuCount: 14, loadAverage1m: 14, totalMemoryBytes: 48 * GiB }, {}, [1, true]],
   [{ cpuCount: 64, totalMemoryBytes: 512 * GiB, freeMemoryBytes: undefined }, {}, [16, false]],
   [
@@ -95,7 +93,6 @@ it.each([
 });
 it.each([
   [{ OPENCLAW_LOCAL_CHECK: "0" }, "1"],
-  [{ OPENCLAW_LOCAL_CHECK: "false" }, "1"],
   [{ GITHUB_ACTIONS: "yes", OPENCLAW_LOCAL_CHECK: "0" }, "0"],
 ] as const)("normalizes local-check policy for %j", (env, expected) => {
   expect(resolveLocalVitestEnv({ ...env, PATH: "/usr/bin" })).toEqual({

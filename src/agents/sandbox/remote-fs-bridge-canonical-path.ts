@@ -1,4 +1,3 @@
-/** Canonical path resolution for remote shell-backed sandbox mounts. */
 import path from "node:path";
 import type {
   SandboxBackendCommandParams,
@@ -20,8 +19,6 @@ export async function resolveRemoteCanonicalPath(params: {
   signal?: AbortSignal;
   runRemoteShellScript(command: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 }): Promise<RemoteCanonicalPath> {
-  // Canonicalize the nearest existing ancestor and append the missing suffix.
-  // This lets create/write operations validate paths that do not exist yet.
   const script = [
     "set -eu",
     'target="$1"',
@@ -35,7 +32,6 @@ export async function resolveRemoteCanonicalPath(params: {
     '  suffix="/$base$suffix"',
     '  cursor="$parent"',
     "done",
-    // Preserve path newlines through command substitution and response framing.
     'canonical=$(readlink -n -f -- "$cursor" && printf .)',
     "canonical=${canonical%.}",
     'canonical_root=$(readlink -n -f -- "$2" && printf .)',

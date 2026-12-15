@@ -5,7 +5,6 @@ import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
 import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 import { respondAsReasoningModel } from "./reasoning-upstream.test-support.js";
 
-// Setup's one-shot check behind a dialog must report a scripted provider's failures promptly.
 let inferenceRequests = 0;
 const reasonCaps: unknown[] = [];
 let upstreamMode: "error" | "hang" | "reason" = "error";
@@ -14,7 +13,6 @@ const fixture = createModelGatewayFixture({
   instanceName: "model-setup-provider-errors",
   createUpstream: () =>
     createServer((request, response) => {
-      // Catalog discovery must succeed before the inference failure under test.
       if (request.url === "/v1/models") {
         request.resume();
         response.writeHead(200, { "content-type": "application/json" });
@@ -25,7 +23,6 @@ const fixture = createModelGatewayFixture({
         const body = JSON.parse(raw.toString() || "{}");
         const inference = request.url?.endsWith("/chat/completions");
         inferenceRequests += inference ? 1 : 0;
-        // Thinks past the 256-token cap setup used to send, like measured reasoning models.
         if (inference && upstreamMode === "reason") {
           reasonCaps.push(body.max_completion_tokens ?? body.max_tokens);
           respondAsReasoningModel(request.url ?? "", body, response, 300);
@@ -43,6 +40,7 @@ const fixture = createModelGatewayFixture({
       providers: {
         "tencent-tokenhub": {
           baseUrl: `${base}/v1`,
+          remote: true,
           api: "openai-completions",
         },
       },
@@ -52,8 +50,6 @@ const fixture = createModelGatewayFixture({
 const { suite, open } = fixture;
 
 suite.define(() => {
-  // Under contention with a cold Vite build, browser and CLI startup can exhaust the
-  // outer budget alongside the real 30 s silent-provider check. Keep phase deadlines strict.
   it("reports failures promptly and passes a reasoning provider from Test & use", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
@@ -63,12 +59,11 @@ suite.define(() => {
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
         await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
-        // Adding the first provider already ran one check, which the 5xx also failed.
         expect(inferenceRequests).toBe(1);
         inferenceRequests = 0;
         const dialog = page.getByRole("dialog", { name: "Set up a model" });
         const startCheck = async () => {
-          await page.goto(await open("chat")); // Routes to Set up a model until one is verified.
+          await page.goto(await open("chat"));
           const test = page.getByRole("button", { name: "Test & use", exact: true });
           await page
             .locator("li, article, section, div")
@@ -78,20 +73,17 @@ suite.define(() => {
             .click({ timeout: 60_000 });
         };
 
-        // A 5xx is reported after one attempt, not after the chat retry ladder (~90 s).
         await startCheck();
         await dialog
           .getByText(/provider is busy or limiting requests/i)
           .waitFor({ timeout: 20_000 });
         expect(inferenceRequests).toBe(1);
 
-        // A silent remote API shows the wait and fails at 30 s, not 90 s.
         upstreamMode = "hang";
         await startCheck();
         await dialog.getByText(/Testing your AI connection… \d+s\. You can cancel/).waitFor();
         await dialog.getByText(/timed out/i).waitFor({ timeout: 45_000 });
 
-        // A reasoning model passes without an output cap and becomes the default.
         upstreamMode = "reason";
         await startCheck();
         await dialog.waitFor();
@@ -102,7 +94,6 @@ suite.define(() => {
           })
           .toBe(true);
         expect(await failure.isVisible()).toBe(false);
-        // A capped check spends 256 tokens thinking, then retries; the uncapped one asks once.
         expect(reasonCaps).not.toContain(256);
       },
     );

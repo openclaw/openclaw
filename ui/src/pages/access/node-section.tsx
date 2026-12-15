@@ -11,7 +11,6 @@ function NodeRow(props: {
   onRemove: (node: NodeRecord) => void;
 }) {
   const [confirming, setConfirming] = createSignal(false);
-  // A node carried by an owner device's approval belongs to that device.
   const ownerDevice = () =>
     props.node.ownerDevice
       ? props.link.ownerDevices?.find((device) => device.deviceFp === props.node.ownerDevice)
@@ -148,7 +147,7 @@ export function NodeSection(props: {
         >
           {(invite) => (
             <li class="ocid-access__row">
-              <div>
+              <div class="ocid-access__node-invite-info">
                 <strong>{invite().label}</strong>
                 <p class="ocid-access__hint">
                   {invite().status === "pending"

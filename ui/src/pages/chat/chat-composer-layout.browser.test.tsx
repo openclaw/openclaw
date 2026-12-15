@@ -215,7 +215,6 @@ describe("composer layout", () => {
       await settled();
       await settled();
       const before = f.editor().clientHeight;
-      // Context chrome must leave room for the editor inside the complete footer.
       f.props.footerContent = (
         <div style={{ height: "560px", "flex-shrink": "0" }}>Visible context</div>
       );
@@ -286,7 +285,6 @@ describe("composer layout", () => {
         Number.parseFloat(f.input().style.getPropertyValue("--chat-composer-editor-height-limit")),
       ).toBeLessThanOrEqual(budget + 1);
       const cap = f.input().style.getPropertyValue("--chat-composer-editor-height-limit");
-      // More page content makes the containing pane scroll independently of the draft.
       scroll.style.overflowY = "auto";
       const trailing = document.createElement("div");
       trailing.style.height = "800px";
@@ -321,9 +319,21 @@ describe("composer layout", () => {
 
   describe("border width control", () => {
     beforeEach(async () => {
-      // Production warms the lazy edge at idle; new-session tests cover intent loading.
       await prepareComposerWidthEdge();
     });
+
+    function startDrag(edge: HTMLElement, clientX: number) {
+      edge.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerId: 7,
+          isPrimary: true,
+          button: 0,
+          clientX: 300,
+          bubbles: true,
+        }),
+      );
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX }));
+    }
 
     function fixture(writable = true) {
       let width: string | undefined = "1081px";
@@ -447,16 +457,7 @@ describe("composer layout", () => {
         const edge = f.edge();
         const root = container.closest<HTMLElement>(".chat")!;
         const saved = root.style.getPropertyValue("--chat-thread-max-width");
-        edge.dispatchEvent(
-          new PointerEvent("pointerdown", {
-            pointerId: 7,
-            isPrimary: true,
-            button: 0,
-            clientX: 300,
-            bubbles: true,
-          }),
-        );
-        window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+        startDrag(edge, 330);
         expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
         if (reason === "blur") {
           window.dispatchEvent(new Event("blur"));
@@ -484,6 +485,7 @@ describe("composer layout", () => {
       expect(container.querySelector('[role="separator"]')).toBeNull();
       const stop = container.querySelector(".chat-send-btn--stop svg")!;
       expect(stop.getBoundingClientRect()).toMatchObject({ width: 18, height: 18 });
+      expect(getComputedStyle(stop.closest("button")!).contain).toContain("paint");
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       expect(f.width()).toBe("1081px");
       f.props.disabledBanner = undefined;
@@ -542,16 +544,7 @@ describe("composer layout", () => {
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       await settled();
       expect(f.width()).toBe("1061px");
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+      startDrag(edge, 330);
       const root = container.closest<HTMLElement>(".chat")!;
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1001px");
       disposeComposer(container);
@@ -566,16 +559,7 @@ describe("composer layout", () => {
       await settled();
       const edge = f.edge();
       const root = container.closest<HTMLElement>(".chat")!;
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: -2000 }));
+      startDrag(edge, -2000);
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
       await settled();
       const assertColumn = () => {
@@ -589,7 +573,6 @@ describe("composer layout", () => {
       };
       assertColumn();
       const saved = f.width();
-      // A docked side panel changes the containing region, not the saved preference.
       root.style.width = "1000px";
       await settled();
       await settled();
@@ -627,16 +610,7 @@ describe("composer layout", () => {
       await settled();
       const edge = f.edge();
       expect(edge).not.toBeNull();
-      edge.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          pointerId: 7,
-          isPrimary: true,
-          button: 0,
-          clientX: 300,
-          bubbles: true,
-        }),
-      );
-      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, clientX: 330 }));
+      startDrag(edge, 330);
       const root = container.closest<HTMLElement>(".chat")!;
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1021px");
       f.props.onComposerWidthChange = undefined;

@@ -17,13 +17,15 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   },
 }));
 
-// Import-resolution gating for this private helper is covered in sdk-alias.test.ts.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime-internal", () => ({
   fetchConfiguredLocalOriginWithSsrFGuard: fetchConfiguredLocalOriginWithSsrFGuardMock,
 }));
 
 beforeEach(() => {
-  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset();
+  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset().mockResolvedValue({
+    response: new Response(null, { status: 404 }),
+    release: async () => {},
+  });
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -345,8 +347,6 @@ describe("ollama embedding provider", () => {
     });
   });
 
-  // Vary the credential and the non-secret tenant header independently: only
-  // the tenant may change the cache key.
   it("keys custom endpoints by non-secret headers while excluding credentials", async () => {
     const createCustomProvider = (tenant: string, apiKey: string) =>
       memoryKey({

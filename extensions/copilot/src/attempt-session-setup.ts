@@ -167,12 +167,10 @@ export async function createCopilotSessionSetup(params: {
     promptBuild.prompt === input.prompt ? input : { ...input, prompt: promptBuild.prompt };
   const promptTools = promptPolicyResult?.tools ?? [];
   const finalDeveloperInstructions = promptBuild.developerInstructions;
-  // Restricted turns may expose native ask_user only when its policy-filtered
-  // OpenClaw equivalent survived the canonical tool catalog.
   const includeAskUser =
     !ringZeroSystemAgentRun &&
     (attemptInput.pluginHarnessToolPolicyRestricted !== true ||
-      promptTools.some((tool) => tool.name === "ask_user"));
+      (promptPolicyResult?.callableToolNames ?? []).includes("ask_user"));
   let promptImagesCount = 0;
   const emitLlmInput = (prompt: string, additionalContext?: string) => {
     if (settledToolFinalization) {

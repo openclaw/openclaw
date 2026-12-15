@@ -127,8 +127,6 @@ it("starts with current metadata and refreshes the stale persisted index after r
     packageBuild: { bundledDist: false },
   });
 
-  // Source readers intentionally select different bundled Doctor contracts.
-  // Observe the repaired index through the same built host as the Gateway.
   const listed = await instance.cli(["plugins", "list", "--json"]);
   expect(listed, listed.stderr).toMatchObject({ code: 0, signal: null });
   const reread = JSON.parse(listed.stdout) as {

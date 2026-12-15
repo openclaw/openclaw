@@ -46,7 +46,6 @@ export function ChatPermissionCard(props: {
       return entry?.status !== "granted" || Boolean(entry.state);
     });
   });
-  // Native cannot commit an enabled Location mode while macOS denies access.
   const disabled = createMemo(() =>
     remaining().filter(
       (id) =>
@@ -131,7 +130,6 @@ export function ChatPermissionCard(props: {
                 disabled={busy()}
                 onClick={() => {
                   const pending = grant();
-                  // The card can unmount before its outcome boundary observes the rejection.
                   void pending.catch(() => {});
                   setOperation({ promise: pending });
                 }}
@@ -156,7 +154,6 @@ export function ChatPermissionCard(props: {
         </Show>
         <Show when={!busy() && operation()} keyed>
           {({ promise }) => {
-            // Only failure renders; successful native actions have no content.
             const outcome = createMemo(() => promise, { loadingValue: undefined });
             return (
               <Errored fallback={(error) => <p role="alert">{coerceErrorMessage(error())}</p>}>

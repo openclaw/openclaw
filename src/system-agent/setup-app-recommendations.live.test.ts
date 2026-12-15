@@ -44,7 +44,6 @@ const config: OpenClawConfig = {
     },
   },
   agents: {
-    // Config-injected inference bypasses load-time roster materialization.
     entries: { main: {} },
     defaults: {
       model: { primary: `openai/${modelId}` },

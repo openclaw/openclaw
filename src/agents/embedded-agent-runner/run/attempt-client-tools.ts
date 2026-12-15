@@ -1,14 +1,16 @@
 import { getAgentToolAssistantTurnId } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
+  classifyAgentToolSource,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
 } from "../../../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { toClientToolDefinitions, toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeExecTool } from "../../code-mode-control-tools.js";
 import { isCoreToolResultMediaTrustedName } from "../../embedded-agent-tool-media.js";
-import type { ModelProfileToolSearchDefaults } from "../../model-profile.js";
+import type { ModelProfileToolSearchDefaults } from "../../model-profile.types.js";
 import type { AgentTool } from "../../runtime/index.js";
 import {
   createToolDefinitionFromAgentTool,
@@ -44,10 +46,8 @@ export function prepareEmbeddedAttemptClientTools(params: {
   codeModeControlsEnabledForRun: boolean;
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
-  /** Applies the session tool pin each time the surface is built, including permission refreshes. */
   pinTools?: (tools: AgentTool[]) => AgentTool[];
-  /** Records an on-demand catalog tool the model just called by name as a session direct tool. */
-  onPromoteTool?: (tool: AgentTool) => void;
+  readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
   sandboxSessionKey?: string;
   sessionAgentId: string;
@@ -59,10 +59,8 @@ export function prepareEmbeddedAttemptClientTools(params: {
   clientTools: EmbeddedRunAttemptParams["clientTools"];
   getToolAbortSignal?: () => AbortSignal;
 }) {
-  // Reserve synchronously so parallel client-tool batches preserve assistant source order.
   const clientToolCallSlots: EmbeddedAttemptClientToolCallSlot[] = [];
   const clientToolCallSlotsById = new Map<string, EmbeddedAttemptClientToolCallSlot>();
-  // Provider call ids repeat across assistant responses; slots are per issuing response.
   const clientToolCallSlotKey = (toolCallId: string) =>
     `${getAgentToolAssistantTurnId() ?? ""}\u0000${toolCallId}`;
   const reserveClientToolCallSlot = (toolCallId: string, toolName: string) => {
@@ -106,8 +104,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
       )
     : [];
   const buildSurface = (search: ToolSearchConfig) => {
-    const effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
-    // Raw names gate trusted local media passthrough; normalized aliases are insufficient.
+    let effectiveTools = params.pinTools?.(params.effectiveTools) ?? params.effectiveTools;
     const builtinToolNames = new Set<string>();
     const trustedLocalMediaToolNames = new Set<string>();
     for (const tool of params.uncompactedEffectiveTools) {
@@ -134,14 +131,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
       params.uncompactedEffectiveTools,
       params.replaySafetyOptions,
     );
-    // Only the marked Code Mode exec owns a resumable run; a plain shell exec of
-    // the same name must never be mistaken for one at tool completion. The marked
-    // controls exist only on the post-catalog `effectiveTools` surface.
     const codeModeExecToolNames = new Set(
       effectiveTools.filter((tool) => isCodeModeExecTool(tool)).map((tool) => tool.name),
     );
-    // Only a tool author can opt a tool into delivering its result as the source reply.
-    // Names are policy-normalized because completion and terminal hooks compare them so.
     const sourceReplyCapableToolNames = new Set(
       params.uncompactedEffectiveTools
         .filter((tool) => "canDeliverSourceReply" in tool && tool.canDeliverSourceReply === true)
@@ -164,8 +156,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
     );
-    // Terminal observations are name-only, so ownership is valid only when one
-    // concrete OpenClaw or client tool owns the normalized name.
     const sideEffectToolOwners = collectSideEffectToolOwners(
       [...params.uncompactedEffectiveTools, ...clientToolDefs],
       {
@@ -175,7 +165,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
           ),
       },
     );
+    const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
     const clientToolSearch = addClientToolsToToolCatalog({
+      reservedMcpNames,
       tools: clientToolDefs,
       enabled:
         params.codeModeControlsEnabledForRun || (search.enabled && search.mode !== "directory"),
@@ -192,6 +184,38 @@ export function prepareEmbeddedAttemptClientTools(params: {
       });
     }
 
+    if (clientToolDefs.length > 0) {
+      const directClientNames = new Set(
+        clientToolDefs.map((tool) => normalizeToolPolicyName(tool.name)),
+      );
+      const hostNames = new Set(Array.from(builtinToolNames, normalizeToolPolicyName));
+      effectiveTools = effectiveTools.filter((tool) => {
+        if (isAgentToolExecutionAvailable(tool)) {
+          return true;
+        }
+        const name = normalizeToolPolicyName(tool.name);
+        return !directClientNames.has(name) || hostNames.has(name);
+      });
+      const finalClientToolNameConflicts = findClientToolNameConflicts({
+        tools: (params.clientTools ?? []).filter((tool) =>
+          directClientNames.has(normalizeToolPolicyName(tool.function?.name ?? "")),
+        ),
+        existingToolNames: [
+          ...(reservedMcpNames ?? []),
+          ...effectiveTools
+            .filter(
+              (tool) => !getPluginToolMeta(tool) || classifyAgentToolSource(tool).source === "mcp",
+            )
+            .map((tool) => tool.name),
+        ],
+      });
+      if (finalClientToolNameConflicts.length > 0) {
+        throw new Error(
+          `${CLIENT_TOOL_NAME_CONFLICT_PREFIX} ${finalClientToolNameConflicts.join(", ")}`,
+        );
+      }
+    }
+
     const customTools = toToolDefinitions(
       effectiveTools,
       params.catalogToolHookContext,
@@ -200,7 +224,9 @@ export function prepareEmbeddedAttemptClientTools(params: {
     const allCustomTools = [...customTools, ...clientToolDefs];
     const toolUsageIdsByName = isToolUsageRecordingEnabled(params.attempt)
       ? bindToolUsageIds(
-          params.deferredDirectoryToolsCallable ? params.uncompactedEffectiveTools : effectiveTools,
+          params.toolSearchCatalogRef?.current || params.deferredDirectoryToolsCallable
+            ? params.uncompactedEffectiveTools
+            : effectiveTools,
           clientToolDefs.map((tool) => tool.name),
         )
       : undefined;
@@ -225,7 +251,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
   return {
     ...current,
     refreshTools: () => {
-      // A refresh may change authored settings, while the selected model profile is run-owned.
       const next = buildSurface(
         resolveToolSearchConfig(params.toolSearchRuntimeConfig, params.toolSearchProfileDefaults),
       );

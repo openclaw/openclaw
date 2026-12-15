@@ -10,9 +10,13 @@ import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import * as providerRuntime from "../../plugins/provider-runtime.js";
 import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
-import { prepareOpenClawModelProfiles, type PreparedModelProfile } from "../model-profile.js";
+import { readAccessProgramFallback } from "../access-program-fallback.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
+import type { PreparedModelProfile } from "../model-profile.types.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./build.js";
 
@@ -70,7 +74,126 @@ function preparedHandle(
 }
 
 describe("AgentRuntimePlan", () => {
+  it("defers configured profile selection until an explicit deferred plan needs transport", () => {
+    const config = {
+      agents: {
+        defaults: { modelProfile: "fixture/missing" },
+        entries: { worker: { modelProfile: "auto" } },
+      },
+    };
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const deferred = buildPlan({ config, harnessRuntime: "codex", modelProfile: undefined });
+      expect(deferred.modelProfile).toBeUndefined();
+      expect(
+        deferred.prompt.resolveSystemPromptContribution({
+          provider: "openai",
+          modelId: "gpt-5.4",
+          promptMode: "full",
+        }),
+      ).toBeUndefined();
+      expect(resolve).not.toHaveBeenCalled();
+
+      expect(() => deferred.transport.extraParams).toThrow("Unknown profile: fixture/missing");
+      const selected = buildPlan({ config, agentId: "worker", harnessRuntime: "codex" });
+      expect(selected.modelProfile?.resolved.profileId).toBe("openclaw/openai-gpt-5");
+      expect(selected.modelProfile?.resolved.selection.source).toBe("class");
+      expect(() => buildPlan({ config, harnessRuntime: "codex" })).toThrow(
+        "Unknown profile: fixture/missing",
+      );
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("replaces a stale candidate selection while preserving explicit native prompt deferral", () => {
+    const original = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      runtime: "openclaw",
+    });
+    const plan = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+    });
+    expect(plan.modelProfile?.resolved.profileId).toBe("openclaw/base");
+    expect(plan.modelProfile?.resolved.selection.source).toBe("defaults-explicit");
+    expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    const deferred = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+      modelProfile: undefined,
+    });
+    expect(deferred.modelProfile).toBeUndefined();
+    expect(
+      deferred.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      }),
+    ).toBeUndefined();
+  });
+
   afterEach(() => resetConfigRuntimeState());
+
+  it("consumes the candidate's prepared profile without selecting another", () => {
+    const prepared = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      runtime: "openclaw",
+    });
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const plan = buildPlan({ preparedModelProfile: prepared });
+      const contribution = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      void plan.transport.extraParams;
+      expect(plan.modelProfile).toBe(prepared.modelProfile);
+      expect(contribution?.stablePrefix).toContain("<persona_latch>");
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "keeps the captured profile policy authoritative (present: %s)",
+    (present) => {
+      const retainedLowerer = vi.fn(() => ({ owner: "retained" }));
+      const capturedLowerer = vi.fn(() => ({ owner: "captured" }));
+      const retainedPrompt = vi.fn(() => ({ stablePrefix: "Retained prompt owner." }));
+      const prepared = prepareCandidateModelProfile({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        runtime: "openclaw",
+        policy: present ? { prepareModelProfileExtraParams: capturedLowerer } : undefined,
+      });
+      const plan = buildPlan({
+        preparedModelProfile: prepared,
+        providerRuntimeHandle: preparedHandle({
+          id: "openai",
+          label: "Retained provider",
+          auth: [],
+          prepareModelProfileExtraParams: retainedLowerer,
+          resolveSystemPromptContribution: retainedPrompt,
+        }),
+      });
+      expect(plan.transport.extraParams).toEqual(present ? { owner: "captured" } : {});
+      expect(retainedLowerer).not.toHaveBeenCalled();
+      expect(capturedLowerer).toHaveBeenCalledTimes(present ? 1 : 0);
+      plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(retainedPrompt).toHaveBeenCalledOnce();
+    },
+  );
 
   it("prepares one immutable model profile per selected attempt", () => {
     const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
@@ -105,7 +228,7 @@ describe("AgentRuntimePlan", () => {
     }
   });
 
-  it("preserves an explicitly deferred native profile without selecting a substitute", () => {
+  it("defers the native prompt profile while preparing original transport defaults once", () => {
     const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
     try {
       const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
@@ -117,6 +240,46 @@ describe("AgentRuntimePlan", () => {
           promptMode: "full",
         }),
       ).toBeUndefined();
+      expect(plan.transport.extraParams).toMatchObject({
+        parallel_tool_calls: true,
+        text_verbosity: "low",
+      });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        {
+          providerId: "openai",
+          canonicalModelId: "gpt-5.4",
+          wireModelId: gpt54Model.id,
+          runtime: "codex",
+          task: "chat",
+        },
+        undefined,
+        expect.any(Object),
+      );
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
+  it("reuses the prepared native transport without resolving its deferred prompt profile", () => {
+    const prepared = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      runtime: "codex",
+      policy: resolveProviderModelProfilePolicy({ provider: "openai" }),
+    });
+    const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
+    try {
+      const plan = buildPlan({
+        harnessRuntime: "codex",
+        modelProfile: undefined,
+        preparedModelProfile: prepared,
+      });
+      expect(plan.modelProfile).toBeUndefined();
+      expect(plan.transport.extraParams).toMatchObject({
+        parallel_tool_calls: true,
+        text_verbosity: "low",
+      });
       expect(resolve).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
@@ -160,7 +323,6 @@ describe("AgentRuntimePlan", () => {
         providerId: "openai",
         canonicalModelId: "gpt-5.4",
       });
-      // This is the SDK input contract: canonical resolved data, without duplicate prompt fields.
       const supplied: PreparedModelProfile = { resolved: selected.resolved };
       const owner = vi.fn((_context: ProviderSystemPromptContributionContext) => ({
         dynamicSuffix: "Provider-owned turn policy.",
@@ -360,9 +522,8 @@ describe("AgentRuntimePlan", () => {
           },
         });
       expect(build().transport.resolveExtraParams().accessPrograms).toEqual({ cyber: "standard" });
-      // A model that cannot run at Standard defaults to its one advertised program.
       expect(build(undefined, ["daybreak_red"]).transport.extraParams.accessPrograms).toEqual({
-        cyber: "daybreak_red",
+        cyber: "standard",
       });
       expect(
         build(undefined, ["standard", "daybreak_blue"]).transport.extraParams.accessPrograms,
@@ -370,6 +531,14 @@ describe("AgentRuntimePlan", () => {
       expect(
         build({ cyber: "standard" }, ["daybreak_red"]).transport.extraParams.accessPrograms,
       ).toEqual({ cyber: "standard" });
+      expect(
+        build({ cyber: "daybreak_blue" }, ["standard", "daybreak_red"]).transport.extraParams
+          .accessPrograms,
+      ).toEqual({ cyber: "standard" });
+      expect(
+        build({ cyber: "daybreak_red" }, ["standard", "daybreak_blue"]).transport.extraParams
+          .accessPrograms,
+      ).toEqual({ cyber: "daybreak_blue" });
       const configured = build({ cyber: "daybreak_blue" });
       expect(configured.transport.resolveExtraParams().accessPrograms).toEqual({
         cyber: "daybreak_blue",
@@ -380,6 +549,17 @@ describe("AgentRuntimePlan", () => {
         }).accessPrograms,
       ).toEqual({ cyber: "daybreak_red" });
       expect(build({}).transport.resolveExtraParams().accessPrograms).toEqual({});
+      expect(
+        readAccessProgramFallback(
+          build({ cyber: "daybreak_blue" }, ["standard"]).transport.extraParams,
+        ),
+      ).toEqual({ previous: "daybreak_blue", program: "standard" });
+      expect(
+        readAccessProgramFallback(build({ cyber: "daybreak_blue" }).transport.extraParams),
+      ).toBeUndefined();
+      expect(
+        readAccessProgramFallback(build(undefined, ["daybreak_red"]).transport.extraParams),
+      ).toBeUndefined();
     },
   );
 

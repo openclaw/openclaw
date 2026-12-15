@@ -79,7 +79,6 @@ const PROFILES = [
   profile("p-dev", "Dev Patel", "operator", "default"),
   profile("p-lena", "Lena Fischer", "operator", "default"),
   profile("p-maya", "Maya Chen", "collaborator", "assigned"),
-  // Roles never apply to the gateway owner; the page neither counts nor lists it.
   profile("gateway-owner", "gateway-owner", "operator", "default"),
 ];
 
@@ -227,26 +226,34 @@ suite.define(() => {
     });
   });
 
-  it("drops an unsaved draft when another role opens", async () => {
+  it("keeps unsaved edits with their role through browser Back", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      await openRoles(page, undefined, "?role=collaborator");
-      await page.getByText("What this role allows").waitFor();
-      await page
-        .locator("label.roles-scope")
-        .filter({ hasText: "Approve agent actions" })
-        .locator("input")
-        .check();
+      await openRoles(page);
+      const collaborator = page.locator(".settings-row--nav").filter({ hasText: "collaborator" });
+      await collaborator.click();
+      const access = page.locator('[id="role.sessions.others"] select');
+      await access.selectOption("view");
       await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
-      await page.evaluate(() => {
-        history.pushState(null, "", "/settings/roles?role=operator");
-        dispatchEvent(new PopStateEvent("popstate"));
-      });
+      await page.goBack();
+      await collaborator.getByText("Unsaved changes", { exact: true }).waitFor();
+      await page
+        .locator(".settings-row--nav")
+        .filter({ hasText: /^operator/ })
+        .click();
       await expect
         .poll(() => page.locator(".content-header .page-title").textContent())
         .toBe("operator");
       await expect
         .poll(() => page.getByRole("region", { name: "Unsaved changes" }).count())
         .toBe(0);
+      await page.goBack();
+      await collaborator.click();
+      await page.getByRole("region", { name: "Unsaved changes" }).waitFor();
+      expect(await access.inputValue()).toBe("view");
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+      await page.goBack();
+      await collaborator.waitFor();
+      expect(await collaborator.getByText("Unsaved changes").count()).toBe(0);
     });
   });
 
@@ -262,7 +269,9 @@ suite.define(() => {
           .uncheck();
       }
       await expect
-        .poll(() => page.getByText("Choose at least one permission.", { exact: false }).count())
+        .poll(() =>
+          page.getByText("Select at least one Gateway permission.", { exact: false }).count(),
+        )
         .toBe(1);
       await expect
         .poll(() => page.getByRole("button", { name: "Save", exact: true }).isDisabled())
@@ -349,7 +358,9 @@ suite.define(() => {
       const dialog = page.locator(".roles-dialog");
       await dialog.getByLabel("Role name").fill("Design Reviewers");
       await expect
-        .poll(() => dialog.getByText("Use 1–64 lowercase", { exact: false }).count())
+        .poll(() =>
+          dialog.getByText("Start with a lowercase letter (a–z).", { exact: false }).count(),
+        )
         .toBe(1);
       await dialog.getByLabel("Role name").fill("design-reviewers");
       await proof(page, "roles-create");
@@ -380,7 +391,6 @@ suite.define(() => {
       expect(await dialog.getByText("gateway-owner").count()).toBe(0);
       await proof(page, "roles-enable-default");
       const listed = (await gateway.getRequests("users.list")).length;
-      // Hold the assignment so the in-progress state is observable.
       await gateway.setMethodDelay("users.setRole", 1500);
       await dialog.getByRole("button", { name: "Turn on roles" }).click();
       const busy = dialog.locator("button[aria-busy='true']");
@@ -388,7 +398,6 @@ suite.define(() => {
       expect(await busy.locator(".btn__spinner").count()).toBe(1);
       await expect.poll(() => dialog.count()).toBe(0);
       expect((await gateway.getRequests("config.patch")).length).toBe(1);
-      // Who has each role is reloaded after the assignment and again after the default.
       await expect
         .poll(async () => (await gateway.getRequests("users.list")).length)
         .toBe(listed + 2);
@@ -415,7 +424,6 @@ suite.define(() => {
       await dialog.locator(".roles-picker__row").filter({ hasText: "Lena Fischer" }).click();
       await gateway.setMethodDelay("users.setRole", 1500);
       await dialog.getByRole("button", { name: "Turn on roles" }).click();
-      // Others are assigned first; the Gateway closes your connection when your own role changes.
       await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
       const requests = await gateway.getRequests("users.setRole");
       expect(requests.map((request) => request.params)).toEqual([
@@ -459,7 +467,6 @@ suite.define(() => {
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "?role=collaborator", {
         config: { gateway: { roles: roles as typeof config.gateway.roles } },
-        // Without a default role, a saved assignment is not yet anyone's effective role.
         usersList: {
           profiles: [
             {

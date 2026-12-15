@@ -52,7 +52,6 @@ it.each([false, true])(
       }
       const database = openOpenClawStateDatabase({ env });
       writeExecApprovalsConfigRow({ db: database.db, file: { version: 1 }, raw, now: 73 });
-      // Seed the retired layout through SQL; current policy writes reject embedded credentials.
       database.db
         .prepare(
           "UPDATE exec_approvals_config SET raw_json = ?, socket_path = ?, has_socket_token = 1 WHERE config_key = 'current'",

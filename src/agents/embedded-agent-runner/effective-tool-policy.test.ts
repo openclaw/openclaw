@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { applyFinalEffectiveToolPolicy } from "./effective-tool-policy.js";
@@ -27,12 +28,13 @@ async function applyFinalPolicy(
     bundledTools: AnyAgentTool[];
     config?: OpenClawConfig;
     warn?: (message: string) => void;
+    fixedListing?: boolean;
   } & Pick<
     ConversationCapabilityProfileParams,
-    "sessionKey" | "messageProvider" | "senderId" | "groupId" | "groupChannel"
+    "sessionKey" | "messageProvider" | "senderId" | "groupId" | "requesterOrigin"
   >,
 ): Promise<AnyAgentTool[]> {
-  const { bundledTools, config, warn, ...profileParams } = params;
+  const { bundledTools, config, warn, fixedListing, ...profileParams } = params;
   return applyFinalEffectiveToolPolicy({
     bundledTools,
     config,
@@ -41,6 +43,7 @@ async function applyFinalPolicy(
       ...profileParams,
     }),
     warn: warn ?? (() => {}),
+    fixedListing,
   });
 }
 
@@ -97,8 +100,8 @@ describe("applyFinalEffectiveToolPolicy", () => {
     expect(filtered.map((tool) => tool.name)).toEqual(["mcp__bundle__fs_read"]);
   });
 
-  it("applies channel-normalized per-sender policy to bundled tools", async () => {
-    const filtered = await applyFinalPolicy({
+  it("lists a bundled tool a channel-normalized per-sender policy denies, and refuses its call", async () => {
+    const listed = await applyFinalPolicy({
       bundledTools: [makeTool("mcp__bundle__exec"), makeTool("mcp__bundle__read")],
       config: {
         tools: {
@@ -109,9 +112,12 @@ describe("applyFinalEffectiveToolPolicy", () => {
       },
       messageProvider: "teams",
       senderId: "alice",
+      fixedListing: true,
     });
 
-    expect(filtered.map((tool) => tool.name)).toEqual(["mcp__bundle__read"]);
+    expect(listed.map((tool) => tool.name)).toEqual(["mcp__bundle__exec", "mcp__bundle__read"]);
+    expect(listed.map(isAgentToolExecutionAvailable)).toEqual([false, true]);
+    expect((await listed[0]!.execute("call", {})).details).toMatchObject({ gated: true });
   });
 
   it("returns the empty array unchanged when there are no bundled tools", async () => {
@@ -123,18 +129,32 @@ describe("applyFinalEffectiveToolPolicy", () => {
     expect(filtered).toStrictEqual([]);
   });
 
-  it.each(["agent:alice:discord:group:111", "agent:alice:main"])(
-    "drops caller-provided group metadata absent from session %s (fail-closed)",
+  it.each(["agent:alice:whatsapp:group:111", "agent:alice:main"])(
+    "applies group policy from the requester origin, not a loose group id, in %s",
     async (sessionKey) => {
-      const warnings = await warningsFor({
+      const params = {
+        bundledTools: [pluginTool()],
+        config: {
+          channels: {
+            whatsapp: { groups: { "admin-group": { tools: { deny: ["bundle-mcp"] } } } },
+          },
+        } satisfies OpenClawConfig,
         sessionKey,
-        groupId: "admin-group",
-        groupChannel: "#admin",
-      });
+        messageProvider: "whatsapp",
+      };
+      const loose = await applyFinalPolicy({ ...params, groupId: "admin-group" });
+      expect(loose.map((tool) => tool.name)).toEqual(["bundleProbe__bundle_probe"]);
 
-      expect(warnings).toContain(
-        "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
-      );
+      const admitted = await applyFinalPolicy({
+        ...params,
+        requesterOrigin: {
+          sessionKey,
+          messageProvider: "whatsapp",
+          chatType: "group",
+          groupId: "admin-group",
+        },
+      });
+      expect(admitted).toEqual([]);
     },
   );
 

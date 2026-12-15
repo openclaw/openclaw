@@ -4,9 +4,9 @@ import {
   embeddedAgentLog,
   loadCodexBundleMcpThreadConfig,
   supportsModelTools,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
 import {
@@ -102,14 +102,10 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     attemptClientFactory === getLeasedSharedCodexAppServerClient &&
     !connection.runtimeArtifactRequest
   ) {
-    // Startup later leases this same keyed client. Start process/auth initialization
-    // while tools and prompt context are still being prepared.
     void getSharedCodexAppServerClient({
       ...clientOptions,
-      // Process startup retains the existing synchronous boot-admission guard.
       assertCurrent: connection.assertLegacyCurrent,
     }).catch((error: unknown) => {
-      // Startup owns retry/error handling; prewarm failure cannot fail the turn early.
       embeddedAgentLog.debug("codex app-server client prewarm failed", { error });
     });
   }
@@ -122,21 +118,18 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
   const effectiveRuntimeModelId = usesSupervisionConnection
     ? (mutable.startupBinding?.model ?? "codex-native")
     : (connection.options.runtimeModelId ?? params.modelId);
-  // Same-generation model switches reuse the thread, but not its observed window.
   const threadReportedContextTokens = isSameCodexModelId(
     mutable.startupBinding?.model,
     effectiveRuntimeModelId,
   )
     ? mutable.startupContextTokens
     : undefined;
-  // A cap lowered after the thread reported its window still bounds the budget.
   const effectiveContextTokenBudget = usesSupervisionConnection
     ? undefined
     : (params.contextTokenBudget ??
       (threadReportedContextTokens !== undefined && params.authoredContextTokenCap !== undefined
         ? Math.min(threadReportedContextTokens, params.authoredContextTokenCap)
         : (threadReportedContextTokens ?? params.authoredContextTokenCap)));
-  // Keep observed capacity out of runtimeParams: it is not a thread policy change.
   const {
     authProfileId: _outerAuthProfileId,
     authoredContextTokenCap: _outerAuthoredContextTokenCap,
@@ -149,7 +142,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     requestedModelId: _outerRequestedModelId,
     fallbackReason: _outerFallbackReason,
     degradedReason: _outerDegradedReason,
-    thinkLevel: _outerThinkLevel,
     fastMode: _outerFastMode,
     ...paramsWithoutOuterNativeOwnership
   } = params;
@@ -163,15 +155,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: undefined,
     maxTokens: undefined,
-  } as unknown as EmbeddedRunAttemptParams["model"];
+  } as unknown as CodexRunAttemptParams["model"];
   const legacyScheduledAppRecoveryPrompt = buildLegacyScheduledCodexAppRecoveryPrompt(params);
-  const runtimeParams: EmbeddedRunAttemptParams = usesSupervisionConnection
+  const runtimeParams: CodexRunAttemptParams = usesSupervisionConnection
     ? {
         ...paramsWithoutOuterNativeOwnership,
         provider: "codex",
         modelId: effectiveRuntimeModelId,
         model: supervisedRuntimeModel,
-        thinkLevel: _outerThinkLevel,
         fastMode: _outerFastMode,
         sessionKey: contextSessionKey,
       }
@@ -188,7 +179,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           : {}),
         ...(startupAuthProfileId ? { authProfileId: startupAuthProfileId } : {}),
       };
-  // A materialized native binding can supply the early estimate and the later request.
   const nativeBinding =
     usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
       ? mutable.startupBinding
@@ -226,7 +216,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     toolOverrides: params.toolOverrides,
   });
   const metadataSnapshot = params.preparedModelRuntime?.metadataSnapshot;
-  // Scoped snapshots are partial views and cannot replace complete bundle discovery.
   const bundleManifestRegistry =
     metadataSnapshot?.pluginIds === undefined ? metadataSnapshot?.manifestRegistry : undefined;
   const bundleMcpThreadConfig = await loadCodexBundleMcpThreadConfig({
@@ -248,8 +237,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     (bundleMcpThreadConfig.staticServerNames.length > 0 ||
       mutable.startupBinding?.configuredMcpOwnershipVersion === 1);
   const cronCreatorAuthorityCapability = params.cronCreatorAuthorityCapability;
-  // Senderless local operator RPCs prove freshness with the host-minted exact-run
-  // capability; do not promote that fact to general sender ownership.
   const hasFreshCreatorAuthority =
     cronCreatorAuthorityCapability?.active === true &&
     !(
@@ -324,7 +311,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           throw error;
         }
         connection.assertCurrent();
-        // Choose the existing sandbox-backed tools before their catalog and prompt are built.
         nativeToolSurfaceEnabled = false;
         embeddedAgentLog.info("Codex managed-only hooks require sandbox-backed OpenClaw tools");
       } finally {
@@ -354,8 +340,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         ? mutable.startupBinding?.webSearchThreadConfigFingerprint
         : undefined;
     let nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
-    // The bound thread owns its established search policy, not the daemon's current
-    // provider defaults. Explicit OpenClaw policy changes still pass the lifecycle checks.
     if (isCodexResponsesOAuth(startupPreparedAuth)) {
       nativeProviderWebSearchSupport = "supported";
     } else if (
@@ -443,7 +427,6 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
 
 export type CodexAttemptRuntime = Awaited<ReturnType<typeof prepareCodexAttemptRuntime>>;
 
-// Codex stores the unqualified model ("gpt-5.5") while OpenClaw may run "openai/gpt-5.5".
 function isSameCodexModelId(a: string | undefined, b: string | undefined): boolean {
   const left = a?.trim().toLowerCase();
   const right = b?.trim().toLowerCase();

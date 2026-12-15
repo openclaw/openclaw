@@ -53,7 +53,6 @@ export const GOOGLE_REALTIME_VOICE_METADATA = {
   capabilities,
 } satisfies Partial<RealtimeVoiceProviderPlugin>;
 
-// Use the same model facts for discovery and admission, including the registered lazy provider.
 export function withGoogleLiveCapabilities(
   provider: RealtimeVoiceProviderPlugin,
 ): RealtimeVoiceProviderPlugin {
@@ -81,7 +80,14 @@ export function withGoogleLiveCapabilities(
     resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveCapabilities(ctx),
     resolveGatewayRelayCapabilities: resolveCapabilities,
   };
-  return Object.assign(provider, {
-    [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: api,
-  });
+  return Object.defineProperty(
+    provider,
+    Symbol.for("openclaw.internal.realtime-voice-provider.v1"),
+    {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: api,
+    },
+  );
 }

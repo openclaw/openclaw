@@ -328,7 +328,12 @@ describe("registered maintenance commands", () => {
       triageCommand,
       { json: false, noExport: false, run: false, agent: "qwen" },
     ],
-    ["dashboard --no-open --json", dashboardCommand, { noOpen: true, json: true }],
+    [
+      "dashboard --no-open --json",
+      dashboardCommand,
+      { noOpen: true, json: true, browserOnly: false },
+    ],
+    ["dashboard --json --browser-only", dashboardCommand, { json: true, browserOnly: true }],
   ] as const)("dispatches %s", async (args, command, options) => {
     await runCli(args);
     expect(command).toHaveBeenCalledExactlyOnceWith(
@@ -352,7 +357,6 @@ describe("registered maintenance commands", () => {
     expectFailure(message, json);
   });
 
-  // Other commands keep the default disposition; Node already resets an inherited ignore.
   it.each([
     {
       case: "triage drains cleanup and exits 129",

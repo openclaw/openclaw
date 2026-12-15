@@ -3,7 +3,6 @@ import { request as httpRequest, Server } from "node:http";
 import { Socket } from "node:net";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
-// Covers native hook relay registration, bridge invocation, and approval state.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +66,6 @@ function invokeRelay(
   return invokeNativeHookRelay({ provider: "codex", relayId, event, rawPayload, ...options });
 }
 
-/** Array slot and toJSON tricks that serialize even though Object.values skips them. */
 function withHiddenArraySlot(first: number, hidden: number) {
   return Object.defineProperty([first], "1", { value: hidden, enumerable: false });
 }
@@ -76,7 +74,6 @@ function withHiddenToJson(serialized: unknown) {
   return Object.defineProperty({}, "toJSON", { value: () => serialized, enumerable: false });
 }
 
-/** Sends Codex's exact hook stdin text through the real CLI into the real relay. */
 async function rewriteMcpThroughCli(
   toolInputText: string,
   { rewrite = { label: "new" }, outerFields = "" }: { rewrite?: object; outerFields?: string } = {},
@@ -278,8 +275,6 @@ type NativeHookRelaySharedStateForTests = {
 };
 
 function getNativeHookRelaySharedStateForTests(): NativeHookRelaySharedStateForTests {
-  // Native relay state is intentionally shared on globalThis so duplicate
-  // module imports in one process still see one approval/bridge registry.
   const state = (
     globalThis as typeof globalThis & {
       [key: symbol]: NativeHookRelaySharedStateForTests | undefined;
@@ -617,7 +612,6 @@ describe("native hook relay registry", () => {
         await vi.advanceTimersByTimeAsync(6);
       }
       expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeUndefined();
-      // Authority closes synchronously; locator removal completes with the bridge work.
       await relay.drain();
       expect(await testing.getNativeHookRelayBridgeRecordForTests(relay.relayId)).toBeUndefined();
       await expect(
@@ -1030,7 +1024,6 @@ describe("native hook relay registry", () => {
         runId: "run-successor",
         allowedEvents: ["post_tool_use"],
       });
-      // The grace begins after durable removal, while successor publication is held explicitly.
       await removed.promise;
       await vi.advanceTimersByTimeAsync(250);
       await first.drain();
@@ -1082,8 +1075,6 @@ describe("native hook relay registry", () => {
       if (!argv) {
         throw new Error("Expected generated relay command to parse");
       }
-      // Hold successor startup, while keeping the retired listener and real
-      // read-only locator lookup intact across the CLI registration deadline.
       const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(function (
         this: Server,
       ) {
@@ -1349,7 +1340,6 @@ describe("native hook relay registry", () => {
         generation = relay.generation;
         const record = await waitForNativeHookRelayBridgeRecord(relayId);
         await nativeHookRelayStore.writeNativeHookRelayBridgeRecord({
-          // Simulate a hostile/corrupt database row outside the typed store contract.
           record: {
             ...record,
             hostname: "192.0.2.1",
@@ -1358,7 +1348,6 @@ describe("native hook relay registry", () => {
         });
       }
 
-      // Cold locator startup must not consume this invalid-record fixture's deadline.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
         const result = invokeNativeHookRelayBridge({
@@ -1634,7 +1623,7 @@ describe("native hook relay registry", () => {
       const payload = {
         hook_event_name: "PreToolUse",
         ...(mode === "timeout" ? { cwd: "/repo" } : {}),
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: "native-failure",
         tool_input: { cmd: "pnpm test" },
       };
@@ -1655,7 +1644,7 @@ describe("native hook relay registry", () => {
         });
         await invokeRelay(relay.relayId, "pre_tool_use", {
           hook_event_name: "PreToolUse",
-          tool_name: "exec_command",
+          tool_name: "Bash",
           tool_use_id: "native-failure",
           tool_input: { cmd: "pnpm test" },
         });
@@ -1667,7 +1656,7 @@ describe("native hook relay registry", () => {
   it.each([
     {
       kind: "stale command",
-      nativeToolName: "exec_command",
+      nativeToolName: "Bash",
       toolName: "exec",
       input: { command: "echo safe", cmd: "rm -rf dist", yield_time_ms: 1000 },
       params: { command: "rm -rf dist", cmd: "rm -rf dist", yield_time_ms: 1000 },
@@ -1675,24 +1664,23 @@ describe("native hook relay registry", () => {
     },
     {
       kind: "argv command",
-      nativeToolName: "exec_command",
+      nativeToolName: "Bash",
       toolName: "exec",
       input: { cmd: ["cat", "/tmp/private key"] },
       params: { cmd: ["cat", "/tmp/private key"], command: "cat '/tmp/private key'" },
       reason: "argv command blocked",
     },
     {
-      kind: "Write alias",
-      nativeToolName: "Write",
-      toolName: "apply_patch",
-      input: { patch: "*** Begin Patch" },
-      params: { patch: "*** Begin Patch" },
-      reason: "tool blocked",
+      kind: "custom-namespace spawn_agent",
+      nativeToolName: "Crewspawn_agent",
+      toolName: "spawn_agent",
+      input: { task_name: "helper", message: "go" },
+      params: { task_name: "helper", message: "go" },
+      reason: "sub-agents blocked",
     },
   ])(
     "applies canonical policy to Codex $kind",
     async ({ kind, nativeToolName, toolName, input, params, reason }) => {
-      const alias = nativeToolName !== "exec_command";
       const beforeToolCall = vi.fn(async (event: unknown) => {
         const command = requireRecord(
           requireRecord(event, "before tool call event").params,
@@ -1711,12 +1699,10 @@ describe("native hook relay registry", () => {
           },
         ]),
       );
-      const relay = alias
-        ? registerRelay()
-        : registerAgentRelay(kind === "stale command" ? { channelId: "telegram" } : {});
-      if (alias) {
-        expect(relay.toolMatcherForEvent("pre_tool_use")).toEqual([toolName]);
-      }
+      const relay =
+        nativeToolName === "Bash"
+          ? registerAgentRelay(kind === "stale command" ? { channelId: "telegram" } : {})
+          : registerOwnedRelay({ nativeToolNames: new Map([[nativeToolName, toolName]]) });
       const response = await invokeRelay(relay.relayId, "pre_tool_use", {
         hook_event_name: "PreToolUse",
         ...(kind === "argv command" ? { cwd: "/repo" } : {}),
@@ -1744,6 +1730,26 @@ describe("native hook relay registry", () => {
     },
   );
 
+  it("forwards a native tool name outside the owner's table under its own name", async () => {
+    const beforeToolCall = vi.fn(async () => undefined);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_tool_call", handler: beforeToolCall }]),
+    );
+    const relay = registerOwnedRelay({
+      nativeToolNames: new Map([["collaborationspawn_agent", "spawn_agent"]]),
+    });
+    await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      tool_name: "crew_spawn_agent",
+      tool_use_id: "native-unmapped-tool",
+      tool_input: { task: "go" },
+    });
+    expectRecordFields(getMockCallArg(beforeToolCall, 0, 0, "before tool call event"), {
+      toolName: "crew_spawn_agent",
+      toolCallId: "native-unmapped-tool",
+    });
+  });
+
   it.each(["report rewrite", "report in-place mutation"] as const)(
     "blocks Codex native pre-tool execution after a policy %s",
     async (mode) => {
@@ -1766,7 +1772,7 @@ describe("native hook relay registry", () => {
         hook_event_name: "PreToolUse",
         openclaw_approval_mode: "report",
         cwd: "/repo",
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: "native-policy-rewrite",
         tool_input: { cmd: "cat /tmp/private_key" },
       });
@@ -1983,7 +1989,7 @@ describe("native hook relay registry", () => {
       hook_event_name: "PreToolUse",
       openclaw_approval_mode: "report",
       cwd: "/repo",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       tool_use_id: toolUseId,
       tool_input: { cmd: "pwd" },
     });
@@ -2097,7 +2103,7 @@ describe("native hook relay registry", () => {
         hook_event_name: "PreToolUse",
         openclaw_approval_mode: "report",
         cwd: "/repo",
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: toolUseId,
         tool_input: { cmd: command },
       });
@@ -2428,7 +2434,6 @@ describe("native hook relay registry", () => {
     expect(pendingPermissionApprovals.values().next().value).toBe(successorApproval);
 
     const duplicateSecondApproval = invokeRelay(relayId, "permission_request", payload);
-    // File preparation must finish before the duplicate can join the successor approval.
     await vi.waitFor(() => {
       expect(successorApproval?.waiters).toBe(2);
       expect(pendingPermissionApprovals.values().next().value).toBe(successorApproval);

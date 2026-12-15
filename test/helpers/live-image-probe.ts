@@ -1,4 +1,3 @@
-// Live image probe helpers build tiny image fixtures for live provider tests.
 import { encodePngRgba, fillPixel } from "../../src/media/png-encode.js";
 
 const GLYPH_ROWS_5X7: Record<string, number[]> = {
@@ -87,7 +86,7 @@ function drawText(params: {
 }
 
 function measureTextWidthPx(text: string, scale: number) {
-  return text.length * 6 * scale - scale; // 5px glyph + 1px space
+  return text.length * 6 * scale - scale;
 }
 
 export function renderBitmapTextPngBase64(

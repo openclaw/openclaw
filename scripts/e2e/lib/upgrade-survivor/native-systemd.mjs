@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Native managed-service proof with shared survivor seeds and assertions.
-// Run as root on a disposable Linux Crabbox guest; never on an operator host.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -49,8 +47,6 @@ const runtimePath = prepareNativeRuntimePath(runtime);
 const candidateFile = path.join(runtime, "candidate.tgz");
 fs.copyFileSync(path.resolve(candidateArg), candidateFile);
 fs.chmodSync(candidateFile, 0o644);
-// The service account cannot traverse the hosted runner's private checkout home.
-// Copy the inspector's complete local import closure into our accessible runtime.
 const inspectorRoot = path.join(runtime, "inspector");
 if (system) {
   for (const relative of [
@@ -258,11 +254,8 @@ try {
         agents: { defaults: { workspace, heartbeat: { every: "0m" } } },
       });
       run("seed-owner", "chown", ["-R", `${user}:${user}`, state, workspace]);
-      // The shared seed includes legacy sessions. Prepare them with the actual
-      // baseline before requiring a healthy native predecessor for the update.
       asUser("baseline-doctor", cli, ["doctor", "--fix", "--non-interactive"]);
       if (system) {
-        // Model the operator-owned global install and system service, not a user manager.
         fs.writeFileSync(
           "/etc/systemd/system/openclaw-gateway.service",
           [
@@ -404,7 +397,6 @@ try {
             downtimeIncludesTracingOverhead: true,
           };
           const samples = path.join(cellDir, `${step}-availability.jsonl`);
-          // A separate process keeps sampling while synchronous npm/update runs.
           const monitor = spawn(
             process.execPath,
             [
@@ -458,7 +450,6 @@ try {
             if (step.startsWith("A-")) {
               run(`${step}-stop`, "systemctl", ["stop", "openclaw-gateway.service"]);
               assert.equal(unit(`${step}-stopped-unit`).MainPID, "0");
-              // Match the documented older-updater manual route's npm flags.
               const [major, minor] = record.npmVersion.split(".").map(Number);
               traced(`${step}-install`, "npm", [
                 "install",
@@ -476,7 +467,6 @@ try {
               );
               run(`${step}-start`, "systemctl", ["start", "openclaw-gateway.service"]);
             } else {
-              // The candidate CLI, not the harness, must replace and restart.
               const update = traced(`${step}-update`, cli, [
                 "update",
                 "--tag",
@@ -551,10 +541,7 @@ try {
           }
           assert.equal(receipt.monitorError, undefined, "Availability monitor failed");
         }
-        // An operator's wrapper hides installation identity, not the unit's account.
         const wrapper = path.join(runtime, "gateway-wrapper.sh");
-        // Linux preserves foreground argv unless inline auth requires hiding it.
-        // Use only the synthetic fixture token to exercise the native title rewrite.
         fs.writeFileSync(
           wrapper,
           `#!/bin/bash\nexport WRAPPER_FIXTURE=1\nexec ${cli} gateway run --port ${port} --token ${token}\n`,
@@ -613,7 +600,25 @@ try {
         probe("wrapper-after");
         record.outcome = "manual-then-root-package-only-update";
       } else {
-        // Only the installed published updater may stop/restart the user service.
+        const chat = (stage, method, params = {}) =>
+          JSON.parse(
+            asUser(stage, cli, [
+              "gateway",
+              "call",
+              method,
+              "--url",
+              `ws://127.0.0.1:${port}`,
+              "--token",
+              token,
+              "--params",
+              JSON.stringify({ sessionKey: "agent:main:main", ...params }),
+              "--json",
+            ]).stdout,
+          );
+        const message = `upgrade-survivor-${randomUUID()}`;
+        assert(chat("chat-inject", "chat.inject", { message }).ok);
+        const original = chat("chat-before", "chat.history");
+        assert(original.sessionId && JSON.stringify(original.messages).includes(message));
         const update = asUser(
           "update",
           cli,
@@ -642,6 +647,9 @@ try {
           rpc: record.afterRpc,
           candidate,
         });
+        const restored = chat("chat-after", "chat.history");
+        assert.equal(restored.sessionId, original.sessionId);
+        assert(JSON.stringify(restored.messages).includes(message));
         record.outcome = "updated";
         oracle("state-survived", "assert-state");
         oracle("approvals-survived", "assert-exec-approvals");

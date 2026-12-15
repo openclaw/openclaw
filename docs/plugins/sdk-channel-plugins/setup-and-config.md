@@ -194,6 +194,8 @@ It is optional context, not an explicit reply target: core does not attach it as
 `replyToId`. The channel decides whether to use it for implicit correlation,
 while preserving explicit targets, null opt-outs, and reply-mode filtering.
 Internal and inter-session turns do not supply this external message fact.
+Routed replies can also supply `to` and `sessionKey` so a channel can match that
+message to a thread created by the same turn without redirecting other replies.
 
 Auth-only channels can usually stop at the default path: core handles
 approvals and the plugin just exposes outbound/auth capabilities. Native

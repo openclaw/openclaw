@@ -31,7 +31,6 @@ function createLazyGoogleRealtimeVoiceBridge(
 ): RealtimeVoiceBridge {
   let bridgeReady = false;
   let pendingGreeting: string | undefined;
-  // Lazy startup keeps the newest microphone tail when loading stalls.
   const pendingAudio = createRealtimeVoiceAudioQueue("drop-oldest");
   const pendingUserMessages: string[] = [];
   let pendingUserMessageBytes = 0;
@@ -91,6 +90,7 @@ function createLazyGoogleRealtimeVoiceBridge(
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },
     supportsToolResultSuppression: false,
+    announcesResponseStart: false,
     connect: lifecycle.connect,
     sendAudio: (audio) => {
       if (!lifecycle.isActive()) {
@@ -189,7 +189,6 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
     );
   return withGoogleLiveCapabilities({
     ...GOOGLE_REALTIME_VOICE_METADATA,
-    // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig,
     isConfigured,
     resolveConfigAsync: async (context) => resolveConfig(context),

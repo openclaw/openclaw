@@ -1,16 +1,4 @@
-/**
- * Doctor's retained pre-migration original names. Producers build names here and readers
- * classify them here, so backup omission and restore validation cannot drift from the writers.
- */
-export type DoctorMigrationBackupFormat =
-  // `<db>.pre-startup-migration-<id>.bak`: full SQLite image.
-  | "full"
-  // `<db>.pre-startup-migration-<id>.scoped.bak`: scoped SQLite image.
-  | "scoped"
-  // `<db>.pre-startup-migration-<id>.postgres.bak`: PostgreSQL backup directory.
-  | "postgres"
-  // `<db>.pre-startup-migration-restart-recovery-<id>.bak`: SQLite image before restart-recovery repair.
-  | "restart-recovery";
+export type DoctorMigrationBackupFormat = "full" | "scoped" | "postgres" | "restart-recovery";
 
 const PREFIX = ".pre-startup-migration-";
 const RESTART_RECOVERY = "restart-recovery-";
@@ -30,7 +18,6 @@ export function doctorMigrationBackupPath(
   return `${databasePath}${PREFIX}${NAMES[format](backupId)}`;
 }
 
-/** The Doctor format of `candidatePath` as an original of `databasePath`, by exact producer name. */
 export function classifyDoctorMigrationBackupPath(
   databasePath: string,
   candidatePath: string,
@@ -49,7 +36,6 @@ export function classifyDoctorMigrationBackupPath(
   return match[2] === ".scoped" ? "scoped" : match[2] === ".postgres" ? "postgres" : "full";
 }
 
-/** Any Doctor-produced pre-migration original of `databasePath`, file or PostgreSQL directory. */
 export function isDoctorMigrationBackupPath(databasePath: string, candidatePath: string): boolean {
   return classifyDoctorMigrationBackupPath(databasePath, candidatePath) !== undefined;
 }

@@ -56,7 +56,6 @@ export function PullRequestActions(props: {
   onDismiss: () => void;
   url: string;
   pullRequest?: ControlUiSessionPullRequest;
-  /** Only current-checkout PRs can inspect CI details or configure CI monitoring. */
   ciInspectable?: boolean;
   owner: ChatPullRequestsProps;
 }) {
@@ -117,7 +116,6 @@ export function PullRequestActions(props: {
     }
     return undefined;
   };
-  // The enclosing page supplies visibility; CI owners retain requests, errors and mutations.
   const checksContent = (
     <Show when={canInspectCi() && visited().checks ? props.pullRequest : undefined}>
       {(pullRequest) => (
@@ -205,8 +203,6 @@ export function PullRequestActions(props: {
       </Show>
     ),
   };
-  // Keep the same bridges connected across page changes and menu closure so late
-  // write outcomes and retry state stay with their native owners.
   const ciPages: MenuEntry = {
     kind: "content",
     id: "ci-pages",

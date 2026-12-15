@@ -153,6 +153,8 @@ never needs the agent.
   documents can still scroll inside a widget when they reach its size limit.
 - **Tabs.** A board can have several pages — say, an overview tab and a
   focused tab with one big widget. Each tab remembers its widget layout.
+  Tabs that do not fit in the available space move into **More dashboard tabs**.
+  The selected tab stays in the row.
   Visited tabs stay loaded while the dashboard is retained, preserving local
   filters and widget interactions when you switch back. Unvisited tabs load on
   demand; changed content still refreshes, and removed tabs release their widgets.

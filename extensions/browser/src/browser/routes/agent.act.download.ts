@@ -44,7 +44,7 @@ export function registerBrowserAgentActDownloadRoutes(
         }
       }
 
-      return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
+      return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
           return jsonError(
             res,
@@ -74,6 +74,7 @@ export function registerBrowserAgentActDownloadRoutes(
         }
         const target = {
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
           timeoutMs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),

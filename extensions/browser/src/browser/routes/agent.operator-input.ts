@@ -15,7 +15,6 @@ import {
 } from "./agent.shared.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 
-/** Reuse act validation so operator input accepts exactly what act accepts for these kinds. */
 function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error("inputs must be a non-empty array");
@@ -65,10 +64,6 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   });
 }
 
-/**
- * Human input from the Control UI browser panel. Agent tools keep `/act`, which
- * guards each action separately.
- */
 export function registerBrowserOperatorInputRoutes(
   app: BrowserRouteRegistrar,
   ctx: BrowserRouteContext,
@@ -90,7 +85,6 @@ export function registerBrowserOperatorInputRoutes(
       return;
     }
     const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
-    // Operator input drives Playwright mouse and keyboard on a rendered page.
     if (capabilities.usesChromeMcp || !capabilities.supportsVisualActions) {
       res.status(501).json({
         error: "Operator input sessions need a Playwright-managed Chromium profile.",
@@ -105,7 +99,7 @@ export function registerBrowserOperatorInputRoutes(
       profileCtx,
       targetId: normalizeOptionalString(body.targetId),
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, tab, signal, assertCurrent }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
         const pw = await requirePwAi(res, "operator input");
         if (!pw) {
           return;
@@ -115,6 +109,7 @@ export function registerBrowserOperatorInputRoutes(
         }
         const result = await pw.sendOperatorInputViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
           inputs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),

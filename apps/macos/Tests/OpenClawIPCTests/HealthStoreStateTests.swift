@@ -7,7 +7,7 @@ import Testing
 
 struct HealthStoreStateTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_TEST_HEALTH_RENDER_DIR"] != nil))
-    @MainActor func `health settings render`() async throws {
+    @MainActor func `health settings render`() throws {
         let environment = ProcessInfo.processInfo.environment
         let output = try URL(fileURLWithPath: #require(environment["OPENCLAW_TEST_HEALTH_RENDER_DIR"]))
         let home = try URL(fileURLWithPath: #require(environment["CFFIXED_USER_HOME"]))
@@ -23,7 +23,7 @@ struct HealthStoreStateTests {
 
         // The isolated helper runs only this test. Keep detached view tasks on fixtures until process exit.
         AppStateStore.shared.connectionMode = .local
-        await ConfigStore._testSetOverrides(.init(loadLocal: { [:] }))
+        ConfigStore.processOverrides = .init(loadLocal: { [:] })
         let tailscale = TailscaleService(
             isInstalled: false,
             isRunning: false,

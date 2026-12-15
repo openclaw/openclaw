@@ -15,6 +15,7 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { boundToolResult } from "./tool-result-bound.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
 
@@ -28,8 +29,6 @@ type CliDispatchTranscriptToolEvent = {
   resultContentSource?: ObservedToolResultContentSource;
 };
 
-// The CLI writes no OpenClaw transcript. Mirror tools immediately for live readers,
-// but batch assistant deltas until abort or finalization for partial-text salvage.
 export function createCliDispatchTranscriptRecorder(params: {
   sessionId: string;
   sessionKey?: string;
@@ -73,27 +72,23 @@ export function createCliDispatchTranscriptRecorder(params: {
     lifetime: { assertCurrent() {}, assertReadable() {} },
     authority: { assertCurrent() {}, authorize() {} },
   });
-  // Attach a handler now; the FIFO reports acquisition failure with append failures.
   void selected.catch(() => {});
 
-  const enqueue = (build: () => AgentMessage) => {
+  const enqueue = (build: () => AgentMessage | Promise<AgentMessage>) => {
     tail = tail.then(async () => {
+      const message = await build();
       const append = () =>
         appendTranscriptMessage(scope, {
-          message: build(),
+          message,
           config: params.config,
           cwd: params.cwd,
         });
-      // Events accepted into this FIFO settle even when the run is stopped.
-      // Keep their original actor; event callbacks need not retain its ambient scope.
       const binding = await selected;
       if (memory && !binding) {
         return;
       }
       await (binding ? runWithSessionActorStorage(binding, append) : append());
     });
-    // Transcript mirroring is best-effort; a failed append must not fail the
-    // run or poison later appends in the chain.
     tail = tail.catch((error: unknown) => {
       log.warn(
         `cli dispatch transcript append failed: runId=${params.runId} error=${String(error)}`,
@@ -108,8 +103,6 @@ export function createCliDispatchTranscriptRecorder(params: {
   };
 
   type AssistantBuildParams = Parameters<typeof buildAssistantMessage>[0];
-  // Mirrored records carry zero usage: the CLI child's token accounting is
-  // not visible on this bridge, and cost fields must not invent values.
   const buildZeroUsageAssistantMessage = (
     content: AssistantBuildParams["content"],
     stopReason: AssistantBuildParams["stopReason"],
@@ -145,7 +138,6 @@ export function createCliDispatchTranscriptRecorder(params: {
 
   return {
     noteToolResultTaint: () => {
-      // The host can finish before the CLI emits the assistant that requested the tool.
       hostResultTainted = true;
     },
     noteToolEvent: (event: CliDispatchTranscriptToolEvent) => {
@@ -174,17 +166,23 @@ export function createCliDispatchTranscriptRecorder(params: {
         return;
       }
       turnTainted ||= hostResultTainted || event.resultContentSource !== undefined;
-      enqueue(() =>
+      enqueue(async () =>
         withToolResultContentSource(
-          {
-            role: "toolResult",
-            toolCallId,
-            toolName: event.toolName,
-            content: normalizeToolResultContent(event.result),
-            details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
-            isError: event.isError === true,
-            timestamp: Date.now(),
-          },
+          await boundToolResult(
+            {
+              role: "toolResult",
+              toolCallId,
+              toolName: event.toolName,
+              content: normalizeToolResultContent(event.result),
+              details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
+              isError: event.isError === true,
+              timestamp: Date.now(),
+            } satisfies ToolResultMessage,
+            undefined,
+            params.agentId
+              ? { owner: { agentId: params.agentId, sessionId: params.sessionId } }
+              : undefined,
+          ),
           event.resultContentSource,
         ),
       );
@@ -195,7 +193,6 @@ export function createCliDispatchTranscriptRecorder(params: {
         lastAssistantTainted = turnTainted;
       }
     },
-    // Flush before the CLI child settles so timeout salvage can read partial text.
     flushAssistantSnapshot: () => {
       if (finalized) {
         return;
@@ -221,12 +218,10 @@ export function createCliDispatchTranscriptRecorder(params: {
   };
 }
 
-/** Maps a sanitized CLI tool result onto transcript content blocks. */
 function normalizeToolResultContent(result: unknown): ToolResultMessage["content"] {
   if (typeof result === "string") {
     return result ? [{ type: "text", text: result }] : [];
   }
-  // Claude stream-json echoes MCP tool_result content as a bare block array.
   const content = Array.isArray(result) ? result : asOptionalObjectRecord(result)?.content;
   if (!Array.isArray(content)) {
     return [];

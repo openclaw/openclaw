@@ -311,7 +311,6 @@ it.each([
       });
     };
     await exchange("question before reset", "answer before reset", "m-before");
-    // /new keeps the session id and writes a clear-context reset boundary.
     await applySessionEntryLifecycleMutation({
       skipMaintenance: true,
       storePath: scope.storePath,
@@ -352,7 +351,6 @@ it.each([
       },
     });
 
-    // The run replays the post-reset exchange from the session itself.
     expect((await readRecent(scope)).map((turn) => turn.text)).toEqual([
       "question after reset",
       "answer after reset",
@@ -566,7 +564,6 @@ it.each([false, true])(
       });
     const answer = (content: string) => append({ role: "assistant", content, stopReason: "stop" });
     const candidates = ["target", "newer-1", "newer-2", "newer-3", "newer-4", "newer-5"].map(
-      // Platform timestamps precede persistence, so they bound the lookup without hiding answers.
       (messageId) => ({
         messageId,
         sender: "User",
@@ -611,7 +608,6 @@ it.each([false, true])(
     expect(ctx.InboundHistory).toEqual([]);
     expect(prompt).not.toContain("question target");
 
-    // A later unrelated completion must not cover the preceding unanswered input.
     await user("unanswered", "Unanswered external request");
     await append({ role: "user", content: "An unrelated internal request" });
     await answer("NO_REPLY");

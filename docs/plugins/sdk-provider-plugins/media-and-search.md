@@ -230,6 +230,7 @@ merging a nested value such as voice settings.
       },
       catalogByModel: {
         "acme-image-video": {
+          label: "Acme Image-to-Video",
           modes: ["imageToVideo"],
           capabilities: {
             imageToVideo: {
@@ -271,6 +272,12 @@ merging a nested value such as voice settings.
     invoking provider code. Request-time capability lookup and enforcement
     still belong in `resolveModelCapabilities` and `generateVideo`; reuse
     the same capability constant for both paths when possible.
+
+    Set `catalogByModel[model].label` to a readable model name for catalog rows
+    and reference-input errors. When rejecting unsupported visual references in
+    direct provider calls, reuse `formatUnsupportedVideoReferenceInputError`
+    from `openclaw/plugin-sdk/video-generation` for the same user-facing wording
+    as the runtime.
 
     The following [private-local helpers](/plugins/sdk-subpaths#compatibility-and-private-local-helpers)
     are supported only for bundled and separately published official plugins.
@@ -342,6 +349,12 @@ merging a nested value such as voice settings.
     `hint`, `envVars`, `placeholder`, `signupUrl`, `credentialPath`,
     `getCredentialValue`, `setCredentialValue`, and `createTool` are all
     required.
+
+    During automatic web fetch fallback, `context.sourceMaxChars` is the maximum
+    extracted text the host needs for inline and saved output. A provider can return it unwrapped
+    in `text` and set `truncated` if the body is incomplete. The host wraps it,
+    enforces the inline `maxChars`, and writes any saved output. When called
+    directly, the provider still owns its output budget and wrapping.
 
     Provider-native OpenAI Responses search uses the model provider
     `resolveNativeWebSearch` policy hook instead of registering a managed search

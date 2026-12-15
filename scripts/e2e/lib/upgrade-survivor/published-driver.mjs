@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// One managed update across the published-driver/candidate boundary, with synthetic state only.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +13,7 @@ import {
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
+import { resolveNpmJsonString } from "../../../lib/npm-json-output.mts";
 import { createPackageDistContentInventoryEntry } from "../../../lib/package-dist-inventory-contract.mts";
 import {
   classifyReleaseTrain,
@@ -29,6 +29,7 @@ import {
 } from "../update-first-hop-package-fixtures.mjs";
 import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import { assertNoIncognitoArtifacts } from "./incognito-artifacts.mjs";
+import { readDatabase } from "./observations.mjs";
 import { provePublishedDriverScopedRestore } from "./published-driver-scoped-restore.mjs";
 import {
   assertPublishedDriverReclaimed,
@@ -38,22 +39,22 @@ import {
   seedPublishedDriverSessionSources,
 } from "./published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
+  publishedDriverActivationPath,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "./published-driver-update.mjs";
+import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
-const [candidateArg, artifactsArg, driverTag = "latest"] = process.argv.slice(2);
+const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
+const differential = observation === "differential";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
 const linkedRoot = process.env.OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT === "1";
-// An install-cli.sh-shaped prefix (`tools/node-v<version>` beside a `tools/node` link) is one
-// OpenClaw owns, so an updater with release directories converts it on its first update.
 const ownedPrefix = process.env.OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX === "1";
-// After the published updater's update: the candidate updates itself once more ("switch"),
-// or fails its Gateway trial and rolls back ("rollback").
 const followUp = process.env.OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP ?? "";
 assert(["", "switch", "rollback"].includes(followUp), "Unknown follow-up mode");
 assert.equal(process.platform, "linux", "The managed-service fixture requires Linux");
@@ -71,8 +72,6 @@ assert(
 const candidate = fs.realpathSync(candidateArg);
 const artifacts = path.resolve(artifactsArg);
 fs.mkdirSync(artifacts, { recursive: true });
-// The caller's absolute deadline includes image preparation. Keep diagnostics
-// inside it so the outer Docker owner cannot remove the fixture during capture.
 const cellDeadline = Number(process.env.CELL_DEADLINE_EPOCH_SECONDS) * 1000;
 assert(
   Number.isSafeInteger(cellDeadline) && cellDeadline > 0,
@@ -125,7 +124,6 @@ function writeJson(name, value) {
   fs.writeFileSync(path.join(artifacts, `${name}.json`), `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** Record the fixture's package link without inferring the updater's release layout. */
 function describeLinkedRoot() {
   const stat = fs.lstatSync(packageRoot);
   return {
@@ -136,12 +134,11 @@ function describeLinkedRoot() {
   };
 }
 
-async function run(name, command, args, allowFailure = false, commandEnv = env) {
+async function run(name, command, args, allowFailure = false, commandEnv = env, cwd = root) {
   const started = Date.now();
   const diagnostic = name === "recorded-run" || name === "stop-service";
   const deadline = diagnostic ? cellDeadline - 5_000 : workDeadline;
   const cap = name === "recorded-run" ? 20_000 : name === "stop-service" ? 5_000 : Infinity;
-  // Each managed command can spend another 5s terminating and 5s draining.
   const timeoutMs = Math.min(cap, deadline - started - (diagnostic ? 10_000 : 0));
   fs.writeFileSync(path.join(artifacts, "phase.txt"), `${name}\n`);
   const out = fs.openSync(path.join(artifacts, `${name}.stdout`), "w");
@@ -155,7 +152,7 @@ async function run(name, command, args, allowFailure = false, commandEnv = env) 
     result.exitCode = await runManagedCommand({
       bin: command,
       args,
-      cwd: root,
+      cwd,
       env: commandEnv,
       stdio: ["ignore", out, err],
       signal: diagnostic ? undefined : commandSignal,
@@ -295,12 +292,19 @@ process.exitCode = await runCancelableCommand(async (signal) => {
   let fixtureInstalled = false;
   const failures = [];
   const followUps = [];
+  let fingerprint;
+  let observedFailure;
+  let observedTarget;
   try {
     let driverVersion = driverTag;
     if (driverTag === "latest") {
       await run("resolve-driver", "npm", ["view", "openclaw@latest", "version", "--json"]);
-      driverVersion = JSON.parse(
-        fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8"),
+      driverVersion = resolveNpmJsonString(
+        JSON.parse(fs.readFileSync(path.join(artifacts, "resolve-driver.stdout"), "utf8")),
+      );
+      assert(
+        driverVersion,
+        "npm latest must return a version string or a single-element string array",
       );
     }
     const driverRelease = parseReleaseVersion(driverVersion);
@@ -323,9 +327,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverVersion);
     if (linkedRoot) {
-      // Proposed layout, not shipped: each release in its own directory behind a linked
-      // package path. A downgrade from such a release would leave a published updater on that
-      // layout, and it must still update.
       const releaseRoot = path.join(prefix, "releases", driverVersion, "lib/node_modules/openclaw");
       fs.mkdirSync(path.dirname(releaseRoot), { recursive: true });
       fs.renameSync(packageRoot, releaseRoot);
@@ -336,17 +337,23 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     await run("candidate-build", "tar", ["-xOf", candidate, "package/dist/build-info.json"]);
     let build = output("candidate-build");
     let candidatePackage = candidate;
-    // Main can lag its published driver between a release and its forward-port.
-    // Relabel only this synthetic fixture, preserving an actual selector upgrade.
     const fixtureVersion = publishedDriverFixtureVersion(build.version, driverVersion);
     if (fixtureVersion !== build.version) {
       candidatePackage = await relabelCandidate(build.version, fixtureVersion);
       build = { ...build, version: fixtureVersion };
     }
     const driverBuild =
-      legacySqlite || reportsRun
+      differential || legacySqlite || reportsRun
         ? readJson(path.join(packageRoot, "dist/build-info.json"))
         : undefined;
+    if (differential) {
+      assert(build.buildId, "Differential target needs a build ID");
+      assert.notEqual(
+        build.buildId,
+        driverBuild.buildId,
+        "Choose an earlier driver for a real update",
+      );
+    }
     writeJson("inputs", {
       driverVersion,
       candidate: build,
@@ -373,10 +380,82 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       });
     };
 
+    if (differential && driverVersion === "2026.9.9") {
+      const offlineEnv = {
+        HOME: accountHome,
+        PATH: env.PATH,
+        TMPDIR: env.TMPDIR,
+        CI: "1",
+        OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH,
+        OPENCLAW_STATE_DIR: state,
+        npm_config_prefix: prefix,
+        npm_config_cache: env.npm_config_cache,
+      };
+      const cli = path.join(bin, "openclaw");
+      await run("driver-version", cli, ["--version"], false, offlineEnv, accountHome);
+      fs.writeFileSync(
+        env.OPENCLAW_CONFIG_PATH,
+        '{"gateway":{"mode":"local","bind":"loopback"}}\n',
+      );
+      const updated = await run(
+        "update",
+        cli,
+        [
+          "update",
+          "--timeout",
+          "2100",
+          "--tag",
+          candidatePackage,
+          "--yes",
+          "--no-restart",
+          "--json",
+        ],
+        true,
+        offlineEnv,
+        accountHome,
+      );
+      const result = output("update");
+      const doctor = result.steps.find((step) => step.name === "openclaw doctor");
+      assert(doctor && Number.isInteger(doctor.exitCode), "Update did not reach its Doctor child");
+      const installedExpectedBuild =
+        readJson(path.join(packageRoot, "dist/build-info.json")).buildId === build.buildId;
+      const integrity = readDatabase(
+        path.join(state, "state/openclaw.sqlite"),
+        (db) => db.prepare("PRAGMA quick_check").get().quick_check,
+      );
+      const signatures = (doctor.failureFacts ?? []).map((fact) => fact.check + ": " + fact.code);
+      if (
+        /Update migration could not take exclusive access to .*openclaw\.sqlite: another connection still has it open/u.test(
+          [doctor.stderrTail, doctor.stdoutTail].join("\n"),
+        )
+      ) {
+        signatures.push("Doctor: exclusive access to shared SQLite blocked by an open connection");
+      }
+      const success =
+        updated.status === 0 &&
+        result.status === "ok" &&
+        doctor.exitCode === 0 &&
+        installedExpectedBuild &&
+        integrity === "ok";
+      fs.rmSync(runtime, { recursive: true, force: true });
+      writeJson("differential", {
+        mode: "no-restart",
+        reportedStatus: result.status,
+        reason: result.reason ?? null,
+        doctorExit: doctor.exitCode,
+        doctorDurationMs: doctor.durationMs,
+        errorSignatures: signatures,
+        installedExpectedBuild,
+        integrity,
+        productFailure: !success,
+      });
+      return success ? 0 : updated.status || 1;
+    }
+
     const port = await freePort();
     const token = "published-driver-synthetic-token";
     const probe = async (name, version) => {
-      await run(name, "openclaw", [
+      const args = [
         "gateway",
         "probe",
         "--url",
@@ -384,10 +463,14 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "--token",
         token,
         "--json",
-      ]);
+      ];
+      await run(name, "openclaw", args, version === undefined);
       const target = output(name).targets.find((entry) => entry.url === `ws://127.0.0.1:${port}`);
-      assert.equal(target?.connect.ok, true);
-      assert.equal(target.server.version, version);
+      assert(target, "Gateway probe omitted the explicit target");
+      if (version !== undefined) {
+        assert.equal(target.connect.ok, true);
+        assert.equal(target.server.version, version);
+      }
       return target;
     };
     const config = {
@@ -422,8 +505,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (legacySqlite) {
       seedPublishedDriverSessionSources(state);
     }
-    // PRs start from the serving Gateway's state; main/release proofs also seed
-    // Doctor's broader repair state before exercising the same managed update.
     if (legacySqlite || process.env.GITHUB_EVENT_NAME !== "pull_request") {
       await run("seed-state", "openclaw", ["doctor", "--fix", "--non-interactive"]);
     }
@@ -505,8 +586,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       sessions.push({ kind, marker, params, sessionId: created.sessionId });
     }
     const inspectIncognito = (name) => {
-      // Published updaters swap inside the directory behind a linked package path, so their
-      // backups land beside the link's target.
       const packageParents = [
         path.dirname(packageRoot),
         ...(linkedRoot ? [path.dirname(fs.realpathSync(packageRoot))] : []),
@@ -520,8 +599,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       writeJson(name, assertNoIncognitoArtifacts([state, ...backups], sessions[1].marker));
     };
     inspectIncognito("incognito-artifacts-before");
-    // Seed retained 2026.9.7 state after baseline setup: newer published Doctors
-    // reject these sidecars, while candidate repair must carry them unchanged.
     const orphanSidecar = path.join(state, "credentials/auth-profiles", `${"e".repeat(32)}.json`);
     const orphanSidecarBytes = `${JSON.stringify({
       version: 1,
@@ -537,7 +614,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     fs.mkdirSync(path.dirname(orphanSidecar), { recursive: true });
     fs.writeFileSync(orphanSidecar, orphanSidecarBytes, { mode: 0o600 });
     if (crashGateway) {
-      // The service pid file names its supervisor, not the Gateway holding state.
       const lockPath = path.join(
         state,
         "tmp",
@@ -552,7 +628,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "import fs from 'node:fs'; const until = Date.now() + 5000; while (fs.existsSync('/proc/' + process.argv[1])) { if (Date.now() >= until) process.exit(1); await new Promise(r => setTimeout(r, 10)); }",
         String(holder.pid),
       ]);
-      // Settle the supervisor before its restart timer, without a clean Gateway shutdown.
       await run("stop-crashed-service", "systemctl", [
         "--user",
         "stop",
@@ -572,11 +647,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       render: { ...retainedWikiConfig.render, preserveHumanBlocks: false },
       obsidian: { ...retainedWikiConfig.obsidian, openAfterWrites: true },
     };
-    // Ollama setup in 2026.11.6 saved the full window as the output cap. A user
-    // can author the same value; the published updater's --yes is not consent to remove it.
     const cloudModel = "deepseek-v4.1-flash:cloud";
     if (scopedRestore) {
       const beforeUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
+      beforeUpdate.agents.entries.main.sandbox = { mode: "all", scope: "session" };
+      beforeUpdate.agents.entries.fresh = {};
       beforeUpdate.plugins.entries ??= {};
       beforeUpdate.plugins.entries["memory-wiki"] = { config: legacyWikiConfig };
       beforeUpdate.models ??= {};
@@ -607,13 +682,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     } catch (error) {
       updateFailure = toErrorObject(error, "Published updater failed");
     }
-    // Record the layout the updater left whether or not it succeeded: a published updater that
-    // cannot handle a linked package path is the failure this mode exists to explain.
     if (linkedRoot) {
       writeJson("linked-root-after", describeLinkedRoot());
     }
-    // Public status belongs after updater settlement and before fixture teardown.
-    // A failed query is secondary to the original update outcome.
     if (updateFailure) {
       failures.push(updateFailure);
       if (hasUnjoinedWork(updateFailure)) {
@@ -621,11 +692,56 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     await run("recorded-run", "openclaw", ["update", "status", "--json"]);
+    if (differential && typeof update?.status === "number") {
+      const recorded = output("recorded-run").lastRun;
+      if (!updateFailure) {
+        await ready("after-ready", port);
+      }
+      observedTarget = await probe("running-version");
+      const servingExpectedBuild =
+        observedTarget.connect.ok === true && observedTarget.server?.buildId === build.buildId;
+      const rollback = recorded?.verification?.rollbackOutcome?.status ?? null;
+      const signatures = new Set();
+      for (const step of recorded?.steps ?? []) {
+        for (const fact of step.failureFacts ?? []) {
+          signatures.add(`${fact.check}: ${fact.code}`);
+        }
+        if (step.status === "failed") {
+          signatures.add("failed step: " + step.step);
+        }
+      }
+      let reportedStatus = null;
+      try {
+        reportedStatus = output("update").status ?? null;
+      } catch (error) {
+        if (!updateFailure) {
+          throw error;
+        }
+      }
+      fingerprint = {
+        reportedStatus,
+        servingExpectedBuild,
+        status: recorded?.status ?? null,
+        rollback,
+        errorSignatures: [...signatures],
+      };
+      if (
+        updateFailure ||
+        !servingExpectedBuild ||
+        recorded?.status !== "succeeded" ||
+        rollback === "succeeded" ||
+        rollback === "failed"
+      ) {
+        observedFailure =
+          updateFailure ??
+          new Error("Update did not leave the requested build serving successfully");
+        throw observedFailure;
+      }
+    }
     if (updateFailure) {
       throw updateFailure;
     }
     const result = output("update");
-    // Since 2026.12.1 the driver's JSON output is the durable run, not its legacy wrapper.
     const resultRun = reportsRun ? result : result.run;
     const recorded = output("recorded-run").lastRun;
     assert(recorded, "Update omitted its durable run");
@@ -635,13 +751,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(recorded.phase, "finished");
     assert.equal(recorded.status, "succeeded");
     assert.equal(result.after?.version, build.version);
-    // Public status identifies the serving release independently of the installed npm frontend.
     const selectedPackageRelease = output("recorded-run").packageReleases?.find(
       (release) => release.selected,
     );
     servingPackageRoot = reportsRun ? output("recorded-run").update.root : packageRoot;
     assert.deepEqual(readJson(path.join(servingPackageRoot, "dist/build-info.json")), build);
     if (reportsRun) {
+      assertPublishedDriverResidentVerification(recorded.verification, build);
       assert.equal(selectedPackageRelease?.leased, true, "Selected release is not serving");
       assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), driverBuild);
     }
@@ -652,21 +768,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    // Candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
     const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
       contributors: installedTree.contributors.slice(0, 10),
     });
-    assert.deepEqual(
-      evaluateInstalledPackageBudget(installedTree),
-      [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
-    );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
-    await ready("after-ready", port);
-    const target = await probe("running-version", build.version);
+    if (!observedTarget) {
+      await ready("after-ready", port);
+    }
+    const target = observedTarget ?? (await probe("running-version", build.version));
+    assert.equal(target.server.version, build.version);
     assert.notEqual(
       await servicePid("gateway-after", beforePid),
       beforePid,
@@ -690,33 +803,72 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     inspectIncognito("incognito-artifacts-after");
     if (sqliteBefore) {
-      const sqliteAfter = inspectPublishedDriverSqlite(state, 2);
-      writeJson("sqlite-after-update", sqliteAfter);
+      const converted =
+        publishedDriverActivationPath({
+          updateSteps: result.steps,
+          recordedSteps: recorded.steps,
+          selectedRelease: selectedPackageRelease,
+        }) === "candidate-doctor";
+      const seededSqlite = readJson(path.join(artifacts, "sqlite-seeded.json"));
+      writeJson("sqlite-after-update", inspectPublishedDriverSqlite(state, converted ? 2 : 0));
       await run("stop-before-repeat", path.join(bin, "systemctl"), [
         "--user",
         "stop",
         "openclaw-gateway.service",
       ]);
-      const settledSqlite = inspectPublishedDriverSqlite(state, 2);
+      const settledSqlite = inspectPublishedDriverSqlite(state, converted ? 2 : 0);
       writeJson("sqlite-after-stop", settledSqlite);
-      assertPublishedDriverReclaimed(
-        readJson(path.join(artifacts, "sqlite-seeded.json")),
-        settledSqlite,
-      );
+      if (converted) {
+        assertPublishedDriverReclaimed(seededSqlite, settledSqlite);
+      } else {
+        assert.deepEqual(
+          settledSqlite.map((database) => database.logicalSha256),
+          seededSqlite.map((database) => database.logicalSha256),
+          "Resident activation changed a store",
+        );
+      }
       env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
       try {
-        await run("repeat-maintenance", "openclaw", ["doctor", "--fix", "--non-interactive"]);
+        await run("repeat-maintenance", process.execPath, [
+          path.join(fs.realpathSync(servingPackageRoot), "openclaw.mjs"),
+          "doctor",
+          "--fix",
+          "--non-interactive",
+        ]);
       } finally {
         delete env.OPENCLAW_UPDATE_IN_PROGRESS;
       }
-      writeJson("sqlite-after-repeat", inspectPublishedDriverSqlite(state, 2));
-      assert(
-        !fs
+      const repeatedSqlite = inspectPublishedDriverSqlite(state, 2);
+      writeJson("sqlite-after-repeat", repeatedSqlite);
+      assert.equal(
+        fs
           .readFileSync(path.join(artifacts, "repeat-maintenance.stdout"), "utf8")
           .includes("Enabling incremental SQLite reclamation once:"),
-        "Second maintenance repeated conversion",
+        !converted,
+        converted
+          ? "Second maintenance repeated conversion"
+          : "Candidate Doctor did not convert after resident activation",
       );
+      if (!converted) {
+        assertPublishedDriverReclaimed(seededSqlite, repeatedSqlite);
+        await run("restart-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "start",
+          "openclaw-gateway.service",
+        ]);
+        await ready("after-repeat-ready", port);
+        await run("stop-after-repeat", path.join(bin, "systemctl"), [
+          "--user",
+          "stop",
+          "openclaw-gateway.service",
+        ]);
+      }
     }
+    assert.deepEqual(
+      evaluateInstalledPackageBudget(installedTree),
+      [],
+      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
+    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(
@@ -754,7 +906,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
 
     if (followUp) {
-      // Each follow-up runs the installed candidate's own updater.
       const firstReleaseRoot = fs.realpathSync(servingPackageRoot);
       const firstBytes = () =>
         ["package.json", "dist/build-info.json"].map((file) =>
@@ -875,6 +1026,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "stop",
         "openclaw-gateway.service",
       ]);
+      if (fingerprint && failures.every((error) => error === observedFailure)) {
+        const stores = publishedDriverSqliteTargets(state)
+          .filter((target) => fs.existsSync(target.path))
+          .map((target) => {
+            const { role, agentId, version, minReader } = readSqliteStoreFacts(target.path);
+            return { role, agentId, version, minReader };
+          });
+        assert(stores.length > 0, "No committed SQLite store available after the update");
+        fingerprint.stores = stores;
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -890,6 +1051,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     } catch (error) {
       failures.push(error);
     }
+  }
+  if (fingerprint?.stores && failures.every((error) => error === observedFailure)) {
+    writeJson("differential", {
+      ...fingerprint,
+      productFailure: Boolean(observedFailure),
+    });
   }
   if (failures.length > 0) {
     const failure =

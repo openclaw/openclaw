@@ -60,6 +60,14 @@ export function isClaudeSyntheticNoResponse(parsed: Record<string, unknown>): bo
   );
 }
 
+export function normalizeClaudeObservedModel(model: unknown): string | undefined {
+  if (typeof model !== "string") {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  return trimmed && trimmed !== "<synthetic>" ? trimmed : undefined;
+}
+
 export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -72,7 +80,6 @@ export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   }
 
   const parsedRecords: Record<string, unknown>[] = [];
-  // Some CLIs prefix JSON with banners/logs; balanced scanning recovers structured records.
   for (const { json } of extractBalancedJsonFragments(trimmed, {
     openers: ["{"],
     skipQuotedOpeners: true,
@@ -183,7 +190,6 @@ function unwrapNestedCliResultText(raw: string): string {
     if (!parsed || parsed.type !== "result" || typeof parsed.result !== "string") {
       return text;
     }
-    // Claude can wrap a result payload inside repeated JSON-string result envelopes.
     text = parsed.result;
   }
   return text;
@@ -234,9 +240,6 @@ export function collectExplicitCliErrorText(parsed: Record<string, unknown>): st
 
 const CLI_TERMINAL_REASON_MAX_CHARS = 64;
 
-// The reason is a backend-controlled string repeated into operator- and
-// model-visible text, so collapse whitespace and control characters before it
-// can break that text apart, then bound its length.
 function normalizeCliTerminalReason(raw: string): string {
   return truncateUtf16Safe(
     raw.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim(),
@@ -251,10 +254,6 @@ export function describeClaudeTurnStop(
   return `Claude CLI ended the turn without a reply (terminal_reason: ${failure.terminalReason}${stopReason}).`;
 }
 
-// Reasons the CLI reports when it ended the turn on purpose after work may
-// already have run: a hook or an abort cut the turn short, or a budget ran
-// out. Replaying one of these on another model would re-run its tool effects.
-// Other reasons keep the existing retryable provider/setup path.
 const CLAUDE_TURN_STOP_REASONS = new Set([
   "hook_stopped",
   "stop_hook_prevented",
@@ -274,10 +273,6 @@ function readClaudeTerminalFailure(
       typeof parsed.terminal_reason === "string"
         ? normalizeCliTerminalReason(parsed.terminal_reason)
         : "";
-    // Only a reply-less result counts: a turn that still delivered text is a
-    // normal answer. A backgrounded turn continues and reports later, and a
-    // result that already carries an explicit CLI error keeps that error's own
-    // classification (an API failure must stay failover-able, not terminal).
     if (
       parsed.type !== "result" ||
       !CLAUDE_TURN_STOP_REASONS.has(stopTerminalReason) ||
@@ -288,8 +283,6 @@ function readClaudeTerminalFailure(
     }
     const stopReason =
       typeof parsed.stop_reason === "string" ? normalizeCliTerminalReason(parsed.stop_reason) : "";
-    // Both fields reach operator- and model-visible failure text, so cap the
-    // CLI-controlled strings here rather than injecting unbounded backend text.
     return {
       reason: "turn_stopped",
       terminalReason: stopTerminalReason,
@@ -315,9 +308,6 @@ function readClaudeTerminalFailure(
   return { reason: "max_turns" };
 }
 
-// Claude Code error results carry the user-facing failure in `errors[]`;
-// `[ede_diagnostic] ...` entries are CLI-internal telemetry that the CLI hides
-// from its own UI, so they never become the operator-visible error.
 function readClaudeResultErrorsText(parsed: Record<string, unknown>): string | undefined {
   if (!Array.isArray(parsed.errors)) {
     return undefined;
@@ -357,22 +347,14 @@ export function pickCliSessionId(
   return readTrimmedStringAlias(parsed, fields);
 }
 
-// Claude Code forwards subagent (Agent tool) traffic with `parent_tool_use_id`
-// set to the spawning tool call; only records with a null/absent parent belong
-// to the parent conversation. Subagent output reaches the parent through the
-// Agent tool result, so parent-lane consumers must skip these records.
 export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean {
   return parsed.parent_tool_use_id != null;
 }
 
-// A pause can reach the Stop hook without completing the turn. None of these
-// reasons is a rejection unless the hook supplies blocking feedback.
 export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
   return reason === "end_turn" || reason === "stop_sequence" || reason === "pause_turn";
 }
 
-// Claude sends this notification after a Stop hook warns or blocks; it ends the reply
-// segment but does not say the reply was refused.
 export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {
   return (
     parsed.type === "system" &&
@@ -382,7 +364,6 @@ export function isClaudeStopHookNotification(parsed: Record<string, unknown>): b
   );
 }
 
-// Synthetic input also carries unrelated harness nudges; replayed stdin can quote feedback.
 export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
   const content = isRecord(parsed.message) ? parsed.message.content : undefined;
   const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
@@ -407,7 +388,6 @@ export function isClaudeToolUseBlockType(type: unknown): type is CliToolUseStart
   return type === "tool_use" || type === "server_tool_use" || type === "mcp_tool_use";
 }
 
-/** A snapshot may introduce text after the call. Its wire offset then belongs to that later text. */
 export function claudeSnapshotEndsAtTool(content: unknown, callId: string): boolean {
   return (
     Array.isArray(content) &&
@@ -454,7 +434,6 @@ function isClaudeSemanticSubagentProgressRecord(parsed: Record<string, unknown>)
   return isClaudeToolUseBlockType(blockType) || isClaudeToolResultBlockType(blockType);
 }
 
-/** Parent id of a semantic subagent record. Partial deltas and system chatter stay out. */
 export function readClaudeAttributedSubagentProgressId(
   parsed: Record<string, unknown>,
 ): string | undefined {
@@ -567,22 +546,39 @@ export function parseClaudeCliJsonlResult(params: {
     if (typeof params.parsed.result !== "string") {
       return null;
     }
-    // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
+  const childReceipt = isClaudeStreamJsonDialect(params)
+    ? params.parsed.openclaw_child_runs
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
+      ? {
+          childRuns: {
+            nativeSessionId:
+              typeof childReceipt.session_id === "string" ? childReceipt.session_id : undefined,
+            runs: childReceipt.runs
+              .slice(0, 129)
+              .map((run: unknown): [string, string] | null =>
+                Array.isArray(run) &&
+                run.length === 2 &&
+                typeof run[0] === "string" &&
+                typeof run[1] === "string" &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[0]) &&
+                /^[a-zA-Z0-9_-]{1,128}$/.test(run[1])
+                  ? [run[0], run[1]]
+                  : null,
+              ),
+          },
+        }
+      : {}),
     ...(errorText ? { errorText, ...(terminalFailure ? { terminalFailure } : {}) } : {}),
   };
 }
 
-// A tool-split turn streams pre-tool answer text the terminal result envelope
-// omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content. The result
-// must match the complete final streamed message: a bare suffix match inside a
-// single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {
   streamedText: string;
   finalMessageText: string;
@@ -595,9 +591,6 @@ export function preferStreamedClaudeTextOverResult(params: {
   );
 }
 
-// Assistant-message boundaries join with one blank line; add only the missing
-// newlines so messages that already end or start with breaks are not
-// double-spaced.
 export function missingMessageBoundarySeparator(previousText: string, nextDelta: string): string {
   if (!previousText) {
     return "";
@@ -624,7 +617,6 @@ export function parseClaudeCliStreamingDelta(
       : null;
   }
   if (
-    // `--include-partial-messages` marks cumulative assistant snapshots with an explicit null.
     !isClaudeStreamJsonDialect(params) ||
     params.parsed.type !== "assistant" ||
     isClaudeSubagentRecord(params.parsed) ||
@@ -639,8 +631,6 @@ export function parseClaudeCliStreamingDelta(
       isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "",
     )
     .join("");
-  // The delivery lane is append-only. Emit only cumulative suffixes and let
-  // a divergent revision defer to the terminal result instead of duplicating text.
   return snapshot.startsWith(params.previousText)
     ? snapshot.slice(params.previousText.length) || null
     : null;

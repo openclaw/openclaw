@@ -76,7 +76,6 @@ export function registerCopilotPromptTests({
     });
 
     it("sends the final appended developer instructions to the SDK and llm_input", async () => {
-      // The skill-workshop plugin's tool registers the Workshop prompt section.
       onTestFinished(
         await activatePluginForTest({
           config: { plugins: { enabled: true, allow: ["skill-workshop"] } },

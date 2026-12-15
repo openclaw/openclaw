@@ -21,7 +21,7 @@ import {
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
-type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
+const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
 
 function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
   const trimmed = baseUrl?.trim();
@@ -38,18 +38,16 @@ function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
   );
 }
 
-function isValidOpenAIModel(model: string, baseUrl?: string): boolean {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_MODELS.some((candidate) => candidate === model);
-}
-
-function isValidOpenAIVoice(voice: string, baseUrl?: string): voice is OpenAiTtsVoice {
-  if (isCustomOpenAITtsBaseUrl(baseUrl)) {
-    return true;
-  }
-  return OPENAI_TTS_VOICES.some((candidate) => candidate === voice);
+function claimsOpenAIDirectiveValue(
+  value: string,
+  examples: readonly string[],
+  ctx: { selectedProvider?: string; providerConfig?: Record<string, unknown> },
+): boolean {
+  return (
+    ctx.selectedProvider === "openai" ||
+    isCustomOpenAITtsBaseUrl(normalizeOptionalString(ctx.providerConfig?.baseUrl)) ||
+    examples.includes(value)
+  );
 }
 
 const OPENAI_SPEECH_RESPONSE_FORMATS = ["mp3", "opus", "wav"] as const;
@@ -136,7 +134,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["voice", "openai_voice", "openaivoice"],
     {
       parse: (ctx) =>
-        isValidOpenAIVoice(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_VOICES, ctx)
           ? { handled: true, overrides: { voice: ctx.value } }
           : { handled: true, warnings: [`invalid OpenAI voice "${ctx.value}"`] },
     },
@@ -146,7 +144,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
     ["model", "openai_model", "openaimodel"],
     {
       parse: (ctx) =>
-        isValidOpenAIModel(ctx.value, normalizeOptionalString(ctx.providerConfig?.baseUrl))
+        claimsOpenAIDirectiveValue(ctx.value, OPENAI_TTS_MODELS, ctx)
           ? { handled: true, overrides: { model: ctx.value } }
           : { handled: false },
     },
@@ -201,13 +199,6 @@ async function requestOpenAISpeech(
       : model.includes("gpt-4o-mini-tts")
         ? nextInstructions
         : undefined;
-
-  if (!isValidOpenAIModel(model, config.baseUrl)) {
-    throw new Error(`Invalid model: ${model}`);
-  }
-  if (!isValidOpenAIVoice(voice, config.baseUrl)) {
-    throw new Error(`Invalid voice: ${voice}`);
-  }
   const { assertOkOrThrowProviderError, resolveProviderRequestHeaders } =
     await import("openclaw/plugin-sdk/provider-http");
   const proxyCaptureSdk = await import("openclaw/plugin-sdk/proxy-capture");
@@ -251,9 +242,7 @@ async function requestOpenAISpeech(
     auditContext: "openai-tts",
   });
   try {
-    // Do not clone a live audio body for capture; an independent reader can spool it.
     if (mode !== "stream" && !debugProxyFetchPatchInstalled) {
-      // Finalization retains capture failures; observe the Promise returned by the SDK view.
       void proxyCaptureSdk
         .captureHttpExchangeAsync({
           url: requestUrl,
@@ -273,7 +262,6 @@ async function requestOpenAISpeech(
     await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
 
     const format = normalizeOptionalLowercaseString(payload.response_format);
-    // Compatible endpoints can use their own format names. Only use a filename-safe suffix.
     const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
     return { response, release, responseFormat: outputFormat, maxBytes };
   } catch (error) {
@@ -373,6 +361,22 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
+    prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      if (!isTalk) {
+        return undefined;
+      }
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
+      if (
+        !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
+        (model === "tts-1" || model === "tts-1-hd") &&
+        MINI_TTS_ONLY_VOICES.has(voice)
+      ) {
+        return { providerOverrides: { model: "gpt-4o-mini-tts" } };
+      }
+      return undefined;
+    },
     resolveTalkOverrides: ({ params }) => {
       const voice = normalizeOptionalString(params.voiceId);
       const model = normalizeOptionalString(params.modelId);
@@ -383,8 +387,19 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
-    listVoices: async () => OPENAI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
+    listVoices: async ({ baseUrl, providerConfig }) => {
+      const custom = isCustomOpenAITtsBaseUrl(
+        baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
+      );
+      return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
+        id: voice,
+        name: voice,
+        description:
+          !custom && MINI_TTS_ONLY_VOICES.has(voice)
+            ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
+            : undefined,
+      }));
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

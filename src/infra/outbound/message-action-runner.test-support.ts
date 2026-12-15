@@ -98,6 +98,11 @@ export function createMessageActionContextFixture() {
         withActions(workspaceTestPlugin, ["read"], handleWorkspaceAction),
         withActions(forumTestPlugin, ["topic-create", "topic-edit"], handleForumAction),
         resolvedDmTestPlugin,
+        withActions(
+          threadChannelTestPlugin,
+          ["thread-reply", "thread-create", "edit"],
+          successfulAction,
+        ),
       );
       handleWorkspaceAction.mockClear();
       handleForumAction.mockClear();
@@ -153,7 +158,6 @@ function normalizeWorkspaceTarget(raw: string): string {
   return trimmed.match(/^<@([A-Z0-9]+)>$/i)?.[1] ?? trimmed;
 }
 
-// Test plugins model token-gated workspace sends without booting real channel runtimes.
 function hasChannelBotToken(channelConfig: unknown): boolean {
   if (channelConfig == null || typeof channelConfig !== "object" || Array.isArray(channelConfig)) {
     return false;
@@ -216,6 +220,16 @@ const forumTestPlugin = createConfiguredTestPlugin({
     kind: normalized.startsWith("@") ? "user" : "group",
   }),
 });
+
+const threadChannelTestPlugin: ChannelPlugin = {
+  ...createConfiguredTestPlugin({
+    id: "threadchat",
+    isConfigured: (cfg) => Boolean(cfg.channels?.threadchat),
+    resolveTarget: (to) => ({ to, kind: "group" }),
+  }),
+  outbound: { ...directOutbound, sendPoll: async () => ({ messageId: "poll-1" }) },
+  threading: { resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to) },
+};
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;
 

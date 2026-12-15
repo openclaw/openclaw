@@ -5,7 +5,6 @@ function isOpencodeEndpoint(baseUrl: string): boolean {
   return url?.protocol === "https:" && url.hostname.replace(/\.$/, "") === "opencode.ai";
 }
 
-/** Required conversation identity is independent of optional prompt caching. */
 export function resolveOpencodeSessionHeaders(
   model: Pick<Model, "baseUrl" | "headers">,
   options?: Pick<StreamOptions, "sessionId" | "headers">,

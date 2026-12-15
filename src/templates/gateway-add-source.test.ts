@@ -79,7 +79,7 @@ async function uploadFixture() {
 it("discloses local review text from the exact archive while keeping unselected host files private", async () => {
   const { root, archive } = await uploadFixture();
   await writeFile(join(root, "private.txt"), "not selected");
-  tar.c({ cwd: root, file: archive, gzip: true, sync: true, prefix: "package" }, [
+  tar.createSync({ cwd: root, file: archive, gzip: true, prefix: "package" }, [
     "package.json",
     "CLAW.md",
   ]);
@@ -101,7 +101,7 @@ it("discloses local review text from the exact archive while keeping unselected 
 it("keeps exact uploaded bytes and identity through preview and retained apply", async () => {
   const { root, archive } = await uploadFixture();
   const stateDir = dirs.make("upload-state-");
-  tar.c({ cwd: root, file: archive, gzip: false, sync: true, prefix: "package" }, [
+  tar.createSync({ cwd: root, file: archive, gzip: false, prefix: "package" }, [
     "package.json",
     "CLAW.md",
   ]);
@@ -183,12 +183,11 @@ it.each(["symlink", "hardlink", "traversal", "expanded-size", "invalid-project"]
     if (kind === "invalid-project") {
       await writeFile(join(root, "package.json"), "{}");
     }
-    tar.c(
+    tar.createSync(
       {
         cwd: root,
         file: archive,
         gzip: false,
-        sync: true,
         prefix: kind === "traversal" ? "../escape" : "package",
       },
       files,

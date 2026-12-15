@@ -15,7 +15,6 @@ import { getPluginValueInstance, runPluginCleanup } from "../plugins/plugin-inst
 import type { PluginGatewayDiscoveryServiceRegistration } from "../plugins/registry-types.js";
 import { runExec } from "../process/exec.js";
 
-/** Formats the Bonjour instance name while preserving user-provided OpenClaw names. */
 function formatBonjourInstanceName(displayName: string) {
   const trimmed = displayName.trim();
   if (!trimmed) {
@@ -27,7 +26,6 @@ function formatBonjourInstanceName(displayName: string) {
   return `${trimmed} (OpenClaw)`;
 }
 
-/** Resolves the CLI path advertised to Bonjour clients, preferring explicit env config. */
 function resolveBonjourCliPath(): string | undefined {
   const envPath = process.env.OPENCLAW_CLI_PATH?.trim();
   if (envPath) {
@@ -51,7 +49,6 @@ function resolveBonjourCliPath(): string | undefined {
   );
 }
 
-/** Resolves a Tailnet DNS hint from env or the local tailscale CLI when enabled. */
 async function resolveTailnetDnsHint(opts?: { enabled?: boolean }): Promise<string | undefined> {
   const envValue = process.env.OPENCLAW_TAILNET_DNS?.trim().replace(/\.$/, "");
   if (envValue) {
@@ -88,7 +85,6 @@ type DiscoveryGeneration = {
   >;
 };
 
-/** One owner replaces local advertisements and keeps wide-area TXT policy in sync. */
 export async function startGatewayDiscovery(params: {
   discovery?: DiscoveryConfig;
   gatewayDiscoveryServices?: readonly PluginGatewayDiscoveryServiceRegistration[];
@@ -126,8 +122,6 @@ export async function startGatewayDiscovery(params: {
         void stopService(stop);
       }
     }
-    // Timed-out starts may acquire handles while another stop is awaiting I/O.
-    // Drain those acquired callbacks too, without joining unresolved starts.
     let drained: Promise<void>;
     do {
       drained = cleanup;
@@ -207,7 +201,6 @@ export async function startGatewayDiscovery(params: {
         drained = cleanup;
         await drained;
       } while (drained !== cleanup);
-      // Keep cleanup, ownership checks, and publication in one continuation.
       if (!localEnabled || !isCurrent(generation)) {
         return;
       }
@@ -222,7 +215,6 @@ export async function startGatewayDiscovery(params: {
         try {
           handle = await entry.service.advertise(context);
         } catch (error) {
-          // A settled acquisition failure can retry on the next update; acquired handles cannot.
           advertisement.started = false;
           throw error;
         }
@@ -243,7 +235,6 @@ export async function startGatewayDiscovery(params: {
           );
         }
       };
-      // Admission spans handle adoption, including cleanup of a late acquisition.
       const started = (async () => (instance ? instance.run(start) : start()))().catch(
         (err: unknown) => {
           params.logDiscovery.warn(
@@ -283,7 +274,6 @@ export async function startGatewayDiscovery(params: {
     mode = nextMode;
     tlsFingerprint = nextTlsFingerprint;
     services = nextServices;
-    // Exact retained registrations keep acquired and pending handles across publication.
     const generation = (current = {
       mode,
       tlsFingerprint,

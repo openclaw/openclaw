@@ -11,7 +11,6 @@ import { prepareSqliteReadOnlyCopyInProcess } from "../sqlite-readonly-location.
 import { readEngineAnchor } from "./open.js";
 import type { BackupEngine } from "./types.js";
 
-/** Reads an already captured private image without reacquiring its live source. */
 export function readBackupEngineImage(imagePath: string, sourcePath: string): BackupEngine {
   using db = openNodeSqliteDatabase(imagePath, { readOnly: true });
   return readEngineAnchorIdentity(db, sourcePath);
@@ -35,7 +34,6 @@ export function readEngineAnchorIdentity(db: DatabaseSync, sourcePath: string): 
   return { engine: "postgres", storeId: row.store_id, namespace: row.schema };
 }
 
-/** Child-only: ordinary live reads need only the schema and anchor pages. */
 export async function readBackupEngineInProcess(
   sourcePath: string,
   preserveSourceArtifacts = false,
@@ -45,7 +43,6 @@ export async function readBackupEngineInProcess(
   );
 }
 
-/** Child-only physical inspection shares the engine reader's source and cleanup custody. */
 export async function inspectPhysicalStoreInProcess<T>(
   sourcePath: string,
   preserveSourceArtifacts: boolean,
@@ -58,8 +55,6 @@ export async function inspectPhysicalStoreInProcess<T>(
         return inspected.value;
       }
     } catch (error) {
-      // Offline custody and exclusive source locks can prevent native inspection.
-      // A private read keeps the established committed-image inspection contract.
       if (
         !(error instanceof StateDatabaseAdmissionPendingError) &&
         !(error instanceof StateDatabaseOfflineMaintenanceError) &&
@@ -69,7 +64,6 @@ export async function inspectPhysicalStoreInProcess<T>(
       }
     }
   }
-  // Strict captures, hot journals, and incomplete WAL families keep private bytes.
   const prepared = await prepareSqliteReadOnlyCopyInProcess(sourcePath);
   return runWithSqliteCleanup(
     {

@@ -1,14 +1,3 @@
-/**
- * Dispatch + upload-admission owner probe; serial traffic over 64 synthetic thread IDs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-inference-upload-measure.ts
- * Add --sample for a separate collected-object allocation pass (timing is untraced).
- * Five counterbalanced pairs, 1,000 requests per arm, 40 tool declarations per request.
- * Baseline repeats the forwarding composition from b4bce788b95a; candidate consumes
- * dispatch's signal directly. Real dispatch, context and upload admission run in both.
- * The loopback relay regression separately proves production forwarding composes once.
- * Acceptance: identical bytes/admission, lower allocation and CPU; cancellation is
- * covered by relay tests. Excludes socket I/O, TLS, concurrency and provider latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

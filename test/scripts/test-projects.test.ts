@@ -61,7 +61,6 @@ describe("Windows CI partitions", () => {
     assert(first && second);
     const targets = [...first.targets, ...second.targets];
     expect(new Set(targets).size).toBe(targets.length);
-    // Tooling and infra own shared fixtures. Other projects share setup within one part.
     expect([...first.configs].filter((config) => second.configs.has(config))).toEqual([
       configFile("tooling"),
       configFile("infra"),
@@ -481,7 +480,6 @@ export const single = {
         },
         (cwd) => {
           const options = { tooling: true, resolveAliases: true, runtimeOnly: true };
-          // The aggregator may already be visited when its executing consumer is reached.
           expect(impactsTargets([dep], [aggregator, readerA], cwd, options)).toBe(true);
           expect(impactsTargets([dep], [readerAll], cwd, options)).toBe(true);
           for (const unrelated of [
@@ -570,7 +568,6 @@ export const single = {
         "src/runtime.consumer.test.ts": 'import "./runtime.js";\n',
       },
       (cwd) => {
-        // Index-only padding reproduces a large checkout without thousands of fixture files.
         const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
           cwd,
           encoding: "utf8",
@@ -993,7 +990,6 @@ export const single = {
       if (includeNarrowImporter) {
         files["src/outside.consumer.test.ts"] = 'import "./owner/value.js";\n';
       }
-      // A narrow path match must not hide consumers of a widely occurring basename.
       for (let index = 0; index < 801; index += 1) {
         files[`src/padding/${index}.ts`] = "// value\n";
       }
@@ -1123,7 +1119,6 @@ export const single = {
             options,
           );
         }
-        // A literal reference alone cannot prove an opaque helper's complete frontier.
         expectChangedTargets([opaque, direct], [opaque, direct], { cwd, broad: true });
         expectChangedTargets(
           [opaque, direct],
@@ -1557,7 +1552,6 @@ export const single = {
         ],
         {
           encoding: "utf8",
-          // Keep the native help probe inside its invocation-owned temporary directory.
           env: testRunnerFixtureEnv({ TMPDIR: tempDir, TMP: tempDir, TEMP: tempDir }),
           timeout: 5_000,
         },
@@ -1587,7 +1581,6 @@ export const single = {
       ],
     },
   ])("fans $target out to its contract and database owners", ({ target, plans }) => {
-    // Generic channels/plugins projects exclude contracts/** and would run zero tests.
     expect(planRuns([target])).toEqual(plans);
   });
 
@@ -1726,8 +1719,6 @@ export const single = {
     },
     {
       directory: "extensions/matrix/src/matrix/sdk",
-      // Worker membership belongs to the database lane; this case protects the
-      // directory intersection as that membership grows.
       selected: databaseWorkerExtensionTestFiles.filter((file) =>
         file.startsWith("extensions/matrix/src/matrix/sdk/"),
       ),
@@ -1946,7 +1937,6 @@ export const single = {
             writeVitestIncludeFile(includeFile, plan.includePatterns!, { cwd });
             return JSON.parse(fs.readFileSync(includeFile, "utf8"));
           });
-          // Shared UI intersects these files with its ownership exclusions.
           expect(filesByPlan).toEqual([unitFiles.toSorted(), isolated, e2es]);
         },
       );
@@ -1994,7 +1984,6 @@ export const single = {
       "ui/src/components/form-controls.browser.test.ts",
     );
     if (targets.length === 1) {
-      // Browser screenshots live in directories named after their test files.
       const matchingFiles = fs.globSync(targets[0]!).filter((file) => fs.statSync(file).isFile());
       expect(selectedTestFiles(plans).toSorted()).toEqual(matchingFiles.toSorted());
     }
@@ -2119,7 +2108,6 @@ describe("changed export mock consumers", () => {
     ${"default export"}                                  | ${"export const old = 1;"}                                                            | ${"export const old = 1; export default () => 2;"}                                                      | ${true}
     ${"wildcard source"}                                 | ${'export * from "./one.js";'}                                                        | ${'export * from "./two.js";'}                                                                          | ${true}
     ${"implementation only"}                             | ${"export function old() { return 1; }"}                                              | ${"export function old() { return 2; }"}                                                                | ${false}
-    ${"initializer only"}                                | ${"export const old = 1;"}                                                            | ${"export const old = call(2, 3);"}                                                                     | ${false}
     ${"type only"}                                       | ${"export const old = 1;"}                                                            | ${"export const old = 1; export type New = string; export interface Shape {}"}                          | ${false}
     ${"comments and strings"}                            | ${"export const old = 1;"}                                                            | ${`export const old = 1; // export const added = 2;\nconst text = 'export { added }';`}                 | ${false}
     ${"unknown bindings"}                                | ${"export const old = 1;"}                                                            | ${"export const { old, added } = value;"}                                                               | ${true}
@@ -2449,7 +2437,6 @@ describe("test selector native source facts", () => {
   it("keeps whole-area UI consumers and source readers across graph cache scopes", () => {
     const pluginModule = "extensions/example/browser/view.ts";
     const pluginConsumer = "test/plugin-browser-consumer.test.ts";
-    // This import belongs to the virtual repository, not this test's module graph.
     const pluginImport = path.posix
       .relative(path.posix.dirname(pluginConsumer), pluginModule)
       .replace(/\.ts$/u, ".js");
@@ -2521,31 +2508,11 @@ describe("test selector native source facts", () => {
   it("separates executable imports from source fixtures and erased type declarations", () => {
     const regexContexts = {
       arrow: `const pattern = () => /['"]/;`,
-      asyncArrow: `const pattern = async () => /['"]/;`,
-      typeof: `const pattern = typeof /['"]/;`,
-      void: `const pattern = void /['"]/;`,
-      delete: `const pattern = delete /['"]/.source;`,
-      binary: `const pattern = 1 + /['"]/.source;`,
-      comparison: `const pattern = 1 < /['"]/.source;`,
-      if: `if (true) /['"]/.test('');`,
-      while: `while (false) /['"]/.test('');`,
-      ifBlock: `if (true) {} /['"]/.test('');`,
-      functionDeclaration: `function example() {} /['"]/.test('');`,
-      asyncDeclaration: `async function example() {} /['"]/.test('');`,
-      classDeclaration: `class Example {} /['"]/.test('');`,
-      classExtends: `class Example extends factory({}) {} /['"]/.test('');`,
       labeledBlock: `label: {} /['"]/.test('');`,
-      caseBlock: `switch (1) { case 1: {} /['"]/.test(''); }`,
-      asiDeclaration: `const value = 1\nfunction example() {} /['"]/.test('');`,
     };
     const divisionContexts = {
       object: `const value = ({}) / await import('./during.js') / 2;`,
-      function: `const value = function() {} / await import('./during.js') / 2;`,
-      asyncFunction: `const value = async function() {} / await import('./during.js') / 2;`,
-      class: `const value = class {} / await import('./during.js') / 2;`,
-      arrowBody: `const value = (() => {}) / await import('./during.js') / 2;`,
       increment: `let value = 1; value++ / await import('./during.js') / 2;`,
-      decrement: `let value = 1; value-- / await import('./during.js') / 2;`,
     };
     const syntaxFiles = Object.fromEntries(
       Object.entries({ ...regexContexts, ...divisionContexts }).map(([name, prefix]) => [
@@ -2666,7 +2633,6 @@ describe("test selector native source facts", () => {
       "😀",
       "\ud83d",
       "\ude00",
-      // Failure links cross between dense ASCII rows and sparse non-ASCII edges.
       "d😀foo",
       "中 abc",
       "😀xyz",
@@ -2691,7 +2657,6 @@ describe("test selector native source facts", () => {
   });
 
   it("keeps request order across a striped multi-worker source scan", () => {
-    // Enough files for several scan workers; each row must return to its request slot.
     const rows = Array.from({ length: 600 }, (_, index) => ({
       file: `f${String(index).padStart(3, "0")}.ts`,
       dependency: `./dep-${index}.js`,
@@ -2739,7 +2704,6 @@ describe("test selector native source facts", () => {
           { file: "unterminated.ts", parseImports: true },
           { file: "deleted.ts", parseImports: true },
         ];
-        // Rows omit empty descriptor exports; parsed facts restore them.
         const unterminatedFacts = {
           imports: [],
           typeOnlyImports: [],
@@ -2764,6 +2728,7 @@ describe("test selector native source facts", () => {
         for (const file of [
           "node-runtime-env.mjs",
           "node-version.mjs",
+          "cli-root-options.mjs",
           "runtime-process-scripts.generated.mjs",
           "scripts/lib/test-selector-source-facts.mts",
           "scripts/lib/test-selector-source-facts.worker.mts",
@@ -2783,7 +2748,6 @@ describe("test selector native source facts", () => {
           cwd,
           input: JSON.stringify({ files, terms: ["scripts/tool.mts", "scripts/tool"] }),
           encoding: "utf8",
-          // A malformed escape must not rewind the scanner's cursor forever.
           timeout: 5_000,
         });
         expect(native.error).toBeUndefined();

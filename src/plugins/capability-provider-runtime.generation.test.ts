@@ -94,7 +94,6 @@ export default { id: "${id}", register(api) {
   const builtDir = path.join(root, "dist", "extensions", id);
   mkdirSafe(builtDir);
   fs.writeFileSync(path.join(builtDir, "index.js"), body("built"));
-  // Artifact selection follows the entry format declared by emitted package metadata.
   writeEntryPackage(builtDir, "index.js");
   const seed = writePlugin({
     id: "fixture-seed",
@@ -243,7 +242,6 @@ describe("capability loading from a Gateway generation", () => {
         const agentDirPath = path.join(fixture.root, "state", "agents", "main", "agent");
         mkdirSafe(agentDirPath);
         const agentDir = fs.realpathSync(agentDirPath);
-        // Verify the inherited shared owner too; never mask an ambient relocation outside the fixture.
         expect(resolveSharedMainAuthAgentDir()).toBe(agentDir);
         fixture.config.plugins = { entries: { [id]: { enabled: true } } };
         fixture.config.agents!.entries = { main: { agentDir } };
@@ -559,7 +557,6 @@ describe("capability loading from a Gateway generation", () => {
     publishMetadata(fixture);
     const previous = await loadGatewayGeneration(fixture);
     const nextSnapshot = prepareMetadata(fixture);
-    // Reload prepares the replacement before publishing its metadata generation.
     const current = await loadGatewayGeneration(fixture, fixture.workspaceDir, [], nextSnapshot);
     setCurrentPluginMetadataSnapshot(nextSnapshot, fixture);
     fixture.expectLabels(previous, ["source:1"]);

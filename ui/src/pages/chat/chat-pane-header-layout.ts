@@ -68,15 +68,11 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     });
   };
 
-  /**
-   * Processes belong to a session row. A pane learns the row from the roster, its cached
-   * transcript or its history read; a main conversation has none until its first turn.
-   */
   protected processesOpener(state: ChatPageHost, session: GatewaySessionRow | undefined) {
     return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
 
-  protected readonly returnToProcessDetails = () => {
+  protected readonly returnToProcessDetails = (instanceId: string, source: HTMLButtonElement) => {
     if (!this.state) {
       return;
     }
@@ -86,6 +82,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       this.requestBackgroundPanel("processes", "close");
       this.headerDetailsRef.value?.open(this.element);
     }
+    this.headerDetailsRef.value?.focusReturnedProcess(instanceId, source);
   };
 
   dashboardControls: Element | undefined = undefined;
@@ -136,7 +133,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         openDetailsPage({ kind: "pull-request", id: chatPullRequestId(request) }, request.title),
       publication: chatProps.githubPublication
         ? {
-            // One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle.
             eligible: Boolean(
               ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
                 retainedPublication(chatProps.githubPublication)) &&
@@ -185,10 +181,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     } = input;
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
-      this.sessionPresentation === "desktop" &&
-      !catalog &&
-      !this.compact &&
-      !this.onBackToSubagents;
+      this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
     const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
@@ -276,7 +269,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         ? {
             uncommitted: diffContent.uncommitted,
             onRequestUncommitted: state.connected ? diffContent.requestUncommitted : undefined,
-            onOpenUncommitted: () => {
+            onOpenUncommitted: (source: HTMLButtonElement) => {
               if (
                 !isCurrentSessionWorkspace(state, diffWorkspace) ||
                 diffWorkspace.diffContent !== diffContent
@@ -295,6 +288,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               };
               trackSessionCheckoutSidebar(content);
               diffWorkspace.diffContent = content;
+              this.reviewReturn = { content, source };
               state.handleOpenSidebar(content);
               this.navigateMobileHost({
                 area: "panels",
@@ -425,9 +419,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 chatProps.canSend &&
                 !chatProps.submitDisabledReason &&
                 Boolean(chatProps.currentSessionId) &&
-                !chatProps.goalRecovery,
+                !chatProps.goalPending,
               sessionId: chatProps.currentSessionId ?? undefined,
-              recovery: chatProps.goalRecovery,
+              pending: chatProps.goalPending,
               onGoalAction: chatProps.onGoalAction,
               onGoalSubmit: chatProps.onGoalSubmit,
               getGoalSubmitError: () => state.chatError,
@@ -440,13 +434,12 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.viewport?.mergedChrome === true && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
             this.deferredSessionHydration !== null ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
-          // Details reserves header-owned geometry during retained navigation previews.
           presentation:
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,
@@ -458,10 +451,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           },
         }
       : undefined;
-    const subagentHeader = this.onBackToSubagents
+    const subagentHeader = this.subagentReader
       ? {
           sessionKey: state.sessionKey,
-          onBack: this.onBackToSubagents,
+          ...this.subagentReader,
           title: this.resolveHeaderSessionTitle(selectedSession),
           stop: subagentStop,
           details: headerDetails,

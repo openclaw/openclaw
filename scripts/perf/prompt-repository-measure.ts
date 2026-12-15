@@ -1,10 +1,3 @@
-/**
- * Prompt-project owner only; no Gateway/model/DB activity.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-repository-measure.ts
- *   --root <synthetic-workspace> [--owner <baseline-prompt-projects.ts>]
- * Five interleaved A/B/A batches; --delay-ms 100 injects latency per marker stat.
- * Use --allocations separately. A turn calls preparation for its hook and runtime.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import asyncFs from "node:fs/promises";

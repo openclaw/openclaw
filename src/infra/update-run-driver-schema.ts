@@ -6,13 +6,7 @@ export const UpdateRunDriverSchema = z.object({
   startIdentity: z.string().max(128).regex(/^\d+$/),
 });
 
-/**
- * A run's own driver identities also keep the kernel boot and PID namespace the
- * driver ran in, as `captureNamespacedStateLeaseProcessOwner` encodes them. Older
- * readers drop the optional key; lease payloads and the public run never carry it.
- */
 export const RecordedUpdateRunDriverSchema = UpdateRunDriverSchema.extend({
-  // [platform, boot, Linux PID namespace, machine digest]; the shape bounds its encoded bytes.
   namespace: z
     .string()
     .regex(

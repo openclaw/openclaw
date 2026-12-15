@@ -11,7 +11,7 @@ import { captureSessionEntrySourceAssertion } from "../config/sessions/session-e
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "./agent-run-terminal-outcome.js";
-import { rememberCliForkRequester, readLiveCliForkRequesterRunId } from "./cli-fork-requester.js";
+import { rememberCliForkRequester, readLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   clearCliSessionInStore,
   buildCliSessionForkRunParams,
@@ -259,7 +259,6 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
         },
       },
     );
-    // The row is unchanged; revocation happens after async patch planning starts.
     if (operation.startsWith("closed")) {
       open = false;
     }
@@ -299,16 +298,15 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
       readSource: { agentId: logical.agentId, path: physical.storePath },
     },
     child,
-    { userEntryId: "opener", runId: "requester" },
+    { userEntryId: "opener", run: { runId: "requester", instanceId: "requester-instance" } },
   );
   const other = f.fork({ provider: "google-gemini-cli" });
-  expect(readLiveCliForkRequesterRunId(physical, "google-gemini-cli", "opener")).toBeUndefined();
+  expect(readLiveCliForkRequester(physical, "google-gemini-cli", "opener")).toBeUndefined();
   expect(await other.claimCliSessionFork()).toBe(true);
   await other.persistCliSessionForkSuccessor("other-child-native");
   expect(await f.fork().claimCliSessionFork()).toBe(true);
-  expect(readLiveCliForkRequesterRunId(physical, "claude-cli", "opener")).toBe("requester");
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")?.runId).toBe("requester");
 
-  // Restart from the durable row, with no cleanup from the process that claimed the fork.
   const restarted = createStoreFixture(f.target.storePath);
   restarted.sessionStore[f.target.sessionKey] = f.read()!;
   expect(getCliSessionBinding(restarted.sessionStore[f.target.sessionKey], "claude-cli")).toEqual(
@@ -317,7 +315,7 @@ it("leaves a crashed fork recoverable until its successor is durable", async ({ 
   const next = restarted.fork();
   expect(await next.claimCliSessionFork()).toBe(true);
   await next.persistCliSessionForkSuccessor("child-native");
-  expect(readLiveCliForkRequesterRunId(physical, "claude-cli", "opener")).toBeUndefined();
+  expect(readLiveCliForkRequester(physical, "claude-cli", "opener")).toBeUndefined();
   expect(getCliSessionBinding(f.read(), "claude-cli")).toEqual({ sessionId: "child-native" });
 });
 

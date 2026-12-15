@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionWorktree } from "../../gateway/session-worktree-preparation.js";
 import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environments/local-workspace-prewarm.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as processExec from "../../process/exec.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
@@ -21,7 +22,7 @@ import { observeWorktreeBase, resolveWorktreeBase } from "./base-ref.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
-import { ManagedWorktreeService } from "./service.js";
+import { ManagedWorktreeService, managedWorktrees } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import * as registry from "./template-registry-async.js";
@@ -88,7 +89,6 @@ async function sandboxFixture() {
   await git(f.repo, "commit", "-m", "sandbox dependency inputs");
   await git(f.repo, "push", "origin", "main");
   const sandbox = resolveSandboxConfigForAgent(f.config, "main");
-  // Synthetic guest identity and install output; Git, projection, state and template owners are real.
   vi.spyOn(dependencies, "resolveSandboxDependencyTemplateIdentity").mockResolvedValue({
     key: "synthetic-guest-image",
     image: "synthetic-image",
@@ -144,7 +144,6 @@ it.each([false, true])(
     await f.pass();
     const template = vi.mocked(f.backend.cloneTemplate).mock.lastCall![1];
     expect(await git(template, "rev-parse", "HEAD")).toBe(next);
-    // Stale stat data must not let ready-generation validation rewrite its index.
     await fs.utimes(path.join(template, "README.md"), 1, 1);
     const index = path.resolve(template, await git(template, "rev-parse", "--git-path", "index"));
     const indexBefore = await fs.readFile(index);
@@ -220,7 +219,6 @@ it.each([false, true])(
     expect(clone).toHaveBeenCalledTimes(1);
     expect(phases).toContain("worktree.sandbox");
     expect(phases.some((name) => name.endsWith(".snapshot"))).toBe(false);
-    // Neither background publication nor a retained sandbox row renews create eligibility.
     discovered.length = 0;
     f.tick(24 * 60 * 60_000);
     await f.pass();
@@ -230,6 +228,71 @@ it.each([false, true])(
   },
 );
 
+it("skips idle discovery for a sandbox-writable source until the config makes it read-only", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("a");
+  const target = await f.advance("advanced\n");
+  const discovered: string[] = [];
+  using _ = observeWorktreeBase((repo, commit) => {
+    if (repo === f.repo) {
+      discovered.push(commit);
+    }
+  });
+  const writable: OpenClawConfig = {
+    ...f.config,
+    agents: {
+      ...f.config.agents,
+      defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } },
+    },
+  };
+  let config = writable;
+  const pass = () =>
+    prewarmLocalWorkspaceTemplates({
+      getConfig: () => config,
+      signal: new AbortController().signal,
+      shouldDefer: async () => false,
+    });
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  const built = vi.mocked(f.backend.createTemplate);
+  clone.mockClear();
+  built.mockClear();
+  f.install.mockClear();
+  await pass();
+  await pass();
+  expect(discovered).toEqual([]);
+  expect(clone).not.toHaveBeenCalled();
+  expect(built).not.toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+
+  config = f.config;
+  await pass();
+  await pass();
+  expect(discovered).toEqual([target]);
+  clone.mockClear();
+  built.mockClear();
+  const second = await f.createSession("b");
+  expect(await git(second.workspaceDir, "rev-parse", "HEAD")).toBe(target);
+  expect(clone).toHaveBeenCalledTimes(1);
+  expect(built).not.toHaveBeenCalled();
+});
+
+it("does not hand a skipped background refill to dependency preparation", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("a");
+  await f.advance("advanced\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm").mockResolvedValue(false);
+  f.install.mockClear();
+  await f.pass();
+  await f.pass();
+  expect(prewarm).toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+
+  prewarm.mockRestore();
+  await f.pass();
+  await f.pass();
+  expect(f.install).toHaveBeenCalled();
+});
+
 it.for(["managed", "sandbox"] as const)(
   "starts a session at its retained base during a newer %s refresh",
   async (kind, { signal }) => {
@@ -238,8 +301,6 @@ it.for(["managed", "sandbox"] as const)(
     await git(f.repo, "remote", "remove", "origin");
     const first = await f.createSession("first");
     const base = await git(first.workspaceDir, "rev-parse", "HEAD");
-    // Observe local advances while the idle owner is listening, without skewing
-    // the lease worker's real clock to expire the repository's fetch cooldown.
     const pass = () =>
       prewarmLocalWorkspaceTemplates({
         getConfig: () => f.config,
@@ -253,7 +314,6 @@ it.for(["managed", "sandbox"] as const)(
       await fs.writeFile(path.join(f.repo, "README.md"), contents);
       await git(f.repo, "commit", "-am", contents);
     };
-    // Publish A without preparing this session's private projection.
     await pass();
     await advance("B\n");
     await pass();
@@ -262,7 +322,6 @@ it.for(["managed", "sandbox"] as const)(
     const release = createDeferred();
     const clone = vi.mocked(f.backend.cloneTemplate).getMockImplementation()!;
     vi.mocked(f.backend.cloneTemplate).mockImplementation(async (...args) => {
-      // Sandbox generations live beside projections; managed generations beside worktrees.
       const sandbox = args[0].includes("worktree-projections");
       if (args[2].idleIoPriority && sandbox === (kind === "sandbox")) {
         entered.resolve();
@@ -332,7 +391,6 @@ it("joins the background generation when a create arrives during its build", asy
     await release.promise;
     await clone(...args);
   });
-  // Keep the real implementation; observe the reader miss while publication is held.
   const attempted = createDeferred();
   const retain = registry.retainTemplateReaderAsync;
   const pass = f.pass();
@@ -446,3 +504,47 @@ it("bounds discovery to recent successful creates, idle admission and a reposito
   await f.pass();
   expect(observed).toEqual([b, c]);
 });
+
+it.skipIf(process.platform === "win32").each(["foreground", "idle"] as const)(
+  "stops automatic default fetches after the %s refresh times out",
+  async (phase) => {
+    const f = await fixture();
+    if (phase === "idle") {
+      await f.create("seed");
+    }
+    const cached = await git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    await f.advance("remote advance\n");
+    await git(f.repo, "update-ref", "refs/remotes/origin/main", cached);
+    const uploadPack = path.join(f.root, "slow-upload-pack");
+    await fs.writeFile(uploadPack, '#!/bin/sh\nsleep 1\nexec git-upload-pack "$@"\n', {
+      mode: 0o755,
+    });
+    await git(f.repo, "config", "remote.origin.uploadpack", uploadPack);
+    const runCommand = processExec.runCommandWithTimeout;
+    const fetchTimeouts: number[] = [];
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (argv.includes("fetch")) {
+        fetchTimeouts.push(typeof options === "number" ? options : (options.timeoutMs ?? 120_000));
+        if (typeof options === "number") {
+          return runCommand(argv, 100);
+        }
+        return runCommand(argv, { ...options, timeoutMs: 100 });
+      }
+      return runCommand(argv, options);
+    });
+
+    if (phase === "foreground") {
+      const created = await f.create("fallback");
+      expect(await git(created.path, "rev-parse", "HEAD")).toBe(cached);
+    } else {
+      await f.pass();
+    }
+    expect(await git(f.repo, "rev-parse", "refs/remotes/origin/main")).toBe(cached);
+    f.tick(121_000);
+    await f.pass();
+    f.tick(121_000);
+    await f.pass();
+
+    expect(fetchTimeouts).toEqual([60_000]);
+  },
+);

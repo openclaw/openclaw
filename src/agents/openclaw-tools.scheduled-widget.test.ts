@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsAsync } from "./agent-tools.js";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
@@ -45,7 +46,8 @@ it("applies tool policy to recovered dashboard authoring", async () => {
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
   expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
   for (const listingClientCaps of [[], ["tool-events"]]) {
-    expect(widget(createOpenClawCodingTools({ ...options, listingClientCaps }))).toBeUndefined();
+    const listed = widget(createOpenClawCodingTools({ ...options, listingClientCaps }));
+    expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
   }
   const deniedTools = createOpenClawCodingTools({
     ...options,
@@ -61,13 +63,12 @@ it.each([
     config: { tools: { deny: ["show_widget"] } },
   },
 ])("applies scheduled widget capability and deny policy: %j", (options) => {
-  expect(
-    createWidget({
-      agentSessionKey: "agent:main:dashboard:scheduled",
-      gatewayCallerScheduled: true,
-      ...options,
-    }),
-  ).toBeUndefined();
+  const listed = createWidget({
+    agentSessionKey: "agent:main:dashboard:scheduled",
+    gatewayCallerScheduled: true,
+    ...options,
+  });
+  expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
 });
 
 it("lets a server-authorized canvas cap select pinned widget authoring", () => {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
@@ -15,6 +16,7 @@ import type {
   UpdateDatabaseGenerations,
   UpdateDatabaseWriteReceipt,
 } from "./update-database-generations.js";
+import { resolveUpdateSqlitePath } from "./update-database-path.js";
 import {
   getUpdateDoctorConfigCapture,
   runWithUpdateDoctorConfigCapture,
@@ -28,6 +30,7 @@ import {
 import type { DoctorConfigCapture, DoctorConfigWriteAuthority } from "./update-doctor-config.js";
 import { UpdateDoctorLintFindingSchema } from "./update-doctor-lint-schema.js";
 import { runWithUpdateDoctorMigrationCapture } from "./update-doctor-migration-attribution.js";
+import type { UpdateDoctorMigrationCapture } from "./update-doctor-migration-context.js";
 import {
   createUpdateDoctorHistoricalScanCapture,
   UpdateDoctorHistoricalScansSchema,
@@ -45,7 +48,6 @@ export {
   runUpdateDoctorIncludeWrite,
 } from "./update-doctor-config-capture.js";
 
-// IPC contract between package update parents and the post-install doctor child.
 export const UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV =
   "OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH";
 export const UPDATE_POST_INSTALL_DOCTOR_ADVISORY_EXIT_CODE = 86;
@@ -97,7 +99,6 @@ const doctorResultEvidence = {
   deferredInspectionCheckIds:
     UpdateDoctorDeferredInspectionCheckIdsSchema.optional().catch(undefined),
   maintenanceRefusal: DoctorMaintenanceRefusalSchema.optional(),
-  // Invalid optional diagnostics cannot change the child's classified outcome.
   failureFacts: z.array(UpdateFailureFactSchema).catch([]).optional(),
   configChanges: z.array(UpdateDoctorConfigChangeSchema).optional(),
   configWriteRefusal: UpdateDoctorConfigWriteRefusalSchema.optional(),
@@ -159,7 +160,6 @@ export function collectUpdateDoctorFailureFacts(error: unknown): UpdateFailureFa
   );
 }
 
-/** Keep optional health diagnostics bounded across Doctor and its update parent. */
 export function normalizeUpdatePostInstallDoctorWarnings(warnings: readonly string[]): string[] {
   return [
     ...new Set(
@@ -183,14 +183,10 @@ export function normalizeUpdatePostInstallDoctorWarnings(warnings: readonly stri
   ].slice(0, 32);
 }
 
-/** Runs a policy check under Doctor's held maintenance owner and its open scope. */
 type DoctorPolicyCustodyOwner = { assertCurrent(policy: () => void): void };
 export type UpdateDoctorWriteAuthority = DoctorConfigWriteAuthority & {
-  /** An optional work profile; config preparation still proves eligibility. */
   retirementOnly?: true;
-  /** Parent Doctor phase deadline for nested managed-service inspection. */
   serviceInspectionDeadlineAtMs?: number;
-  /** Doctor lends its held maintenance owner to `assertCurrent`; see doctor-policy-custody. */
   lendPolicyCustody?: (owner: DoctorPolicyCustodyOwner | undefined) => void;
   commandAuthority?: import("./update-managed-command-custody.js").ManagedCommandProcessAuthority;
   postCoreSchemaRepair?: { runId: string; assertCurrent: () => void };
@@ -204,7 +200,6 @@ export type UpdateDoctorWriteAuthority = DoctorConfigWriteAuthority & {
   };
 };
 
-/** Receipts describe the caller's existing maintenance interval without owning its lifecycle. */
 export function createUpdateDoctorDatabaseWriteCapture(
   input: UpdateDatabaseGenerations | undefined,
   options: {
@@ -222,10 +217,12 @@ export function createUpdateDoctorDatabaseWriteCapture(
   let expectedGenerations: UpdateDatabaseGenerations | undefined = { ...input };
   let fromGenerations: UpdateDatabaseGenerations | undefined;
   let physical = false;
+  let sharedLedger: UpdateDoctorMigrationCapture["sharedLedger"];
   let admitted = false;
   let unchanged = true;
   let receipt: UpdateDatabaseWriteReceipt | undefined;
   let rebuiltIndexes: Record<string, string> = {};
+  const verifiedDatabases = new Map<string, string>();
   const openedSqlitePaths = new Set<string>();
   const historicalScans = createUpdateDoctorHistoricalScanCapture(options);
   const read = async () => {
@@ -238,7 +235,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         await import("./update-candidate-state.js");
       observation = await readUpdateDatabaseGenerationPairIsolated(
         Object.keys(expectedGenerations),
-        options,
+        { ...options, verifiedDatabases },
       );
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -258,23 +255,18 @@ export function createUpdateDoctorDatabaseWriteCapture(
   const acceptNoWriteTransitions = (
     observation: import("./update-database-generations.js").UpdateDatabaseGenerationPair,
   ) => {
-    // Share migration admission's no-write equivalence, from this same observation.
     for (const [pathname, generation] of Object.entries(observation.committed)) {
       const alternate = observation.emptyReaderAlternates[pathname];
       if (alternate !== undefined && expectedGenerations?.[pathname] === alternate) {
         expectedGenerations[pathname] = generation;
       }
     }
-    // A rebuilt index carries no alternate of its own; accept the one remembered from
-    // the previous admission before this observation is compared and rebound.
     for (const [pathname, alternate] of Object.entries(rebuiltIndexes)) {
       if (expectedGenerations && observation.committed[pathname] === alternate) {
         expectedGenerations[pathname] = alternate;
       }
     }
   };
-  // Outside readers can rebuild a retained index after this observation; only an index
-  // over the same frames, content, and file identity stays equivalent to it.
   const bindRebuiltIndexes = (
     observation: import("./update-database-generations.js").UpdateDatabaseGenerationPair,
   ) => {
@@ -292,7 +284,9 @@ export function createUpdateDoctorDatabaseWriteCapture(
     run<T>(operation: () => T): T {
       return runWithUpdateDoctorMigrationCapture(
         {
+          sharedLedger,
           openedSqlitePaths,
+          verifiedDatabases,
           expected: (pathname) => expectedGenerations?.[pathname],
           rebuiltIndex: (pathname) => rebuiltIndexes[pathname],
           assertCurrent: () => options.assertCurrent?.(),
@@ -331,8 +325,6 @@ export function createUpdateDoctorDatabaseWriteCapture(
       historicalScans.observe(Object.keys(expectedGenerations ?? {}));
       const observation = await read();
       if (observation && expectedGenerations) {
-        // Unversioned 9.33-line input is admitted only by an exact whole-inventory
-        // match. From here on, every migration and settlement uses committed proof.
         if (
           !admitted &&
           !isDeepStrictEqual(observation.committed, expectedGenerations) &&
@@ -348,16 +340,15 @@ export function createUpdateDoctorDatabaseWriteCapture(
         const incoming = physical ? observation.physical : { ...expectedGenerations };
         acceptNoWriteTransitions(observation);
         const matches = isDeepStrictEqual(generations, expectedGenerations);
+        if (first && matches) {
+          sharedLedger = {
+            path: resolveUpdateSqlitePath(resolveOpenClawStateSqlitePath(options.env)),
+            readerPinned: false,
+          };
+        }
         fromGenerations ??= matches ? incoming : generations;
-        // A changed rollback baseline stays ineligible after forward admission.
         unchanged &&= matches;
         if (!matches && (first || interval === "predecessor-stop")) {
-          // A stale rollback baseline does not make the current state unmigratable.
-          // Keep unchanged=false so the parent cannot restore over newer data, while
-          // Doctor attributes its own writes from this admission's observed state.
-          // Accepted edge: foreign writes before predecessor-stop custody also
-          // continue forward, but can never make the stale backup restorable.
-          // Changes after this admission still fail the existing migration checks.
           expectedGenerations = { ...generations };
           options.warn(
             interval === "predecessor-stop"
@@ -379,8 +370,6 @@ export function createUpdateDoctorDatabaseWriteCapture(
         cleanScans = historicalScans.settle(generations);
       }
       if (generations && expectedGenerations) {
-        // Like the native close receipt, this can absorb raw outside writes
-        // during the update window only for databases this Doctor itself opened.
         for (const [pathname, generation] of Object.entries(generations)) {
           if (openedSqlitePaths.has(pathname)) {
             expectedGenerations[pathname] = generation;
@@ -411,7 +400,6 @@ export function captureUpdateDoctorConfigWrites<T>(
   );
 }
 
-/** Deferral requires an owned result channel, not just an inherited marker. */
 export function recordUpdateDoctorDeferredInspectionChecks(
   checkIds: string[],
 ): string[] | undefined {
@@ -467,7 +455,6 @@ export async function writeUpdatePostInstallDoctorResult(params: {
 }): Promise<void> {
   const result = normalizeUpdatePostInstallDoctorResult(params.result);
   if (params.resultPath === "-") {
-    // Native update owners consume the final classified result after the child settles.
     const { defaultRuntime } = await import("../runtime.js");
     defaultRuntime.writeStdout(
       `${UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV}=${JSON.stringify(result)}`,
@@ -475,7 +462,6 @@ export async function writeUpdatePostInstallDoctorResult(params: {
     return;
   }
   const resultPath = resolveSafeUpdatePostInstallDoctorResultPath(params.resultPath);
-  // Advisory details can contain config-derived IDs; pre-existing paths must fail closed.
   await fs.writeFile(resultPath, `${JSON.stringify(result)}\n`, {
     encoding: "utf8",
     mode: 0o600,

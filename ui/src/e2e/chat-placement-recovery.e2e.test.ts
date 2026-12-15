@@ -33,9 +33,7 @@ async function openFailure(page: Page, message: string) {
   expect(await failure.locator(".app-toast__message").textContent()).toBe(message);
   expect(
     await failure
-      .locator(
-        ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-      )
+      .locator(".app-toast__description, details, [aria-expanded], .lazy-view-error__detail")
       .count(),
   ).toBe(0);
   return failure;
@@ -178,14 +176,17 @@ suite.define(() => {
         },
       },
     });
-    await page.getByText("This repository needs a device", { exact: true }).waitFor();
+    const banner = page.locator(".agent-chat__disabled-banner");
+    await banner.getByText("This session needs a device", { exact: true }).waitFor();
+    await banner
+      .getByText("Choose a device before sending another message in this repository session.", {
+        exact: true,
+      })
+      .waitFor();
     expect(await composer.isEnabled()).toBe(false);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    await page
-      .locator(".agent-chat__disabled-banner")
-      .getByRole("button", { name: "Choose device…", exact: true })
-      .click();
+    await banner.getByRole("button", { name: "Choose device…", exact: true }).click();
     await page.locator('[data-value="device:runner"]').click();
     expect(await page.locator('[data-value="gateway"]').count()).toBe(0);
     await gateway.deferNext("sessions.dispatch");

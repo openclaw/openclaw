@@ -77,9 +77,9 @@ it.each([false, true])(
       });
       const unfiltered = inlineRows(props);
       expect(unfiltered).toHaveLength(2);
-      expect(unfiltered.map(({ message }) => normalizeMessage(message).content[1])).toEqual([
-        block("Cafe\u0301-one"),
-        block("Café-two"),
+      expect(unfiltered.map(({ message }) => normalizeMessage(message).content)).toEqual([
+        [block("Cafe\u0301-one")],
+        [block("Café-two")],
       ]);
       for (const [searchOpen, searchQuery, indexes] of [
         [true, " SHOWING CAFÉ-ONE ", [0]],

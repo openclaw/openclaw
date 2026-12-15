@@ -21,6 +21,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
+  conversationId?: string;
   gatewayUrl?: string;
   clientDisplayName?: string;
 };
@@ -34,7 +35,6 @@ type ApprovalGatewayRuntime = {
 };
 
 type CanonicalResolveApprovalOverGatewayParams = ResolveApprovalOverGatewayBaseParams & {
-  /** Explicit owner required by the canonical approval resolver. */
   approvalKind: ChannelApprovalKind;
   gatewayRuntime?: ApprovalGatewayRuntime;
   allowPluginFallback?: never;
@@ -70,7 +70,6 @@ type ResolveApprovalOverGatewayParams =
 export function resolveApprovalOverGateway(
   params: LegacyResolveApprovalOverGatewayParams,
 ): Promise<void>;
-/** Resolves a typed approval through the canonical operator approval service. */
 export function resolveApprovalOverGateway(
   params: CanonicalResolveApprovalOverGatewayParams,
 ): Promise<ApprovalResolveResult>;
@@ -114,14 +113,15 @@ export async function resolveApprovalOverGateway(
   const senderId = params.senderId?.trim();
   const channel = params.channel?.trim();
   const accountId = params.accountId?.trim();
-  const hasReviewerIdentity = Boolean(channel || accountId || senderId);
+  const conversationId = params.conversationId?.trim();
+  const hasReviewerIdentity = Boolean(channel || accountId || senderId || conversationId);
   if (hasReviewerIdentity && (!channel || !accountId || !senderId)) {
     throw new Error("channel approval resolution requires channel, account, and sender identity");
   }
   const reviewer: ApprovalChannelReviewer | undefined =
-    channel && accountId && senderId ? { channel, accountId, senderId } : undefined;
-  // Channel manifests own operator-facing labels; using their generated metadata
-  // keeps approval clients aligned without importing plugin runtime or hardcoding ids.
+    channel && accountId && senderId
+      ? { channel, accountId, senderId, ...(conversationId ? { conversationId } : {}) }
+      : undefined;
   const channelLabel = channel ? (findChatChannelLabel(channel) ?? channel) : undefined;
   const clientDisplayName =
     params.clientDisplayName ??
@@ -199,11 +199,6 @@ export async function resolveApprovalOverGateway(
   return hasCanonicalKind ? result : undefined;
 }
 
-/**
- * Whether an approval id is a pending OpenClaw change this chat approval client
- * can see. The approval runtime is device-less, so it reads the pending list it
- * already replays rather than the device-bound `approval.get` projection.
- */
 export async function isPendingSystemAgentApprovalOverGateway(params: {
   cfg: OpenClawConfig;
   approvalId: string;

@@ -168,7 +168,6 @@ suite.define(() => {
         );
     const savedSteps = [first, "tool", second, "tool"];
     await expect.poll(visibleSteps).toEqual(savedSteps);
-    // Identical words in a later delta are a new occurrence, not part of the saved prefix.
     const deltaText = "\n\n" + first;
     await events.chat("delta", chatMessage("assistant", buffer + deltaText), { seq: 5, deltaText });
     await expect.poll(visibleSteps).toEqual([...savedSteps, first]);
@@ -181,7 +180,6 @@ suite.define(() => {
     const { page, gateway, events } = await openRun(runId, { historyMessages: [user] });
     await page.getByText("Finalize the review.", { exact: true }).waitFor();
     const initialReads = (await gateway.getRequests("chat.history")).length;
-    // Persistence succeeded, but this client missed the session.message publication.
     await gateway.setHistoryMessages([user, { ...savedAnswer(runId, answer), stopReason: "stop" }]);
     await events.final(answer);
     await stopButton(page).waitFor({ state: "hidden" });
@@ -272,7 +270,6 @@ suite.define(() => {
     const startupCount = await reconnect(gateway);
     if (order !== "after hydration") {
       await events.persist(message);
-      // A commit during the in-flight read retires it; the Gateway answers one fresh read.
       await gateway.deferNext("chat.startup");
     }
     await gateway.resolveDeferred("chat.startup", snapshot);
@@ -375,10 +372,8 @@ suite.define(() => {
       await emitDelta(partial, partial);
       await page.locator(".chat-bubble.streaming", { hasText: partial }).waitFor();
     }
-    // Hold background refreshes so only the live message/delta boundary can repair the view.
     await gateway.deferNext("chat.history");
     if (persistence === "after partial streaming") {
-      // The Gateway retires committed text before publishing its durable row.
       await emitDelta("", "", true);
     }
     await events.persist(savedAnswer(runId, text, "workspace-answer"), {

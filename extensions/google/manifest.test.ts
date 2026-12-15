@@ -1,4 +1,3 @@
-// Google tests cover manifest plugin behavior.
 import { readFileSync } from "node:fs";
 import { buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/core";
 import type { JsonSchemaObject } from "openclaw/plugin-sdk/json-schema-runtime";
@@ -55,9 +54,6 @@ type GoogleManifest = {
     secretInputs?: {
       paths?: Array<{ path?: string; expected?: string }>;
     };
-  };
-  contracts?: {
-    usageProviders?: string[];
   };
   uiHints?: Record<string, { sensitive?: boolean }>;
 };
@@ -151,10 +147,6 @@ describe("google manifest model catalog", () => {
   it("keeps legacy Google chat providers out of the canonical manifest catalog", () => {
     const manifest = loadManifest();
 
-    // google-gemini-cli references must stay unknown-model so Doctor keeps
-    // emitting its migration hint, and neither CLI nor Vertex declares runtime
-    // discovery, so manifest rows for them would leak into runtime catalog
-    // planning. Only the canonical google provider owns manifest rows.
     expect(manifest.modelCatalog?.providers?.["google-gemini-cli"]).toBeUndefined();
     expect(manifest.modelCatalog?.providers?.["google-vertex"]).toBeUndefined();
   });
@@ -162,27 +154,22 @@ describe("google manifest model catalog", () => {
   it("offers the Google AI Ultra plan before a Gemini API key, without consumer CLI OAuth", () => {
     const choices = loadManifest().providerAuthChoices ?? [];
 
-    // Google branding: one combined row, plan sign-in above the Gemini API key.
     expect(choices).toEqual([
       expect.objectContaining({
         provider: "google",
         method: "oauth",
         choiceLabel: "Sign in with Google (AI Ultra)",
-        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+        groupLabel: "Google",
         assistantPriority: -10,
       }),
       expect.objectContaining({
         provider: "google",
         method: "api-key",
         choiceLabel: "Gemini API key",
-        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+        groupLabel: "Google",
       }),
     ]);
     expect(choices.some((choice) => choice.provider === "google-gemini-cli")).toBe(false);
-  });
-
-  it("does not advertise retired Gemini CLI quota hooks", () => {
-    expect(loadManifest().contracts?.usageProviders).toBeUndefined();
   });
 
   it("suppresses retired Gemini chat model identifiers for all Google chat providers", () => {

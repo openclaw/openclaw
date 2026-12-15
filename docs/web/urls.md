@@ -300,7 +300,8 @@ The browser uses its session token or paired-device credential; passwords remain
 in memory only. This also works on loopback HTTP, which permits public readers. Chat links remain
 reloadable during Gateway updates; the temporary recovery marker is removed when
 the app starts. In-app session-key, preferred-face, and composer-focus hints also
-survive reload. The pathname still determines the conversation and its access
+survive reload. Links to individual messages keep their target when opened in another
+tab or reloaded. The pathname still determines the conversation and its access
 checks; a hint cannot select another conversation or grant access.
 With Tailscale Serve identity authentication enabled, the same-origin handoff
 verifies the viewer through Tailscale and checks access to the requested conversation.
@@ -364,7 +365,9 @@ temporary-unavailable response; retrying reads the current publication.
 ### Revocation and older links
 
 **Disable public access** stops anonymous reads through the normal thread URL.
-Re-enabling publication makes that same URL readable again. Resetting, replacing,
+Re-enabling publication makes that same URL readable again. Manual context clears
+(`/new`, `/reset`, and `sessions.reset`) end publication until you enable public
+access again. Automatic daily and idle rollovers retain publication. Replacing,
 forking, or deleting a session does not transfer its publication to a new
 instance. Disabling access cannot recall copies already downloaded by readers.
 

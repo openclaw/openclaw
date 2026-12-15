@@ -51,9 +51,9 @@ describe("control-ui-i18n report helpers", () => {
   });
 
   it("filters translation keys by surface token", () => {
-    const keys = ["chat.composer.send", "sessionsView.thinking"];
+    const keys = ["chat.composer.send", "sessionsView.sessionState"];
     expect(filterTranslationKeysBySurface(keys, "chat")).toEqual(["chat.composer.send"]);
-    expect(filterTranslationKeysBySurface(keys, "sessions")).toEqual(["sessionsView.thinking"]);
+    expect(filterTranslationKeysBySurface(keys, "sessions")).toEqual(["sessionsView.sessionState"]);
   });
 
   it.each<[string[], string]>([

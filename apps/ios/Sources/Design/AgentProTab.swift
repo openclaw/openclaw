@@ -13,11 +13,11 @@ struct AgentWorkspaceFilesTab: View {
             .modifier(OpenClawSidebarRevealToolbarVisibility(action: self.headerSidebarAction) { isRevealShown in
                 isRevealShown ? .hidden : .visible
             })
+            // RootTabs refreshes the overview on activation; Files handles opening and context changes.
             .task(id: [
                 self.appModel.connectedGatewayID,
                 self.activeAgentID,
                 connected ? "connected" : "offline",
-                self.scenePhase == .active ? "active" : nil,
             ]) {
                 guard self.scenePhase == .active, !self.appModel.isLocalGatewayFixtureEnabled, connected else { return }
                 await self.appModel.refreshGatewayOverviewIfConnected()

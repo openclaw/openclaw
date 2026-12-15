@@ -8,8 +8,6 @@ const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 const fixture = reuseBaselineFixture((root) => {
   const f = createBaselineFixture(root, 1);
-  // Reproduce a correction rebased onto main, then reconciled with the original
-  // hosted head as second parent. The inherited main commit is deliberately unsigned.
   f.git(f.repo, "commit", "--allow-empty", "--no-gpg-sign", "-qm", "test: inherited main");
   const baseline = f.git(f.repo, "rev-parse", "HEAD");
   const parents = [baseline, f.incoming].flatMap((parent) => ["-p", parent]);

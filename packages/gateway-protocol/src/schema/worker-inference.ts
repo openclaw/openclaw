@@ -6,6 +6,7 @@ import {
   LiveSequenceSchema,
   LiveTextSchema,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   checkWorkerProtocolJson,
   workerMessageSchemas,
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
@@ -44,8 +45,6 @@ const WorkerInferenceAssistantMessageSchema = closedObject({
 });
 
 const WorkerInferenceMessageSchema = Type.Union([
-  // Inference is admitted only for the exact prepared worker bundle. Reject the
-  // retired carrier shape instead of creating a steady-state mixed-build dialect.
   closedObject({
     role: Type.Literal("user"),
     content: Type.Union([
@@ -214,7 +213,7 @@ const WorkerInferenceStreamEventSchema = Type.Union([
     contentSignature: OptionalInferenceTextSchema,
   }),
   inferenceContentEvent("toolcall_start", {
-    id: WorkerIdentifierSchema,
+    id: WorkerProviderIdSchema,
     toolName: WorkerIdentifierSchema,
   }),
   inferenceContentEvent("toolcall_delta", { delta: InferenceTextSchema }),

@@ -596,7 +596,6 @@ esac`,
             [
               "set -euo pipefail",
               'source "$ENSURE_NODE_SCRIPT"',
-              // Rewrite only the transport endpoint; real curl owns retries and file replacement.
               "curl() {",
               "  local args=() arg",
               '  for arg in "$@"; do',

@@ -50,8 +50,6 @@ export function resolveMentionPatternPolicy(
     (providerPolicy?.denyIn ?? []).some(
       (value) => normalizeOptionalString(value) === conversationId,
     );
-  // Deny always wins. In allow mode everything is enabled except explicit denies; in deny mode
-  // only explicitly allowed conversations are enabled.
   const enabled = effectiveMode === "allow" ? !denyMatched : allowMatched && !denyMatched;
 
   return { effectiveMode, allowMatched, denyMatched, enabled };

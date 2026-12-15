@@ -166,8 +166,6 @@ export function formatGatewayTransportErrorJson(value: unknown): GatewayTranspor
     error: {
       type: "gateway_transport_error",
       kind: value.kind,
-      // The message embeds the remote-controlled close reason, which can echo a
-      // credential-bearing URL; redact both before they reach CLI JSON output.
       message: redactSensitiveUrlLikeString(firstGatewayErrorLine(value.message)),
       ...(value.code !== undefined ? { code: value.code } : {}),
       ...(value.reason !== undefined ? { reason: redactSensitiveUrlLikeString(value.reason) } : {}),
@@ -235,7 +233,6 @@ export function isGatewayClientRequestError(value: unknown): value is Error & {
   return true;
 }
 
-/** Preserve machine-readable output for auth failures raised before transport startup. */
 export function formatGatewayAuthErrorJson(value: unknown): GatewayAuthErrorJson | null {
   if (
     !isGatewayCredentialsRequiredError(value) &&
@@ -272,8 +269,6 @@ export function isGatewayExplicitAuthRequiredError(
   return value instanceof Error && value.name === "GatewayExplicitAuthRequiredError";
 }
 
-// Gateway dispatch owns only connection, auth, TLS, and shell-env resolution.
-// Loading the full runtime config here makes every RPC pay unrelated plugin/state startup costs.
 async function loadGatewayConfig(): Promise<OpenClawConfig> {
   return getRuntimeConfigSnapshot() ?? (await readGatewayDispatchConfigWithShellEnvFallback());
 }
@@ -299,11 +294,6 @@ function resolveGatewayClientDisplayName(opts: CallGatewayBaseOptions): string |
   return method ? `gateway:${method}` : "gateway:request";
 }
 
-/**
- * Load config for a fully flag-addressed connection. Config only supplies
- * gateway.remote.edgeAuth here, so an unreadable or invalid config degrades to
- * empty rather than blocking a connection the flags already describe.
- */
 async function loadGatewayConfigForExplicitConnection(): Promise<OpenClawConfig> {
   try {
     return await loadGatewayConfig();
@@ -396,23 +386,19 @@ async function resolveImplicitLocalGatewayConfig(
     : undefined;
 }
 
-/** Whether the caller selected the configured local Gateway without a URL override. */
 export async function isImplicitLocalGatewayTarget(
   opts: GatewayTargetClassificationOptions,
 ): Promise<boolean> {
   return (await resolveImplicitLocalGatewayConfig(opts)) !== undefined;
 }
 
-/** Bind one local operation to its target and shared auth before a Gateway restart. */
 export async function prepareLocalGatewayRestartConnection() {
   const config = await resolveImplicitLocalGatewayConfig({});
-  // Reading config can populate OPENCLAW_GATEWAY_URL in the command environment.
   if (!config || resolveGatewayUrlOverride({}).url) {
     return undefined;
   }
   const localPortOverride = resolveGatewayPort(config);
   const auth = await resolveGatewayCredentialsWithSecretInputs({ config });
-  // Keep local TLS and auth-mode inference without rereading config or shared auth on reconnect.
   return { config, localPortOverride, ...auth, skipImplicitAuth: true };
 }
 
@@ -524,8 +510,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const deviceAuthScope = bootstrap.deviceAuthScope;
   const token = useStoredDeviceAuth ? undefined : bootstrap.auth.token;
   const password = useStoredDeviceAuth ? undefined : bootstrap.auth.password;
-  // Configured servers retain their inferred mode; config-free ad-hoc targets
-  // use only bootstrap-selected credentials, never unrelated ambient secrets.
   const resolvedAuth = resolveGatewayConnectionAuth({
     config: context.config,
     configSkipped: context.configSkipped,
@@ -539,7 +523,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     token,
     password,
   });
-  // Authentication metadata must not change the CLI-selected scopes or dispatch checks.
   const opts = { ...input, ...clientOptions };
   let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
   if (useStoredDeviceAuth) {
@@ -591,7 +574,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     (resolvedAuth.mode === "token" || resolvedAuth.mode === "password") &&
     !token &&
     !password &&
-    // gateway.remote.edgeAuth authenticates at the proxy; first connects then pair.
     !(opts.approvalRuntimeToken || resolvedAuth.allowTailscale || edgeAuthHeaders)
   ) {
     const availableAuth =
@@ -621,8 +603,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         opts.sharedStateMode,
       )),
   });
-  // A one-shot shared-auth CLI connection cannot match an earlier run's owner.
-  // Request admin authority for cancellation; the Gateway still validates it.
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -738,7 +718,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         try {
           opts.onHelloOk?.(hello);
         } catch {}
-        // An observer may cancel after inspecting hello, before any RPC is sent.
         if (settled) {
           return;
         }
@@ -762,8 +741,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             if (settled || opts.signal?.aborted || dispatchGeneration !== connectionGeneration) {
               return;
             }
-            // This check must stay synchronous with request -> ws.send. Moving
-            // an await into that chain requires moving enforcement to the send owner.
             opts.assertDispatchCurrent?.();
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
@@ -793,8 +770,6 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           return;
         }
         if (info?.connectError) {
-          // Raw socket failures (ECONNREFUSED and friends) otherwise reach the
-          // operator as a bare Node error with no next step.
           stop(
             isGatewayUnreachableSocketError(info.connectError)
               ? createGatewayUnreachableTransportError({
@@ -926,9 +901,7 @@ async function callGatewayWithScopeEscalation<T>(
 export async function callGatewayCli<T = Record<string, unknown>>(
   input: CallGatewayCliOptions,
 ): Promise<T> {
-  assertGatewayCliMessageContext(input.method, input.params);
-  // Only finite read calls borrow the command lifetime. Explicit signals and
-  // multi-request/stream owners keep their existing cancellation contracts.
+  assertGatewayCliMessageContext(input.method);
   const signal =
     !input.signal &&
     !input.onAccepted &&

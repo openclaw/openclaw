@@ -1,16 +1,3 @@
-/**
- * Warm subagent session-list owner benchmark over synthetic completed runs.
- * Run five interleaved baseline/candidate pairs with identical arguments:
- *   node --expose-gc --import ./scripts/tsx.mjs \
- *     scripts/perf/state-read-session-list-bench.ts --rows 1000 --iterations 2000
- * --owner <module path> selects a prepared owner revision with resolvable imports.
- * --allocations selects collected-object sampling instead of untraced CPU timing;
- * never compare sampled timings. --rows 10000 matches the full-worker census.
- * This measures the actual SQL projection and decoder, with warm schema admission
- * and prepared statements, excluding transport, Gateway scheduling and model turns.
- * Forced GC runs only outside measurement. Reply digests preserve Map iteration
- * and object field order, and the fixture retains bodies that the projection omits.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

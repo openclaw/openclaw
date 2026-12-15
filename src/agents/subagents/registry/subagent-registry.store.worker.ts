@@ -73,7 +73,6 @@ export function readSubagentRunsInWorker(
   return { type: command.type, runs: new Map(rows.map((entry) => [entry.runId, entry])) };
 }
 
-/** The row owner's worker adapter commits FIFO-planned rows and terminal signals together. */
 export const subagentRegistryOperations = {
   "subagents.persistChanges": (
     input: SubagentRegistryWrite,

@@ -80,11 +80,43 @@ struct ChatReplyAttributionTests {
     }
 
     @Test
+    func `a participant replying to someone else starts the next agent turn`() throws {
+        let original = try self.person("first", "Alex", "The trail is closed", messageID: "trail")
+        let question = try self.person("second", "Blair", "Which route is open?", extra: #","replyToId":"trail""#)
+        let answer = try self.agent("Take the river path.")
+        let lines = self.lines([original, question, answer])
+        #expect(lines[question.presentationID] == ChatReplyLine(name: "Alex", targetID: original.presentationID))
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "Blair", targetID: question.presentationID))
+    }
+
+    @Test
     func `an explicit reply to an unloaded original keeps the recorded name without a link`() throws {
         let reply = try self.person(
             "victor", "Victor", "Done",
             extra: #","replyToId":"gone","replyToPreview":{"text":"Earlier","senderLabel":"josh"}"#)
         #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "josh", targetID: nil))
+    }
+
+    @Test
+    func `an explicit reply in a one person chat gains a link when the original loads`() throws {
+        let original = try self.person("victor", "Current name", "Earlier", messageID: "original")
+        let reply = try self.person(
+            "victor", "Current name", "Done",
+            extra: #","replyToId":"original","replyToPreview":{"text":"Earlier","senderLabel":"Recorded name"}"#)
+
+        #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "Recorded name", targetID: nil))
+        #expect(self.lines([original, reply])[reply.presentationID] == ChatReplyLine(
+            name: "Recorded name", targetID: original.presentationID))
+    }
+
+    @Test
+    func `an explicit reply uses the first original for duplicate ids`() throws {
+        let original = try self.person("victor", "First name", "Earlier", messageID: "duplicate")
+        let duplicate = try self.person("victor", "Second name", "Later", messageID: "duplicate")
+        let reply = try self.person("victor", "Second name", "Done", extra: #","replyToId":"duplicate""#)
+
+        #expect(self.lines([original, duplicate, reply])[reply.presentationID] == ChatReplyLine(
+            name: "First name", targetID: original.presentationID))
     }
 
     @Test

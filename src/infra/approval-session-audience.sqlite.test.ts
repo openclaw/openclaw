@@ -38,7 +38,6 @@ it("reads configured-store ancestors and gives committed registry parents preced
       let registered = false;
       setRuntimeConfigSnapshot({ session: { store: storePath } });
       try {
-        // Closed current-schema fixture input; the real reader must admit it itself.
         createCurrentOpenClawAgentDatabaseFixtures(state.path("template.sqlite"), [
           { agentId: "main", path: databasePath },
         ]);
@@ -62,7 +61,6 @@ it("reads configured-store ancestors and gives committed registry parents preced
                 updatedAt: 1,
               });
               validateCanonicalSessionRow({ ...node, retained_window_id: null });
-              // These synthetic entries have no extended-range predicate timestamp.
               const sessionStartedAt = node.session_started_at;
               if (typeof sessionStartedAt === "bigint") {
                 throw new Error("Synthetic lineage fixture requires a safe numeric timestamp");
@@ -108,9 +106,7 @@ it("reads configured-store ancestors and gives committed registry parents preced
           requesterAgentId: "main",
           requesterStorePath: storePath,
         });
-        // Normal isolated shared-state bootstrap retains its credential-directory admission.
         openOpenClawStateDatabase({ env: state.env });
-        // The supported registry mutation commits and publishes its own real receipt.
         await mutateSubagentRuns([runId], () => ({
           value: undefined,
           postimages: new Map([[runId, run]]),

@@ -107,10 +107,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * Seeds a legacy shape: an account policy naming the parent by key, no incarnation.
- * Older jobs may omit agentId and run as the configured default agent.
- */
 async function seedKeyOnlyJob(
   cron: ReturnType<typeof createCronFixture>["context"]["cron"],
   parentSessionKey = SESSION,
@@ -139,7 +135,6 @@ async function seedKeyOnlyJob(
   return "job" in created ? created.job : created;
 }
 
-/** Calls the real automations tool from a turn in the parent conversation. */
 async function bindFromParent(params: {
   config: OpenClawConfig;
   context: ReturnType<typeof createCronFixture>["context"];
@@ -206,7 +201,6 @@ async function bindFromParent(params: {
   );
 }
 
-/** Runs one occurrence and reports the parent memory the run was admitted with. */
 async function runOccurrence(
   config: OpenClawConfig,
   job: CronStoredJob,
@@ -223,7 +217,6 @@ async function runOccurrence(
     );
     operatorAdmitted = readAdmittedRunOperatorAuthority(admitted) !== undefined;
     memoryParent = readScheduledMemoryParent(admitted.operationalRunInstance);
-    // Sessions the run spawns walk to its row, so the receipt must be stored before the agent runs.
     const sessionKey = expectDefined(params.sessionKey, "run session key");
     runRowParent = (await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }))
       ?.scheduledMemoryParent;
@@ -287,7 +280,7 @@ it.each([
   expect(seeded.agentId).toBe(scenario.includes("without an agent id") ? undefined : "main");
   expect(resolveScheduledPrincipal(seeded, { trigger: "cron", agentId: "main" })).toEqual({
     kind: "unbound-parent",
-    parentSessionKey: SESSION,
+    parent: { agentId: "main", sessionKey: SESSION },
   });
   let bindResult: unknown;
   try {
@@ -333,7 +326,6 @@ it.each([
     (await fixture.read()).find((entry) => entry.id === seeded.id),
     "stored automation",
   );
-  // Binding never rewrites the job's requester attribution, agent, or tool policy.
   expect(job.createdActor).toEqual(requesterActor());
   expect(job.agentId).toBe(seeded.agentId);
   expect(job.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
@@ -352,13 +344,11 @@ it.each([
       sessionKey: SESSION,
       snapshot: { profileId: profile.id, device: { deviceId: DEVICE.deviceId } },
     });
-    // The source links the conversation by key; edits and resets keep it valid.
     expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
   } else {
     expect(job.operatorSource).toBeUndefined();
   }
   if (scenario !== "unbound") {
-    // The reply describes the stored job, not what the turn captured.
     expect(bindResult).toMatchObject({
       details: { bound: { operatorSource: job.operatorSource !== undefined } },
     });
@@ -366,7 +356,6 @@ it.each([
 
   if (scenario.endsWith("then the device is revoked")) {
     persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
-    // The bound occurrence rechecks the stored operator source and refuses before any effect.
     const refused = await runOccurrence(config, job, context as never, "error");
     expect(refused.lastError).toMatch(
       /operator authority that created this automation was refused/,
@@ -387,8 +376,6 @@ it.each([
   }
   const occurrence = await runOccurrence(config, job, context as never);
   if (scenario === "unbound") {
-    // A key-only job reads its conversation's memory as the requesting member.
-    // A detached run row records no receipt.
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
     expect(occurrence.runRowParent).toBeUndefined();
     expect(occurrence.operatorAdmitted).toBe(false);
@@ -399,7 +386,6 @@ it.each([
     expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {
-    // Binding does not promote the automation's member requester to an owner.
     expect(occurrence.operatorAdmitted).toBe(false);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
   }
@@ -467,7 +453,6 @@ it.each([
       senderIsOwner: scenario !== "a group member turn",
     });
     if (scenario === "a group member turn") {
-      // A non-owner sender in the parent conversation never reaches the automations tool.
       await expect(bind).resolves.toMatchObject({ details: { gated: true } });
     } else {
       await expect(bind).rejects.toThrow(

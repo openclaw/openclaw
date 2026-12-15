@@ -4,6 +4,7 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import type { UiSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { BoardWidgetPageMenu } from "../../components/board/board-widget-cell-options.ts";
 import { COMMAND_PALETTE_OPEN_EVENT } from "../../components/command-palette-contract.ts";
 import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-source.ts";
@@ -31,8 +32,8 @@ import { ChatPaneHeaderMemo } from "./chat-pane-header-memo.ts";
 import { ChatPaneHeaderPeople } from "./chat-pane-header-people.ts";
 import { resolveChatPanePlacement } from "./chat-pane-placement.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
-import { isChatRunWorking } from "./chat-run-working.ts";
 import "./components/chat-header-session-menu.ts";
+import { isChatRunWorking } from "./chat-run-working.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { countRunningSubagents } from "./chat-subagent-wait.ts";
 import type { ChatDetails, ChatDetailsViewProps } from "./components/chat-details.tsx";
@@ -110,7 +111,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       if (!discussion) {
         return;
       }
-      // Cached menu actions follow the pane's current desktop/mobile presentation.
       if (
         this.usesMobileHost &&
         this.state &&
@@ -351,7 +351,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         return actions;
       },
     );
-    // Mobile projects panel geometry; shared defaults use the retained owner layout.
     const defaultAction =
       !catalog && this.dashboardDefaultMenuAction(row, this.state?.sidebarLayout);
     const layoutMenuActions: HeaderMenuQuickAction[] = defaultAction
@@ -443,7 +442,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 return undefined;
               }
               try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
+                const { requestPlaceCatalog } = await retryControlUiImport(
+                  () => import("../new-session/cloud-target.ts"),
+                );
                 const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
                 if (!this.ownsHeaderOutcomeScope(scope)) {
                   return undefined;
@@ -482,7 +483,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       narrow,
       mergedChrome,
       navDrawerOpen,
-      // Mobile owns notice placement, including suppression while its drawer is open.
       gatewayStatus: mergedChrome
         ? (gatewayStatus ?? null)
         : (gatewayStatus ?? {
@@ -564,15 +564,12 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onLayoutChange: (layout, options) => this.state?.updateSidebarLayout(layout, options),
       onToggleSidePanel: toggleSidePanel,
       onCloseSidePanel: (slot) => panelControls?.closePanelSlot(slot),
-      // Desktop retains the native Details trigger even when a panel occupies main.
-      // Other main panels retain their separate Show chat action below.
       detailsControl:
         detailsControl && this.sessionPresentation === "desktop"
           ? { ...detailsControl, externalTrigger: false }
           : detailsControl,
       onOpenDetails: detailsControl ? this.onHeaderDetails : undefined,
       conversationVisible: detailsControl?.conversationVisible,
-      // Dashboard reveals its retained conversation through the frame's Panels control.
       onToggleConversation:
         currentLayout &&
         detailsControl?.externalTrigger &&
@@ -613,7 +610,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         onPlacementReclaim: () => row && void this.changeHeaderPlacement(row, "reclaim"),
         onPlacementRecover: () => row && void this.changeHeaderPlacement(row, "recover"),
       },
-      // The trigger needs its label now; the loaded menu derives management state.
       sessionMenuAction:
         row && this.state
           ? {
@@ -631,7 +627,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               bubbleModeEnabled: this.context.config.current.chatBubblesEnabled === true,
               mainKey: "main",
               boardWidgetMenu:
-                this.sessionPresentation === "desktop" && !this.compact && !this.onBackToSubagents
+                this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
                   ? undefined
                   : boardWidgetMenu,
               sessionActions: [],

@@ -1,5 +1,3 @@
-// A scheduled run's toolsAllow is an authority boundary: keeping the session's tools listed
-// must refuse exactly the calls the allowlist refused when it removed those tools.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -14,8 +12,10 @@ import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.js";
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
+import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -27,7 +27,6 @@ import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 
-// One MCP-backed plugin tool the allowlist does not name.
 const pluginToolAllowlists: Array<string[] | undefined> = [];
 vi.mock("../../openclaw-plugin-tools.js", async (importOriginal) => {
   const pluginTools = (params?: { options?: { pluginToolAllowlist?: string[] } }) => {
@@ -54,13 +53,11 @@ vi.mock("../../openclaw-plugin-tools.js", async (importOriginal) => {
   };
 });
 
-// No bundle MCP servers in this harness (MCP keeps main's start rule; out of scope).
 vi.mock("../../agent-bundle-mcp-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agent-bundle-mcp-tools.js")>()),
   acquireSessionMcpRuntime: async () => undefined,
 }));
 
-// Records whether each run may build the computer schema.
 const computerAllowedByRun: boolean[] = [];
 vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../computer-use-node-capabilities.js")>()),
@@ -80,13 +77,11 @@ const baseConfig: OpenClawConfig = {
   },
 };
 const sessionKey = "agent:main:telegram:direct:owner";
-// Names, a group, a glob, and `message`, which the allowlist adds over the coding profile.
 const toolsAllow = ["read", "group:web", "sessions_*", "message"];
 
 async function prepareTools(
   overrides: Partial<EmbeddedRunAttemptInternalParams>,
   config: OpenClawConfig = baseConfig,
-  // Calls this tool through a catalog rewrap of its hook layer, as dispatch_action does.
   dispatchTool?: string,
 ) {
   setRuntimeConfigSnapshot(config);
@@ -129,7 +124,6 @@ async function prepareTools(
   resources.defer(() => result.toolSurfaceRuntime.cleanup());
   resources.defer(() => result.releaseTools("test-complete"));
   const setup = createAttemptSetupFixture({ sandboxSessionKey: sessionKey });
-  // The production bundle pass: final policy, delegation and cron-creator capture.
   const bundle = await prepareEmbeddedAttemptBundleTools({
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
     attempt,
@@ -150,7 +144,6 @@ async function prepareTools(
   const dispatched = target
     ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
     : undefined;
-  // Execute every listed tool through the direct, preparer and dispatch paths.
   const refusals = await Promise.all(
     tools.map(
       async (tool) =>
@@ -180,22 +173,18 @@ async function prepareTools(
           .toSorted()
       : undefined,
     tools,
+    catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
   };
 }
 
 const isGated = (value: unknown) =>
   (value as { details?: { gated?: unknown } } | undefined)?.details?.gated === true;
 
-/**
- * Awaits a call to completion, so no call outlives its test and holds a plugin instance open
- * (the forced-retirement failure seen under load came from abandoned calls).
- */
 async function settle(run: () => Promise<unknown>): Promise<unknown> {
   return run().catch(() => undefined);
 }
 const aborted = AbortSignal.abort();
 
-/** Arguments that satisfy a tool's required schema fields with placeholder values. */
 function placeholderArgs(schema: unknown): unknown {
   const node = (schema ?? {}) as {
     type?: string | string[];
@@ -231,13 +220,6 @@ function placeholderArgs(schema: unknown): unknown {
         : "/nonexistent/openclaw-scheduled-tools-allow";
 }
 
-/**
- * A tool executes when a call with schema-valid arguments passes every gate, starts the
- * implementation (the agent loop's preparer path) and does not come back refused. Refusals,
- * validation errors, and exceptions or timeouts before the implementation starts count as
- * not executed. Placeholder paths and commands point nowhere, so started work fails inertly; the
- * probe awaits it, so no call outlives its test.
- */
 async function executes(tool: AnyAgentTool): Promise<boolean> {
   const preparer = getInternalToolExecutionPreparer(tool);
   if (!preparer) {
@@ -311,7 +293,6 @@ beforeEach(() => {
 });
 afterEach(() => clearRuntimeConfigSnapshot());
 
-// Recorded on the merge base, where the allowlist removed every other tool from the list.
 const callableOnBase = [
   "dispatch_action",
   "message",
@@ -336,7 +317,6 @@ it("keeps the session's tools listed on a scheduled run and refuses the rest vis
   expect(JSON.stringify(run.dispatched?.content)).toContain(
     "exec is outside the tools this run allows",
   );
-  // A refused MCP tool keeps its provenance, so the catalog still treats it as MCP.
   const mcp = run.tools.find((tool) => tool.name === "world__calendar_list")!;
   expect(getPluginToolMeta(mcp)?.mcp?.serverName).toBe("world");
 });
@@ -347,7 +327,6 @@ it("still fails a scheduled run whose allowlist matches no tool", async () => {
   expect(run.emptyAllowlistError).toContain("runtime toolsAllow: query_db");
 });
 
-// The guest sender's policy and every run allowlist refuse what main removed from the list.
 const guestConfig: OpenClawConfig = {
   ...baseConfig,
   tools: {
@@ -391,7 +370,6 @@ const refusalCases = [
   },
 ] as const;
 
-// Recorded on main, where each policy removed the tools it refuses from the list.
 const guestCallable = [
   "agents_wait",
   "create_goal",
@@ -446,7 +424,6 @@ const expectedCallable: Record<(typeof refusalCases)[number]["name"], readonly s
 it.each(refusalCases)("allows exactly the calls main allowed: $name", async (c) => {
   const run = await prepareTools(c.overrides as never, c.config);
   expect(run.callable).toEqual(expectedCallable[c.name]);
-  // Direct calls, the preparer the agent loop prefers, and dispatch_action agree.
   for (const [name, refused] of run.refusals) {
     expect({ name, ...refused }).toEqual({
       name,
@@ -477,7 +454,6 @@ const withSenderPolicy = (policy: Record<string, unknown>): OpenClawConfig => ({
 });
 
 it("fails loudly when only refused tools remain", async () => {
-  // A sender allowlist with a typo, and a run allowlist naming only a tool the sender may not use.
   const typo = await prepareTools(guestGroup, withSenderPolicy({ allow: ["raed"] }));
   expect(typo.emptyAllowlistError).toContain("No callable tools remain");
   const refusedOnly = await prepareTools(
@@ -488,7 +464,6 @@ it("fails loudly when only refused tools remain", async () => {
 });
 
 it("keeps today's verdict for an allowlist naming an owner-only tool on a non-owner turn", async () => {
-  // Owner authority gates the call, as on main; the allowlist did match a tool.
   const run = await prepareTools({ runId: "o2", trigger: "user", toolsAllow: ["automations"] });
   expect(run.emptyAllowlistError).toBeUndefined();
 });
@@ -516,7 +491,6 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     withSenderPolicy({ deny: ["exec", "world__calendar_list"] }),
   );
   const owner = await prepareTools({ ...guestGroup, senderId: "owner", senderIsOwner: true });
-  // A guest's deny refuses a plugin tool without dropping it from the owner's list.
   expect(run.listed).toEqual(owner.listed);
   expect(run.callable).not.toContain("world__calendar_list");
   expect(run.inherited?.length).toBeGreaterThan(0);
@@ -526,21 +500,17 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     expect(run.cronCreator ?? []).not.toContain(name);
   }
 });
-
-it("keeps removing a host ring-zero tool the run allowlist does not name", async () => {
-  // Ring-zero tools join after agent policy. Their harness runs without Tool Search, so
-  // the allowlist still narrows the list there, as on main.
+it("lists a host ring-zero tool the run allowlist does not name and refuses its calls", async () => {
   const run = await runWithAgentRingZeroTools([createStubTool("host_probe")], () =>
     prepareTools({ ...scheduled, runId: "ring" }),
   );
-  expect(run.listed).not.toContain("tool_search");
-  expect(run.listed).not.toContain("host_probe");
+  expect(run.listed).toContain("host_probe");
+  expect(run.callable).not.toContain("host_probe");
 });
 
 it("keeps a sender's optional-plugin grant when building the fixed listing", async () => {
   pluginToolAllowlists.length = 0;
   await prepareTools(guestGroup, withSenderPolicy({ allow: ["diffs"] }));
-  // The grant still reaches plugin construction, beside the default plugin tools.
   expect(pluginToolAllowlists.at(-1)).toEqual(
     expect.arrayContaining(["diffs", "__openclaw_default_plugin_tools__"]),
   );
@@ -558,7 +528,6 @@ it("decides the computer schema from session facts, whatever the run allowlist n
 });
 
 it("builds a registration-denied tool for the owner's list and refuses it for the guest", async () => {
-  // progress_card registration reads the plugin denylist; a guest deny must not drop it.
   const config = withSenderPolicy({ deny: ["progress_card"] });
   const guest = await prepareTools(guestGroup, config);
   const owner = await prepareTools(
@@ -577,7 +546,6 @@ it("narrows an isolated cron session to its allowlist and keeps a shared session
     sessionKey: "agent:main:cron:nightly:run:r1",
   });
   const shared = await prepareTools({ ...scheduled, runId: "shared" });
-  // One run per isolated session: nothing to share, so it sends main's narrowed list.
   expect(isolated.listed).not.toContain("exec");
   expect(isolated.listed).toEqual(isolated.callable);
   expect(shared.listed).toContain("exec");
@@ -606,24 +574,48 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       config,
       "world__calendar_list",
     );
-    expect(run.listed).toEqual(run.callable);
-    expect(run.dispatched).toBeUndefined();
+    const ordinary = await prepareTools(
+      { runId: "ordinary", trigger: "user", senderIsOwner: true },
+      config,
+    );
+    expect(run.listed).toEqual(ordinary.listed);
+    expect(run.dispatched).toMatchObject({
+      details: { gated: true, participation: { status: "requestable" } },
+    });
     if (tools) {
       expect(run.callable).toEqual(tools.filter((name) => name !== "web_fetch").toSorted());
-      expect(run.catalogNames).toEqual(run.callable);
     } else {
       expect(run.callable.length).toBeGreaterThan(0);
       expect(run.callable.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(true);
-      expect(run.catalogNames.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(
-        true,
-      );
-      const ordinary = await prepareTools(
-        { runId: "ordinary", trigger: "user", senderIsOwner: true },
-        config,
-      );
       expect(ordinary.listed).toEqual(
         expect.arrayContaining(["message", "sessions_spawn", "world__calendar_list"]),
       );
+    }
+    expect(run.catalogNames).toEqual(ordinary.catalogNames);
+    const refusals = new Map(run.refusals);
+    for (const name of run.listed.filter((listed) => !run.callable.includes(listed))) {
+      expect(refusals.get(name)).toMatchObject({ direct: true, dispatch: true });
+    }
+  },
+);
+
+it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
+  "catalog reuses the hook wrappers the run already bound (%s)",
+  async (runSessionKey) => {
+    const run = await prepareTools({
+      runId: "reuse",
+      trigger: "user",
+      senderIsOwner: true,
+      sessionKey: runSessionKey,
+    });
+    const listed = new Map(run.tools.map((tool) => [tool.name, tool]));
+    const bound = run.catalogEntries.filter((entry) => {
+      const tool = listed.get(entry.name);
+      return tool && getBeforeToolCallSourceTool(tool) && !getAgentToolAvailabilityBinding(tool);
+    });
+    expect(bound.map((entry) => entry.name)).toEqual(expect.arrayContaining(["read", "write"]));
+    for (const entry of bound) {
+      expect(entry.tool, entry.name).toBe(listed.get(entry.name));
     }
   },
 );

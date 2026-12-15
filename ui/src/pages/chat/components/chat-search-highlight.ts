@@ -1,3 +1,4 @@
+import { revealMarkdownCodeBlockMatches } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type {
   HighlightBlockMatches,
@@ -7,7 +8,6 @@ import type {
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 
-/** CSS name shared by the independent pane owners. */
 const CHAT_SEARCH_HIGHLIGHT = "openclaw-chat-search";
 
 type BlockHighlight = { ranges: Set<Range>; result?: HighlightBlockMatches };
@@ -24,7 +24,6 @@ type PaneHighlight = {
 };
 
 const panes = new Map<HTMLElement, PaneHighlight>();
-// Ref ownership outlives search; derived text and ranges exist only in active panes.
 const textBlocks = new Set<HTMLElement>();
 let highlight: Highlight | undefined;
 
@@ -64,6 +63,23 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
     if (pane.queryChanged || !block.result) {
       clearRanges(block);
       block.result = pane.matcher.matchBlock(element, block.result);
+      for (const entry of block.result.nodes) {
+        for (
+          let child: Node = entry.node;
+          child !== element && child.parentElement;
+          child = child.parentElement
+        ) {
+          const parent = child.parentElement;
+          if (
+            parent instanceof HTMLDetailsElement &&
+            !parent.open &&
+            child.nodeName !== "SUMMARY"
+          ) {
+            parent.open = true;
+          }
+        }
+      }
+      revealMarkdownCodeBlockMatches(new Set(block.result.nodes.map((entry) => entry.clip)));
     }
     for (const entry of block.result.nodes) {
       let visibleViewport: HighlightViewport = viewport;
@@ -147,7 +163,6 @@ function visitElements(node: Node, visit: (element: HTMLElement) => void): void 
   }
 }
 
-/** Adds a rendered transcript text block until its existing ref owner releases it. */
 export function registerChatSearchTextBlock(element: HTMLElement): () => void {
   textBlocks.add(element);
   for (const [root, pane] of panes) {
@@ -164,7 +179,6 @@ export function registerChatSearchTextBlock(element: HTMLElement): () => void {
   };
 }
 
-/** Tracks only mutations to registered text blocks while this pane is searching. */
 function syncChatSearchHighlight(
   root: HTMLElement,
   matcher: SearchHighlightMatcher | undefined,

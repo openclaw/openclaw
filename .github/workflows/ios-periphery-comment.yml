@@ -115,7 +115,7 @@ jobs:
               per_page: 100,
             });
             const run_id = run.id;
-            // Keep this selector identical in the shared-report intersection boundary.
+            // This workflow_run consumer cannot read the original jobs' outputs.
             const producerAttempt = (name) => {
               const normalizeName = (value) => typeof value === "string" ? value.replace(/^scan \/ /, "") : value;
               const candidates = jobs.filter((job) => normalizeName(job.name) === name);

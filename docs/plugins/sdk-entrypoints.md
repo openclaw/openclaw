@@ -335,6 +335,18 @@ This adapter does not implement remote Skill source install/update/remove or
 ClawHub lifecycle operations; those remain tracked in
 [Enterprise #242](https://github.com/openclaw/openclaw-enterprise/issues/242).
 
+## Agent tool execution availability
+
+A listed tool can retain its definition while its executor returns a refusal.
+Some owner-restricted executors still serve scoped reads, so an unavailable
+marker alone doesn't prove that every call is refused.
+Don't infer permission from tool presence or remove refused definitions from the model's tool list.
+Only unconditional gates skip tool-call hooks. Partially executable tools keep
+their normal lifecycle, and trusted result receipts determine each call's outcome.
+The MCP HTTP bridge returns refusal guidance with `isError: true` and reports
+`blocked` to observers. The Codex bridge returns `success: false`.
+Standalone `tools.invoke` calls return `ok: false` with a forbidden error.
+
 ## Agent workspace context
 
 Native harnesses use `prepareAgentWorkspaceContext` from
@@ -375,6 +387,16 @@ the original identity: short references can collide and must never be used
 for routing, authorization, deduplication, or lifecycle keys. Native harnesses
 should pass their actual worker/thread ID, not infer a session ID from a path.
 
+## Subagent depth policy
+
+`resolveSubagentCapabilities({ depth, maxSpawnDepth })` from
+`openclaw/plugin-sdk/agent-harness-runtime` returns the normalized depth, role
+(`main`, `orchestrator`, or `leaf`), and control scope (`children` or `none`).
+Native harnesses can pass a captured session's spawn depth and the current
+`agents.defaults.subagents.maxSpawnDepth` to enforce the same depth cap as
+OpenClaw subagent tools. Omit `maxSpawnDepth` to use the host default.
+Do not substitute a stored role or scope for the current configured depth policy.
+
 ## Tool failure diagnostics
 
 Agent harnesses can import `readToolOperatorHint(error)` from
@@ -399,15 +421,18 @@ Harnesses with separate persistent and per-turn instruction carriers can use
 these fields to refresh context without reloading their session. Hook
 `systemPrompt` replacements remain part of `threadDeveloperInstructions`.
 
-Host `requestApproval` normalizes the title and description within the shared display bounds
-and preserves full action evidence in `detail`. Its response acknowledges the request with
+Host `requestApproval` normalizes the title and description within the shared display bounds.
+Use optional `reviewEvidence` for complete action evidence retained with the live request.
+Its response acknowledges the request with
 an ID. Call `waitForApproval` with
 that ID to obtain the decision, then recheck the turn's signal and authority before allowing
 the native operation.
 
 Use the plugin approval timeout independently of the agent-run timeout. Authenticated
-Control UI reviewers can inspect `detail`, while channel messages retain
-the bounded description. Oversized detail is rejected by the existing request schema.
+Control UI reviewers can retrieve `reviewEvidence` through `approval.get` with the exact
+request ID and `includeReviewEvidence: true`. It is not included in approval events,
+lists, history, channels, or push notifications. Existing optional `detail` remains
+available for bounded reviewer presentation; its 16,384-character limit is unchanged.
 
 ## Session persistence
 

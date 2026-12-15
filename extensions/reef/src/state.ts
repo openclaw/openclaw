@@ -3,8 +3,6 @@ import type {
   PluginStateKeyedStore,
   PluginStateOperationReceipt,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-// Import from defining modules, not the protocol barrel: index.js re-exports
-// guard-adapters, whose provider-http graph doctor enumeration must not cold-load.
 import { fromBase64url } from "../protocol/encoding.js";
 import type { ReviewApproval, ReviewDecisionState, ReviewRequest } from "../protocol/pipeline.js";
 import { openReefAuditStore } from "./audit-state.js";
@@ -195,8 +193,6 @@ export class ReefDeliveredStore {
       namespace: REEF_DELIVERED_NAMESPACE,
       maxEntries,
       overflowPolicy: "reject-new",
-      // Relay redelivery is bounded by the same envelope-age contract as replay.
-      // Keep markers longer than that window and fail closed at live capacity.
       defaultTtlMs: REEF_DELIVERED_TTL_MS,
     });
   }
@@ -213,7 +209,6 @@ export class ReefDeliveredStore {
   }
 }
 
-/** Durable relay progress for the single Reef identity bound to this state DB. */
 export class ReefInboxCursorStore {
   readonly #store: PluginStateKeyedStore<ReefInboxCursorRecord, 2>;
   readonly #binding: ReefIdentityBinding;

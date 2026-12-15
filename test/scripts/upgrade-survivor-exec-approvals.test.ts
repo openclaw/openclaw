@@ -133,7 +133,6 @@ it("accepts baseline JSON but rejects the retained file after SQLite import", ()
   writeJson(legacyPath, policy);
   const baseline = observe("baseline");
   expect(baseline.status, baseline.stderr).toBe(0);
-  // The real importer owns retirement. This independent fixture supplies its output.
   writeCanonical(JSON.stringify({ ...policy, socket: { token: "private-runtime-socket-token" } }));
   const retainedLegacy = observe();
   expect(retainedLegacy.status).toBe(1);

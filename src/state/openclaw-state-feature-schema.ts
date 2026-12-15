@@ -7,7 +7,6 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 type SchemaOptions = Parameters<typeof extractSqliteTableSchema>[2];
 
-// Feature-local DDL is relocated verbatim; callers retain their first-use timing.
 const featureLocalSql: Record<string, string> = {
   local_workspace_projections: [
     extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_projections"),
@@ -91,8 +90,7 @@ export function getOpenClawStateFeatureSchemaSql(table: string, options?: Schema
   }
   if (table === "skill_library_entries" && options === undefined) {
     return extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table, {
-      endMarker: "-- End profile-owned skill library.",
-      includeEndMarker: false,
+      endMarker: extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "skill_library_uploads"),
       errorMessage: "Canonical skill library schema missing.",
     });
   }
@@ -113,7 +111,6 @@ type OpenClawStateFeatureSchema = {
 };
 let declarations: readonly OpenClawStateFeatureSchema[] | undefined;
 
-/** One discoverable owner for SQLite first-use DDL and generated PostgreSQL fragments. */
 export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeatureSchema[] {
   if (declarations) {
     return declarations;

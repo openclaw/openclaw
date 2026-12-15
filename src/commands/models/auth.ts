@@ -13,6 +13,10 @@ import { logConfigUpdated } from "../../config/logging.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  materializeUtilityModelSeparation,
+  resolveUtilityModelSeparationError,
+} from "../../config/utility-model-separation-migration.js";
+import {
   applyProviderAuthConfigPatchWithNormalization,
   pickAuthMethod,
   restorePriorAgentsDefaultsModelUnlessOptIn,
@@ -48,6 +52,7 @@ import {
   select as clackSelect,
   text as clackText,
 } from "../configure.shared.js";
+import { applyOnboardingUtilityModel, prepareAgentModelDefaults } from "../onboard-agent-target.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { resolveModelsAuthContext, type ResolvedModelsAuthContext } from "./auth-context.js";
@@ -145,8 +150,14 @@ async function runProviderAuthMethod(
 ) {
   params.signal?.throwIfAborted();
   params.assertCurrent?.();
-  // Shared credentials serve every inheriting agent, so they change no agent's model settings.
   const credentialOnly = params.credentialOnly || params.sharedCredentials;
+  const utilityTarget = !credentialOnly && params.method.wizard?.modelTarget === "utility";
+  if (utilityTarget) {
+    const error = resolveUtilityModelSeparationError(params.config);
+    if (error) {
+      throw new Error(error);
+    }
+  }
   const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
   const existingProfiles = Object.entries(store.profiles)
     .filter(
@@ -207,11 +218,12 @@ async function runProviderAuthMethod(
     validateCurrentCredential: resolvedIdentity.validateCurrentCredential,
   };
   let authRefresh: ModelAuthRefreshOutcome;
+  const setPrimaryDefault = login.setDefault && !utilityTarget;
+  let utilityModelPreserved = false;
   const defaultModel = login.result.defaultModel
     ? normalizeAgentModelRefForConfig(login.result.defaultModel)
     : undefined;
   const persistedProfiles: ProviderAuthResult["profiles"] = [];
-  // Match source and runtime rows using the config owner's canonical model identities.
   const loginConfig = applyProviderAuthConfigPatchWithNormalization(login.config, {});
   const configPatch = login.result.configPatch
     ? createProviderAuthConfigPatch(
@@ -227,13 +239,13 @@ async function runProviderAuthMethod(
             },
           ),
           priorAgentsDefaultsModel: loginConfig.agents?.defaults?.model,
-          setDefault: login.setDefault,
+          setDefault: setPrimaryDefault,
         }),
       )
     : undefined;
   const shouldUpdateConfig =
     (isRecord(configPatch) && Object.keys(configPatch).length > 0) ||
-    Boolean(login.setDefault && defaultModel) ||
+    Boolean((setPrimaryDefault || utilityTarget) && defaultModel) ||
     hasShadowedSignIn(loginConfig, profiles);
   if (profiles.length > 0 || shouldUpdateConfig) {
     await login.beforePersistentEffect?.();
@@ -255,7 +267,6 @@ async function runProviderAuthMethod(
       login.assertCurrent?.();
     }
 
-    // Replay only the login's changes; the writer may have newer unrelated settings.
     if (shouldUpdateConfig) {
       const updated = await writeProviderAuthConfig({
         config: login.config,
@@ -268,9 +279,18 @@ async function runProviderAuthMethod(
           const next = restorePriorAgentsDefaultsModelUnlessOptIn({
             cfg: listShadowedSignIns(replayed, persistedProfiles),
             priorAgentsDefaultsModel: cfg.agents?.defaults?.model,
-            setDefault: login.setDefault,
+            setDefault: setPrimaryDefault,
           });
-          if (login.setDefault && defaultModel) {
+          if (utilityTarget && defaultModel) {
+            const separated = materializeUtilityModelSeparation(next, cfg).config;
+            utilityModelPreserved =
+              prepareAgentModelDefaults(separated, login).agents?.defaults?.utilityModel !==
+              undefined;
+            return utilityModelPreserved
+              ? separated
+              : applyOnboardingUtilityModel(separated, login, defaultModel);
+          }
+          if (setPrimaryDefault && defaultModel) {
             return profiles.length > 0
               ? applyProviderLoginDefaultModel(next, defaultModel)
               : applyPrimaryModel(next, defaultModel);
@@ -297,7 +317,18 @@ async function runProviderAuthMethod(
         `Auth profile: ${profile.profileId} (${profile.credential.provider}/${profile.credential.type})`,
       );
     }
-    if (defaultModel) {
+    if (utilityTarget && defaultModel) {
+      login.runtime.log(
+        utilityModelPreserved
+          ? `Existing utility model unchanged (provider model available: ${defaultModel})`
+          : `Utility model set to ${defaultModel}`,
+      );
+      if (login.setDefault) {
+        login.runtime.log(
+          "Ignoring --set-default: this provider supplies a utility model, not a primary model.",
+        );
+      }
+    } else if (defaultModel) {
       login.runtime.log(
         login.setDefault
           ? `Default model set to ${defaultModel}`
@@ -325,8 +356,6 @@ async function runProviderAuthMethod(
     persistedProfiles.length > 0 && !params.sharedCredentials
       ? await allowLoginProviderModels(params, params.agentId, params.provider.id)
       : undefined;
-  // The provider's own result: a credential-only sign-in applies none of its recommendations,
-  // but `models.authLogin` still selects its recommended model for an agent without one.
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };
 }
 
@@ -401,7 +430,6 @@ async function pasteManualAuthCredential(
   const { agentId, agentDir } = resolveModelsTargetAgent(config, opts.agent ?? undefined, {
     kind: "mutation",
   });
-  // `--provider` is a required option of both paste commands.
   const provider = normalizeManualAuthProvider(opts.provider ?? "");
   const tokenProfileId =
     mode === "token"
@@ -414,7 +442,6 @@ async function pasteManualAuthCredential(
         })
       : await readPipedStdin(),
   );
-  // saveModelProviderApiKey validates API keys; tokens are checked here.
   const invalid = !input.trim()
     ? "Required"
     : mode === "api_key"
@@ -674,8 +701,6 @@ async function runModelsAuthLoginFlow(
     );
   }
 
-  // Snapshot before --force removes cached credentials. Provider-owned identity
-  // matching may safely keep the old profile id for the same authenticated account.
   const existingProfiles = await snapshotReloginAuthProfiles({
     agentDir: context.agentDir,
     method: chosenMethod,

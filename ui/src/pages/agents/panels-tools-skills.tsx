@@ -1,15 +1,4 @@
-import type { JSX } from "@solidjs/web";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { ToolsCatalogResult } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -104,70 +93,30 @@ export function AgentTools(
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
   const catalogPolicy = (catalog: ToolsCatalogResult | null) =>
     agentToolSettingsPolicy(globalTools(), agentTools(), catalog);
-  // Admission and retirement must not wait behind the async preview they replace.
-  const effectiveScope = createMemo(() =>
-    latest(() => params.effectiveRequest?.scope ?? params.agentId),
-  );
-  const effectivePreviewTools = createMemo(() =>
-    resolvePreviewTools(latest(() => params.effectivePreview)),
-  );
-
-  function EffectiveBoundary(props: {
-    children: (preview: () => EffectivePreview) => JSX.Element;
-  }) {
-    const ready = createMemo((): EffectivePreview => {
-      const readEffective = params.readEffective.bind(params);
-      readEffective();
-      const result = latest(() => params.effectivePreview);
-      if (isPending(readEffective)) {
-        return {
-          result,
-          facts: effectivePreviewTools(),
-          status: "previewLoading",
-          empty: "loadingPreview",
-        };
-      }
+  const effectivePreviewTools = createMemo(() => resolvePreviewTools(params.effectiveTools.result));
+  const preview = createMemo((): EffectivePreview => {
+    if (!params.runtimeSessionMatchesSelectedAgent) {
+      return { status: "otherAgent", empty: "switchAgent", result: null };
+    }
+    const { result, pending, failed } = params.effectiveTools;
+    if (failed) {
+      return { status: "previewUnavailable", empty: "previewError", result: null };
+    }
+    if (pending) {
       return {
         result,
         facts: effectivePreviewTools(),
-        status: result ? null : "previewNotLoaded",
-        empty: result ? null : "previewNotLoaded",
+        status: "previewLoading",
+        empty: "loadingPreview",
       };
-    });
-    return (
-      <Show
-        when={params.runtimeSessionMatchesSelectedAgent}
-        fallback={props.children(() => ({
-          status: "otherAgent",
-          empty: "switchAgent",
-          result: null,
-        }))}
-      >
-        <Show when={effectiveScope()} keyed>
-          <Errored
-            fallback={(_error) =>
-              props.children(() => ({
-                status: "previewUnavailable",
-                empty: "previewError",
-                result: null,
-              }))
-            }
-          >
-            <Loading
-              on={effectiveScope()}
-              fallback={props.children(() => ({
-                status: "previewLoading",
-                empty: "loadingPreview",
-                result: null,
-              }))}
-            >
-              {props.children(ready)}
-            </Loading>
-          </Errored>
-        </Show>
-      </Show>
-    );
-  }
+    }
+    return {
+      result,
+      facts: effectivePreviewTools(),
+      status: result ? null : "previewNotLoaded",
+      empty: result ? null : "previewNotLoaded",
+    };
+  });
 
   function updateTools(
     policy: ReturnType<typeof agentToolSettingsPolicy>,
@@ -272,12 +221,7 @@ export function AgentTools(
                   {enabledCount()}/{toolIds().length}
                 </code>,
               ],
-              [
-                "agentTools.listed",
-                <EffectiveBoundary>
-                  {(preview) => <ToolListed preview={preview()} />}
-                </EffectiveBoundary>,
-              ],
+              ["agentTools.listed", <ToolListed preview={preview()} />],
             ],
             "agent-tool-access-facts",
           )}
@@ -344,7 +288,6 @@ export function AgentTools(
                   reveal(anchorId: string) {
                     group.open = true;
                     setExpanded(true);
-                    // Rows mount lazily when their group opens.
                     onSettled(() => {
                       for (const [details, summary] of toolDetails) {
                         if (details.id === anchorId && details.isConnected) {
@@ -363,7 +306,6 @@ export function AgentTools(
                 setToolGroups((current) => [...current, entry]);
                 return () => setToolGroups((current) => current.filter((item) => item !== entry));
               });
-              // Name order, so a row never moves when its toggle or the preview changes.
               const sortedTools = createMemo(() =>
                 section().tools.toSorted((left, right) => left.label.localeCompare(right.label)),
               );
@@ -460,16 +402,12 @@ export function AgentTools(
                           });
                           function PreviewPart(partProps: { part: "details" | "policy" }) {
                             return (
-                              <EffectiveBoundary>
-                                {(preview) => (
-                                  <ToolPreview
-                                    preview={preview()}
-                                    tool={tool()}
-                                    configDirty={params.configDirty}
-                                    part={partProps.part}
-                                  />
-                                )}
-                              </EffectiveBoundary>
+                              <ToolPreview
+                                preview={preview()}
+                                tool={tool()}
+                                configDirty={params.configDirty}
+                                part={partProps.part}
+                              />
                             );
                           }
                           return (
@@ -575,16 +513,12 @@ export function AgentTools(
           </Loading>
         </Errored>
       </Show>
-      <EffectiveBoundary>
-        {(preview) => (
-          <ToolRuntime
-            preview={preview()}
-            sessionKey={params.runtimeSessionMatchesSelectedAgent ? params.runtimeSessionKey : ""}
-            sessionTitle={params.runtimeSessionTitle}
-            resolveJump={(id) => groupForAnchor(id)?.reveal}
-          />
-        )}
-      </EffectiveBoundary>
+      <ToolRuntime
+        preview={preview()}
+        sessionKey={params.runtimeSessionMatchesSelectedAgent ? params.runtimeSessionKey : ""}
+        sessionTitle={params.runtimeSessionTitle}
+        resolveJump={(id) => groupForAnchor(id)?.reveal}
+      />
       <GitHubIdentity
         identity={params.githubIdentity}
         onOpenConnections={params.onOpenGitHubConnections}

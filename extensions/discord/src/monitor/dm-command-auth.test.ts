@@ -1,7 +1,6 @@
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 
 installDiscordIngressTestRuntime();
-// Discord tests cover dm command auth plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveDiscordDmCommandAccess,
@@ -60,6 +59,7 @@ describe("resolveDiscordTextCommandAccess", () => {
     name: "alice",
     tag: "alice#0001",
   };
+  const guildChannel = { accountId: "default", conversationId: "c1", isGroupDm: false };
 
   it.each([
     { memberAccessConfigured: false, isPluralKit: false, admission: "dispatch" },
@@ -67,7 +67,7 @@ describe("resolveDiscordTextCommandAccess", () => {
     { memberAccessConfigured: false, isPluralKit: true, admission: "drop" },
   ])("gates guild chat (restricted=$memberAccessConfigured, proxy=$isPluralKit)", async (row) => {
     const result = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender: { ...sender, isPluralKit: row.isPluralKit },
       memberAccessConfigured: row.memberAccessConfigured,
       memberAllowed: false,
@@ -81,7 +81,7 @@ describe("resolveDiscordTextCommandAccess", () => {
 
   it("authorizes guild text commands from owner allowlists", async () => {
     const result = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender,
       ownerAllowFrom: ["discord:123"],
       memberAccessConfigured: false,
@@ -96,7 +96,7 @@ describe("resolveDiscordTextCommandAccess", () => {
 
   it("authorizes guild text commands from member access facts", async () => {
     const result = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender,
       ownerAllowFrom: [],
       memberAccessConfigured: true,
@@ -111,7 +111,7 @@ describe("resolveDiscordTextCommandAccess", () => {
 
   it("blocks unauthorized guild text control commands", async () => {
     const result = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender,
       ownerAllowFrom: ["discord:999"],
       memberAccessConfigured: true,
@@ -126,7 +126,7 @@ describe("resolveDiscordTextCommandAccess", () => {
 
   it("applies the PluralKit provenance downgrade to strict group commands", async () => {
     const ordinary = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender,
       ownerAllowFrom: ["discord:123"],
       memberAccessConfigured: false,
@@ -137,7 +137,7 @@ describe("resolveDiscordTextCommandAccess", () => {
       minIdentifierAuthentication: "verified",
     });
     const pluralKit = await resolveDiscordTextCommandAccess({
-      accountId: "default",
+      ...guildChannel,
       sender: { id: "pk-member-1", name: "Echo", isPluralKit: true },
       ownerAllowFrom: ["pk:pk-member-1"],
       memberAccessConfigured: false,

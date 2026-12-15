@@ -59,14 +59,9 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 vi.mock("./one-shot-exit.js", () => ({
   exitCliAfterOutput: (runtime: typeof mocks.runtime, code: number) => runtime.exit(code),
 }));
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.gateway,
-  isGatewayClientRequestError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayClientRequestError",
-  isGatewayCredentialsRequiredError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayCredentialsRequiredError",
-  isImplicitLocalGatewayTarget: async ({ config }: { config?: { gateway?: { mode?: string } } }) =>
-    !process.env.OPENCLAW_GATEWAY_URL && config?.gateway?.mode !== "remote",
 }));
 vi.mock("../utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils.js")>()),
@@ -98,10 +93,8 @@ vi.mock("../skills/lifecycle/clawhub.js", () => ({
   resolveClawHubSkillVerificationTarget: mocks.target,
   verifySkillWithClawHub: mocks.verify,
 }));
-vi.mock("../infra/clawhub-skills.js", () => ({
-  CLAWHUB_SKILLS_SH_REF_PREFIX: "skills-sh:",
-  CLAWHUB_SKILLS_SH_TRUST_LABEL: "Not scanned by ClawHub",
-  CLAWHUB_SKILLS_SH_TRUST_STATE: "not-scanned-by-clawhub",
+vi.mock("../infra/clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-skills.js")>()),
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.
@@ -229,6 +222,10 @@ describe("skills cli commands", () => {
           "Config default: `./config/example.json`.",
           "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
           "Read [directory](directory.md). Read `referencez/gone.md`.",
+          "[Examples](directory.md/#examples) [missing](gone/) [not a folder](SKILL.md/)",
+          "![icon][assets]",
+          "",
+          "[assets]: directory.md/",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +239,9 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
           { skill: "sample", file, line: 9, target: "./scripts/render.py" },
           { skill: "sample", file, line: 12, target: "directory.md" },
+          { skill: "sample", file, line: 13, target: "gone/" },
+          { skill: "sample", file, line: 13, target: "SKILL.md/" },
+          { skill: "sample", file, line: 16, target: "directory.md/" },
         ],
       });
     });

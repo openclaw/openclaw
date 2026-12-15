@@ -3,7 +3,15 @@ import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { asResolvedSourceConfig, asRuntimeConfig } from "../../config/materialize.js";
-import type { GatewayServiceState } from "../../daemon/service-types.js";
+import * as launcherFiles from "../../daemon/schtasks-inspection-deadline.js";
+import {
+  buildHiddenLauncherScript,
+  buildTaskScript,
+  readScheduledTaskCommand,
+  resolveStartupEntryPath,
+} from "../../daemon/schtasks-layout.js";
+import * as scheduler from "../../daemon/schtasks-state-probe.js";
+import type { GatewayService, GatewayServiceState } from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-support.js";
@@ -12,6 +20,7 @@ import * as stateSchemas from "../../infra/update-candidate-state.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import { materializeUpdateCandidateStateWorker } from "../../infra/update-candidate-state.test-support.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
+import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
 import {
   createUpdateRun,
   getUpdateRun,
@@ -46,6 +55,7 @@ const mocks = vi.hoisted(() => ({
   restartCommand:
     vi.fn<typeof import("./update-command-service-command.js").runUpdatedInstallGatewayCommand>(),
   healthy: false,
+  listenerHealthy: true,
   version: "2026.9.3",
   stop: vi.fn<
     typeof import("./update-command-service.js").maybeStopManagedServiceBeforeMutableUpdate
@@ -102,6 +112,10 @@ vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   resolveGatewayRestartProbeContext: async () => ({ config: {} }),
   confirmGatewayReachable: async () => ({ reachable: false }),
 }));
+vi.mock("../daemon-cli/restart-health-external.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon-cli/restart-health-external.js")>()),
+  waitForGatewayHealthyListener: async () => ({ healthy: mocks.listenerHealthy }),
+}));
 vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => {
   const readHealth = async ({ expectedVersion }: { expectedVersion?: string }) => ({
     gatewayBootId: "repair-boot",
@@ -154,6 +168,28 @@ afterEach(() => {
 const fixture = (profile?: string) =>
   createPostUpdateRepairFixture(dirs.make("post-update-repair-"), profile);
 
+function stoppedService(
+  env: GatewayServiceState["env"],
+  command: GatewayServiceState["command"],
+  managerUid?: number,
+): GatewayServiceState {
+  return {
+    installed: true,
+    loadState: { status: "loaded" },
+    running: false,
+    runtime: { status: "stopped", ...(managerUid !== undefined && { systemd: { managerUid } }) },
+    env,
+    command,
+  };
+}
+
+async function revalidateService(params: FinishUpdateParams, state: GatewayServiceState) {
+  params.preManagedServiceStop!.serviceUpdateVerdict =
+    await revalidateManagedGatewayServiceAfterUpdate({ state, root: params.root });
+  mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+  mocks.readService.mockResolvedValue(state);
+}
+
 describe("post-activation failure settlement without inference", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -176,14 +212,12 @@ describe("post-activation failure settlement without inference", () => {
       .mockImplementation(verification.verifyUpdatedGateway);
     mocks.healthy = false;
     mocks.version = "2026.9.3";
-    mocks.readService.mockResolvedValue({
-      installed: true,
-      loadState: { status: "loaded" },
-      running: false,
-      runtime: { status: "stopped" },
-      env: process.env,
-      command: { programArguments: ["node", "/candidate/dist/entry.js", "gateway"] },
-    });
+    mocks.stop.mockReset();
+    mocks.readService.mockResolvedValue(
+      stoppedService(process.env, {
+        programArguments: ["node", "/candidate/dist/entry.js", "gateway"],
+      }),
+    );
     mocks.converge.mockImplementation(async (params: { result: unknown }) => ({
       resultWithPostUpdate: params.result,
     }));
@@ -214,6 +248,90 @@ describe("post-activation failure settlement without inference", () => {
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
+
+  it.each(["terminal", "boot-fails", "handoff"])(
+    "starts a stopped login item: %s",
+    async (owner) => {
+      const params = fixture();
+      const run = params.opts.run!;
+      const root = dirs.make("startup-package-");
+      const entry = await writeOpenClawPackageFixture(root, "2026.9.3", { entrySource: "" });
+      const node = path.join(root, "node.exe");
+      params.packageUpdateNodeRunner = path.join(root, "selected-node.exe");
+      await fs.writeFile(node, "fixture runtime");
+      await fs.link(node, params.packageUpdateNodeRunner);
+      params.result.root = params.root = root;
+      params.controlPlaneUpdateSentinelMeta = {
+        runId: run.runId,
+        ...(owner === "handoff" ? { handoffId: "managed-handoff", root } : {}),
+      };
+      const env = { ...run.env, APPDATA: String.raw`C:\Users\test\AppData\Roaming` };
+      const script = String.raw`C:\Users\test\.openclaw\gateway.cmd`;
+      const programArguments = [
+        node,
+        "--max-old-space-size=3966",
+        entry,
+        "gateway",
+        "--port",
+        "18789",
+      ];
+      const files = new Map([
+        [resolveStartupEntryPath(env, "vbs"), buildHiddenLauncherScript({ scriptPath: script })],
+        [script, buildTaskScript({ programArguments })],
+      ]);
+      vi.spyOn(scheduler, "probeScheduledTaskState").mockReturnValue({ status: "missing" });
+      vi.spyOn(launcherFiles, "readTaskFile").mockImplementation(async (file) => {
+        const contents = files.get(file);
+        if (contents === undefined) {
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        }
+        return contents;
+      });
+      const command = await readScheduledTaskCommand(env, {
+        requireEffective: true,
+        requireLoaded: true,
+      });
+      params.preManagedServiceStop!.serviceEnv = env;
+      await revalidateService(params, stoppedService(env, command, 501));
+      recordUpdateRunStep(run.runId, { step: "service-stop", status: "completed" }, run);
+      const start = vi.fn<GatewayService["start"]>(async () => {});
+      const service = resolveGatewayService();
+      vi.mocked(resolveGatewayService).mockReturnValue({ ...service, start });
+      mocks.listenerHealthy = owner === "terminal";
+      const startAttempted = vi.fn();
+      const finished = finishUpdate(params, {
+        candidateRuntime: true,
+        adoptedFinalization: true,
+        onGatewayStartAttempted: startAttempted,
+      });
+      if (owner === "handoff") {
+        await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
+        expect(mocks.restart).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+        expect(getUpdateRun(run.runId, run)?.status).not.toBe("succeeded");
+        return;
+      }
+      await finished;
+      const row = getUpdateRun(run.runId, run)!;
+      if (owner === "boot-fails") {
+        expect(row).toMatchObject({ status: "succeeded", reason: "manual-gateway-start" });
+        expect(row.origin.nextAction).toBe("To start the Gateway, run `openclaw gateway start`.");
+        expect(findUpdateGatewayStop([row])).toBeUndefined();
+        return;
+      }
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ env: expect.objectContaining({ APPDATA: env.APPDATA }) }),
+      );
+      expect(row).toMatchObject({ status: "succeeded", phase: "finished" });
+      expect(row.reason).not.toBe("manual-gateway-start");
+      expect(row.steps).toContainEqual(
+        expect.objectContaining({ step: "service-start", status: "completed" }),
+      );
+      expect(findUpdateGatewayStop([row])).toEqual({ runId: run.runId, started: true });
+      expect(startAttempted).toHaveBeenCalledOnce();
+      expect(mocks.restart).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["ok", "readiness-pending", "still-starting"] as const)(
     "records the bounded readiness outcome and retains only unverified backups (%s)",
@@ -327,9 +445,11 @@ describe("post-activation failure settlement without inference", () => {
     "settles $rollback rollback before allowing post-failure triage (restoredHealthy=$restoredHealthy)",
     async ({ rollback, restoredHealthy }) => {
       const params = fixture();
-      const installedRoot = dirs.make("repair-installed-runtime-");
-      await writeOpenClawPackageFixture(installedRoot, "2026.9.3");
+      const installedRoot = await fs.realpath(dirs.make("repair-installed-runtime-"));
       params.result.root = installedRoot;
+      if (rollback !== "restored") {
+        await writeOpenClawPackageFixture(installedRoot, "2026.9.3");
+      }
       if (rollback === "unavailable") {
         params.result.mode = "git";
         params.rollbackBlockedReason = undefined;
@@ -346,32 +466,25 @@ describe("post-activation failure settlement without inference", () => {
       const run = params.opts.run!;
       const completeRecovery = vi.fn(async () => {});
       if (rollback === "restored") {
-        const candidateRoot = await fs.realpath(dirs.make("repair-candidate-runtime-"));
         const previousRoot = await fs.realpath(dirs.make("repair-previous-runtime-"));
         for (const [root, version] of [
-          [candidateRoot, "2026.9.3"],
+          [installedRoot, "2026.9.3"],
           [previousRoot, "2026.9.1"],
         ] as const) {
-          await fs.writeFile(
-            path.join(root, "package.json"),
-            JSON.stringify({ name: "openclaw", type: "module", version }),
-          );
-          await fs.mkdir(path.join(root, "dist"), { recursive: true });
-          await fs.writeFile(path.join(root, "dist", "entry.js"), "// fixture entrypoint\n");
+          await writeOpenClawPackageFixture(root, version, {
+            entryPath: path.join(root, "dist", "entry.js"),
+            entrySource: "// fixture entrypoint\n",
+          });
         }
-        await materializeUpdateCandidateStateWorker(candidateRoot);
-        params.result.root = candidateRoot;
+        await materializeUpdateCandidateStateWorker(installedRoot);
         params.root = previousRoot;
-        const originalService: GatewayServiceState = {
-          installed: true,
-          loadState: { status: "loaded" },
-          running: false,
-          runtime: { status: "stopped", systemd: { managerUid: 2001 } },
-          env: run.env,
-          command: {
+        const originalService = stoppedService(
+          run.env,
+          {
             programArguments: ["node", path.join(previousRoot, "dist", "entry.js"), "gateway"],
           },
-        };
+          2001,
+        );
         const originalVerdict = await inspectManagedGatewayServiceBeforeUpdate({
           root: previousRoot,
           state: originalService,
@@ -390,7 +503,6 @@ describe("post-activation failure settlement without inference", () => {
           "./update-command-rollback.js",
         );
         mocks.rollback.mockImplementation(async (rollbackParams) => {
-          // Real rollback must inspect the restored generation, not the candidate-phase fixture.
           mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
           return await actual.rollbackFailedUpdate(rollbackParams);
         });
@@ -438,7 +550,6 @@ describe("post-activation failure settlement without inference", () => {
           after: { version: rollback === "restored" ? "2026.9.1" : "2026.9.3" },
         },
       });
-      // Plugin writes remain in the original stopped interval and never rerun after restoration.
       expect(mocks.converge).toHaveBeenCalledOnce();
       expect(mocks.converge.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.restart.mock.invocationCallOrder[0]!,
@@ -490,23 +601,18 @@ describe("post-activation failure settlement without inference", () => {
       run.env.OPENCLAW_WINDOWS_TASK_NAME = "repair-plugin-fixture";
       const root = await fs.realpath(dirs.make("repair-plugin-windows-candidate-"));
       await writeOpenClawPackageFixture(root, "2026.9.3");
-      const state: GatewayServiceState = {
-        installed: true,
-        loadState: { status: "loaded" },
-        running: false,
-        runtime: { status: "stopped" },
-        env: run.env,
-        command: { programArguments: ["node", path.join(root, "dist/entry.js"), "gateway"] },
-        definitionMutationCapability: { kind: "sealed", reason: "system-owned" },
-      };
-      state.runtime!.systemd = { managerUid: 2001 };
+      const state = stoppedService(
+        run.env,
+        {
+          programArguments: ["node", path.join(root, "dist/entry.js"), "gateway"],
+        },
+        2001,
+      );
+      state.definitionMutationCapability = { kind: "sealed", reason: "system-owned" };
       params.preManagedServiceStop!.serviceManagerUid = 2001;
       params.root = root;
       params.result.root = root;
-      params.preManagedServiceStop!.serviceUpdateVerdict =
-        await revalidateManagedGatewayServiceAfterUpdate({ state, root });
-      mocks.readService.mockResolvedValue(state);
-      mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+      await revalidateService(params, state);
       const actual = await vi.importActual<typeof import("./update-command-rollback.js")>(
         "./update-command-rollback.js",
       );
@@ -533,23 +639,11 @@ describe("post-activation failure settlement without inference", () => {
       };
       const signals = ["SIGINT", "SIGTERM", "SIGBREAK"] as const;
       const baselineListeners = signals.map((signal) => process.listenerCount(signal));
-      const recoveries: ReturnType<typeof createWindowsTaskAutoStartRecovery>[] = [];
-      const createRecovery = () => {
-        const recovery = createWindowsTaskAutoStartRecovery({ serviceEnv: run.env });
-        recoveries.push(recovery);
-        return recovery;
-      };
-      const originalRecovery = createRecovery();
+      const originalRecovery = createWindowsTaskAutoStartRecovery({ serviceEnv: run.env });
       try {
         await originalRecovery.suspended;
         originalRecovery.beginMutation();
         params.preManagedServiceStop!.windowsTaskAutoStartRecovery = originalRecovery;
-        mocks.stop.mockImplementation(async () => {
-          const recovery = createRecovery();
-          await recovery.suspended;
-          mocks.healthy = false;
-          return { ...params.preManagedServiceStop!, windowsTaskAutoStartRecovery: recovery };
-        });
         mocks.restart.mockImplementation(async (restart) => {
           await startTask();
           mocks.healthy = activated;
@@ -599,7 +693,6 @@ describe("post-activation failure settlement without inference", () => {
             result: { status: "error" },
           });
         }
-        // Refused rollback leaves the original recovery owner in charge.
         await originalRecovery.restore();
         await originalRecovery.complete();
         expect(mocks.rollback).toHaveBeenCalledTimes(activated ? 0 : 1);
@@ -610,9 +703,7 @@ describe("post-activation failure settlement without inference", () => {
         expect(enabled).toBe(activated);
         expect(signals.map((signal) => process.listenerCount(signal))).toEqual(baselineListeners);
       } finally {
-        for (const recovery of recoveries) {
-          await recovery.complete(false);
-        }
+        await originalRecovery.complete(false);
       }
     },
   );
@@ -864,20 +955,16 @@ describe("post-activation failure settlement without inference", () => {
           },
         );
       }
-      const state: GatewayServiceState = {
-        installed: true,
-        loadState: { status: "loaded" },
-        running: false,
-        runtime: { status: "stopped", systemd: { managerUid: process.getuid?.() ?? 501 } },
-        env: run.env,
-        command: {
+      const managerUid = process.getuid?.() ?? 501;
+      const state = stoppedService(
+        run.env,
+        {
           programArguments: [process.execPath, path.join(root, "dist/index.js"), "gateway"],
         },
-      };
-      params.preManagedServiceStop!.serviceManagerUid = process.getuid?.() ?? 501;
-      params.preManagedServiceStop!.serviceUpdateVerdict =
-        await revalidateManagedGatewayServiceAfterUpdate({ state, root });
-      mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+        managerUid,
+      );
+      params.preManagedServiceStop!.serviceManagerUid = managerUid;
+      await revalidateService(params, state);
       mocks.readService.mockImplementation(async () => ({
         ...state,
         running: mocks.healthy,

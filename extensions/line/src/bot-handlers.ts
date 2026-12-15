@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
-  type buildChannelInboundEventContext,
   buildMentionRegexes,
   isChannelPartialDeliveryError,
   logInboundDrop,
@@ -28,8 +27,8 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   DEFAULT_GROUP_HISTORY_LIMIT,
   createChannelHistoryWindow,
-  type HistoryEntry,
 } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -54,7 +53,11 @@ import {
   type PreparedLineInboundRoute,
 } from "./bot-message-context.js";
 import { downloadLineMedia, isRetryableLineInboundMediaError } from "./download.js";
-import { reserveLineGroupHistory } from "./group-history.js";
+import {
+  editLineGroupHistory,
+  reserveLineGroupHistory,
+  type LineHistoryEntry,
+} from "./group-history.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { hasAnyLineMention, isLineBotMentioned } from "./mentions.js";
 import { quotesLineBotMessage } from "./outbound-message-log.js";
@@ -71,7 +74,6 @@ import type { LineWebhookTurnAdoptionLifecycle } from "./webhook-spool.js";
 type JoinEvent = webhook.JoinEvent;
 type MessageEvent = webhook.MessageEvent;
 type PostbackEvent = webhook.PostbackEvent;
-type WebhookEvent = webhook.Event;
 
 type MediaRef = Pick<ChannelInboundMediaInput, "contentType" | "fileName"> & { path: string };
 
@@ -92,27 +94,21 @@ interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
   runtime: RuntimeEnv;
-  buildContext?: typeof buildChannelInboundEventContext;
   mediaMaxBytes: number;
   processMessage: (
     ctx: LineInboundContext,
     control: {
       cfg: OpenClawConfig;
+      pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
       turnAdoptionLifecycle?: LineWebhookTurnAdoptionLifecycle;
     },
   ) => Promise<void>;
   turnAdoptionLifecycle?: LineWebhookTurnAdoptionLifecycle;
-  /** Parts LINE announced for this send but never delivered. */
   missingParts?: number;
-  groupHistories?: Map<string, HistoryEntry[]>;
+  groupHistories?: Map<string, LineHistoryEntry[]>;
   historyLimit?: number;
 }
 
-/**
- * Say one line back to a sender, preferring their reply token so the answer costs no
- * push quota, and falling back to a push when no token is usable. A partial-delivery
- * failure means the reply was seen, so it never falls back.
- */
 async function sendLineHandlerText(params: {
   context: LineHandlerContext;
   text: string;
@@ -202,7 +198,7 @@ function isLineEventAdmitted(access: ResolvedChannelMessageIngress): boolean {
 }
 
 async function resolveLineEventAdmission(
-  event: MessageEvent | PostbackEvent | JoinEvent,
+  event: MessageEvent | webhook.MessageEditedEvent | PostbackEvent | JoinEvent,
   context: LineHandlerContext,
 ) {
   const { cfg, account } = context;
@@ -213,7 +209,8 @@ async function resolveLineEventAdmission(
     logVerbose(`Blocked line group ${groupId ?? roomId ?? "unknown"} (group disabled)`);
     return null;
   }
-  const rawText = resolveEventRawText(event);
+  const rawText = event.type === "messageEdited" ? "" : resolveEventRawText(event);
+  const kind = event.type === "messageEdited" ? "message" : event.type;
   const requireMention = isGroup ? groupConfig?.requireMention !== false : false;
   const dmPolicy = account.config.dmPolicy ?? "pairing";
   const { groupPolicy: runtimeGroupPolicy, providerMissingFallbackApplied } =
@@ -228,8 +225,6 @@ async function resolveLineEventAdmission(
       : groupConfig?.allowFrom !== undefined
         ? "allowlist"
         : runtimeGroupPolicy;
-  // LINE group allowlists are scoped separately from DM allowFrom.
-  // The shared ingress policy below intentionally keeps fallback disabled.
   const groupAllowFrom = normalizeStringEntries(
     firstDefined(groupConfig?.allowFrom, account.config.groupAllowFrom),
   );
@@ -249,7 +244,7 @@ async function resolveLineEventAdmission(
       },
       ...(contextBinding ? { contextBinding } : {}),
       mentionFacts,
-      event: { kind: event.type === "join" ? "system" : event.type },
+      event: { kind: kind === "join" ? "system" : kind },
       dmPolicy,
       groupPolicy,
       policy: {
@@ -257,7 +252,6 @@ async function resolveLineEventAdmission(
         activation: {
           requireMention: isGroup && event.type === "message" && requireMention,
           allowTextCommands: true,
-          // Apply quote policy in the shared gate, preserving explicit mentions.
           implicitMentions: resolveChannelImplicitMentions({
             cfg,
             channel: "line",
@@ -268,14 +262,12 @@ async function resolveLineEventAdmission(
       allowFrom: normalizeStringEntries(account.config.allowFrom),
       groupAllowFrom,
       command: {
-        hasControlCommand: hasControlCommand(rawText, cfg),
+        hasControlCommand: event.type !== "messageEdited" && hasControlCommand(rawText, cfg),
         groupOwnerAllowFrom: "none",
       },
     });
   let access = await resolveAccess();
   if (isGroup && event.type === "message" && isLineEventAdmitted(access)) {
-    // Reject sender/group policy before consulting bindings. Reuse the same ingress
-    // owner for activation once the admitted message's bound mention owner is known.
     preparedRoute = await prepareLineInboundRoute({ source: event.source, cfg, account });
     const mentionRegexes = buildMentionRegexes(cfg, preparedRoute.mentionAgentId);
     const wasMentionedByNative = isLineBotMentioned(event.message);
@@ -301,8 +293,6 @@ async function resolveLineEventAdmission(
   });
 
   if (event.type === "join") {
-    // Joins have no sender to match. A configured audience must still contain
-    // matchable entries after access-group expansion and LINE normalization.
     const roomAllowed =
       groupPolicy !== "disabled" &&
       (groupPolicy !== "allowlist" || access.state.allowlists.group.hasMatchableEntries);
@@ -310,8 +300,6 @@ async function resolveLineEventAdmission(
   }
 
   if (isLineEventAdmitted(access)) {
-    // Quotes and authorized commands can address the bot without a native LINE
-    // mention. Preserve that effective result separately from explicit evidence.
     const mentions = mentionFacts
       ? {
           ...mentionFacts,
@@ -376,7 +364,6 @@ async function resolveLineEventAdmission(
   return null;
 }
 
-// LINE reports a quote only on the message kinds a person can quote from.
 function resolveLineQuotedMessageId(message: MessageEvent["message"]): string | undefined {
   return message.type === "text" || message.type === "sticker"
     ? message.quotedMessageId
@@ -397,17 +384,13 @@ function resolveEventRawText(event: MessageEvent | PostbackEvent | JoinEvent): s
   return "";
 }
 
-/** What a tap that did not answer the question has to tell the person who tapped. */
 function lineQuestionOutcomeNotice(status: "already-terminal" | "failed"): string {
   if (status === "already-terminal") {
-    // The Gateway reports one terminal state for answered, cancelled and expired
-    // questions alike, so the notice claims only what it knows.
     return "That question is no longer waiting for an answer.";
   }
   return "Could not record that answer. Reply with the option text instead.";
 }
 
-/** Media reads in the order the sender picked, whatever order LINE delivered. */
 function orderedLineSetMessages(
   message: MessageEvent["message"],
   setParts: readonly MessageEvent[],
@@ -418,13 +401,8 @@ function orderedLineSetMessages(
   return messages.toSorted((left, right) => indexOf(left) - indexOf(right));
 }
 
-/**
- * Answers one delivery as one turn. The ingress spool decides which events share
- * a turn - a multi-image send is handed over as one delivery - so the first
- * event is the turn's own and the rest are the set parts behind it.
- */
 export async function handleLineWebhookEvents(
-  events: readonly WebhookEvent[],
+  events: readonly webhook.Event[],
   context: LineHandlerContext,
 ): Promise<void> {
   const [event, ...setParts] = events;
@@ -433,6 +411,28 @@ export async function handleLineWebhookEvents(
   }
   try {
     switch (event.type) {
+      case "messageEdited": {
+        const { source, message } = event;
+        if (
+          context.groupHistories &&
+          source?.type === "group" &&
+          source.userId &&
+          message?.type === "text" &&
+          message.id &&
+          typeof message.text === "string" &&
+          (await resolveLineEventAdmission(event, context))
+        ) {
+          editLineGroupHistory(
+            context.groupHistories,
+            source.groupId,
+            source.userId,
+            message.id,
+            event.timestamp,
+            readLineTextMessageBody(message),
+          );
+        }
+        return;
+      }
       case "message": {
         const messageSetParts = setParts.filter(
           (part): part is MessageEvent => part.type === "message",
@@ -474,7 +474,6 @@ export async function handleLineWebhookEvents(
                   roomId,
                 })
               : senderId;
-            // History has one sender string; keep the stable ID when display names collide.
             const sender = displayName === senderId ? senderId : `${displayName} (${senderId})`;
             createChannelHistoryWindow({ historyMap: context.groupHistories }).record({
               historyKey,
@@ -482,6 +481,9 @@ export async function handleLineWebhookEvents(
               entry: {
                 sender,
                 body: rawText || `<${message.type}>`,
+                ...(groupId && userId && message.type === "text"
+                  ? { line: { userId, messageId: message.id } }
+                  : {}),
                 timestamp: event.timestamp,
               },
             });
@@ -489,8 +491,6 @@ export async function handleLineWebhookEvents(
           return;
         }
 
-        // Reserve the group window before any await below. Concurrent ambient and
-        // mention events see only unreserved entries; failed turns release theirs.
         const groupHistoryKey = isGroup ? (groupId ?? roomId) : undefined;
         const historyReservation = reserveLineGroupHistory(
           context.groupHistories,
@@ -502,8 +502,6 @@ export async function handleLineWebhookEvents(
           const allMedia: MediaRef[] = [];
           let mediaUnavailable = false;
           const abortSignal = context.turnAdoptionLifecycle?.abortSignal;
-          // LINE splits one multi-image send into several webhook events. The spool
-          // hands the whole set here, so every part's media joins one turn.
           for (const part of orderedLineSetMessages(message, messageSetParts)) {
             if (!isDownloadableLineMessageType(part.type)) {
               continue;
@@ -524,8 +522,6 @@ export async function handleLineWebhookEvents(
               allMedia.push({
                 path: media.path,
                 contentType: media.contentType,
-                // LINE names only file messages; the model needs that name to answer
-                // questions that refer to the attachment by it.
                 ...(originalFilename ? { fileName: originalFilename } : {}),
               });
             } catch (err) {
@@ -533,10 +529,6 @@ export async function handleLineWebhookEvents(
                 throw abortSignal.reason;
               }
               if (isRetryableLineInboundMediaError(err)) {
-                // Preparation-phase failure before turn adoption: reject so the durable
-                // ingress drain retries the whole event once LINE finishes preparing the
-                // media, instead of degrading it to an unavailable-attachment notice that
-                // permanently loses media with no text fallback.
                 throw err;
               }
               mediaUnavailable = true;
@@ -549,9 +541,6 @@ export async function handleLineWebhookEvents(
             }
           }
 
-          // Which part the turn answers as is a different fact from what order its
-          // media reads in. Reply tokens expire, so a set delivered out of order
-          // answers with its freshest part, while the media keeps the sender's order.
           const answerAs = messageSetParts.reduce(
             (freshest, part) => (part.timestamp > freshest.timestamp ? part : freshest),
             event,
@@ -569,12 +558,11 @@ export async function handleLineWebhookEvents(
             resolveChannelIngress: decision.resolveBoundAccess,
             inboundHistory: historyReservation.inboundHistory,
             mentions: decision.mentions,
-            buildContext: context.buildContext,
           });
           if (messageContext) {
             await processMessage(messageContext, {
-              // The config this event resolved to, not the one the monitor booted on.
               cfg: context.cfg,
+              pendingGroupHistory: historyReservation.pendingGroupHistory,
               ...(context.turnAdoptionLifecycle
                 ? { turnAdoptionLifecycle: context.turnAdoptionLifecycle }
                 : {}),
@@ -612,7 +600,6 @@ export async function handleLineWebhookEvents(
           }),
           roomAllowed,
           resolveRoomContext: async () => {
-            // LINE cannot retrieve prior messages, and multi-person rooms have no name API.
             const roomContext = { historyUnavailable: true };
             const title = groupId
               ? await getLineGroupName(groupId, {
@@ -641,9 +628,7 @@ export async function handleLineWebhookEvents(
 
         const question = parseLineQuestionPostbackData(data ?? "");
         if (question) {
-          // An ask_user tap answers the pending question; it is not a new turn.
           const { userId, groupId, roomId } = getLineSourceInfo(event.source);
-          // Re-read admission without issuing another pairing challenge.
           const authorize = async () => isLineEventAdmitted(await decision.resolveBoundAccess());
           const outcome = await resolveLineQuestionPostback({
             cfg: context.cfg,
@@ -652,8 +637,6 @@ export async function handleLineWebhookEvents(
             ...(userId ? { senderId: userId } : {}),
             authorize,
           });
-          // A recorded answer needs no acknowledgement: the agent's next reply is the
-          // feedback, and LINE already echoed the label through the action's displayText.
           const pushTarget = groupId ?? roomId ?? (userId ? `line:${userId}` : undefined);
           if (outcome.status === "answered" || outcome.status === "denied" || !pushTarget) {
             return;
@@ -669,7 +652,6 @@ export async function handleLineWebhookEvents(
           return;
         }
 
-        // A malformed question callback must not fall through as an ordinary user message.
         if (isLineQuestionPostbackData(data ?? "")) {
           return;
         }
@@ -680,7 +662,6 @@ export async function handleLineWebhookEvents(
           account: context.account,
           commandAuthorized: decision.access.commandAccess.authorized,
           resolveChannelIngress: decision.resolveBoundAccess,
-          buildContext: context.buildContext,
         });
         if (!postbackContext) {
           return;

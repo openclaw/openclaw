@@ -17,7 +17,6 @@ import { isProcessPresent } from "./run-process.test-support.js";
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Timeout cleanup still needs fixture PID files until its native child closes.
     await Promise.allSettled(pendingChildCompletions);
     cleanup();
   }),
@@ -135,7 +134,6 @@ async function closeBashFixture(fixture: ReturnType<typeof startBash>) {
   await fixture.closed;
 }
 
-// Shell stop/watchdog escalation can return before a foreign PID has been reaped.
 async function waitForProcessGone(
   pid: number,
   signal: AbortSignal,
@@ -152,7 +150,6 @@ async function fixtureReadyBeforeSettlement(marker: string, operation: PromiseLi
   await Promise.race([
     receipts.waitFor(marker, "ready"),
     Promise.resolve(operation).then(() => {
-      // Marker publication precedes the fixture receipt; a separate pipe may deliver it late.
       if (!fs.existsSync(marker)) {
         throw new Error(`fixture exited before publishing ${marker}`);
       }
@@ -779,7 +776,6 @@ openclaw_e2e_start_tracked_process ${shellQuote(logPath)} ${shellQuote(process.e
     const started = await withinTest(starter.closed, signal);
     expect(started.status, started.stderr).toBe(0);
     trackedPid = Number(started.stdout.trim());
-    // The start helper promises spawn only; its detached child reports actual readiness.
     await withinTest(receipts.waitFor(parentPidPath, "ready"), signal);
     const childPid = Number(fs.readFileSync(childPidPath, "utf8"));
     stopper = startBash(

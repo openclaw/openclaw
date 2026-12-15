@@ -1,11 +1,3 @@
-// The Access page (titled Remote access): who may reach this claw through
-// OpenClaw ID. Its People section lets the owner invite someone, approve or
-// deny their request, see who is
-// active and what they are running, and remove members. Every change is a
-// statement this browser's owner device signs and sends straight to the
-// Gateway (openclawId.authority); everything shown is read from the Gateway
-// (openclawId.people, which answers only an owner).
-// Owner devices and the recovery kit live in the account menu, not here.
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import {
   fingerprint,
@@ -42,7 +34,6 @@ import type { SandboxSetup } from "./sandbox-role-notice.tsx";
 import { askAgentToSetUpSandbox } from "./sandbox-setup.ts";
 import type { Invite, Link, Member, MemberDevice, RemovalSummary, StatusResult } from "./types.ts";
 
-// Canonical device fingerprints stay available in the request's details disclosure.
 async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<string, string>> {
   const keys = invites.flatMap((invite) => (invite.pending ? [invite.pending.devicePub] : []));
   const entries = await Promise.all(
@@ -58,7 +49,6 @@ async function pendingFingerprints(invites: Invite[]): Promise<ReadonlyMap<strin
   return new Map(entries.filter((entry) => entry !== undefined));
 }
 
-// The title the host shows for a session, if the session is in its roster.
 function sessionTitleFrom(host: AccessHost) {
   return (sessionKey: string): string | undefined => {
     const key = host.sessions.normalizeKey(sessionKey);
@@ -71,9 +61,7 @@ function memberRole(status: StatusResult): string {
   return status.connection?.kind === "member" ? status.connection.role : "";
 }
 
-/** The Access page for one mounted page host. */
 export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
-  // The host is fixed for the page's lifetime.
   const host = props.host;
   const motion = createPeopleMotion();
   const [state, setState] = createSignal<StatusResult | null>(null);
@@ -90,8 +78,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
-  // Reads link state (the owner view when this client is an owner) and which
-  // listed owner device, if any, is this browser.
   const read = async (isCurrent: () => boolean) => {
     try {
       const summary = await host.request<StatusResult>("openclawId.status", {});
@@ -149,17 +135,11 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     };
   });
 
-  // Runs one owner action, then refreshes; failures stay with their operation. The
-  // action signs against the owner state read now, not the page's last read: the
-  // claw's seq moves on its own (a member's device joining, another owner device),
-  // and a change signed at an old seq is refused.
   const run = async <T,>(
     target: PeopleOperationError["target"],
     action: (link: Link, gateway: AccessRequest) => Promise<T>,
     kind: PeopleErrorAction = "update",
   ): Promise<T | undefined> => {
-    // InviteCap registration has no membership seq; it need not block node or
-    // member actions. Membership changes still run one at a time.
     const operation = target === "invite" ? "invite" : "update";
     const setPending = operation === "invite" ? setCreatingInvite : setBusy;
     if (
@@ -177,7 +157,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       setNotice(null);
     });
     try {
-      // Read, sign and submit on the connection the action started on.
       const gateway = host.bindRequest();
       const { link } = await gateway<{ link: Link }>("openclawId.people", {});
       if (disposed || !host.connection.connected || !host.connection.canAdmin) {
@@ -244,7 +223,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     });
   };
 
-  // Sandbox setup goes to the owner's agent; the page only rechecks readiness afterwards.
   const [sandboxStatus, setSandboxStatus] =
     createSignal<ReturnType<SandboxSetup["status"]>>("idle");
   const sandboxSetup: SandboxSetup = {
@@ -316,7 +294,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                 fallback={
                   <div>
                     <Show when={current().connection?.kind === "member"}>
-                      <p class="ocid-access__hint">
+                      <p class="ocid-access__hint" style={{ "overflow-wrap": "anywhere" }}>
                         {roleText("yourRole", {
                           role: roleName(memberRole(current())),
                         })}
@@ -360,7 +338,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                             email,
                             role,
                             confirmedAdmin,
-                            existingProfileId,
+                            existingProfileId ? { existingProfileId } : undefined,
                           ),
                         )
                       }

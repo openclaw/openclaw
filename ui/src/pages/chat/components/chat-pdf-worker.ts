@@ -4,7 +4,6 @@ import { listen } from "../../../lib/reactive/listener.ts";
 const WORKER_TIMEOUT_MS = 10_000;
 const DISPOSE_TIMEOUT_MS = 1_000;
 
-/** One reader owns one worker; only the latest pending bytes can become visible. */
 export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: () => void) {
   const worker = new Worker(inferControlUiPublicAssetPath("pdf-preview-worker.js"));
   let ready = false;
@@ -31,7 +30,6 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
     disposed = true;
     pending = undefined;
     clearTimeout(timer);
-    // Let the creator revoke explicitly before terminating; a hung worker is bounded.
     timer = setTimeout(terminate, DISPOSE_TIMEOUT_MS);
     try {
       worker.postMessage({ type: "dispose" }, []);
@@ -54,7 +52,6 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
     pending = undefined;
     inFlight = next.generation;
     try {
-      // Never transfer: the read memo still owns these bytes for exact equality.
       worker.postMessage({ type: "show", ...next }, []);
     } catch {
       fail();

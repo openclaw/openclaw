@@ -32,7 +32,6 @@ export type ChatInputPlacementProps = PendingInputDisplayOptions & {
   pendingInputs?: ChatPendingInputsPage["items"];
 };
 
-/** Canonical history, accepted custody, then local delivery are representations of one input. */
 export function placeChatInputs(
   items: ChatItem[],
   history: readonly unknown[],
@@ -49,6 +48,7 @@ export function placeChatInputs(
   );
   const historicalKeys = new Set<string>();
   const pendingKeys = new Set<string>();
+  const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
@@ -58,26 +58,37 @@ export function placeChatInputs(
     if (!first) {
       continue;
     }
+    if (
+      input.state === "cancelled" &&
+      input.runId &&
+      inputItems.some((item) => item.kind === "notice" && item.retiredPendingInput)
+    ) {
+      unstartedRunIds.add(input.runId);
+    }
     for (const item of inputItems) {
       hideSearchMiss(input.message, item.key);
     }
     if (input.state === "queued") {
       blocks.push({ items: inputItems, runId: input.runId });
-      // On an empty transcript, the first accepted input owns the startup floor
-      // even before execution identity arrives. Later inputs remain ceilings.
       if (currentRunId ? input.runId === currentRunId : history.length === 0 && !activeInputKey) {
         activeInputKey = first.key;
       }
       continue;
     }
-    // A stopped input is historical. Its disposition travels with the message,
-    // and the Gateway's sequence wins over wall-clock changes between inputs.
     insertChatItemsByTimestamp(items, [{ item: first, bounds: { afterKey: previousStoppedKey } }]);
     items.splice(items.indexOf(first) + 1, 0, ...inputItems.slice(1));
     for (const item of inputItems) {
       historicalKeys.add(item.key);
     }
     previousStoppedKey = inputItems.at(-1)!.key;
+  }
+  if (unstartedRunIds.size > 0) {
+    for (let index = items.length - 1; index >= 0; index--) {
+      const item = items[index]!;
+      if (item.kind === "notice" && item.runError && unstartedRunIds.has(item.runError.runId)) {
+        items.splice(index, 1);
+      }
+    }
   }
 
   const acceptedBlocks = new Map(
@@ -89,8 +100,6 @@ export function placeChatInputs(
   const lastObservedHistory = observedKeys
     ? items.findLastIndex((item) => !historicalKeys.has(item.key) && observedKeys.has(item.key))
     : -1;
-  // An observed startup floor has only custody keys. Missing history anchors
-  // alone cannot prove this: a disjoint older page also drops those anchors.
   const observedOnlyCustody =
     observedKeys &&
     orderState.keys.every(
@@ -107,8 +116,6 @@ export function placeChatInputs(
           !historicalKeys.has(item.key) &&
           !observedKeys.has(item.key) &&
           ((identity.sendId && identity.id === null && identity.sequence === null) ||
-            // New saved turns can arrive without a local optimistic send.
-            // Only append history: an older page is not a custody successor.
             ((identity.id !== null || identity.sequence !== null) &&
               (observedOnlyCustody || (lastObservedHistory >= 0 && index > lastObservedHistory))))
         );
@@ -117,17 +124,13 @@ export function placeChatInputs(
   for (const block of blocks) {
     const previousPosition = orderState.keys.indexOf(block.items[0]!.key);
     if (previousPosition >= 0) {
-      // Custody can replace a steer before younger optimistic inputs settle.
-      // Keep its observed input successor without treating custody as run output.
       block.beforeKey =
         orderState.keys.slice(previousPosition + 1).find((key) => {
           const item = historyItems.get(key);
           return (
             item?.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user"
           );
-        }) ??
-        // A new input can arrive before it has a previous position in this pane.
-        newInput?.key;
+        }) ?? newInput?.key;
     }
   }
   for (const queued of queue) {
@@ -157,8 +160,6 @@ export function placeChatInputs(
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {
       activeInputKey = block.items[0]!.key;
     }
-    // Accepted rows keep the Gateway's order. A retained local neighbor provides
-    // the insertion point without comparing the browser clock with the Gateway.
     const position = orderedQueue.indexOf(queued);
     const previousPosition = orderState.keys.indexOf(block.items[0]!.key);
     const previousSuccessor =
@@ -177,7 +178,6 @@ export function placeChatInputs(
           candidate.sendRunId ? acceptedBlocks.get(candidate.sendRunId) : undefined,
         )
         .find((candidate) => candidate !== undefined) ??
-      // A successor keeps its key through custody and canonical promotion.
       (previousSuccessor ? acceptedKeys.get(previousSuccessor) : undefined);
     const index = nextAccepted ? blocks.indexOf(nextAccepted) : -1;
     blocks.splice(index < 0 ? blocks.length : index, 0, block);
@@ -188,8 +188,6 @@ export function placeChatInputs(
     let index = block.initial ? 0 : insertionCeiling;
     let hasOwnedOutput = false;
     for (const [at, item] of items.entries()) {
-      // A steer can bypass older custody only if its own output exists, even
-      // beyond the insertion ceiling. Other inputs need only their first anchor.
       if (at >= index && (block.initial || !block.bypassesQueue)) {
         break;
       }
@@ -211,7 +209,6 @@ export function placeChatInputs(
         index = Math.min(index, at);
         break;
       }
-      // A persisted steer keeps its original input ahead of it without relying on either clock.
       if (
         identity?.role === "user" &&
         !identity.isImported &&
@@ -221,16 +218,12 @@ export function placeChatInputs(
       }
     }
     items.splice(index, 0, ...block.items);
-    // Steering can precede queued work when its own recovered reply anchors it
-    // there. The delivery mode alone must not reverse pending submissions at
-    // the live edge while their acknowledgments are still outstanding.
     insertionCeiling =
       block.initial || (block.bypassesQueue && hasOwnedOutput)
         ? insertionCeiling + block.items.length
         : index;
     pendingKeys.add(block.items[0]!.key);
   }
-  // Search hides presentation, not the neighbors that keep an input in place.
   orderState.keys = items
     .filter((item) => item.kind !== "message" || hasRenderableNormalizedMessage(item.message))
     .map((item) => item.key);

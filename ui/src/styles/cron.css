@@ -1,9 +1,3 @@
-/* ── Automations (cron) page ─────────────────────────────────────────────────
- * Structure comes from the settings design language (settings.css); this file
- * only keeps the cron-specific escape hatches: run-history entries, the editor,
- * and the owned popover menus.
- */
-
 .cron-page {
   min-width: 0;
 }
@@ -34,8 +28,6 @@
   height: 12px;
 }
 
-/* Tab panel wrapping the tab-dependent sections; keeps the settings-page
-   column rhythm between the sections it contains. */
 .cron-tab-panel {
   display: flex;
   flex-direction: column;
@@ -43,12 +35,10 @@
   min-width: 0;
 }
 
-/* The automation page reads as one column: head, prompt, then its results. */
 .cron-page .settings-page:has(> .cron-detail-header) {
   gap: var(--space-6);
 }
 
-/* The failure belongs to the prompt above it, a little apart from the history. */
 .cron-tab-panel > .cron-failure-details {
   margin-top: calc(var(--space-4) - var(--space-7));
 }
@@ -58,7 +48,6 @@
 }
 
 .cron-search-box {
-  /* Text edits should repaint the search field without repainting every row. */
   will-change: transform;
   position: relative;
   flex: 1 1 auto;
@@ -128,15 +117,12 @@
   fill: none;
 }
 
-/* Without a sidebar the page lists the automations as the sidebar does, at a readable width;
-   row icons line up with the header copy above. */
 .cron-overview-list {
   --sidebar-inset: 8px;
   max-width: 480px;
   padding: var(--space-2) var(--space-2) var(--space-4);
 }
 
-/* With no automation open, the page centers its New automation prompt. */
 .cron-overview-empty {
   display: grid;
   place-items: center;
@@ -208,9 +194,7 @@
   line-height: 1.25;
   letter-spacing: -0.015em;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-detail-runtime {
@@ -227,12 +211,10 @@
   min-width: 0;
 }
 
-/* New automation is a nearly empty page: it starts lower instead of hugging the top edge. */
 .cron-page--create .cron-detail-header {
   margin-top: clamp(40px, 13vh, 150px);
 }
 
-/* The description reads as the title's subtitle, without a label. */
 .cron-detail-description {
   max-width: 72ch;
   color: var(--muted);
@@ -268,7 +250,6 @@
   margin-inline-end: var(--space-2);
 }
 
-/* Raised buttons: the card surface instead of a transparent fill. */
 .cron-page .btn.cron-run-now:not(.danger),
 .cron-page .btn.cron-load-more:not(.danger) {
   border-color: transparent;
@@ -287,7 +268,6 @@
   align-self: flex-start;
 }
 
-/* Bare fieldset wrapper so busy-state disabling covers every section. */
 .cron-editor {
   display: flex;
   flex-direction: column;
@@ -298,12 +278,9 @@
   border: 0;
 }
 
-/* Cards under the prompt keep pickers' menus and focus rings unclipped. */
 .cron-editor-card {
   overflow: visible;
 }
-
-/* ── Prompt: the composer's sheet with its tray tucked underneath ─────────── */
 
 .cron-prompt {
   --cron-prompt-radius: var(--composer-radius);
@@ -331,7 +308,6 @@
     0 4px 12px -6px rgb(0 0 0 / 8%);
 }
 
-/* The tray shows only below the sheet, as if sliding out from under the composer. */
 .cron-prompt__tray {
   position: relative;
   z-index: 1;
@@ -340,7 +316,6 @@
   gap: 2px;
   min-width: 0;
   margin-top: calc(-1 * var(--cron-prompt-radius));
-  /* The clock lines up with the sheet's text; the row sits centered in the visible tray. */
   padding: calc(var(--cron-prompt-radius) + 7px) 10px 7px 17px;
   border-radius: 0 0 var(--cron-prompt-radius) var(--cron-prompt-radius);
   corner-shape: var(--chat-composer-corner-shape);
@@ -351,7 +326,6 @@
   padding-inline-start: 10px;
 }
 
-/* Schedule and model controls align on the first line; schedule parts can wrap. */
 .cron-prompt__controls {
   display: flex;
   flex-wrap: wrap;
@@ -377,9 +351,6 @@
   fill: none;
 }
 
-/* The schedule reads as one sentence: every word sits 18px from the next (8px padding,
-   2px gap, 8px padding). It fills the line and wraps within it, so the run controls keep
-   the end of the first line. */
 .cron-editor-schedule {
   display: flex;
   flex: 1 1 0;
@@ -390,7 +361,6 @@
   padding-block: 1px;
 }
 
-/* The saved summary wraps its text, not its clock or Edit action. */
 .cron-page[data-view="detail"] .cron-prompt__controls {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -404,7 +374,6 @@
 }
 
 .cron-prompt__run-controls {
-  /* The session composer's pickers sit on the tray's 28px control row. */
   --chat-composer-chip-height: 28px;
   display: inline-flex;
   flex-wrap: wrap;
@@ -415,10 +384,6 @@
   min-height: 30px;
 }
 
-/* The composer's pickers take the tray's ink, as Chat's take the composer's.
-   Chat neutralizes its provider mark only inside its own composer (New Session
-   keeps brand color), so the tray follows its label here; chevrons match the
-   schedule selects beside them. */
 .cron-prompt__run-controls .chat-controls__inline-select-trigger {
   --icon-interactive: var(--muted);
 }
@@ -506,7 +471,6 @@
   min-height: 0;
 }
 
-/* Tray controls: text at rest, a quiet fill on hover, no box. */
 .cron-prompt__tray .cron-tray-input,
 .cron-prompt__tray .picker-select__trigger,
 .cron-page .cron-prompt__tray .btn.cron-prompt__edit:not(.danger) {
@@ -556,7 +520,6 @@
   width: 22ch;
 }
 
-/* Suggestions still open while typing; the native arrow would read as a second picker. */
 .cron-tray-input::-webkit-calendar-picker-indicator {
   display: none;
 }
@@ -573,14 +536,12 @@
   gap: 2px;
 }
 
-/* The interval reads as a word: one or two digits keep one width, longer ones grow. */
 .cron-tray-pair > .cron-tray-input {
   width: calc(4ch + 16px);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
-/* Schedule values hug their text, so the sentence keeps even word spacing. */
 @supports (field-sizing: content) {
   .cron-editor-schedule .cron-tray-input {
     width: auto;
@@ -629,8 +590,6 @@
 .cron-schedule-note {
   margin: 0 0 0 var(--space-4);
 }
-
-/* ── Failure: one danger line under the prompt; the cause opens below ─────── */
 
 .cron-failure-details {
   min-width: 0;
@@ -712,7 +671,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Control column inside a settings row: input plus its validation message. */
 .cron-control {
   display: flex;
   flex-direction: column;
@@ -735,17 +693,12 @@
   text-align: left;
 }
 
-/* Touch layouts enlarge the settings pickers' text; the Agent row's trigger matches "Runs in". */
 @media (pointer: coarse), (max-width: 640px) {
   .cron-editor-placement .agent-select__trigger {
     font-size: max(16px, var(--control-ui-touch-input-size, 1em));
   }
 }
 
-/* Read-only script/command payload: a highlighted code block sized like the
-   textarea it replaces, scrollable and focusable so keyboard users can reach it.
-   `resize` needs an explicit height (not max-height) as the resize origin, so the
-   drag handle keeps working for long scripts the way the old textarea did. */
 .cron-payload-code {
   margin: 0;
   width: 100%;
@@ -800,9 +753,8 @@
   line-height: 1.4;
 }
 
-/* Advanced: a quiet text disclosure opening one card of grouped settings. */
-
-.cron-advanced {
+.cron-advanced,
+.cron-scratch {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -840,11 +792,10 @@
   transition: transform var(--duration-fast) var(--ease-out);
 }
 
-.cron-advanced[open] > .cron-advanced__summary > svg {
+details[open] > .cron-advanced__summary > svg {
   transform: rotate(180deg);
 }
 
-/* One settings section per concern; pickers' menus and focus rings stay unclipped. */
 .cron-advanced__sections {
   display: flex;
   flex-direction: column;
@@ -928,7 +879,6 @@
   color: var(--text-strong);
 }
 
-/* Save and Cancel: in the header while editing, at the end of the form while creating. */
 .cron-editor-actions {
   display: flex;
   align-items: center;
@@ -1114,10 +1064,6 @@
   margin-inline-start: 0;
 }
 
-/* Run history: a heading row with one filter button; each run is a block on the tray surface. */
-
-/* Popover menus (run filters) must escape the group surface;
-   .settings-group clips overflow by default. */
 .cron-page .settings-group:has(> * > .cron-runs) {
   overflow: visible;
 }
@@ -1153,6 +1099,10 @@
 .cron-run-entry:hover,
 .cron-run-entry:focus-within {
   background: color-mix(in srgb, var(--text) 7%, var(--bg-content, var(--bg)));
+}
+
+.cron-run-entry--running {
+  cursor: default;
 }
 
 .cron-run-entry--highlighted {
@@ -1249,7 +1199,6 @@
   min-width: 0;
   width: 100%;
 
-  /* Override the base Markdown rules in chat/text.css for rendered run summaries. */
   pre,
   table {
     overflow-x: auto;
@@ -1297,7 +1246,6 @@
   font-size: 12.5px;
 }
 
-/* Delivery failures can name an unbroken destination ID. Keep the full note in its run. */
 .cron-run-entry__delivery-error {
   overflow-wrap: anywhere;
 }
@@ -1324,7 +1272,6 @@
     flex-direction: column;
   }
 
-  .cron-detail-title,
   .cron-detail-sub {
     white-space: normal;
     overflow-wrap: anywhere;
@@ -1362,7 +1309,6 @@
     align-self: flex-start;
   }
 
-  /* The query shares a line with filters on wider screens. On phones, keep its hint readable. */
   .cron-run-filter-search {
     flex-basis: 100%;
   }
@@ -1398,7 +1344,6 @@
   }
 }
 
-/* Owned surfaces keep positioning and dismissal with the overlay lifecycle. */
 .cron-job-menu > .oc-menu {
   min-width: 170px;
 }
@@ -1407,7 +1352,6 @@
   width: min(300px, calc(100vw - 48px));
 }
 
-/* Schedule sentence: each part is quiet text that opens its own small menu. */
 .cron-sentence {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1535,7 +1479,6 @@
   padding-top: 4px;
 }
 
-/* The layout wrappers keep the desktop tray and field spacing unchanged. */
 .cron-editor-layout,
 .cron-editor-extra {
   display: flex;
@@ -1554,8 +1497,7 @@
   display: contents;
 }
 
-.cron-sentence__label,
-.cron-scratch-chevron {
+.cron-sentence__label {
   display: none;
 }
 
@@ -1751,8 +1693,7 @@
     flex-basis: 100%;
   }
 
-  .cron-page[data-view="edit"] .cron-advanced__summary,
-  .cron-page[data-view="edit"] openclaw-cron-scratch-editor .settings-section__heading {
+  .cron-page[data-view="edit"] .cron-advanced__summary {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -1765,21 +1706,5 @@
     letter-spacing: normal;
     text-transform: none;
     list-style: none;
-  }
-
-  .cron-page[data-view="edit"]
-    openclaw-cron-scratch-editor
-    .settings-section__heading::-webkit-details-marker {
-    display: none;
-  }
-
-  .cron-scratch-chevron {
-    display: inline-block;
-    inline-size: 14px;
-    block-size: 14px;
-  }
-
-  details[open] > summary > .cron-scratch-chevron {
-    transform: rotate(180deg);
   }
 }

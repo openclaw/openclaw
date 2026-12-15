@@ -12,6 +12,8 @@ type QaRuntimeGatewayClient = Pick<
   Partial<
     Pick<
       QaGatewayChild,
+      | "acceptedUpdateRunIds"
+      | "readUpdateTrial"
       | "evidenceIdentity"
       | "getProcessCpuMs"
       | "getProcessRssBytes"
@@ -31,7 +33,6 @@ type QaRuntimeGatewayClient = Pick<
   };
 
 export type QaSuiteRuntimeEnv = {
-  // Suite execution cells supply this identity; standalone helpers may have no cell.
   runtimeId?: RuntimeId;
   runtimeSelection?: QaRuntimeSelection;
   gateway: QaRuntimeGatewayClient;

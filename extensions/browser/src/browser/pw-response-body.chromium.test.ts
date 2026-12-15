@@ -35,9 +35,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
         const page = context.pages()[0] ?? (await context.newPage());
         await page.goto(`http://127.0.0.1:${port}`);
         const targetId = await readTargetId(page);
-        await getPageForTargetId({ cdpUrl, targetId });
+        await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
         let outcome: unknown = "pending";
         const result = responseBodyViaPlaywright({
+          cdpPolicy: {},
           cdpUrl,
           targetId,
           url: "**/api",

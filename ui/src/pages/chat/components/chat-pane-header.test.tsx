@@ -730,7 +730,6 @@ it("publishes the active header while retaining mobile chrome across desktop tra
   expect(pane.headerElement).not.toBeNull();
   mounted.unmount();
   expect(pane.headerElement).toBeNull();
-  // Keeping the retired trigger connected must not hide a leaked registration.
   document.body.append(toggle);
   try {
     expect(registered()).toEqual([]);

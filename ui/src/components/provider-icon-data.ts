@@ -1,3 +1,4 @@
+import BUNDLED_PROVIDER_NAMES from "../../../src/shared/provider-names.generated.ts";
 import { takeGraphemes } from "../lib/graphemes.ts";
 
 const PROVIDER_ICON_NAMES = new Set([
@@ -46,6 +47,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "litellm",
   "llama",
   "llamacpp",
+  "llmman",
   "llmproxy",
   "lmstudio",
   "longcat",
@@ -87,8 +89,6 @@ const PROVIDER_ICON_NAMES = new Set([
   "zed",
 ]);
 
-// Canonical provider id → icon asset name for providers whose brand mark ships
-// under a different slug than their catalog id.
 const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   anthropic: "claude",
   "amazon-bedrock": "bedrock",
@@ -106,7 +106,6 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   "microsoft-foundry": "microsoft",
   "minimax-portal": "minimax",
   "ollama-cloud": "ollama",
-  // CodexBar names its bundled OpenAI knot asset "codex".
   openai: "codex",
   moonshot: "kimi",
   "opencode-go": "opencodego",
@@ -117,7 +116,6 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   "tencent-tokenhub": "tencent",
   "tencent-tokenplan": "tencent",
   xai: "grok",
-  // Xiaomi ships its AI models under the MiMo brand mark.
   xiaomi: "mimo",
   "xiaomi-token-plan": "mimo",
   "vercel-ai-gateway": "vercel",
@@ -125,56 +123,16 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
   "z-ai": "zai",
 };
 
-// Brand display names for provider ids whose title-cased id reads wrong.
-const PROVIDER_DISPLAY_LABELS: Readonly<Record<string, string>> = {
+const ACP_HARNESS_LABELS: Readonly<Record<string, string>> = {
   "acp-copilot": "GitHub Copilot CLI",
   "acp-kilocode": "Kilo Code (ACP)",
+  "acp-opencode": "OpenCode (ACP)",
   "acp-qwen": "Qwen Code (ACP)",
-  anthropic: "Anthropic",
-  byteplus: "BytePlus",
-  "byteplus-plan": "BytePlus Plan",
-  "claude-cli": "Claude CLI",
-  clawrouter: "ClawRouter",
-  deepinfra: "DeepInfra",
-  deepseek: "DeepSeek",
-  fal: "fal",
-  "github-copilot": "GitHub Copilot",
-  google: "Google",
-  "google-gemini-cli": "Gemini CLI",
-  "google-vertex": "Google Vertex AI",
-  huggingface: "Hugging Face",
-  kie: "Kie AI",
-  "liquid-ai": "Liquid AI",
-  litellm: "LiteLLM",
-  "llama-app": "Llama",
-  "llama-cpp": "llama.cpp",
-  lmstudio: "LM Studio",
-  longcat: "LongCat",
-  minimax: "MiniMax",
-  "minimax-portal": "MiniMax Portal",
-  moonshot: "Moonshot AI",
-  novita: "NovitaAI",
-  nvidia: "NVIDIA",
-  onnx: "ONNX",
-  openai: "OpenAI",
-  opencode: "OpenCode",
-  "opencode-go": "OpenCode Go",
-  openrouter: "OpenRouter",
-  qwen: "Qwen Cloud",
-  sglang: "SGLang",
-  "tencent-tokenhub": "Tencent TokenHub",
-  "tencent-tokenplan": "Tencent TokenPlan",
-  typesafe: "TypeSafe AI",
-  vllm: "vLLM",
-  xai: "xAI",
-  zai: "Z.AI",
 };
 
-// ACPX native harnesses publish their catalogs under `acp-<agent>` provider ids.
 const ACP_HARNESS_PROVIDER = /^acp-(.+)$/u;
 
-/** Title-cased fallback label built from the provider id ("z-ai" → "Z Ai"). */
-function formatRawProviderLabel(provider: string): string {
+export function formatRawProviderLabel(provider: string): string {
   return provider
     .split(/[-_]+/u)
     .filter(Boolean)
@@ -182,7 +140,6 @@ function formatRawProviderLabel(provider: string): string {
     .join(" ");
 }
 
-/** Brand display name for a (normalized, lowercase) provider id. */
 export type ProviderPresentation = {
   providerName?: string;
   providerIcon?: { source: "builtin"; name: string } | { source: "asset"; url: string };
@@ -195,21 +152,26 @@ export function providerDisplayLabel(
   if (presentation?.providerName) {
     return presentation.providerName;
   }
-  if (Object.hasOwn(PROVIDER_DISPLAY_LABELS, provider)) {
-    return PROVIDER_DISPLAY_LABELS[provider]!;
+  const names: Readonly<Record<string, string>> = BUNDLED_PROVIDER_NAMES;
+  for (const table of [names, ACP_HARNESS_LABELS]) {
+    if (Object.hasOwn(table, provider)) {
+      return table[provider]!;
+    }
   }
   const acpAgent = ACP_HARNESS_PROVIDER.exec(provider)?.[1];
-  return acpAgent ? `${providerDisplayLabel(acpAgent)} (ACP)` : formatRawProviderLabel(provider);
+  if (acpAgent) {
+    const name = providerDisplayLabel(acpAgent);
+    return `${name === acpAgent ? formatRawProviderLabel(acpAgent) : name} (ACP)`;
+  }
+  return provider;
 }
 
-/** Provider id from a canonical `provider/model` reference, or null when absent. */
 export function providerIdFromModelRef(modelRef: string): string | null {
   const separator = modelRef.indexOf("/");
   const provider = separator > 0 ? modelRef.slice(0, separator).trim().toLowerCase() : "";
   return provider || null;
 }
 
-/** Icon asset name for a (normalized, lowercase) provider id, or null when no brand mark ships. */
 export function resolveProviderIconName(provider: string): string | null {
   const normalized = provider.trim().toLowerCase();
   const icon = PROVIDER_ICON_ALIASES[normalized] ?? normalized;
