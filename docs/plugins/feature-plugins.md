@@ -974,7 +974,9 @@ together after initialization succeeds. Disposing a registration before that
 point also cancels its pending selection. Invalid selections reject the new
 activation without retiring the preceding working UI.
 
-If you choose **Built-in** or a plugin view in **Customize UI**, reloading
+If **Customize UI** already shows the view you want, select **Keep on reload**
+beside it. Changing the selection also records your choice for this connection.
+If you choose **Built-in** or a plugin view, reloading
 plugins keeps your choice even when a plugin selects a different view during
 activation. Unregistering a selected plugin view or removing its plugin clears
 that selection. Reusing an ID does not restore it. Reconnecting clears all

@@ -25,14 +25,14 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
       "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: admin },
       "plugins.controlUi.list": catalog("one"),
       "plugins.controlUi.report": { ok: true },
-      "plugins.controlUi.reload": catalog("two"),
+      "plugins.controlUi.reload": catalog("workspace-default"),
     },
   });
   await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
     route.fulfill({
       status: 200,
       contentType: "text/javascript",
-      body: pluginModule(new URL(route.request().url()).pathname.split("/").at(-2)!, false),
+      body: pluginModule(new URL(route.request().url()).pathname.split("/").at(-2)!),
     }),
   );
   const heading = (name: string) => page.getByRole("heading", { name, exact: true });
@@ -102,12 +102,25 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   }
   await page.locator("openclaw-plugin-manager .settings-group").waitFor();
   expect(await page.getByRole("dialog").count()).toBe(0);
-  await gateway.setMethodResponse("plugins.controlUi.list", catalog("two"));
+  const workspace = page.getByRole("combobox", { name: "Workspace", exact: true });
+  expect(await workspace.inputValue()).toBe("");
+  if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+    const dir = createControlUiE2eArtifactDir("customize");
+    await page.screenshot({ path: `${dir}/workspace.png` });
+  }
+  await button("Keep on reload for Workspace").click();
+  const reports = (await gateway.getRequests("plugins.controlUi.report")).length;
+  await gateway.setMethodResponse("plugins.controlUi.list", catalog("workspace-default"));
   await button("Reload plugin UI").click();
   await gateway.waitForRequest("plugins.controlUi.reload");
+  const activation = await gateway.waitForRequest("plugins.controlUi.report", { after: reports });
+  expect(activation.params).toMatchObject({
+    reports: [{ revision: "workspace-default", status: "activated" }],
+  });
+  expect(await workspace.inputValue()).toBe("");
   await button("Back to app").click();
   await choose(pluginLink);
-  await heading("Fixture revision two").waitFor();
+  await heading("Fixture revision workspace-default").waitFor();
   expect(pageErrors).toEqual([]);
 }
 
