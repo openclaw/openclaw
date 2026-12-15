@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { zstdCompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -41,6 +42,7 @@ import {
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { readPreparedSessionCompactionInWorker } from "./session-compaction-prepared.js";
+import { MAX_COMPRESSED_EVENT_BYTES } from "./transcript-payload-read.js";
 import { prepareColdTranscriptPayload } from "./transcript-payload.js";
 
 let state: OpenClawTestState;
@@ -714,6 +716,118 @@ it("records a verdict for a clean archive that ends exactly at the row budget", 
         observedEpoch: null,
       },
     ],
+  });
+});
+
+it("pins the cleanup rule that a verified mark stands for to its rule version", async () => {
+  const { store, db, maxSeq } = await archiveCleanHistory("rule-pin-marks");
+  const message = (role: string, content: unknown, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "message", id: `${role}-row`, message: { role, content, ...extra } });
+  const plain = message("user", "leftover");
+  const navigation = prepareColdTranscriptPayload(db, plain).navigation_json!;
+  const corpus: Record<string, [string | null, Uint8Array | null, string | null]> = {
+    "user text": [plain, null, null],
+    "user text with an escape": [message("user", "caf\\u00e9"), null, null],
+    "assistant text": [message("assistant", [{ type: "text", text: "answer" }]), null, null],
+    "assistant tool call": [
+      message("assistant", [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }]),
+      null,
+      null,
+    ],
+    "tool result": [
+      message("toolResult", [{ type: "text", text: "file body" }], {
+        toolCallId: "call-1",
+        toolName: "read",
+      }),
+      null,
+      null,
+    ],
+    "custom message": [
+      JSON.stringify({
+        type: "custom_message",
+        id: "custom-row",
+        customType: "status",
+        content: "status",
+        display: true,
+      }),
+      null,
+      null,
+    ],
+    compaction: [
+      JSON.stringify({ type: "compaction", id: "compaction-row", summary: "earlier turns" }),
+      null,
+      null,
+    ],
+    "model change": [
+      JSON.stringify({ type: "model_change", id: "model-row", provider: "p", modelId: "m" }),
+      null,
+      null,
+    ],
+    "session header": [
+      JSON.stringify({ type: "session", id: "header-row", version: 3 }),
+      null,
+      null,
+    ],
+    label: [
+      JSON.stringify({ type: "label", id: "label-row", targetId: "user-row", label: "kept" }),
+      null,
+      null,
+    ],
+    "unknown event": [JSON.stringify({ type: "x-unknown", id: "unknown-row" }), null, null],
+    "event without id": [
+      JSON.stringify({ type: "message", message: { role: "user" } }),
+      null,
+      null,
+    ],
+    "invalid json": ["{not json", null, null],
+    "user text with navigation": [plain, null, navigation],
+    "compressed user text": [null, zstdCompressSync(Buffer.from(plain)), navigation],
+    "stripped row": [null, null, navigation],
+  };
+  const insert = db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,?,?,?,?,1)",
+  );
+  const cleanup: Record<string, boolean> = {};
+  for (const [name, [eventJson, eventZstd, navigationJson]] of Object.entries(corpus)) {
+    insert.run(
+      historicalId,
+      maxSeq + 1,
+      eventJson,
+      eventZstd,
+      Buffer.byteLength(plain),
+      navigationJson,
+    );
+    cleanup[name] = selectColdCleanup(store).cleanupSessionIds.includes(historicalId);
+    db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > ?").run(
+      historicalId,
+      maxSeq,
+    );
+  }
+  expect({
+    rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+    maxCompressedEventBytes: MAX_COMPRESSED_EVENT_BYTES,
+    cleanup,
+  }).toEqual({
+    rule: 1,
+    maxCompressedEventBytes: 4 * 1024 * 1024,
+    cleanup: {
+      "user text": true,
+      "user text with an escape": false,
+      "assistant text": true,
+      "assistant tool call": true,
+      "tool result": true,
+      "custom message": true,
+      compaction: true,
+      "model change": true,
+      "session header": false,
+      label: true,
+      "unknown event": true,
+      "event without id": true,
+      "invalid json": false,
+      "user text with navigation": true,
+      "compressed user text": true,
+      "stripped row": false,
+    },
   });
 });
 
