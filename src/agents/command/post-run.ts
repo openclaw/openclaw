@@ -248,6 +248,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
           !assistantTranscriptOwned
         ) {
           await persistAssistantTranscriptRepairRecord({
+            runId,
             context: {
               sessionKey: internalSessionTarget?.sessionKey ?? sessionKey ?? effectiveSessionId,
               sessionEntry: internalSessionTarget?.sessionEntry ?? sessionEntry,

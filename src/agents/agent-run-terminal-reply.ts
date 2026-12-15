@@ -14,11 +14,6 @@ import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
 const AGENT_RUN_TERMINAL_REPLY_MAX_CHARS = 4_096;
-const TERMINAL_REPLY_TRUNCATION_MARKER = "…";
-
-export function isPossiblyTruncatedTerminalReply(text: string) {
-  return text.endsWith(TERMINAL_REPLY_TRUNCATION_MARKER);
-}
 
 function isMessageToolNotCalledTerminalReply(
   reply: AgentRunTerminalReplySnapshot | undefined,
@@ -29,14 +24,18 @@ function isMessageToolNotCalledTerminalReply(
 export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminalReplySnapshot {
   const visibleText = stripInternalMetadataForDisplay(rawText).trim();
   const text = truncateWithMarker(visibleText, AGENT_RUN_TERMINAL_REPLY_MAX_CHARS, {
-    marker: TERMINAL_REPLY_TRUNCATION_MARKER,
-    reserve: TERMINAL_REPLY_TRUNCATION_MARKER.length,
+    marker: "…",
+    reserve: 1,
     trimEnd: true,
   });
   if (!text) {
     return { disposition: "empty" };
   }
-  return { disposition: "visible", text: Buffer.from(text, "utf16le").toString("utf16le") };
+  return {
+    disposition: "visible",
+    text: Buffer.from(text, "utf16le").toString("utf16le"),
+    ...(text !== visibleText ? { truncated: true as const } : {}),
+  };
 }
 
 export type PreparedAgentRunTerminalReply = {
@@ -130,6 +129,9 @@ export function normalizeAgentRunTerminalReplySnapshot(
   }
   const snapshot = sanitizeAgentRunTerminalReply(rawText);
   if (snapshot.disposition === "visible") {
+    if (value.truncated === true) {
+      snapshot.truncated = true;
+    }
     const modelRouteChange = normalizeAgentRunRouteChange(value.modelRouteChange);
     if (modelRouteChange) {
       snapshot.modelRouteChange = modelRouteChange;

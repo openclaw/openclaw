@@ -1,6 +1,10 @@
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { sanitizeAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import {
+  persistAssistantTranscriptRepairRecord,
+  repairPendingAssistantTranscriptTurns,
+} from "../agents/command/assistant-transcript-repair.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -80,7 +84,7 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
   });
 });
 
-it.each(["done", "stopped", "transcript-only", "long"] as const)(
+it.each(["done", "stopped", "transcript-only", "long", "repaired", "ellipsis"] as const)(
   "delivers a %s workflow once without making the original a child",
   async (status) => {
     await withOpenClawTestState({}, async (state) => {
@@ -137,7 +141,11 @@ it.each(["done", "stopped", "transcript-only", "long"] as const)(
       }
       expect(route.key).toBe(key);
       const answer =
-        status === "long" ? "Verified stock. ".repeat(350) + "End of report." : "complete";
+        status === "long" || status === "repaired"
+          ? "Verified stock. ".repeat(350) + "End of report."
+          : status === "ellipsis"
+            ? "One more thing…"
+            : "complete";
       const settle = (id: string, text: string, endedAt = 200) =>
         persistGatewaySessionLifecycleEvent({
           sessionKey,
@@ -163,7 +171,7 @@ it.each(["done", "stopped", "transcript-only", "long"] as const)(
         );
       await settle("another-run", "other");
       expect(await messages()).toEqual([]);
-      const late = status === "transcript-only" || status === "long";
+      const late = status === "transcript-only" || status === "long" || status === "repaired";
       if (late) {
         await settle(runId, answer, 150);
         expect(await messages()).toEqual([]);
@@ -178,21 +186,45 @@ it.each(["done", "stopped", "transcript-only", "long"] as const)(
           }
         });
         try {
-          await persistSessionTranscriptTurn(
-            { ...scope, sessionId: source.sessionId },
-            {
-              messages: [runId, "another-run"].map((id) => ({
-                message: {
-                  role: "assistant",
-                  stopReason: "stop",
-                  content: id === runId ? answer : "other",
-                  __openclaw: { runId: id },
-                },
-              })),
-              touchSessionEntry: false,
-              updateMode: "inline",
-            },
-          );
+          if (status === "repaired") {
+            const current = read();
+            if (!current) {
+              throw new Error("Missing source chat");
+            }
+            const context = {
+              sessionKey,
+              sessionAgentId: agentId,
+              storePath,
+              config: cfg,
+              sessionEntry: current,
+              sessionStore: { [sessionKey]: current },
+            };
+            await persistAssistantTranscriptRepairRecord({
+              context,
+              runId,
+              runOwnedSessionId: source.sessionId,
+              replyText: answer,
+            });
+            expect(read()?.pendingTranscriptRepair?.[0]?.runId).toBe(runId);
+            await repairPendingAssistantTranscriptTurns({ context });
+            expect(read()?.pendingTranscriptRepair).toBeUndefined();
+          } else {
+            await persistSessionTranscriptTurn(
+              { ...scope, sessionId: source.sessionId },
+              {
+                messages: [runId, "another-run"].map((id) => ({
+                  message: {
+                    role: "assistant",
+                    stopReason: "stop",
+                    content: id === runId ? answer : "other",
+                    __openclaw: { runId: id },
+                  },
+                })),
+                touchSessionEntry: false,
+                updateMode: "inline",
+              },
+            );
+          }
           await Promise.all(deliveries);
         } finally {
           off();

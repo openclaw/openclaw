@@ -137,7 +137,7 @@ export function createSessionLifecyclePersistenceOwner() {
       const target = update.target;
       const runId = readSessionTranscriptRunId(update.message);
       if (!target?.storePath || !runId || !projection) {
-        return;
+        return undefined;
       }
       const { agentId, sessionKey, storePath } = target;
       const query = { key: sessionKey, agentId, storePath };
@@ -157,7 +157,7 @@ export function createSessionLifecyclePersistenceOwner() {
       };
       const route = lookup();
       if (!route) {
-        return;
+        return undefined;
       }
       return track(async () => {
         const { saveWorkflowResult } = await import("./session-background-turn.js");

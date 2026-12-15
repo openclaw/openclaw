@@ -283,7 +283,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       route.skillName &&
       params.event.data?.stopReason !== "restart"
         ? { interrupted: route.skillName }
-        : persisted.status === "done" && reply?.disposition === "visible"
+        : persisted.status === "done" && reply?.disposition === "visible" && !reply.truncated
           ? reply.text
           : persisted.status === "failed" || persisted.status === "timeout"
             ? {
@@ -291,7 +291,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
                   "The background workflow couldn’t finish. Check the original chat for details.",
               }
             : undefined;
-    if (result || (persisted.status === "done" && params.event.data?.terminalReply === undefined)) {
+    if (result || route.acceptsReply) {
       try {
         const { saveWorkflowResult } = await import("./session-background-turn.js");
         const saved = await saveWorkflowResult(

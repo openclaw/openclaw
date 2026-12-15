@@ -103,6 +103,7 @@ export type SessionDeliveryState =
 
 export type PendingTranscriptRepairState = {
   id: string;
+  runId?: string;
   text: string;
   provider?: string;
   model?: string;

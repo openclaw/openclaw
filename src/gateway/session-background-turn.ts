@@ -1,4 +1,3 @@
-import { isPossiblyTruncatedTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import {
   applySessionEntryReplacements,
@@ -162,9 +161,8 @@ export async function saveWorkflowResult(
   if (isReply) {
     const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
     const scope = { agentId, storePath, sessionKey: sourceKey, sessionId: destination.sourceId };
-    if (!text || isPossiblyTruncatedTerminalReply(text)) {
+    if (!text) {
       await waitForSessionTranscriptProjection(scope);
-      text = undefined;
     }
     const source = await findTranscriptEvent(
       scope,
