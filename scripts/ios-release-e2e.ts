@@ -6,6 +6,7 @@ import {
   collectNestedErrorCandidates,
   extractErrorCodeOrErrno,
 } from "@openclaw/normalization-core/error-coercion";
+import { redactSupportDiagnosticLine } from "../src/logging/diagnostic-support-redaction.js";
 import { requireExactTestResults } from "./lib/ios-test-results.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 
@@ -82,17 +83,17 @@ function summarizeUnclassifiedBuildFailure(output: string): string[] {
   return [
     ...new Set(
       (errors.length ? errors : lines).slice(-8).map((line) =>
-        line
-          .replace(/\b(?:https?|file):\/\/\S+/giu, "<url>")
-          .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "<email>")
-          .replace(/\b(?:github_pat_|gh[opusr]_)[A-Za-z0-9_]+\b/gu, "<token>")
-          .replace(
-            /\b(token|password|secret|authorization|api[_-]?key|access[_-]?key)\s*[:=].*/giu,
-            "$1=<redacted>",
-          )
-          .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s"'<>()[\]]+/gu, "<path>")
-          .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, "<ip>")
-          .slice(0, 300),
+        redactSupportDiagnosticLine(
+          line
+            .replace(
+              /\b(token|password|secret|authorization|api[_-]?key|access[_-]?key)\s*[:=].*/giu,
+              "$1=<redacted>",
+            )
+            .replace(/\b(?:https?|file):\/\/\S+/giu, "<url>")
+            .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, "<ip>"),
+          { env: {}, stateDir: "" },
+          300,
+        ),
       ),
     ),
   ].map((line) => `xcode-message:${line}`);

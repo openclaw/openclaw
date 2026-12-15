@@ -1055,17 +1055,15 @@ it("redacts unclassified Xcode errors and bounds their retained output", () => {
     "xcodebuild: error: unavailable input /Users/example/project " +
     "https://example.com/private user@example.com ghp_123456789 192.0.2.1";
   const error = new OperationError("native-build", "exit", 65, output);
-  expect(error.diagnostic.context).toEqual([
-    "xcode-message:xcodebuild: error: unavailable input <path> <url> <email> <token> <ip>",
-  ]);
+  expect(error.diagnostic.context.join("\n")).toContain("xcodebuild: error: unavailable input");
+  expect(error.diagnostic.context.join("\n")).not.toMatch(/Users|example|ghp_|192\.0\.2/);
   for (const value of [
     "Authorization: Bearer opaque-private-credential",
     'secret="two private words"',
   ]) {
     const secret = new OperationError("native-build", "exit", 65, `xcodebuild: error: ${value}`);
-    expect(secret.diagnostic.context).toEqual([
-      `xcode-message:xcodebuild: error: ${value.startsWith("Authorization") ? "Authorization" : "secret"}=<redacted>`,
-    ]);
+    expect(secret.diagnostic.context.join("\n")).toContain("xcodebuild: error:");
+    expect(secret.diagnostic.context.join("\n")).not.toMatch(/opaque|private|words/);
   }
   const many = new OperationError(
     "native-build",
