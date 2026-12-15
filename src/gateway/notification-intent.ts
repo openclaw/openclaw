@@ -367,7 +367,7 @@ export function approvalRequestDetail(
 }
 
 const ACCESS_PAGE_PATH = "access";
-const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Access";
+const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Remote access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
