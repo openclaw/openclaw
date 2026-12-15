@@ -26,14 +26,20 @@ export function resolveRunnableConfiguredAcpTarget(
   agentId: string,
   turn: { acpTurnSource?: "manual_spawn"; lane?: string; sessionKey?: string },
 ): ConfiguredAcpTarget | undefined {
+  const runtime = resolveAgentConfig(cfg, agentId)?.runtime;
   if (
-    resolveAgentConfig(cfg, agentId)?.runtime?.type !== "acp" ||
+    runtime?.type !== "acp" ||
     normalizeOptionalString(turn.lane) === AGENT_LANE_SUBAGENT ||
     isSubagentSessionKey(turn.sessionKey)
   ) {
     return undefined;
   }
-  const target = resolveConfiguredAcpAgentTarget(cfg, agentId);
+  const target = resolveConfiguredAcpAgentTarget(cfg, agentId, {
+    cwd:
+      normalizeText(runtime.acp?.cwd) ??
+      resolveAgentRunCwd(cfg, agentId) ??
+      resolveAgentWorkspaceDir(cfg, agentId),
+  });
   const turnPolicyError =
     turn.acpTurnSource === "manual_spawn"
       ? resolveAcpExplicitTurnPolicyError(cfg)
@@ -67,7 +73,6 @@ export function resolveConfiguredAcpAgentTarget(
     cwd:
       overrides.cwd ??
       normalizeText(runtimeDefaults?.cwd) ??
-      resolveAgentRunCwd(cfg, agentId) ??
       (normalizeText(agent?.workspace) || normalizeText(cfg.agents?.defaults?.workspace)
         ? resolveAgentWorkspaceDir(cfg, agentId)
         : undefined),

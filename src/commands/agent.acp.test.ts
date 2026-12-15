@@ -2,10 +2,11 @@ import path from "node:path";
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import "./agent-command.test-mocks.js";
-import { resolveConfiguredAcpAgentTarget } from "../acp/configured-agent-target.js";
+import { resolveRunnableConfiguredAcpTarget } from "../acp/configured-agent-target.js";
 import * as acpManagerModule from "../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../acp/runtime/errors.js";
 import { registerAcpRuntimeBackend, unregisterAcpRuntimeBackend } from "../acp/runtime/registry.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { emitAcpLifecycleEnd } from "../agents/command/acp-lifecycle.js";
 import type * as AttemptExecutionHelpers from "../agents/command/attempt-execution.helpers.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.runtime.js";
@@ -386,14 +387,22 @@ it("delivers a literal sentinel after stripping the leading control line", () =>
 
 async function setupConfiguredAcpAgent(
   entry: Record<string, unknown> = {},
-  agent: { cwd?: string } = {},
+  { agent = {}, agentId = "coder", implicitWorkspace = false } = {} as {
+    agent?: { cwd?: string };
+    agentId?: string;
+    implicitWorkspace?: boolean;
+  },
 ) {
   const cfg = configIoModule.loadConfig();
+  const { workspace, ...defaults } = cfg.agents?.defaults ?? {};
   const configured: OpenClawConfig = {
     ...cfg,
     agents: {
-      ...cfg.agents,
-      entries: { coder: { ...agent, runtime: { type: "acp", acp: { agent: "codex" } } } },
+      defaults: implicitWorkspace ? defaults : { ...defaults, workspace },
+      entries: {
+        ...(implicitWorkspace ? { main: {} } : {}),
+        [agentId]: { ...agent, runtime: { type: "acp", acp: { agent: "codex" } } },
+      },
     },
   };
   loadConfigSpy.mockReturnValue(configured);
@@ -403,7 +412,7 @@ async function setupConfiguredAcpAgent(
     throw new Error("Expected the fixture session store");
   }
   await writeSessionStoreSeed(storePath, {
-    "agent:coder:main": { sessionId: "coder-main", ...entry },
+    [`agent:${agentId}:main`]: { sessionId: `${agentId}-main`, ...entry },
   });
   registerAcpRuntimeBackend({ id: "acpx", runtime: {} as AcpRuntime });
   onTestFinished(() => unregisterAcpRuntimeBackend("acpx"));
@@ -419,12 +428,15 @@ async function setupConfiguredAcpAgent(
     initializeSession,
     runTurn,
     resolveSessionAsync: async ({ sessionKey }: { sessionKey: string }) =>
-      placed
-        ? { ...resolveReadySession(sessionKey), agentId: "coder" }
-        : { kind: "none", sessionKey },
+      placed ? { ...resolveReadySession(sessionKey), agentId } : { kind: "none", sessionKey },
   } as unknown as ReturnType<typeof acpManagerModule.getAcpSessionManager>);
 
-  const configuredAcpTarget = resolveConfiguredAcpAgentTarget(configured, "coder");
+  const configuredAcpTarget = resolveRunnableConfiguredAcpTarget(configured, agentId, {
+    sessionKey: `agent:${agentId}:main`,
+  });
+  if (!configuredAcpTarget) {
+    throw new Error("Expected a runnable configured ACP target");
+  }
   return { initializeSession, runTurn, configuredAcpTarget };
 }
 
@@ -468,12 +480,26 @@ it("opens a configured ACP harness in the agent's reply directory", () =>
     const project = path.join(path.dirname(configIoModule.loadConfig().session!.store!), "project");
     const { initializeSession, configuredAcpTarget } = await setupConfiguredAcpAgent(
       {},
-      { cwd: project },
+      { agent: { cwd: project } },
     );
 
     await runCommand({ sessionKey: "agent:coder:main", configuredAcpTarget });
 
     expect(initializeSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: project }));
+  }));
+
+it("opens a configured ACP harness in a secondary agent's own workspace", () =>
+  withAcpSession(async () => {
+    const { initializeSession, configuredAcpTarget } = await setupConfiguredAcpAgent(
+      {},
+      { agentId: "reviewer", implicitWorkspace: true },
+    );
+    const workspace = resolveAgentWorkspaceDir(configIoModule.loadConfig(), "reviewer");
+
+    await runCommand({ sessionKey: "agent:reviewer:main", configuredAcpTarget });
+
+    expect(workspace).toMatch(/workspace-reviewer$/);
+    expect(initializeSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: workspace }));
   }));
 
 it("rejects a disallowed skill reference before placing a configured ACP agent's session", () =>
