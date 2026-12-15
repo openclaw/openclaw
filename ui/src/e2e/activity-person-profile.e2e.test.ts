@@ -523,11 +523,45 @@ suite.define(() => {
         expect(await people.evaluate((element) => element === document.activeElement)).toBe(true);
         await page.goBack();
         await back.waitFor();
+        const running = { activeOnly: true, search: "design" };
+        const after = await gateway.deferNext("sessions.list", running);
         await page.goForward();
         await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { after, match: running });
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
         await expect.poll(offset).toBe(110);
+        const extra = {
+          key: "agent:main:older-design",
+          label: "Older design project",
+          kind: "direct" as const,
+          updatedAt: Date.now() - 20 * DAY,
+          hasActiveRun: true,
+        };
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse([extra]));
+        await expect
+          .poll(() => feed.locator(`[data-activity-session="${extra.key}"]`).count())
+          .toBe(1);
       },
     ));
+
+  it("returns from a profile to the outer Activity scroller in landscape", () =>
+    suite.withPage({ locale: "en-US", viewport: { width: 844, height: 390 } }, async ({ page }) => {
+      await openProfile(page, null, "dark");
+      const scroller = page.locator("main.content");
+      const offset = () => scroller.evaluate((element) => element.scrollTop);
+      await scroller.evaluate((element) => {
+        element.scrollTop = 32;
+      });
+      await page.locator(".activity-feed__people-trigger").click();
+      await expect.poll(offset).toBe(32);
+      await page.locator(`[data-activity-person="${maya.id}"]`).click();
+      const back = page.locator(".activity-profile__crumb a");
+      await back.waitFor();
+      expect.soft(await offset()).toBe(0);
+      await back.click();
+      await page.locator(".activity-feed__people-trigger").waitFor();
+      await expect.poll(offset).toBe(32);
+    }));
 
   it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
     suite.withPage(

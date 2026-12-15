@@ -65,6 +65,7 @@ type SessionActivityViewProps = {
   runningExtras?: ReadonlySet<string>;
   runningUnavailable?: boolean;
   runningRetrying?: boolean;
+  initialReadPending?: boolean;
   recentPending?: boolean;
   onRunningRetry?: () => void;
   error?: string;
@@ -182,7 +183,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     if (previous === undefined) {
       return;
     }
-    const scroller = page && getComputedStyle(main).overflowY === "visible" ? page : main;
+    const scroller = page && getComputedStyle(page).overflowY === "auto" ? page : main;
     scroller.scrollTop = showProfile ? 0 : listOffset();
     if (!showProfile && focusPeople) {
       main.parentElement
@@ -216,7 +217,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   });
   type ReadingList = { scope: string | undefined; days: ReturnType<typeof groups> };
   const list = createMemo<ReadingList>((previous) => {
-    const query = props.recentPending ? undefined : scope();
+    const query = props.initialReadPending ? undefined : scope();
     const current = projection();
     groups();
     if (
