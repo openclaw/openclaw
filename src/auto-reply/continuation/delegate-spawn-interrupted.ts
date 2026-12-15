@@ -175,7 +175,7 @@ export async function deliverOwedDelegateNotice(
   } catch (err) {
     if (err instanceof StaleRequesterOccurrenceError) {
       log.warn(
-        `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} rolled back settlement because requester occurrence changed before commit`,
+        `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} rolled back settlement due to requester occurrence mismatch at commit`,
       );
       return undefined;
     }

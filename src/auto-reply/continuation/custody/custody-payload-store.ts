@@ -203,13 +203,7 @@ export async function transferContinuationCustodyPayloadOwnership(
     return "foreign";
   }
   const text = `${JSON.stringify({ ...parsed.data, recordId: toRecordId }, null, 2)}\n`;
-  await (
-    await store.root()
-  ).write(payloadPath(attachmentId), text, {
-    atomic: true,
-    private: true,
-    durable: true,
-  });
+  await store.writeText(payloadPath(attachmentId), text);
   return "transferred";
 }
 
