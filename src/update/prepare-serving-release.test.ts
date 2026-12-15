@@ -34,6 +34,7 @@ import {
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
+import { irohBinary, irohCrate } from "./prepare-iroh.test-support.js";
 import { executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
@@ -44,7 +45,7 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease({ nested = false, failBuild = false } = {}) {
+async function selectedRelease({ nested = false, failBuild = false, native = false } = {}) {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const fixture = await repository(failBuild, ">=1", true, undefined, undefined, servingVersion);
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
@@ -84,6 +85,16 @@ async function selectedRelease({ nested = false, failBuild = false } = {}) {
   );
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
+  const binding = path.join(irohCrate, irohBinary);
+  if (native) {
+    metadata.scripts["build:iroh"] = "node build-iroh.cjs";
+    await executable("cargo", "process.exit(0);");
+    await fs.writeFile(
+      path.join(fixture.checkout, "build-iroh.cjs"),
+      `const fs = require("node:fs"); fs.mkdirSync(${JSON.stringify(irohCrate)}, {recursive:true}); fs.writeFileSync(${JSON.stringify(binding)}, "native");`,
+    );
+    await git("add", "build-iroh.cjs");
+  }
   await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: targetVersion }));
   if (nested) {
     await fs.mkdir(path.join(fixture.checkout, "src", "update"), { recursive: true });
@@ -97,6 +108,9 @@ async function selectedRelease({ nested = false, failBuild = false } = {}) {
   let updater = path.join(root, "updater");
   await git("worktree", "add", "--detach", updater, targetSha);
   updater = await fs.realpath(updater);
+  if (native) {
+    await exec(node, ["build-iroh.cjs"], { cwd: updater });
+  }
   await fs.mkdir(path.join(updater, "dist"));
   await fs.writeFile(
     path.join(updater, "dist", "build-info.json"),
@@ -912,7 +926,7 @@ describe("preparing the selected Git release", () => {
       const localPin = invoker === "nested no-restart";
       const unknownVersion = invoker === "nested unknown version";
       const nested = invoker.startsWith("nested");
-      const fixture = await selectedRelease({ nested });
+      const fixture = await selectedRelease({ nested, native: localPin });
       if (unknownVersion) {
         vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
           root: fixture.serving,

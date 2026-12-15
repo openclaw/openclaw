@@ -26,6 +26,7 @@ import type { UpdateRunResult } from "./update-runner-types.js";
 
 export type AutoUpdateRunResult =
   | { status: "handoff"; command?: string; logPath?: string }
+  | { status: "queued"; message: string }
   | { status: "failed" | "skipped"; result: UpdateRunResult; message: string };
 
 export type AutoUpdateRunParams = {
@@ -49,7 +50,7 @@ export async function runAutoUpdateCommand(
     reason: string,
     message: string,
     status: "error" | "skipped" = "error",
-  ): Exclude<AutoUpdateRunResult, { status: "handoff" }> => ({
+  ): Extract<AutoUpdateRunResult, { result: UpdateRunResult }> => ({
     status: "failed",
     result: {
       status,
@@ -100,7 +101,9 @@ export async function runAutoUpdateCommand(
       );
     }
     if (outcome.status === "failed") {
-      return failure(outcome.reason, outcome.message);
+      return outcome.record.status === "running"
+        ? { status: "queued", message: outcome.message }
+        : failure(outcome.reason, outcome.message);
     }
     await recordUpdateRunPhase(params.runId, "restarting");
     scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
@@ -281,6 +284,11 @@ export async function runCampaignUpdate(params: {
       ...(params.devTarget ? { devTarget: params.devTarget } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    if (outcome.status === "queued") {
+      terminal = undefined;
+      params.log.info(outcome.message, attempt);
+      return "failed";
+    }
     if (outcome.status === "handoff") {
       terminal = undefined;
       if (!isCurrent()) {

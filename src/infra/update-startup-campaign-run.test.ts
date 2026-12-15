@@ -11,6 +11,7 @@ import * as sentinelStore from "./restart-sentinel.js";
 import { UpdateCampaignController } from "./update-campaign.js";
 import { createUpdateRun, finishUpdateRun, listUpdateRuns } from "./update-run-ledger.js";
 import { settleTrialHistory } from "./update-run-trial.js";
+import { recordUpdateRunPhaseAsync } from "./update-run-write.async.js";
 import {
   runAutoUpdateCommand,
   runCampaignUpdate,
@@ -147,6 +148,21 @@ describe("automatic release campaigns", () => {
     );
     expect(listUpdateRuns()[0]).toMatchObject({ runId, phase: "restarting", status: "running" });
     expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto", updateRunId: runId });
+  });
+
+  it("leaves a queued trial open without restarting after a sync failure", async () => {
+    prepare.mockImplementationOnce(async ({ runId }) => ({
+      status: "failed",
+      reason: "update-failed",
+      message: "Could not confirm the trial was saved.",
+      record: await recordUpdateRunPhaseAsync(runId, "activating"),
+    }));
+    await runBetaCampaign({
+      campaign: createApplyingCampaign(),
+      runAuto: (params) => runAdmittedUpdate(params.runId, params),
+    });
+    expect(restart).not.toHaveBeenCalled();
+    expect(listUpdateRuns()[0]).toMatchObject({ phase: "activating", status: "running" });
   });
 
   it.each([false, true])(

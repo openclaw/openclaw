@@ -598,7 +598,7 @@ export async function prepareUpdate(params: {
           const dirs = await createGitReleaseDirs(prefix);
           rollbackRoot = dirs.releaseRoot;
           const rebuilt = await prepareGit({
-            checkout: target.checkout,
+            checkout: runningRoot,
             runningRoot,
             sha: rollbackSha,
             staging: dirs.releasePrefix,
