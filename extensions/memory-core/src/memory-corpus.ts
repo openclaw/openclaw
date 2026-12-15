@@ -8,7 +8,12 @@ import {
   listMemoryCorpusSupplements,
   type MemoryCorpusSearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { MEMORY_EMBEDDING_OPERATION_ERROR_CODE } from "./memory/manager-embedding-errors.js";
 import { createPausedDeadline } from "./memory/paused-deadline.js";
 import {
   createMemorySearchDeadlineError,
@@ -41,12 +46,36 @@ export type MemoryCorpusAttempt<T> =
   | (Omit<UnavailableMemoryCorpus<T>, "outcome"> & { outcome: "partial" })
   | { corpus: MemoryCorpus; outcome: "not-registered" };
 
+function extractMemoryCorpusErrorCode(error: unknown): string | undefined {
+  const fields = asOptionalRecord(error);
+  const providerCodes = [fields?.errorCode, fields?.errorType]
+    .map((value) => normalizeOptionalString(value))
+    .filter((value): value is string => Boolean(value));
+  const billingInactive = providerCodes.find(
+    (value) => value.toLowerCase() === "billing_not_active",
+  );
+  if (billingInactive) {
+    return "billing_not_active";
+  }
+  const code = extractErrorCode(error);
+  if (code && code !== MEMORY_EMBEDDING_OPERATION_ERROR_CODE) {
+    return code;
+  }
+  if (providerCodes[0]) {
+    return providerCodes[0];
+  }
+  if (fields?.cause && fields.cause !== error) {
+    return extractMemoryCorpusErrorCode(fields.cause) ?? code;
+  }
+  return code;
+}
+
 export function unavailableMemoryCorpus<T>(
   corpus: MemoryCorpus,
   value: T,
   error: unknown,
 ): UnavailableMemoryCorpus<T> {
-  const code = extractErrorCode(error);
+  const code = extractMemoryCorpusErrorCode(error);
   return {
     corpus,
     outcome: "unavailable",
