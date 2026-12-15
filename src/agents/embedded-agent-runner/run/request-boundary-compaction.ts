@@ -115,7 +115,6 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
-  onError?: (error: Error) => void;
   beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
@@ -426,7 +425,6 @@ export function createRequestBoundaryCompaction(params: {
     const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
         if (compactionError !== undefined) {
-          params.onError?.(compactionError);
           throw compactionError;
         }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);

@@ -17,7 +17,10 @@ import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
-import { prepareSubagentTerminalObservation } from "./subagent-registry-completion-runtime.js";
+import {
+  persistWatchdogDecision,
+  prepareSubagentTerminalObservation,
+} from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
@@ -85,12 +88,12 @@ export function createSubagentRegistryListener(config: {
         const runId = entry.runId;
         const context = captureOpenClawStateWorkerContext();
         const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
+        const isCurrent = () =>
+          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+          isSameSubagentRunOwner(runs.get(runId), entry);
         const assertCurrent = () => {
           assertSubagentRegistryWriteSourceCurrent(context);
-          if (
-            !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-            !isSameSubagentRunOwner(runs.get(runId), entry)
-          ) {
+          if (!isCurrent()) {
             throw new Error("Subagent lifecycle event lost its original run");
           }
         };
@@ -139,28 +142,31 @@ export function createSubagentRegistryListener(config: {
         if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
-        const observed = await mutateSubagentRuns(
-          [runId],
-          (rows) => {
-            const current = rows.get(runId)!;
-            if (
-              watchdogStopped &&
-              current.completionTarget === "parent" &&
-              current.childSessionKey === evt.sessionKey &&
-              current.watchdogStopped !== true &&
-              (startedAt === undefined || current.execution.startedAt === startedAt)
-            ) {
-              const next = { ...current, watchdogStopped: true as const };
-              return { value: next, postimages: new Map([[runId, next]]) };
-            }
-            return { value: current };
-          },
-          {
-            runs,
-            context,
-            assertCurrent,
-          },
-        );
+        const observe = () =>
+          mutateSubagentRuns(
+            [runId],
+            (rows) => {
+              const current = rows.get(runId)!;
+              if (
+                watchdogStopped &&
+                current.completionTarget === "parent" &&
+                current.childSessionKey === evt.sessionKey &&
+                current.watchdogStopped !== true &&
+                (startedAt === undefined || current.execution.startedAt === startedAt)
+              ) {
+                const next = { ...current, watchdogStopped: true as const };
+                return { value: next, postimages: new Map([[runId, next]]) };
+              }
+              return { value: current };
+            },
+            { runs, context, assertCurrent },
+          );
+        const observed = watchdogStopped
+          ? await persistWatchdogDecision({ runId, runs, context, isCurrent, write: observe })
+          : await observe();
+        if (!observed) {
+          return;
+        }
         if (
           startedAt !== undefined &&
           observed.execution.startedAt !== undefined &&

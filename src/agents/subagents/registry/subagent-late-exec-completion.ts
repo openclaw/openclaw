@@ -32,6 +32,7 @@ import {
   subagentLateExecCompletionRunId,
   subagentLateExecCompletionSourceId,
 } from "./subagent-controller-inputs.js";
+import { persistWatchdogDecision } from "./subagent-registry-completion-runtime.js";
 import {
   GATEWAY_ADMISSION_RETRY_DELAY_MS,
   SESSION_DELIVERY_DEADLINE_MS,
@@ -430,40 +431,19 @@ export async function deliverLateExecCompletion(
       throw new Error("Late subagent completion owner is unavailable");
     }
   };
-  const settle = async () => {
-    let reconcile = false;
-    let reported = false;
-    while (isCurrent()) {
-      assertSubagentRegistryWriteSourceCurrent(context);
-      try {
-        if (reconcile) {
-          await restoreSubagentRunsFromDisk({
-            runs: subagentRuns,
-            context,
-            assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
-          });
-          reconcile = false;
-          continue;
-        }
-        await updateLateExecCompletion(
+  const settle = () =>
+    persistWatchdogDecision({
+      runId: observed.runId,
+      runs: subagentRuns,
+      context,
+      isCurrent,
+      write: () =>
+        updateLateExecCompletion(
           observed,
           () => ({ runId: correction!.runId, settled: true }),
           assertCurrent,
-        );
-        return;
-      } catch (error) {
-        reconcile ||= hasSqliteWorkerOutcomeUnknown(error);
-        if (!reported) {
-          reported = true;
-          subagentRegistryLog.warn("late task retirement is pending", {
-            runId: observed.runId,
-            error,
-          });
-        }
-      }
-      await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
-    }
-  };
+        ),
+    });
   try {
     assertCurrent();
     const current = subagentRuns.get(observed.runId)!;

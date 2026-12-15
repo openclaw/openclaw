@@ -854,7 +854,7 @@ describe("late command completion", () => {
             persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "fenced" })),
           ).rejects.toMatchObject({ outcome: "committed" });
           readbackUnavailable = false;
-          await restore({ runs: subagentRuns });
+          await testing.sweepOnceForTests();
           const dispatch = vi
             .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
             .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });

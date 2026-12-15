@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
@@ -21,6 +22,7 @@ import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lif
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
+  restoreSubagentRunsFromDisk,
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
@@ -29,6 +31,45 @@ import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const closedMessageWaits = new WeakSet<object>();
+
+export async function persistWatchdogDecision<T>(params: {
+  runId: string;
+  runs: Map<string, SubagentRunRecord>;
+  context: OpenClawStateWorkerContext;
+  isCurrent: () => boolean;
+  write: () => Promise<T>;
+}): Promise<T | undefined> {
+  const { runs, context, runId } = params;
+  let reconcile = false;
+  let reported = false;
+  while (params.isCurrent()) {
+    assertSubagentRegistryWriteSourceCurrent(context);
+    try {
+      if (reconcile) {
+        await restoreSubagentRunsFromDisk({
+          runs,
+          context,
+          assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
+        });
+        reconcile = false;
+        continue;
+      }
+      return await params.write();
+    } catch (error) {
+      if (isGatewayRestartDraining()) {
+        throw error;
+      }
+      reconcile ||= hasSqliteWorkerOutcomeUnknown(error);
+      if (reported) {
+        await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
+      } else {
+        reported = true;
+        subagentRegistryLog.warn("watchdog registry write is pending", { runId, error });
+      }
+    }
+  }
+  return undefined;
+}
 
 export async function prepareSubagentTerminalObservation(params: {
   entry: SubagentRunRecord;

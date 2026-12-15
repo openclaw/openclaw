@@ -15,6 +15,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { restoreUncertainWatchdogWrites } from "./subagent-registry-persistence.js";
 import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
@@ -153,6 +154,9 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
+      await restoreUncertainWatchdogWrites(runs)?.catch((error: unknown) =>
+        params.warn("watchdog registry readback is pending", { error }),
+      );
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {

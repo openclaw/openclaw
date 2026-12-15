@@ -432,10 +432,6 @@ export async function runEmbeddedAttemptPromptPhase(
           ? {
               compactBeforeRequest: createRequestBoundaryCompaction({
                 session: activeSession,
-                onError: (error) => {
-                  state = { ...state, promptError: error, promptErrorSource: "compaction" };
-                  publishDispatchState(state);
-                },
                 engineRequest: activeContextEngine?.info.ownsCompaction
                   ? {
                       owner: activeContextEngine,
