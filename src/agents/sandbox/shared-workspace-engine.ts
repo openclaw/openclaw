@@ -44,7 +44,11 @@ export function bindSharedWorkspaceDockerTarget(
   return { ...DOCKER_SANDBOX_ENGINE, globalArgs: [...target.globalArgs], baseEnv };
 }
 
-export async function captureSharedWorkspaceDockerTarget(): Promise<SandboxContainerEngineTarget> {
+export async function captureSharedWorkspaceDockerTarget(
+  signal?: AbortSignal,
+): Promise<SandboxContainerEngineTarget> {
+  const deadline = AbortSignal.timeout(30_000);
+  const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const context = process.env.DOCKER_CONTEXT?.trim();
   const host = context ? undefined : process.env.DOCKER_HOST?.trim();
   const globalArgs = context
@@ -53,20 +57,31 @@ export async function captureSharedWorkspaceDockerTarget(): Promise<SandboxConta
       ? ["--host", host]
       : [
           "--context",
-          (await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"])).stdout.trim(),
+          (
+            await execContainer(DOCKER_SANDBOX_ENGINE, ["context", "show"], {
+              signal: operationSignal,
+            })
+          ).stdout.trim(),
         ];
   const provisional = { key: "docker:pending", globalArgs };
   const engine = bindSharedWorkspaceDockerTarget(provisional);
-  const result = await execContainer(engine, ["info", "--format", "{{.ID}}"]);
+  const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
+    signal: operationSignal,
+  });
   const target = { key: `docker:${result.stdout.trim()}`, globalArgs };
-  await validateSharedWorkspaceEngineTarget(bindSharedWorkspaceDockerTarget(target), target);
+  await validateSharedWorkspaceEngineTarget(
+    bindSharedWorkspaceDockerTarget(target),
+    target,
+    operationSignal,
+  );
   return target;
 }
 
 export async function assertSharedWorkspaceDockerTargetSelected(
   target: SandboxContainerEngineTarget,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if ((await captureSharedWorkspaceDockerTarget()).key !== target.key) {
+  if ((await captureSharedWorkspaceDockerTarget(signal)).key !== target.key) {
     throw new Error(
       "Select the original Docker daemon before confirming recovery; runtime retained.",
     );

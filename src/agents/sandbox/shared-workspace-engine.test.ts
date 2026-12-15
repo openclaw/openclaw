@@ -13,7 +13,36 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   vi.mocked(execContainer).mockReset();
+});
+
+it.each([
+  ["context", "caller"],
+  ["context", "deadline"],
+  ["info", "caller"],
+  ["info", "deadline"],
+] as const)("cancels the initial Docker %s query on %s abort", async (query, cause) => {
+  vi.stubEnv("DOCKER_CONTEXT", "");
+  vi.stubEnv("DOCKER_HOST", query === "info" ? "unix:///tmp/docker.sock" : "");
+  const caller = new AbortController();
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  vi.mocked(execContainer).mockImplementation(async (_engine, _args, options) => {
+    const signal = options?.signal;
+    return await new Promise<Awaited<ReturnType<typeof execContainer>>>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const capture = captureSharedWorkspaceDockerTarget(caller.signal);
+  expect(timeout).toHaveBeenCalledWith(30_000);
+  expect(vi.mocked(execContainer).mock.calls[0]?.[1][0]).toBe(query);
+  expect(vi.mocked(execContainer).mock.calls[0]?.[2]?.signal).toBeInstanceOf(AbortSignal);
+  const failure = new Error(`${cause} stopped discovery`);
+  const rejected = expect(capture).rejects.toBe(failure);
+  (cause === "caller" ? caller : deadline).abort(failure);
+  await rejected;
+  expect(execContainer).toHaveBeenCalledTimes(1);
 });
 
 it.each([

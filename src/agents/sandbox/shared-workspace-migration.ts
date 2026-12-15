@@ -173,7 +173,7 @@ export async function assertLegacySharedWorkspaceRetired(
   let currentPodmanTarget: Promise<SandboxContainerEngineTarget> | undefined;
   const currentTarget = (backend: "docker" | "podman") =>
     backend === "docker"
-      ? (currentDockerTarget ??= captureSharedWorkspaceDockerTarget())
+      ? (currentDockerTarget ??= captureSharedWorkspaceDockerTarget(params.signal))
       : (currentPodmanTarget ??= resolvePodmanSandboxRuntimeInfo().then((info) => info.target));
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);

@@ -74,12 +74,12 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     engine = bindPodmanSandboxEngine(target);
     await validateSandboxContainerEngineTarget(engine, target);
   } else {
-    target = recordedTarget ?? (await captureSharedWorkspaceDockerTarget());
-    await assertSharedWorkspaceDockerTargetSelected(target);
+    target = recordedTarget ?? (await captureSharedWorkspaceDockerTarget(params.signal));
+    await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
     engine = bindSharedWorkspaceDockerTarget(target);
-    await validateSharedWorkspaceEngineTarget(engine, target);
+    await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
   }
-  const engineStore = await captureSharedWorkspaceEngineStore(engine);
+  const engineStore = await captureSharedWorkspaceEngineStore(engine, params.signal);
   if (pending && pending.engineStore !== engineStore) {
     throw new Error("Original sandbox container store changed; recovery retained");
   }
@@ -96,7 +96,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
       recoveryDirectory: null,
       run: async () => {
         if (backend === "docker") {
-          await assertSharedWorkspaceDockerTargetSelected(target);
+          await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
         }
         await forgetAbsentLegacySharedWorkspaceRuntime({
           runtime,
@@ -152,7 +152,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     run: async () => {
       params.assertCurrent();
       if (backend === "docker") {
-        await assertSharedWorkspaceDockerTargetSelected(target);
+        await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
       }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
