@@ -28,6 +28,11 @@ export type ToolSearchExactCallOptions = Pick<
   "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
 >;
 
+export type ToolSearchSettledExecution = {
+  executionStarted: boolean;
+  executedArguments?: unknown;
+};
+
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
   toolId: string;
@@ -40,6 +45,7 @@ export type ToolSearchCatalogToolExecutor = (params: {
   input: unknown;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
+  onSettledExecution?: (settled: ToolSearchSettledExecution) => void;
   acceptResultBeforeProjection: (
     result: AgentToolResult<unknown>,
   ) => Promise<AgentToolResult<unknown>>;

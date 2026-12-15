@@ -11,6 +11,7 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import {
   buildBlockedToolResult,
   wrapToolWithBeforeToolCallHook,
@@ -1336,5 +1337,134 @@ describe("tool terminal outcome observer", () => {
       outcome: "success",
     });
     expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it("keeps a direct skills_read failure pending when a dispatched message send is intentionally suppressed", () => {
+    const observe = createToolTerminalObserver("run-dispatched-suppressed-message");
+    const first = observe(
+      failed("skills_read", 'Skill "missing-skill" was not found.', {
+        arguments: { name: "missing-skill" },
+        executionStarted: true,
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "skills_read",
+      executionStarted: true,
+    });
+
+    const afterDispatchedSuppressedMessage = observe({
+      toolName: "dispatch_action",
+      arguments: { id: "message", args: { action: "send", message: "NO_REPLY" } },
+      executionStarted: true,
+      outcome: "success",
+      result: {
+        details: {
+          tool: { id: "openclaw:core:message", name: "message", source: "openclaw" },
+          result: {
+            content: [{ type: "text", text: JSON.stringify({ status: "suppressed" }) }],
+            details: { status: "suppressed" },
+          },
+        },
+      },
+    });
+    expect(afterDispatchedSuppressedMessage.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it("keeps a failed skills_read pending when a dispatched gated catalog tool returns not_started guidance", async () => {
+    const gatedTarget = gateAgentToolExecution(
+      {
+        name: "skill_library",
+        label: "Skill Library",
+        description: "Gated personal skill library.",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: async () => jsonResult({ ok: true }),
+      },
+      "skill_library needs a skill-authoring grant, and this turn has none.",
+    );
+    const catalogRef = createToolSearchCatalogRef();
+    const runId = "run-dispatched-gated-after-skill-failure";
+    const { subscription, emit } = createSubscribedSessionHarness({
+      runId,
+      sessionKey: "agent:main:cron:gated-catalog-proof",
+    });
+    const skillsRead = {
+      name: "skills_read",
+      label: "Skill Read",
+      description: "Read a skill by name.",
+      parameters: Type.Object({ name: Type.String() }),
+      execute: async () => {
+        throw new Error('Skill "missing-skill" is not available to this agent.');
+      },
+    };
+    const dispatch = createToolSearchTools({
+      runId,
+      catalogRef,
+      executeTool: async (params) => {
+        const raw = await params.tool.execute(
+          params.toolCallId,
+          params.input,
+          params.signal,
+          params.onUpdate,
+          undefined as never,
+        );
+        const accepted = await params.acceptResultBeforeProjection(raw);
+        params.onSettledExecution?.({
+          executionStarted: params.toolName !== "skill_library",
+          executedArguments: params.input,
+        });
+        return accepted;
+      },
+    }).find((tool) => tool.name === "dispatch_action");
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [skillsRead, gatedTarget],
+    });
+    const turns: Array<Array<Record<string, unknown>>> = [
+      [
+        {
+          type: "toolCall",
+          id: "call_skill_missing",
+          name: "dispatch_action",
+          arguments: { id: "skills_read", args: { name: "missing-skill" } },
+        },
+      ],
+      [
+        {
+          type: "toolCall",
+          id: "call_gated_library",
+          name: "dispatch_action",
+          arguments: { id: "skill_library", args: { action: "list" } },
+        },
+      ],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch] : [],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Attempt failed skills_read then gated skill_library.");
+      await subscription.waitForPendingEvents();
+      expect(subscription.getLastToolError()).toMatchObject({
+        toolName: "dispatch_action",
+        dispatchedToolName: "skills_read",
+        executionStarted: true,
+      });
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
   });
 });

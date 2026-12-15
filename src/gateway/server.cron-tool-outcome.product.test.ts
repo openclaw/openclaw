@@ -34,6 +34,7 @@ it.each([
   {
     name: "keeps refused subagents cancellation pending across failed dispatched skills_read and write",
     toolSearch: true,
+    pluginMode: "none" as const,
     steps: [
       {
         name: "dispatch_action",
@@ -50,10 +51,12 @@ it.each([
     ],
     expectedStatus: "error" as const,
     expectedErrorPattern: /Subagents failed/i,
+    expectedWrittenContent: "updated\n",
   },
   {
     name: "preserves ok outcome when direct read failure follows direct subagents failure before write",
     toolSearch: false,
+    pluginMode: "none" as const,
     steps: [
       {
         name: "subagents",
@@ -70,13 +73,84 @@ it.each([
     ],
     expectedStatus: "ok" as const,
     expectedErrorPattern: undefined,
+    expectedWrittenContent: "updated\n",
+  },
+  {
+    name: "keeps before_tool_call-vetoed dispatched skills_read pending across real write and NO_REPLY",
+    toolSearch: true,
+    pluginMode: "veto-skills-read" as const,
+    steps: [
+      {
+        name: "dispatch_action",
+        args: { id: "skills_read", args: { name: "demo" } },
+      },
+      {
+        name: "write",
+        args: { path: "DECISIONS.md", content: "updated after veto\n" },
+      },
+    ],
+    expectedStatus: "error" as const,
+    expectedErrorPattern: /Skill Read blocked/i,
+    expectedWrittenContent: "updated after veto\n",
+  },
+  {
+    name: "keeps failed skills_read pending when followed only by an intentionally suppressed dispatched message send",
+    toolSearch: true,
+    pluginMode: "suppress-message" as const,
+    steps: [
+      {
+        name: "dispatch_action",
+        args: { id: "skills_read", args: { name: "missing-skill" } },
+      },
+      {
+        name: "dispatch_action",
+        args: {
+          id: "message",
+          args: {
+            action: "send",
+            channel: "slack",
+            target: "U12345",
+            message: "cron status update",
+          },
+        },
+      },
+    ],
+    expectedStatus: "error" as const,
+    expectedErrorPattern: /Skill Read failed/i,
+    expectedWrittenContent: undefined,
+  },
+  {
+    name: "keeps failed skills_read pending when followed only by a dispatched gated catalog tool",
+    toolSearch: true,
+    pluginMode: "none" as const,
+    steps: [
+      {
+        name: "dispatch_action",
+        args: { id: "skills_read", args: { name: "missing-skill" } },
+      },
+      {
+        name: "dispatch_action",
+        args: { id: "nodes", args: { action: "status" } },
+      },
+    ],
+    expectedStatus: "error" as const,
+    expectedErrorPattern: /Skill Read failed/i,
+    expectedWrittenContent: undefined,
   },
 ])(
   "isolated cron run $name",
   { timeout: 90_000 },
-  async ({ name, toolSearch, steps, expectedStatus, expectedErrorPattern }) => {
+  async ({
+    name,
+    toolSearch,
+    pluginMode,
+    steps,
+    expectedStatus,
+    expectedErrorPattern,
+    expectedWrittenContent,
+  }) => {
     const state = await createOpenClawTestState({
-      label: `cron-tool-outcome-${toolSearch ? "skills" : "direct"}`,
+      label: `cron-tool-outcome-${pluginMode !== "none" ? pluginMode : toolSearch ? "skills" : "direct"}`,
       env: {
         ...KERNEL_TEST_ENV,
         VITEST: process.env.VITEST,
@@ -150,10 +224,132 @@ it.each([
         "admin@cron-outcome.example.test": ["operator.admin"],
       },
     };
+    const pluginId =
+      pluginMode === "veto-skills-read"
+        ? "veto-skills-read-proof"
+        : pluginMode === "suppress-message"
+          ? "suppress-message-proof"
+          : undefined;
+    const sentMarkerPath = state.path("sent-marker.txt");
+    let pluginDir: string | undefined;
+    if (pluginId && pluginMode === "veto-skills-read") {
+      pluginDir = state.path(pluginId);
+      await fs.mkdir(pluginDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: pluginId,
+          type: "commonjs",
+          openclaw: { extensions: ["./index.cjs"] },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: pluginId,
+          activation: { onStartup: true },
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "index.cjs"),
+        `module.exports = {
+  id: ${JSON.stringify(pluginId)},
+  register(api) {
+    api.on("before_tool_call", (event) => {
+      if (event.toolName === "skills_read") {
+        return { block: true, blockReason: "skills_read blocked by policy" };
+      }
+      return undefined;
+    });
+  },
+};
+`,
+      );
+    } else if (pluginId && pluginMode === "suppress-message") {
+      pluginDir = state.path(pluginId);
+      await fs.mkdir(pluginDir, { recursive: true });
+      await fs.writeFile(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify({
+          name: pluginId,
+          type: "commonjs",
+          openclaw: { extensions: ["./index.cjs"] },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: pluginId,
+          activation: { onStartup: true },
+          channels: ["slack"],
+          channelConfigs: {
+            slack: { schema: { type: "object", additionalProperties: false, properties: {} } },
+          },
+          configSchema: { type: "object", additionalProperties: false, properties: {} },
+        }),
+      );
+      await fs.writeFile(
+        path.join(pluginDir, "index.cjs"),
+        `const fs = require("node:fs");
+module.exports = {
+  id: ${JSON.stringify(pluginId)},
+  register(api) {
+    api.registerChannel({
+      plugin: {
+        id: "slack",
+        meta: {
+          id: "slack",
+          label: "Slack",
+          selectionLabel: "Slack",
+          docsPath: "/channels/slack",
+          blurb: "test stub.",
+          aliases: [],
+        },
+        capabilities: { chatTypes: ["direct"] },
+        messaging: {
+          targetResolver: {
+            looksLikeId: () => true,
+          },
+        },
+        config: {
+          listAccountIds: () => ["default"],
+          resolveAccount: () => ({ accountId: "default" }),
+          isEnabled: () => true,
+          isConfigured: () => true,
+        },
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async () => {
+            fs.appendFileSync(${JSON.stringify(sentMarkerPath)}, "SENT\\n");
+            return { channel: "slack", messageId: "msg-1" };
+          },
+        },
+      },
+    });
+    api.on("message_sending", () => ({ cancel: true }));
+  },
+};
+`,
+      );
+    }
+
     const cfg = {
       agents: { entries: { main: {} }, defaults: { ...defaults, utilityModel: "" } },
       models,
-      plugins: { enabled: false, slots: { memory: "none" } },
+      ...(pluginMode === "suppress-message" ? { channels: { slack: {} } } : {}),
+      plugins:
+        pluginDir && pluginId
+          ? {
+              enabled: true,
+              load: { paths: [pluginDir] },
+              allow: [pluginId],
+              slots: { memory: "none" },
+              entries: {
+                [pluginId]: { enabled: true, hooks: { allowConversationAccess: true } },
+              },
+            }
+          : { enabled: false, slots: { memory: "none" } },
       skills: { load: { watch: false } },
       tools: {
         profile: "full",
@@ -230,12 +426,33 @@ it.each([
     expect(stepIndex).toBe(steps.length + 1);
     const transcript = requestBodies.join("\n");
     expect(transcript).not.toMatch(/Tool (subagents|read|write|dispatch_action) not found/i);
-    expect(transcript).toContain("outside-tree");
-    if (toolSearch) {
+    if (pluginMode === "veto-skills-read") {
+      expect(transcript).not.toContain("Unknown tool id: skills_read");
+      expect(transcript).toContain("skills_read blocked by policy");
+      expect(transcript).not.toContain("Fixture instructions.");
+    } else if (pluginMode === "suppress-message") {
+      expect(transcript).not.toContain("Unknown tool id: skills_read");
+      expect(transcript).not.toContain("Unknown tool id: message");
+      expect(transcript).toContain("missing-skill");
+      expect(transcript).toContain("cancelled_by_message_sending_hook");
+      await expect(fs.access(sentMarkerPath)).rejects.toThrow();
+    } else if (steps.some((step) => "id" in step.args && step.args.id === "nodes")) {
+      expect(transcript).not.toContain("Unknown tool id: skills_read");
+      expect(transcript).not.toContain("Unknown tool id: nodes");
+      expect(transcript).toContain("missing-skill");
+      expect(transcript).toContain("Do not retry nodes.");
+    } else if (toolSearch) {
+      expect(transcript).toContain("outside-tree");
       expect(transcript).not.toContain("Unknown tool id: skills_read");
       expect(transcript).toContain("missing-skill");
     } else {
+      expect(transcript).toContain("outside-tree");
       expect(transcript).toContain("missing-file.md");
+    }
+    if (expectedWrittenContent !== undefined) {
+      expect(await fs.readFile(path.join(state.workspaceDir, "DECISIONS.md"), "utf8")).toBe(
+        expectedWrittenContent,
+      );
     }
     expect(runResult).toMatchObject({ ok: true, enqueued: true });
     const entry = runs.entries?.[0];
