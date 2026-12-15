@@ -6,7 +6,11 @@ import {
   createOAuthRefreshCredential,
   oidcIdentity,
 } from "./credential-fixtures.test-support.js";
-import { isSafeToCopyOAuthRoutingScope, resolveOAuthMirrorDecision } from "./oauth-identity.js";
+import {
+  isSafeToCopyOAuthRoutingScope,
+  isStrictSameAccountOAuthIdentity,
+  resolveOAuthMirrorDecision,
+} from "./oauth-identity.js";
 import { createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import {
   isSafeOAuthOwnerRefreshResult,
@@ -217,4 +221,53 @@ it("distinguishes an authoritative empty overlay from a scoped lookup without ma
     runtimeExternalProfileIdsAuthoritative: true,
   });
   expect(overlayRuntimeExternalOAuthProfiles(authoritative, [])).toStrictEqual(store);
+});
+
+describe("isStrictSameAccountOAuthIdentity", () => {
+  const oidcAccountA = {
+    issuer: "https://idp.example.com",
+    clientId: "client-a",
+    accountId: "a",
+    email,
+  };
+  it.each([
+    ["matching accountId and email", accountA, { accountId: "a", email: "U@EXAMPLE.COM" }, true],
+    ["matching accountId when incoming omits email", accountA, { accountId: "a" }, true],
+    ["rejects email-only fallback when existing has accountId", accountA, { email }, false],
+    ["rejects adding accountId when existing had only email", { email }, accountA, false],
+    [
+      "rejects conflicting email with same accountId",
+      accountA,
+      { accountId: "a", email: "b@example.com" },
+      false,
+    ],
+    ["rejects different accountId", accountA, { accountId: "b", email }, false],
+    [
+      "accepts matching OIDC registration and email",
+      oidcAccountA,
+      { ...oidcAccountA, email: "U@EXAMPLE.COM" },
+      true,
+    ],
+    [
+      "accepts matching OIDC registration when incoming omits email",
+      oidcAccountA,
+      { issuer: oidcAccountA.issuer, clientId: oidcAccountA.clientId, accountId: "a" },
+      true,
+    ],
+    [
+      "rejects OIDC renewal with conflicting nonempty email",
+      oidcAccountA,
+      { ...oidcAccountA, email: "b@example.com" },
+      false,
+    ],
+    [
+      "accepts matching email when neither side has accountId",
+      taggedEmail,
+      { email: "user+tag@example.com" },
+      true,
+    ],
+    ["rejects empty identities", {}, {}, false],
+  ] as const)("%s", (_name, existing, incoming, expected) => {
+    expect(isStrictSameAccountOAuthIdentity(existing, incoming)).toBe(expected);
+  });
 });

@@ -2,9 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { replaceAuthProfileAuthorization } from "./authorization-lifetime.js";
+import {
+  continueAuthProfileAuthorization,
+  replaceAuthProfileAuthorization,
+} from "./authorization-lifetime.js";
+import { hasOAuthRefreshMaterial } from "./authorization-observation.js";
 import { normalizeAuthProfileCredential } from "./credential-normalize.js";
 import { readAuthProfileDatabaseIdentityAsync } from "./file-state.js";
+import { isStrictSameAccountOAuthIdentity } from "./oauth-identity.js";
 import { withOAuthProfileLock, withOAuthProfileLocks } from "./oauth-profile-lock.js";
 import { isOAuthRefreshFence, isSameOAuthRefreshGeneration } from "./oauth-refresh-marker.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
@@ -414,11 +419,61 @@ type AuthProfileUpsertParams = {
   validateCurrentCredential?: (credential: AuthProfileCredential | undefined) => void;
   assertCurrent?: () => void;
   preserveApiKeyMetadata?: boolean;
+  continueAccessOnlyOAuthAuthorization?: boolean;
   resetFailureState?: boolean;
   credential: AuthProfileCredential;
   agentDir?: string;
   stateDir?: string;
 };
+
+function isAccessOnlyOAuthCredential(
+  credential: AuthProfileCredential | undefined,
+): credential is OAuthCredential {
+  if (credential?.type !== "oauth") {
+    return false;
+  }
+  if (credential.setup?.replacement === true || credential.dpop !== undefined) {
+    return false;
+  }
+  if (hasOAuthRefreshMaterial(credential.refresh)) {
+    return false;
+  }
+  return typeof credential.access === "string" && credential.access.trim() !== "";
+}
+
+function isSameAccountAccessOnlyOAuthRefresh(
+  existing: AuthProfileCredential | undefined,
+  incoming: AuthProfileCredential,
+  nowMs: number,
+): existing is OAuthCredential {
+  if (!isAccessOnlyOAuthCredential(existing) || !isAccessOnlyOAuthCredential(incoming)) {
+    return false;
+  }
+  if (
+    normalizeProviderId(existing.provider) !== normalizeProviderId(incoming.provider) ||
+    existing.authFlow !== incoming.authFlow
+  ) {
+    return false;
+  }
+  if (!isStrictSameAccountOAuthIdentity(existing, incoming)) {
+    return false;
+  }
+  if (
+    typeof existing.expires !== "number" ||
+    !Number.isFinite(existing.expires) ||
+    existing.expires <= nowMs
+  ) {
+    return false;
+  }
+  if (
+    typeof incoming.expires !== "number" ||
+    !Number.isFinite(incoming.expires) ||
+    incoming.expires <= existing.expires
+  ) {
+    return false;
+  }
+  return incoming.access !== existing.access;
+}
 
 export async function upsertAuthProfileWithLock(
   params: AuthProfileUpsertParams,
@@ -475,6 +530,18 @@ export async function upsertAuthProfileWithLock(
             ...metadata,
             ...credential,
           });
+        } else if (
+          params.continueAccessOnlyOAuthAuthorization === true &&
+          isSameAccountAccessOnlyOAuthRefresh(existing, credential, Date.now())
+        ) {
+          const renewedCredential =
+            existing.email?.trim() && !credential.email?.trim()
+              ? { ...credential, email: existing.email }
+              : credential;
+          store.profiles[params.profileId] = continueAuthProfileAuthorization(
+            existing,
+            renewedCredential,
+          );
         } else {
           store.profiles[params.profileId] = replaceAuthProfileAuthorization(credential);
         }
