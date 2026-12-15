@@ -694,12 +694,12 @@ async function followRun(
         throw error;
       }
       const lock = await readUpdateLock().catch(() => null);
-      // A dead owner of this run with no trial for it exited before any restart; failed reads keep polling.
       const trial =
         lock?.runId === runId && lock.dead ? await readTrial().catch(() => undefined) : undefined;
       if (trial !== undefined && trial?.runId !== runId) {
         throw new Error(
           `The Gateway exited while preparing update ${runId}. Start the Gateway, then run ${formatCliCommand("openclaw update status")}.`,
+          { cause: error },
         );
       }
     }
