@@ -157,6 +157,45 @@ enum ChatCreatedAutomations {
         return result
     }
 
+    static func cachedArguments(_ item: OpenClawChatMessageContent) -> AnyCodable? {
+        guard self.scheduler(item.name), item.isToolCall, let args = item.arguments?.dictionaryValue,
+              let action = args["action"]?.stringValue, action == "add" || action == "plan" else { return nil }
+        var fields = ["action": AnyCodable(action)]
+        if action == "add" {
+            if args["planId"] != nil || args["slotId"] != nil {
+                guard let plan = args["planId"]?.stringValue, self.valid(plan),
+                      let slot = args["slotId"]?.stringValue, self.valid(slot) else { return nil }
+                fields["planId"] = AnyCodable(plan)
+                fields["slotId"] = AnyCodable(slot)
+            } else if let value = args["position"] {
+                guard let position = value.intValue, position > 0 else { return nil }
+                fields["position"] = AnyCodable(position)
+            }
+        }
+        return AnyCodable(fields)
+    }
+
+    static func cachedReceipt(name: String?, failed: Bool?, details: AnyCodable?) -> AnyCodable? {
+        guard self.scheduler(name), failed == false, let details,
+              let event = try? GatewayPayloadDecoding.decode(
+                  details.dictionaryValue?["automationCreation"] ?? details, as: ChatAutomationReceipt.self),
+              self.valid(event.planId) else { return nil }
+        var fields = ["type": AnyCodable(event.type), "planId": AnyCodable(event.planId)]
+        switch event.type {
+        case "automation_creation_plan":
+            guard let slots = event.slots, !slots.isEmpty else { return nil }
+            fields["slots"] = AnyCodable(slots.map { AnyCodable(["slotId": $0.slotId, "name": $0.name]) })
+        case "automation_creation_result":
+            guard event.status == "created", let job = event.jobId, self.valid(job),
+                  let slot = event.slotId, self.valid(slot) else { return nil }
+            fields["status"] = AnyCodable("created")
+            fields["jobId"] = AnyCodable(job)
+            fields["slotId"] = AnyCodable(slot)
+        default: return nil
+        }
+        return AnyCodable(fields)
+    }
+
     private static func scheduler(_ name: String?) -> Bool {
         name == "automations" || name == "cron"
     }

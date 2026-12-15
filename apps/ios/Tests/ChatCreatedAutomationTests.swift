@@ -3,7 +3,7 @@ import XCTest
 @testable import OpenClawChatUI
 
 final class ChatCreatedAutomationTests: XCTestCase {
-    @MainActor func testOnlyPairedSavedSlotsAppearOnceInDeclarationOrder() throws {
+    @MainActor func testOnlyPairedSavedSlotsAppearOnceInDeclarationOrder() async throws {
         let slots = [["slotId": "a", "name": "Screenshot sweep"], ["slotId": "b", "name": "Release notes"]]
         let plan: [String: Any] = ["type": "automation_creation_plan", "planId": "p", "slots": slots]
         func saved(_ slot: String, _ id: String) -> [String: Any] {
@@ -21,7 +21,7 @@ final class ChatCreatedAutomationTests: XCTestCase {
                     "toolCallId": id,
                     "toolName": "automations",
                     "isError": failed,
-                    "details": ["automationCreation": receipt],
+                    "details": ["automationCreation": receipt, "job": "not-for-cache"],
                     "content": [],
                 ],
             ]
@@ -31,7 +31,7 @@ final class ChatCreatedAutomationTests: XCTestCase {
         call("mismatch", ["action": "add", "position": 1], saved("b", "wrong"))
         call("update", ["action": "update"], saved("a", "wrong"))
         call("second", ["action": "add", "position": 2], saved("b", "release"))
-        call("first", ["action": "add", "position": 1], saved("a", "sweep"))
+        call("first", ["action": "add", "planId": "p", "slotId": "a", "job": "not-for-cache"], saved("a", "sweep"))
         call("duplicate", ["action": "add", "position": 1], saved("a", "replacement"))
         for index in history.indices {
             history[index]["__openclaw"] = ["runId": "run", "id": "m-\(index)"]
@@ -42,6 +42,21 @@ final class ChatCreatedAutomationTests: XCTestCase {
         let cards = ChatToolRepeats.present(decoded, searchActive: false).messages.compactMap(\.createdAutomations)
         XCTAssertEqual(cards.map { $0.map(\.id) }, [["sweep", "release"]])
         XCTAssertEqual(cards.first?.map(\.name), ["Screenshot sweep", "Release notes"])
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        await databases.store(gatewayID: "gateway").storeCanonicalTranscript(
+            sessionKey: "main", agentID: nil, messages: decoded, canonicalMessageIdempotencyKeys: [])
+        try databases.close()
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let cached = await reopened.store(gatewayID: "gateway").loadTranscript(sessionKey: "main")
+        let offline = ChatToolRepeats.present(cached, searchActive: false).messages.compactMap(\.createdAutomations)
+        XCTAssertEqual(offline, cards)
+        let json = try JSONEncoder().encode(cached)
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("not-for-cache"))
     }
 
     @MainActor func testOnlyGatewayInstallerBlocksSurviveRoundTripAsReceipts() throws {
