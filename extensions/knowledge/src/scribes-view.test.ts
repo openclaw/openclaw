@@ -812,14 +812,11 @@ const statusLine = (state: string, summary: string) => ({
   content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
-it.each([
-  ["memory-md", "dreams"],
-  ["memory-md", "lancedb"],
-] as const)(
-  "restarts a failed import with the admitted selection despite edited text (%s, %s)",
-  async (file, second) => {
+it.each(["dreams", "lancedb"] as const)(
+  "restarts with MEMORY.md and %s despite edited text and a follow-up",
+  async (second) => {
     const label = "Scribe · Learn from Memory";
-    const setup = scribeSetup("memory", "once", { sources: [file, second] }, "America/Los_Angeles");
+    const sources = ["memory-md", second] as const;
     const { render, ui, calls, create, page } = fixture({
       sessions: { [label]: { key: "s-mem", displayName: label } },
       history: {
@@ -828,7 +825,7 @@ it.each([
             ...userText(
               setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
-            __openclaw: { knowledgeMemorySources: setup.options.sources },
+            __openclaw: { knowledgeMemorySources: [...sources] },
           },
           statusLine("failed", "Store was not writable"),
           userText("What went wrong?"),
@@ -851,8 +848,8 @@ it.each([
     expect(calls.at(-1)![1]).toEqual({
       sessionKey: "s-mem",
       agentId: "main",
-      message: setupPrompt(scribeSetup("memory", "once", setup.options, timezone)),
-      toolBindings: { knowledge_scribe: { kind: "memory", sources: [file, second] } },
+      message: setupPrompt(scribeSetup("memory", "once", { sources: [...sources] }, timezone)),
+      toolBindings: { knowledge_scribe: { kind: "memory", sources } },
       idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
     });
   },

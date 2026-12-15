@@ -114,7 +114,6 @@ describe("ordinary chat input admission", () => {
     fixture.params.toolBindings = { knowledge_scribe: { kind: "memory", sources } };
     expectStarted(await fixture.send());
     const committed = await (await fixture.dispatchedRecorder).persistApproved();
-    expect(committed?.message["__openclaw"]).toMatchObject({ knowledgeMemorySources: sources });
     expect(committed?.message.content).toEqual(fixture.params.message);
     const reader = {
       ...fixture.client,

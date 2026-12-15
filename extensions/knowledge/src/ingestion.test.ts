@@ -537,26 +537,19 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
     const f = await batchFixture();
     const unrelated = change === "unrelated" || change === "excerpt";
     const partial = change === "partial";
-    const entries = ["one", "two"].map((id) => ({
-      id,
-      text: "Morgan attended the review.",
-      category: "fact",
-      createdAt: 1234,
-    }));
-    const sources = entries.map(({ id, text, category, createdAt }) => {
-      const hash = digest(JSON.stringify([digest(text), createdAt, category]));
-      const key = ["lancedb", f.config.vaultId, "main", `lancedb:${id}`, hash];
-      return {
-        path: `lancedb:${id}`,
-        sha256: hash,
-        requestId: publicationRequestId(JSON.stringify(key)),
-        partial,
-      };
+    const text = "Morgan attended the review.";
+    const entries = ["one", "two"].map((id) => ({ id, text, category: "fact", createdAt: 1234 }));
+    const sha256 = digest(JSON.stringify([digest(text), 1234, "fact"]));
+    const sources = entries.map(({ id }) => {
+      const rowPath = `lancedb:${id}`;
+      const requestId = publicationRequestId(
+        JSON.stringify(["lancedb", f.config.vaultId, "main", rowPath, sha256]),
+      );
+      return { path: rowPath, sha256, requestId, partial };
     });
     const claims = [];
     for (const source of sources) {
       const requestId = unrelated || partial ? randomUUID() : source.requestId;
-      const text = entries[0]!.text;
       const attribution = `${source.path} (fact, saved 1970-01-01T00:00:01.234Z)`;
       const attachment = await f.service.attach(
         {
@@ -570,13 +563,9 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
         },
         f.owner,
       );
+      const body = change === "excerpt" || partial ? "Morgan attended" : text;
       claims.push({
-        ...literalClaim(
-          f,
-          text,
-          attribution,
-          change === "excerpt" || partial ? "Morgan attended" : text,
-        ),
+        ...literalClaim(f, text, attribution, body),
         requestId,
         evidence: [attachment.evidence!],
       });
@@ -619,26 +608,15 @@ it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "
     }
     const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
     if (partial) {
-      await expect(run()).resolves.toMatchObject({
-        completed: [],
-        saved: 0,
-        lanceDbStatus: "incomplete",
-      });
+      const incomplete = { completed: [], saved: 0, lanceDbStatus: "incomplete" };
+      await expect(run()).resolves.toMatchObject(incomplete);
       expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
-      await expect(run()).resolves.toMatchObject({
-        completed: [],
-        saved: 0,
-        lanceDbStatus: "incomplete",
-      });
+      await expect(run()).resolves.toMatchObject(incomplete);
       expect(await check()).toBe(true);
       read.mockResolvedValue({
         entries: [{ ...entries[0]!, text: "Morgan led the meeting." }, entries[1]!],
       });
-      await expect(run()).resolves.toMatchObject({
-        completed: [],
-        saved: 2,
-        lanceDbStatus: "incomplete",
-      });
+      await expect(run()).resolves.toMatchObject({ ...incomplete, saved: 2 });
       expect(await check()).toBe(true);
       read.mockResolvedValue({ entries });
       await expect(run()).resolves.toMatchObject({

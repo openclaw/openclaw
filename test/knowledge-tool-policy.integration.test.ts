@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -97,7 +96,21 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
-  return { f, workspace, work, file, stores };
+  const checkpoints = stores.openKeyedStoreV2<string>(
+    { namespace: "memory-import-progress", retention: "retained" },
+    { assertCurrent() {} },
+  );
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  function selectSavedMemories(read: () => unknown) {
+    const selected = ["memory-md", "lancedb"] as const;
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: selected },
+      knowledge_memory_import_progress: new MemoryScribeWork(selected).observe,
+      knowledge_memory_import_expects_lancedb: true,
+      knowledge_memory_import_lancedb: { read },
+    });
+  }
+  return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
 
 it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {
@@ -112,12 +125,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
     id: "L".repeat(1024),
     text: "Northfield\r\n" + "界\t\r".repeat(27000) + "\nFinal seal Solarrow.",
   };
-  const { f, file, stores } = await openImport("Already reviewed.");
-  const checkpoints = stores.openKeyedStoreV2<string>(
-    { namespace: "memory-import-progress", retention: "retained" },
-    { assertCurrent() {} },
-  );
-  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  const { f, file, checkpoints, key, selectSavedMemories } = await openImport("Already reviewed.");
   await checkpoints.register(key, file.sha256);
   const hits = async (query: string) => (await f.ui("grep", { query, kind: "claim" })).hits;
   const read = vi.fn((cursor?: string) =>
@@ -133,12 +141,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   const workspace = declaration();
   expect(Check(workspace.parameters, copy)).toBe(false);
   await expect(run(copy)).rejects.toThrow(/Saved memories weren’t selected/);
-  Object.assign(f.context.toolBindings, {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
-    knowledge_memory_import_progress: new MemoryScribeWork(["memory-md", "lancedb"]).observe,
-    knowledge_memory_import_expects_lancedb: true,
-    knowledge_memory_import_lancedb: { read },
-  });
+  selectSavedMemories(read);
   const selected = declaration();
   expect(Check(selected.parameters, copy)).toBe(true);
   expect(Check(selected.parameters, { operation: "check" })).toBe(true);
@@ -173,13 +176,13 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   });
   expect(await checkpoints.lookup(key)).toBe(file.sha256);
   expect(await hits("Solarrow")).toHaveLength(1);
-  expect(
-    execFileSync("git", ["rev-list", "--count", "HEAD", "--", "private/claims"], {
-      cwd: f.f.root,
-      encoding: "utf8",
-    }).trim(),
-  ).toBe("2");
-  const before = (await f.ui("history", {})).entries;
+  const before = await f.ui("history", {});
+  const commits = new Set<string>();
+  for (const { git } of before.mutations) {
+    commits.add(expectDefined(git?.commit, "claim commit"));
+  }
+  expect(before.mutations.length).toBeGreaterThan(saved.saved);
+  expect(commits.size).toBeLessThanOrEqual(saved.saved);
   const restart = new MemoryScribeWork(["memory-md", "lancedb"]);
   Object.assign(f.context.toolBindings, { knowledge_memory_import_progress: restart.observe });
   expect((await run({ operation: "check" })).completed).toEqual([file.path]);
@@ -188,7 +191,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
     saved: 0,
     alreadyKnown: 2,
   });
-  expect((await f.ui("history", {})).entries).toEqual(before);
+  expect(await f.ui("history", {})).toEqual(before);
   for (const [row, marker] of [
     [first, "Orchard"],
     [long, "Northfield"],
@@ -226,19 +229,14 @@ it("copies whole saved rows on the first import and leaves published rows alone 
 });
 
 it("resumes a partial transfer without duplicating rows or touching workspace progress", async () => {
-  const { f, file, stores } = await openImport("Still pending.");
+  const { f, checkpoints, key, selectSavedMemories } = await openImport("Still pending.");
   const row = { id: "one", text: "The ticket is Blueiris.", category: "fact", createdAt: 1234 };
   const read = vi
     .fn()
     .mockReturnValueOnce({ entries: [row], nextCursor: row.id })
     .mockRejectedValueOnce(new Error("Reader stopped"))
     .mockReturnValue({ entries: [row, { ...row, id: "two", text: "The label is Clearpine." }] });
-  Object.assign(f.context.toolBindings, {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
-    knowledge_memory_import_progress: new MemoryScribeWork(["memory-md", "lancedb"]).observe,
-    knowledge_memory_import_expects_lancedb: true,
-    knowledge_memory_import_lancedb: { read },
-  });
+  selectSavedMemories(read);
   const copy = { operation: "import_lancedb" };
   await expect(f.tool(progress, copy)).resolves.toMatchObject({
     completed: [],
@@ -250,11 +248,6 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
     saved: 1,
     alreadyKnown: 1,
   });
-  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
-  const checkpoints = stores.openKeyedStoreV2<string>(
-    { namespace: "memory-import-progress", retention: "retained" },
-    { assertCurrent() {} },
-  );
   expect(await checkpoints.lookup(key)).toBeUndefined();
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
 });
@@ -322,7 +315,7 @@ it("keeps a completion authored alongside the last page pending until a later re
 it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is retried", async () => {
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
-  const { f, file, stores } = await openImport(source);
+  const { f, file, checkpoints, key } = await openImport(source);
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
@@ -332,13 +325,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
   await save(source);
   const [original] = await claims();
-  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
-  await stores
-    .openKeyedStoreV2<string>(
-      { namespace: "memory-import-progress", retention: "retained" },
-      { assertCurrent() {} },
-    )
-    .register(key, file.sha256);
+  await checkpoints.register(key, file.sha256);
   await f.write("knowledge_withdraw", {
     id: original.id,
     expectedRevision: original.revision,

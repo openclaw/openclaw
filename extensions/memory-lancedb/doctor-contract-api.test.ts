@@ -176,27 +176,6 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
-  test("uses the host path for both active registration and import", async () => {
-    const dbPath = "data/lancedb";
-    const resolvePath = vi.fn<(input: string) => string>(() => getDbPath());
-    const pluginConfig = { dbPath, embedding: { model: "text-embedding-3-small" } };
-    const config = { plugins: { entries: { "memory-lancedb": { config: pluginConfig } } } };
-    await db.store("alpha", entry("From the host table"));
-    memoryPlugin.register(
-      createTestPluginApi({ config, pluginConfig, rootDir: getTmpDir(), resolvePath }),
-    );
-    expect.soft(resolvePath).toHaveBeenCalledExactlyOnceWith(dbPath);
-    resolvePath.mockClear();
-    const page = await readMemoryImportPage({
-      config,
-      resolvePath,
-      stateDir: getTmpDir(),
-      agentId: "alpha",
-    });
-    expect.soft(resolvePath).toHaveBeenCalledExactlyOnceWith(dbPath);
-    expect(page).toMatchObject({ entries: [{ text: "From the host table" }] });
-  });
-
   test("imports the agent’s effective-home table without skipping rows deleted behind the cursor", async () => {
     vi.stubEnv("HOME", path.join(getTmpDir(), "other-home"));
     vi.stubEnv("OPENCLAW_HOME", getTmpDir());
@@ -430,7 +409,7 @@ test("does not read the default table for an explicitly blank runtime path", asy
   }
 });
 
-test("resolves a relative database path from the plugin root", async () => {
+test("registers and imports the migrated table using the host’s relative path", async () => {
   const packageRoot = path.join(getTmpDir(), "standalone-package");
   const packagedDoctorUrl = pathToFileURL(
     path.join(packageRoot, "dist", "doctor-contract-api.js"),
@@ -448,19 +427,29 @@ test("resolves a relative database path from the plugin root", async () => {
     createMemoryLanceDbStateMigrations(pluginRoot)[0],
     "memory-lancedb state migration",
   );
-  const storageOptions = { aws_region: "${LANCEDB_TEST_REGION}" };
-  params.config.plugins = {
-    entries: { "memory-lancedb": { config: { dbPath: relativeDbPath, storageOptions } } },
+  const pluginConfig = {
+    dbPath: relativeDbPath,
+    storageOptions: { aws_region: "${LANCEDB_TEST_REGION}" },
+    embedding: { model: "text-embedding-3-small" },
   };
+  params.config.plugins = { entries: { "memory-lancedb": { config: pluginConfig } } };
   params.env.LANCEDB_TEST_REGION = "us-west-2";
   await migrateAtPath(params, absoluteDbPath, migration);
   vi.stubEnv("LANCEDB_TEST_REGION", "us-west-2");
   try {
-    const page = await readMemoryImportPage({
-      ...params,
-      resolvePath: (input) => path.resolve(pluginRoot, input),
-      agentId: "owner-agent",
-    });
+    const resolvePath = vi.fn((input: string) => path.resolve(pluginRoot, input));
+    memoryPlugin.register(
+      createTestPluginApi({
+        config: params.config,
+        pluginConfig,
+        rootDir: getTmpDir(),
+        resolvePath,
+      }),
+    );
+    expect(resolvePath).toHaveBeenCalledExactlyOnceWith(relativeDbPath);
+    resolvePath.mockClear();
+    const page = await readMemoryImportPage({ ...params, resolvePath, agentId: "owner-agent" });
+    expect(resolvePath).toHaveBeenCalledExactlyOnceWith(relativeDbPath);
     expect(page).toMatchObject({ entries: [{ text: "legacy shared memory" }] });
   } finally {
     vi.unstubAllEnvs();

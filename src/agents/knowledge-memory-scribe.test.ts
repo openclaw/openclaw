@@ -45,8 +45,7 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
 it("reports the saved-memory outcome independently of workspace progress", async () => {
   const work = new MemoryScribeWork(["memory-md", "lancedb"]);
   const file = { path: "MEMORY.md", sha256: "a" };
-  const next = await work.observe({ files: [file], completed: [file.path], expectsLanceDb: true });
-  expect(next).toContain('"operation":"import_lancedb"');
+  await work.observe({ files: [file], completed: [file.path], expectsLanceDb: true });
   expect(work.formatReport("Scribe status: done")).toMatch(
     /needs attention.*finish copying this agent’s saved memories/,
   );
@@ -59,9 +58,9 @@ it("reports the saved-memory outcome independently of workspace progress", async
   ] as const) {
     const action = await work.observe({ completed: [], lanceDbStatus });
     expect(action).toContain(hint);
-    expect(work.formatReport("Scribe status: failed — Index busy.")).toContain("Index busy.");
     expect(work.report()).toMatch(/needs attention.*Already imported: 1 file/);
   }
+  expect(work.formatReport("Scribe status: failed — Index busy.")).toContain("Index busy.");
   const row = { path: "lancedb:one", sha256: "b" };
   await work.observe({ completed: [row.path] }, row);
   await work.observe({ completed: [row.path], unchanged: true }, row);

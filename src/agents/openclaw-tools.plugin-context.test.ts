@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { pluginFixtureConfig } from "../plugins/loader-fixture-builders.test-support.js";
 import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
 import { writePlugin } from "../plugins/loader.test-fixtures.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import { fakeSessionOwner } from "../plugins/memory-audience.test-support.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -63,13 +62,13 @@ it("forwards one host-minted memory audience and its currency assertion", async 
       config: {
         plugins: { entries: { "memory-lancedb": { config: { dbPath: "/private/fixture" } } } },
       },
-      toolBindings: structuredClone({ knowledge_scribe: { kind: "memory", sources } }),
+      toolBindings: { knowledge_scribe: { kind: "memory", sources } },
     }).toolBindings;
   expect(bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBeUndefined();
-  const selected = bindings(["memory-md", "lancedb"]);
-  expect(selected?.knowledge_memory_import_expects_lancedb).toBe(true);
-  const reader = selected?.knowledge_memory_import_lancedb;
-  assert(isRecord(reader) && typeof reader.read === "function");
+  expect(bindings(["memory-md", "lancedb"])).toMatchObject({
+    knowledge_memory_import_expects_lancedb: true,
+    knowledge_memory_import_lancedb: { read: expect.any(Function) },
+  });
   expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
   expect(bindings(["memory-md", "lancedb"], true)?.knowledge_memory_import_lancedb).toBeUndefined();
 
@@ -92,19 +91,19 @@ it.each(["active", "slot-disabled"] as const)(
   async (mode) => {
     await withTempDir("scribe-inactive-lancedb-", async (root) => {
       const id = "memory-lancedb";
+      const registered = path.join(root, "registered");
       const plugin = writePlugin({
         dir: path.join(root, "plugin"),
         id,
         filename: "index.cjs",
         configSchema: { type: "object", additionalProperties: true },
-        body:
-          mode === "active"
-            ? 'module.exports = { id:"memory-lancedb", kind:"memory", register() {} };'
-            : 'module.exports = { id:"memory-lancedb", kind:"memory", register() { throw Error("Unselected runtime activated"); } };',
+        body: `module.exports = { id:"memory-lancedb", kind:"memory", register() {
+          require("node:fs").writeFileSync(${JSON.stringify(registered)}, "");
+        } };`,
       });
       await writeFile(
         path.join(plugin.dir, "api.cjs"),
-        'exports.readMemoryImportPage = ({resolvePath}) => ({lanceDbStatus:"migration-required", path:resolvePath("data/lancedb")});',
+        'exports.readMemoryImportPage = ({resolvePath}) => resolvePath("data/lancedb");',
       );
       const config = pluginFixtureConfig(plugin, {
         enabled: true,
@@ -125,18 +124,14 @@ it.each(["active", "slot-disabled"] as const)(
             expect(record?.status).toBe(mode === "active" ? "loaded" : "disabled");
             if (mode === "active") {
               await rm(path.join(plugin.dir, "api.cjs"));
-            } else {
-              expect(record && getPluginInstance(record)?.hasModuleSource(plugin.file)).toBe(false);
             }
             await expect(
               withPluginRuntimeGatewayRequestScope(
                 { pluginRegistry: registry, isWebchatConnect: () => false },
                 () => readLanceDbImportPage(config, "main"),
               ),
-            ).resolves.toEqual({
-              lanceDbStatus: "migration-required",
-              path: path.join(plugin.dir, "data", "lancedb"),
-            });
+            ).resolves.toBe(path.join(plugin.dir, "data", "lancedb"));
+            expect(existsSync(registered)).toBe(mode === "active");
           } finally {
             await disposePluginRegistryInstances(registry);
           }
