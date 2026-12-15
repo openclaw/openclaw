@@ -6139,6 +6139,10 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       const root = tempDirs.make("openclaw-hosted-lint-owner-");
       mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
       copyFileSync(
+        new URL("../../scripts/ci-check-shard.sh", import.meta.url),
+        path.join(root, ".ci-harness/scripts/ci-check-shard.sh"),
+      );
+      copyFileSync(
         new URL("../../scripts/ci-collect-checks.sh", import.meta.url),
         path.join(root, ".ci-harness/scripts/ci-collect-checks.sh"),
       );
@@ -7321,8 +7325,10 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       (step: WorkflowStep) => step.name === "Compute extension boundary input fingerprint",
     );
 
-    expect(checkLint.run).toContain("if [[ ! -f scripts/run-oxlint-shards.mts ]]; then");
-    expect(checkLint.run).toContain("pnpm lint");
+    expect(checkLint.run).toBe("bash .ci-harness/scripts/ci-check-shard.sh");
+    const checkScript = readTrackedText("scripts/ci-check-shard.sh");
+    expect(checkScript).toContain("if [[ ! -f scripts/run-oxlint-shards.mts ]]; then");
+    expect(checkScript).toContain("pnpm lint");
     expect(hostedCoreLint.run).toContain("target does not support core lint stripes");
     expect(lintBoundaryFingerprint.run).toContain("enabled=false");
     expect(additionalBoundaryFingerprint.run).toContain("enabled=false");
@@ -9312,7 +9318,9 @@ describe("frozen CI compatibility contracts", () => {
       "[skip] ${partId} is not declared by this checkout's legacy smoke plan",
     );
     expect(source).not.toContain('"control-ui-chat-flow-playwright",');
-    expect(source).toContain("if (!source.includes(marker)) process.exit(0);");
+    expect(readTrackedText("scripts/ci-check-shard.sh")).toContain(
+      "if (!source.includes(marker)) process.exit(0);",
+    );
   });
 });
 
