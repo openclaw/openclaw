@@ -2,6 +2,7 @@ import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-reg
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -38,7 +39,9 @@ export function findBackgroundableTurn(
   const executionRunId = chatRuns
     ? (listAgentRunsForSession({ sessionKey, anySessionId: true }).find(({ runId: id }) => {
         const link = chatRuns.registry.peek(id);
-        return link?.sessionKey === sessionKey && link.clientRunId === runId;
+        return (
+          link?.sessionKey === sessionKey && matchesPersistedClientRunId(link.clientRunId, runId)
+        );
       })?.runId ?? runId)
     : runId;
   const run = getAgentRunContext(executionRunId);
@@ -56,7 +59,7 @@ export function findBackgroundableTurn(
   return skill
     ? {
         runId,
-        ...(executionRunId !== runId ? { executionRunId } : {}),
+        ...(!matchesPersistedClientRunId(executionRunId, runId) ? { executionRunId } : {}),
         skillName: skill.name,
         sessionKey,
       }
@@ -84,7 +87,13 @@ export async function bindWorkflowResult(params: {
       origin.sessionId,
       params.chatRuns,
     );
-    if (!live || live.executionRunId !== turn.executionRunId) {
+    if (
+      !live ||
+      !matchesPersistedClientRunId(
+        live.executionRunId ?? live.runId,
+        turn.executionRunId ?? turn.runId,
+      )
+    ) {
       throw new Error("The workflow is no longer running.");
     }
   };
@@ -102,12 +111,12 @@ export async function bindWorkflowResult(params: {
         !source ||
         !target ||
         !copy.isNew ||
-        source.sessionId !== origin.sessionId ||
-        source.lastRunId === turn.runId ||
+        !isSameSessionOccurrence({ sessionId: source.sessionId }, origin) ||
+        (source.lastRunId && matchesPersistedClientRunId(source.lastRunId, turn.runId)) ||
         hasBackgroundTurnOwner(source) ||
         !isSameSessionOccurrence(copy.entry, target) ||
-        target.forkSource?.sessionId !== source.sessionId ||
-        target.forkSource.sessionKey !== turn.sessionKey
+        target.forkSource?.sessionKey !== turn.sessionKey ||
+        !isSameSessionOccurrence(target.forkSource, origin)
       ) {
         throw new Error("The workflow or copy changed.");
       }

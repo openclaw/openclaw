@@ -2,6 +2,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/session-row-fields.js";
 import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -680,23 +681,30 @@ export function prepareProjectedSessionPresentation(
               (source) =>
                 source.agentId === record.agentId &&
                 source.storeTarget.storePath === record.storeTarget.storePath &&
-                source.entry.sessionId === fork.sessionId,
+                isSameSessionOccurrence({ sessionId: source.entry.sessionId }, fork),
             )
         : undefined;
     const route = parent?.entry.$backgroundTurn;
     const attached = record.entry.$backgroundTurn;
     const backgroundRunId =
-      attached && attached.sourceId === record.entry.sessionId && attached.endedAt === undefined
+      attached &&
+      isSameSessionOccurrence(
+        { sessionId: attached.sourceId },
+        { sessionId: record.entry.sessionId },
+      ) &&
+      attached.endedAt === undefined
         ? attached.runId
         : undefined;
     const movedRunId =
       parent &&
       route &&
       route.endedAt === undefined &&
-      route.sourceId === parent.entry.sessionId &&
+      isSameSessionOccurrence(
+        { sessionId: route.sourceId },
+        { sessionId: parent.entry.sessionId },
+      ) &&
       route.key === record.key &&
-      route.sessionId === record.entry.sessionId &&
-      route.lifecycleRevision === record.entry.lifecycleRevision &&
+      isSameSessionOccurrence(route, record.entry) &&
       canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
         ? route.runId
         : undefined;

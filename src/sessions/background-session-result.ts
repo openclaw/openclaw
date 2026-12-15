@@ -10,6 +10,7 @@ import {
   readTranscriptEventId,
   readTranscriptEventMessage,
 } from "../config/sessions/session-accessor.sqlite-read.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
@@ -55,9 +56,11 @@ export async function commitBackgroundResultToSession(params: {
     return { ok: false, reason: "background session result is missing required data" };
   }
 
-  const storePath = resolveSessionStorePathCore(params.config.session?.store, {
-    agentId: params.agentId,
-  });
+  const storePath =
+    params.expectedTarget?.storePath ??
+    resolveSessionStorePathCore(params.config.session?.store, {
+      agentId: params.agentId,
+    });
 
   params.assertCurrent?.();
   return await runSessionMutation({
@@ -92,12 +95,7 @@ export async function commitBackgroundResultToSession(params: {
             return { ok: false, reason: `session deleted for sessionKey: ${sessionKey}` };
           }
           const expected = params.expectedTarget;
-          if (
-            expected &&
-            (expected.storePath !== storePath ||
-              current.sessionId !== expected.sessionId ||
-              current.lifecycleRevision !== expected.lifecycleRevision)
-          ) {
+          if (expected && !isSameSessionOccurrence(expected, current)) {
             return { ok: false, reason: "background result destination changed" };
           }
           const sessionId = current.sessionId;

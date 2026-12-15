@@ -275,16 +275,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
-  const route = persisted?.$backgroundTurn;
-  if (
-    route &&
-    phase !== "start" &&
-    persisted &&
-    persisted.sessionId === route.sourceId &&
-    route.endedAt !== undefined &&
-    ((route.executionRunId ?? route.runId) === params.event.runId ||
-      route.runId === (params.clientRunId ?? params.event.clientRunId))
-  ) {
+  const route = effects?.workflowDestination;
+  if (persisted && route) {
     const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
     const result =
       persisted.status === "killed" &&

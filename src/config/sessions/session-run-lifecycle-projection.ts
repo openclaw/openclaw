@@ -46,6 +46,7 @@ export type SessionLifecyclePatchInput = {
 };
 
 export type SessionLifecyclePatchEffects = {
+  workflowDestination?: SessionEntry["$backgroundTurn"];
   failedRun?: {
     runId: string;
     error: unknown;
@@ -438,6 +439,9 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
+  if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
+    effects.workflowDestination = patch.$backgroundTurn;
+  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
@@ -513,6 +517,6 @@ export function projectSessionLifecyclePatch(
   }
   return {
     patch: Object.keys(patch).length > 0 ? patch : null,
-    effects: effects.failedRun ? effects : undefined,
+    effects: effects.failedRun || effects.workflowDestination ? effects : undefined,
   };
 }
