@@ -5,6 +5,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
+  persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -72,7 +73,7 @@ it("keeps the incoming and outgoing workflows distinct in a nested copy", async 
   });
 });
 
-it.each(["done", "stopped"] as const)(
+it.each(["done", "stopped", "transcript-only"] as const)(
   "delivers a %s workflow once without making the original a child",
   async (status) => {
     await withOpenClawTestState({}, async (state) => {
@@ -141,7 +142,9 @@ it.each(["done", "stopped"] as const)(
               endedAt: 200,
               ...(status === "stopped"
                 ? { aborted: true, stopReason: "aborted" }
-                : { terminalReply: { disposition: "visible", text } }),
+                : status === "transcript-only"
+                  ? {}
+                  : { terminalReply: { disposition: "visible", text } }),
             },
           },
         });
@@ -151,6 +154,22 @@ it.each(["done", "stopped"] as const)(
         );
       await settle("another-run", "other");
       expect(await messages()).toEqual([]);
+      if (status === "transcript-only") {
+        await persistSessionTranscriptTurn(
+          { ...scope, sessionId: source.sessionId },
+          {
+            messages: [runId, "another-run"].map((id) => ({
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: id === runId ? "complete" : "other",
+                __openclaw: { runId: id },
+              },
+            })),
+            touchSessionEntry: false,
+          },
+        );
+      }
       await settle(runId, "complete");
       expect(read()?.$backgroundTurn?.endedAt).toBe(200);
       const expected = status === "stopped" ? "workflow" : "complete";

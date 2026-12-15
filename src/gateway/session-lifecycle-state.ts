@@ -291,7 +291,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
                   "The background workflow couldn’t finish. Check the original chat for details.",
               }
             : undefined;
-    if (result) {
+    if (result || (persisted.status === "done" && params.event.data?.terminalReply === undefined)) {
       try {
         const { saveWorkflowResult } = await import("./session-background-turn.js");
         const saved = await saveWorkflowResult(

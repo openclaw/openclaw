@@ -26,6 +26,7 @@ export function observeMovedTurn(
   const { sessionKey, sessionId } = source;
   const client = state.client;
   let dispose: (() => void) | undefined;
+  let retryHistory: (() => void) | undefined;
   let retrySubscription: (() => void) | undefined;
   let clearSubscriptionError: (() => void) | undefined;
   const active = () => {
@@ -63,6 +64,7 @@ export function observeMovedTurn(
   const stop = () => {
     dispose?.();
     dispose = undefined;
+    retryHistory = undefined;
     retrySubscription = undefined;
     clearSubscriptionError?.();
     clearSubscriptionError = undefined;
@@ -77,7 +79,7 @@ export function observeMovedTurn(
       return;
     }
     if (dispose) {
-      retrySubscription?.();
+      (retrySubscription ?? retryHistory)?.();
       const workflow = state.backgroundWorkflow;
       const action = canStop(row) ? stopAction : undefined;
       if (workflow?.runId === runId && workflow.stop !== action) {
@@ -112,6 +114,49 @@ export function observeMovedTurn(
       }
     };
     const unsubscribe = chatRunPresentation(host).subscribe(publish);
+    let pendingHistory: AbortController | undefined;
+    const loadHistory = () => {
+      pendingHistory?.abort();
+      const request = new AbortController();
+      pendingHistory = request;
+      retryHistory = undefined;
+      void retryChatHistoryRead({
+        method: "chat.history",
+        controller: request,
+        signal: controller.signal,
+        isCurrent: () => Boolean(active()),
+        request: (signal) =>
+          client.request<ChatHistoryResult>(
+            "chat.history",
+            { sessionKey, agentId, limit: 1 },
+            { signal },
+          ),
+      })
+        .then((history) => {
+          const run = history.inFlightRun;
+          if (
+            !active() ||
+            request.signal.aborted ||
+            controller.signal.aborted ||
+            history.sessionId !== sessionId ||
+            run?.runId !== runId
+          ) {
+            return;
+          }
+          host.chatStreamStartedAt = run.startedAt ?? host.chatStreamStartedAt;
+          for (const event of run.events ?? []) {
+            if (event.runId === runId) {
+              handleAgentEvent(host, event, "history");
+            }
+          }
+          publish();
+        })
+        .catch(() => {
+          if (request === pendingHistory && !controller.signal.aborted && active()) {
+            retryHistory = loadHistory;
+          }
+        });
+    };
     const subscribe = async () => {
       retrySubscription = undefined;
       try {
@@ -132,6 +177,10 @@ export function observeMovedTurn(
           };
         }
         return undefined;
+      } finally {
+        if (!controller.signal.aborted && active()) {
+          loadHistory();
+        }
       }
     };
     let subscription = subscribe();
@@ -156,37 +205,6 @@ export function observeMovedTurn(
         .catch(() => undefined);
     };
     publish();
-    void retryChatHistoryRead({
-      method: "chat.history",
-      controller: new AbortController(),
-      signal: controller.signal,
-      isCurrent: () => Boolean(active()),
-      request: (signal) =>
-        client.request<ChatHistoryResult>(
-          "chat.history",
-          { sessionKey, agentId, limit: 1 },
-          { signal },
-        ),
-    })
-      .then((history) => {
-        const run = history.inFlightRun;
-        if (
-          !active() ||
-          controller.signal.aborted ||
-          history.sessionId !== sessionId ||
-          run?.runId !== runId
-        ) {
-          return;
-        }
-        host.chatStreamStartedAt = run.startedAt ?? host.chatStreamStartedAt;
-        for (const event of run.events ?? []) {
-          if (event.runId === runId) {
-            handleAgentEvent(host, event, "history");
-          }
-        }
-        publish();
-      })
-      .catch(() => undefined);
   };
   refresh();
   return { refresh, stop };

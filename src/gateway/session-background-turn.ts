@@ -141,7 +141,7 @@ export async function saveWorkflowResult(
   destination: NonNullable<SessionEntry["$backgroundTurn"]>,
   agentId: string,
   storePath: string,
-  result: string | { interrupted: string } | { notice: string },
+  result: string | { interrupted: string } | { notice: string } | undefined,
   assertCurrent?: () => void,
   sourceKey?: string,
 ) {
@@ -159,13 +159,9 @@ export async function saveWorkflowResult(
     idempotencyKey: "workflow-result:" + destination.runId,
     assertCurrent,
   };
-  let text =
-    typeof result === "string"
-      ? result
-      : "interrupted" in result
-        ? result.interrupted
-        : result.notice;
-  if (sourceKey && typeof result === "string") {
+  const isReply = typeof result !== "object";
+  let text = isReply ? result : "interrupted" in result ? result.interrupted : result.notice;
+  if (sourceKey && isReply) {
     const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
     const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
     const { readTranscriptEventMessage } =
@@ -180,11 +176,14 @@ export async function saveWorkflowResult(
       text = extractStoredAssistantText(readTranscriptEventMessage(source.event)) ?? text;
     }
   }
+  if (!text) {
+    return { ok: false, reason: "No visible workflow reply was saved." };
+  }
   const saved = await commitBackgroundResultToSession({
     ...target,
     text,
     ...(sourceKey ? { provenance: { kind: "session" as const, sessionKey: sourceKey } } : {}),
-    ...(typeof result === "string"
+    ...(isReply
       ? {}
       : {
           displayOnly: true as const,

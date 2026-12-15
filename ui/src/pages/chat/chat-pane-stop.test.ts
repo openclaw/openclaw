@@ -97,11 +97,12 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     activeRunIds: ["moved"],
     hasActiveRun: true,
   };
+  const events: Record<string, unknown>[] = [];
   const request = vi.fn(async (method: string, _params?: unknown) =>
     method === "chat.history"
       ? {
           sessionId: source.sessionId,
-          inFlightRun: { runId: "moved", startedAt: 123 },
+          inFlightRun: { runId: "moved", startedAt: 123, events: [...events] },
         }
       : { aborted: true },
   );
@@ -128,13 +129,26 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
   await vi.waitFor(() => expect(state.chatError).toContain("Subscription unavailable"));
   await vi.waitFor(() => expect(state.backgroundWorkflow?.startedAt).toBe(123));
   expect(state.backgroundWorkflow?.stop).toBeTypeOf("function");
+  events.push({
+    runId: "moved",
+    sessionKey: source.sessionKey,
+    seq: 1,
+    ts: 124,
+    stream: "tool",
+    data: { phase: "start", toolCallId: "missed", name: "read" },
+  });
   observer.refresh();
   await vi.waitFor(() => expect(state.chatError).toBeNull());
+  await vi.waitFor(() =>
+    expect(state.backgroundWorkflow?.tools).toMatchObject([
+      { runId: "moved", toolCallId: "missed" },
+    ]),
+  );
   const usage = (runId: string, outputTokens: number) =>
     emitGatewayEvent("agent", {
       runId,
       sessionKey: source.sessionKey,
-      seq: 1,
+      seq: 2,
       stream: "usage",
       data: { outputTokens },
     });
