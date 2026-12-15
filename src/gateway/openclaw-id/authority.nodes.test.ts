@@ -156,6 +156,9 @@ describe("accountless node authority", () => {
     expect(await claw.authority.registerNodeInvite({ cap, proofKey }, "tunnel")).toMatchObject({
       ok: true,
     });
+    const { service, effects } = serviceFor(claw.authority);
+    const impact = () => service.resetImpact("local_operator");
+    expect(await impact()).toMatchObject({ openInvites: 1, pendingApprovals: 0, nodes: 0 });
     const redeem = vi.fn();
     const results = await applyMailboxMessage(
       {
@@ -182,6 +185,7 @@ describe("accountless node authority", () => {
     );
     expect(results).toMatchObject([{ ok: true, status: "pending" }]);
     expect(redeem).not.toHaveBeenCalled();
+    expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 1, nodes: 0 });
     expect(await claw.authority.resolvePeer(peerKey)).toBeUndefined();
     expect((await claw.authority.admittedPeerKeys()).admitted).not.toContain(peerKey);
     const pending = await claw.authority.ownerView(claw.w1);
@@ -196,6 +200,7 @@ describe("accountless node authority", () => {
     const reloaded = createOpenClawIdAuthority(claw.store);
     expect((await reloaded.ownerView(claw.w1))?.node_invites).toEqual(pending?.node_invites);
     expect(await claw.authority.submit(await approve(), "tunnel")).toMatchObject({ ok: true });
+    expect(await impact()).toMatchObject({ openInvites: 0, pendingApprovals: 0, nodes: 1 });
     expect(await claw.authority.resolvePeer(peerKey)).toEqual({
       kind: "node",
       peerKey,
@@ -210,7 +215,6 @@ describe("accountless node authority", () => {
     expect((await claw.authority.ownerView(claw.w1))?.node_invites[0]?.status).toBe("approved");
     await claw.authority.bindToken("node-device", "node", peerKey);
     expect(await claw.authority.orphanedTokens()).toEqual([]);
-    const { service, effects } = serviceFor(claw.authority);
     expect(
       await service.submitStatement(
         "tunnel",

@@ -701,6 +701,16 @@ export function createOpenClawIdService(params: {
 
     rebind: rebindOwner.run,
 
+    async resetImpact(channel: Channel | undefined) {
+      if (channel !== "local_operator") {
+        return refusal(
+          "not_local_operator",
+          "Reset preview only works on the computer that runs this claw",
+        );
+      }
+      return (await createdAuthority()).resetImpact();
+    },
+
     unlink: unlinkSteps,
 
     async publish(enrollmentCode?: string): Promise<PublishOutcome | undefined> {
