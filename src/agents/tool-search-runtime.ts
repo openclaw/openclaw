@@ -86,6 +86,7 @@ import type {
   ToolSearchCatalogSession,
   ToolSearchCatalogToolExecutor,
   ToolSearchExactCallOptions,
+  ToolSearchSettledExecution,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
@@ -675,6 +676,7 @@ export class ToolSearchRuntime {
       : entry.source === "openclaw" &&
         !getChannelAgentToolMeta(entry.tool as never) &&
         isAgentToolReplaySafe(entry.tool);
+    let settledExecution: ToolSearchSettledExecution | undefined;
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -687,6 +689,9 @@ export class ToolSearchRuntime {
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,
+      onSettledExecution: (settled: ToolSearchSettledExecution) => {
+        settledExecution = settled;
+      },
       acceptResultBeforeProjection,
     });
     let targetExecutionStarted = false;
@@ -782,17 +787,28 @@ export class ToolSearchRuntime {
       hasExecutionError = true;
       throw error;
     } finally {
-      const innerTrackedStarted = consumeTrackedToolExecutionStarted(toolCallId, this.ctx.runId);
-      const innerBlocked = consumePreExecutionBlockedToolCall(toolCallId, this.ctx.runId);
-      const innerEffectReceipt =
-        readToolEffectReceipt(acceptedResult) ??
-        (hasExecutionError ? readToolEffectReceipt(executionError) : undefined);
-      const targetImplementationStarted =
-        targetExecutionStarted &&
-        (innerTrackedStarted ?? true) &&
-        !innerBlocked &&
-        innerEffectReceipt?.state !== "not_started" &&
-        !(hasExecutionError && getBeforeToolCallFailureDisposition(executionError) !== undefined);
+      let targetImplementationStarted: boolean;
+      if (settledExecution !== undefined) {
+        targetImplementationStarted = targetExecutionStarted && settledExecution.executionStarted;
+      } else {
+        const innerTrackedStarted = consumeTrackedToolExecutionStarted(toolCallId, this.ctx.runId);
+        const innerBlocked = consumePreExecutionBlockedToolCall(toolCallId, this.ctx.runId);
+        const innerEffectReceipt =
+          readToolEffectReceipt(acceptedResult) ??
+          (hasExecutionError ? readToolEffectReceipt(executionError) : undefined);
+        const innerBeforeCallFailure =
+          hasExecutionError && getBeforeToolCallFailureDisposition(executionError) !== undefined;
+        targetImplementationStarted =
+          targetExecutionStarted &&
+          (innerTrackedStarted ?? true) &&
+          !innerBlocked &&
+          innerEffectReceipt?.state !== "not_started" &&
+          !innerBeforeCallFailure;
+      }
+      const targetInput =
+        settledExecution?.executedArguments !== undefined
+          ? settledExecution.executedArguments
+          : (executedInput ?? normalizedInput);
       if (delivery === "dispatch" && targetExecutionStarted && options?.parentToolCallId) {
         recordDispatchedTargetForToolCall(
           options.parentToolCallId,
@@ -800,7 +816,7 @@ export class ToolSearchRuntime {
             id: entry.id,
             name: entry.name,
             source: entry.source,
-            input: executedInput ?? normalizedInput,
+            input: targetInput,
             executionStarted: targetImplementationStarted,
             ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
           },

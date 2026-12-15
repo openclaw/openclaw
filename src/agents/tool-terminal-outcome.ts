@@ -131,11 +131,6 @@ export function createToolTerminalObserver(
       !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    const preservesFailure =
-      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
-      (observation.outcome !== "failure" &&
-        observation.toolName === "message" &&
-        projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
     const isDispatch = isToolCallDispatcherName(observation.toolName);
     const trackedDispatchedTarget =
       isDispatch && observation.toolCallId
@@ -147,12 +142,23 @@ export function createToolTerminalObserver(
     const dispatchedToolId = dispatchedTool?.id;
     const dispatchedSideEffectPluginId =
       details?.sideEffectPluginId ?? trackedDispatchedTarget?.sideEffectPluginId;
+    const dispatchedCoreToolName = isDispatch
+      ? resolveDispatchedCoreToolName(dispatchedTool)
+      : undefined;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const isMessageTarget = isDispatch
+      ? dispatchedCoreToolName === "message"
+      : observation.toolName === "message";
+    const preservesFailure =
+      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
+      (observation.outcome !== "failure" &&
+        isMessageTarget &&
+        projectPluginMessageDeliveryFact(targetResult)?.status === "suppressed");
     const isKnowledgeRemember = isDispatch
       ? dispatchedSideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
-    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
     const targetEffectReceipt = isDispatch ? readToolEffectReceipt(targetResult) : undefined;
     const targetExecutionStarted = isDispatch
       ? executionStarted &&
@@ -172,9 +178,6 @@ export function createToolTerminalObserver(
       }
     }
     if (!preservesFailure && observation.outcome === "failure") {
-      const dispatchedCoreToolName = isDispatch
-        ? resolveDispatchedCoreToolName(dispatchedTool)
-        : undefined;
       const dispatchedCall =
         isDispatch && dispatchedCoreToolName && trackedDispatchedTarget === undefined
           ? readDispatchCall(executedArguments, (value) =>
@@ -252,7 +255,7 @@ export function createToolTerminalObserver(
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
     } else if (!preservesFailure) {
-      if (recoverableSkillError && executionStarted) {
+      if (recoverableSkillError && targetExecutionStarted) {
         recoverableSkillError = undefined;
       }
       if (

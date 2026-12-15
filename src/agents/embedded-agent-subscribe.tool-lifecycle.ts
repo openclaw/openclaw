@@ -20,6 +20,7 @@ type ToolTerminal = {
   result: unknown;
   readSanitizedResult: () => unknown;
   isError: boolean;
+  executionStarted?: boolean;
   executedArguments: unknown;
   effectReceipt: ToolEffectReceipt;
 };
@@ -103,6 +104,7 @@ export function createEmbeddedToolLifecycleRunner(
           result,
           readSanitizedResult,
           isError: terminal.isError,
+          executionStarted: terminal.executionStarted,
           executedArguments: terminal.executedArguments ?? toolParams.args,
           effectReceipt: terminal.effectReceipt,
         }),
