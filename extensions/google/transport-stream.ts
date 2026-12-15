@@ -49,6 +49,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
+import { openGoogleInteraction } from "./interactions-opening.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
@@ -717,15 +718,7 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                   }
                 : {}),
           });
-          const iterator = source[Symbol.asyncIterator]();
-          // The adapter emits start only after the guarded HTTP request succeeds.
-          // Retry opening failures, never an error after streaming has started.
-          const first = await iterator.next();
-          if (!first.done && first.value.type === "error" && !perUserQuota) {
-            await iterator.return?.();
-            throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
-          }
-          return { first, iterator };
+          return openGoogleInteraction(source, perUserQuota);
         };
         const apiKeys = collectGoogleTransportApiKeys(model, options, apiKey);
         const opened =
