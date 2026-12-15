@@ -598,6 +598,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
     resolveQaChannelDriverSelection(profileReport.channelDriver);
   const executionSelection = resolveQaRunProfileExecutionSelection({
     scenarios: executionScenarios,
+    explicitScenarioSelection: requestedScenarioIds.length > 0,
     providerMode: normalizedProviderMode,
     primaryModel,
     channelDriver: profileReport.channelDriver,

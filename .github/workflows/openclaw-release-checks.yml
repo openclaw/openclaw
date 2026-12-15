@@ -2039,8 +2039,7 @@ jobs:
           set -euo pipefail
 
           scenario_args=()
-          # Keep candidate and baseline scenario coverage symmetric for the parity report.
-          if [[ "$QA_RELEASE_PROFILE" == beta ]]; then
+          if [[ "$QA_RELEASE_PROFILE" == beta && -f qa/scenarios/models/google-ai-ultra-oauth.yaml ]]; then
             scenario_args+=(--scenario google-ai-ultra-oauth)
           fi
           case "${QA_PARITY_LANE}" in

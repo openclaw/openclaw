@@ -56,6 +56,27 @@ it("selects the packaged first-run journey for release container setup", () => {
   expect(profile?.scenarioRefs).toContain(onboarding?.sourcePath);
 });
 
+it("keeps Google Ultra in taxonomy coverage but requires explicit execution", () => {
+  const id = "google-ai-ultra-oauth";
+  const { profile } = readProfile("all");
+  const scenario = readQaScenarioById(id);
+  expect(profile?.scenarioRefs).toContain(scenario.sourcePath);
+  const ordinary = resolveQaProfileScenarios({ profile: "all", providerMode: "live-frontier" });
+  expect(ordinary.scenarios.some(({ id: candidate }) => candidate === id)).toBe(false);
+  expect(ordinary.excludedScenarios).toContainEqual({
+    scenario,
+    reasons: ["requires explicit scenario selection"],
+  });
+  expect(
+    resolveQaProfileScenarios({
+      profile: "all",
+      providerMode: "live-frontier",
+      primaryModel: "google/gemini-3.5-flash-lite",
+      scenarioIds: [id],
+    }).scenarios,
+  ).toEqual([scenario]);
+});
+
 it("derives channel defaults from catalog metadata and lane constraints", () => {
   const live = transportScenarios({ channelId: "telegram", providerMode: "live-frontier" });
   const mock = transportScenarios({ channelId: "telegram", providerMode: "mock-openai" });

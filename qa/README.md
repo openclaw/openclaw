@@ -22,8 +22,9 @@ Operator workflows:
 
 ### Google AI Ultra OAuth refresh and text turn
 
-Beta parity selects the Google AI Ultra scenario in mock mode. To rerun just
-that scenario with the Crabline fixture:
+Beta parity selects the Google AI Ultra scenario in mock mode when the selected
+checkout contains it. Broad taxonomy profiles do not run it by default. To
+rerun just that scenario with the Crabline fixture:
 
 ```bash
 pnpm openclaw qa suite --provider-mode mock-openai --scenario google-ai-ultra-oauth

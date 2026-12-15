@@ -90,6 +90,7 @@ export function resolveQaRunProfileMembership(
 }
 
 export function resolveQaRunProfileExecutionSelection(params: {
+  explicitScenarioSelection?: boolean;
   scenarios: readonly QaSeedScenarioWithSource[];
   providerMode: QaProviderMode;
   primaryModel: string;
@@ -104,6 +105,13 @@ export function resolveQaRunProfileExecutionSelection(params: {
   const excludedScenarios: Array<{ scenario: QaSeedScenarioWithSource; reasons: string[] }> = [];
   for (const scenario of params.scenarios) {
     const reasons: string[] = [];
+    if (
+      scenario.execution.kind === "script" &&
+      scenario.execution.explicitOnly &&
+      !params.explicitScenarioSelection
+    ) {
+      reasons.push("requires explicit scenario selection");
+    }
     if (params.executionKind && scenario.execution.kind !== params.executionKind) {
       reasons.push(`execution.kind=${params.executionKind}`);
     }
@@ -201,6 +209,7 @@ export function resolveQaProfileScenarios(params: {
     reasons.push(
       ...resolveQaRunProfileExecutionSelection({
         scenarios: [scenario],
+        explicitScenarioSelection: Boolean(params.scenarioIds?.length),
         providerMode,
         primaryModel,
         channelDriver,

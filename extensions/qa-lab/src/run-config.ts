@@ -337,6 +337,7 @@ export function resolveQaLabRunPlan(params: {
   });
   const profileExecution = resolveQaRunProfileExecutionSelection({
     scenarios: laneScenarios,
+    explicitScenarioSelection,
     providerMode: selection.providerMode,
     primaryModel: selection.primaryModel,
     channelDriver: selection.channelDriver,

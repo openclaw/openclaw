@@ -17,6 +17,7 @@ scenario:
     - test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
   execution:
     kind: script
+    explicitOnly: true
     timeoutMs: 180000
     path: test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
     summary: Beta uses Crabline in mock-openai. Explicit live-frontier runs require an approved same-host Google AI Ultra profile.
