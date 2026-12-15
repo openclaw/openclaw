@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -8,9 +8,6 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryProviderHandle } from "../plugins/memory-provider-runtime-types.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
-import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -32,6 +29,32 @@ vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOrigina
 });
 // mock-isolation: a native provider is loaded without activating a real plugin.
 vi.mock("../plugins/memory-state.js", () => ({ resolveLoadedMemoryProviderKind: () => "native" }));
+// The requester's profile access is the owner check this occurrence runs.
+const profiles = vi.hoisted(() => ({ revoked: new Set<string>() }));
+vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
+  captureResidentUserProfileAccess: (profileId: string) => {
+    const assertCurrent = () => {
+      if (profiles.revoked.has(profileId)) {
+        throw new Error("profile revoked");
+      }
+    };
+    return {
+      assertCurrent,
+      readCurrentFacts: () => {
+        assertCurrent();
+        return {
+          profileId,
+          emails: [],
+          assignedRole: null,
+          githubLogin: null,
+          openclawIdAccountIds: [],
+        };
+      },
+    };
+  },
+}));
+
 const { fakeSessionOwner } = await import("../plugins/memory-audience.test-support.js");
 const { bindMemoryProvider } = await import("../plugins/memory-provider-adapter.js");
 const { resolveEmbeddedAttemptMemoryAudience } =
@@ -43,33 +66,14 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
 const STORE_PATH = "/tmp/openclaw-scheduled-memory/main.sqlite";
-let OWNER_PROFILE: string;
-let releaseProfiles: (() => void) | undefined;
-const CFG: OpenClawConfig = {
-  gateway: {
-    roles: {
-      default: "member",
-      definitions: {
-        member: { agents: "*", sessions: { others: "view" }, scopes: ["operator.cron"] },
-        admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
-      },
-    },
-  },
-};
+const OWNER_PROFILE = "owner-profile";
 const PARENT_SESSION = randomUUID();
 const RUN_SESSION = randomUUID();
 
-beforeEach(async () => {
+beforeEach(() => {
   fakeSessionOwner.reset();
+  profiles.revoked.clear();
   clearRuntimeConfigSnapshot();
-  setRuntimeConfigSnapshot(CFG);
-  OWNER_PROFILE = ensureProfileForEmail("memory-requester@example.test").id;
-  setUserProfileRole(OWNER_PROFILE, "admin");
-  releaseProfiles = (await prepareUserProfileCatalog()).release;
-});
-afterEach(() => {
-  releaseProfiles?.();
-  releaseProfiles = undefined;
 });
 
 function storedJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
@@ -111,7 +115,7 @@ function bindToRun(raw: MemoryProviderHandle, audience: MemoryAudience) {
 async function runOccurrence(
   job: CronStoredJob,
   beforeRun?: () => void,
-  config: () => OpenClawConfig = () => CFG,
+  config: () => OpenClawConfig = () => ({}),
 ) {
   const identity = { agentId: "main", sessionKey: RUN_KEY };
   const runRow = { sessionId: RUN_SESSION, updatedAt: 1 };
@@ -248,7 +252,7 @@ it("drops owner-private memory on the next run after the requester loses owner s
   expect(raw.health).toHaveBeenCalledOnce();
   first.settle();
   expect(fakeSessionOwner.activeLeases).toBe(0);
-  setUserProfileRole(OWNER_PROFILE, "member");
+  profiles.revoked.add(OWNER_PROFILE);
   const next = await runOccurrence(storedJob());
   for (const audience of next.audiences) {
     expect(audience).toMatchObject({ kind: "conversation", sessionKey: PARENT_KEY });
@@ -258,7 +262,7 @@ it("drops owner-private memory on the next run after the requester loses owner s
 
 it("drops owner-private memory when the requester loses owner status while the run waits", async () => {
   setParent("direct");
-  const run = await runOccurrence(storedJob(), () => setUserProfileRole(OWNER_PROFILE, "member"));
+  const run = await runOccurrence(storedJob(), () => profiles.revoked.add(OWNER_PROFILE));
   // Both the embedded and the CLI runtime resolve only the conversation's memory.
   expect(run.audiences).toEqual([
     expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
@@ -333,7 +337,7 @@ it("gives a key-only job created in a group only that group's memory", async () 
 
 it("checks a key-only job's recorded requester before owner-private memory", async () => {
   setParent("direct");
-  setUserProfileRole(OWNER_PROFILE, "member");
+  profiles.revoked.add(OWNER_PROFILE);
   const run = await runOccurrence(
     keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
   );
