@@ -1,5 +1,6 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -775,6 +776,91 @@ describe("prepared model support admission", () => {
       });
       const runtime = choice.kind === "ready" ? choice.runtimeId : choice.kind;
       expect(runtime === "native-test" ? runtime : "not-native").toBe(expected);
+    },
+  );
+
+  it.each([
+    { saved: "available", vouched: true, expected: { kind: "set", runtime: "native-test" } },
+    { saved: "disabled", vouched: true, expected: "rejected" },
+    { saved: "unloaded", vouched: true, expected: "rejected" },
+    { saved: "no longer compatible", vouched: true, expected: "rejected" },
+    {
+      saved: "incompatible with the target",
+      vouched: false,
+      expected: { kind: "set", runtime: "openclaw", replace: true },
+    },
+    {
+      saved: "from another provider",
+      vouched: true,
+      expected: { kind: "set", runtime: "openclaw", replace: true },
+    },
+  ] as const)(
+    "keeps a saved runtime that is $saved on a model-only switch",
+    async ({ saved, vouched, expected }) => {
+      vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+        kind: "routes",
+        routes: [
+          {
+            api: "openai-responses",
+            baseUrl: "https://native.invalid/v1",
+            authRequirement: "api-key",
+            requestTransportOverrides: "none",
+            runtimePolicy: { compatibleIds: vouched ? ["openclaw", "native-test"] : ["openclaw"] },
+          },
+        ],
+      });
+      const registry =
+        saved === "unloaded"
+          ? createEmptyPluginRegistry()
+          : harnessRegistry("native-test", {
+              label: "Native test",
+              authBootstrap: "harness",
+              modelCatalogProviderIds: ["native-test", "fixture"],
+              autoSelection: { providerIds: ["native-test"] },
+              supports: ({ modelProvider }) =>
+                saved === "disabled"
+                  ? { supported: false, reason: "Native test is disabled in Models settings." }
+                  : saved === "no longer compatible"
+                    ? { supported: false, reason: "Native test cannot use this route." }
+                    : {
+                        supported:
+                          modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") ===
+                          true,
+                      },
+              readModelCatalogReadiness: () => ({
+                accountType: "subscription",
+                authMode: "oauth",
+              }),
+            });
+      const owner = publish(() => true, cfg, {
+        pluginRegistry: registry,
+        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+        configuredRuntimeModels: runtimeModel(
+          responseModel("fixture", "native", "https://native.invalid/v1"),
+        ),
+      });
+      bindPreparedModelRuntimeAuth(owner, {
+        store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
+      });
+      const prepared = await prepareModelSelectionRuntime({
+        cfg,
+        agentId: "main",
+        provider: "fixture",
+        ...(saved === "from another provider" ? { previousProvider: "other" } : {}),
+        model: "native",
+        catalog: [nativeRow],
+        hydrateThinkingCatalog: false,
+        sessionEntry: { agentRuntimeOverride: "native-test" },
+      });
+      if (expected === "rejected") {
+        expect(prepared).toEqual({
+          status: "rejected",
+          reason: "invalid-runtime",
+          message: expect.stringContaining('Runtime "native-test" is not available'),
+        });
+      } else {
+        expect(prepared).toMatchObject({ status: "ready", runtime: expected });
+      }
     },
   );
 
