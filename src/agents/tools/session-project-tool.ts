@@ -182,12 +182,16 @@ export function createSessionProjectTool(
         formatResult: JSON.stringify,
         formatUndeliveredNotice: (result, workError) => {
           if (result?.status === "moved") {
-            return "OpenClaw couldn’t continue the turn after the move.";
+            return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
           }
           if (workError instanceof ProjectMoveDeclinedError) {
-            return "This conversation didn’t move. OpenClaw couldn’t continue the turn.";
+            const outcome =
+              workError.reason === "project-unavailable"
+                ? "This conversation didn’t move because that project isn’t available."
+                : "This conversation didn’t move.";
+            return outcome + " Send a message here to continue where you are.";
           }
-          return "OpenClaw couldn’t continue the turn or confirm whether this conversation moved.";
+          return "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.";
         },
         completedToolCall: (result) =>
           result.status === "moved"

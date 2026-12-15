@@ -39,7 +39,14 @@ const log = createSubsystemLogger("gateway/project-move");
 
 // An explicit refusal before the workspace commit. An unexpected error can lose
 // the result after committing, so it does not establish that nothing moved.
-export class ProjectMoveDeclinedError extends Error {}
+export class ProjectMoveDeclinedError extends Error {
+  constructor(
+    message: string,
+    readonly reason?: "project-unavailable",
+  ) {
+    super(message);
+  }
+}
 
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
@@ -139,6 +146,7 @@ export async function moveSessionIntoProject(params: {
       if (!project || project.source === "workspace") {
         throw new ProjectMoveDeclinedError(
           `Project ${params.projectId} is not available to you; nothing was moved.`,
+          "project-unavailable",
         );
       }
       const projectRoot = await resolveSessionProjectRootForRecord(project, true);

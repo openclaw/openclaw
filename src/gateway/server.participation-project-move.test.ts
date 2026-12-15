@@ -260,9 +260,15 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         }
       }
       expect(notices).toEqual([
-        ["OpenClaw couldn’t continue the turn after the move."],
-        ["This conversation didn’t move. OpenClaw couldn’t continue the turn."],
-        ["OpenClaw couldn’t continue the turn or confirm whether this conversation moved."],
+        [
+          "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.",
+        ],
+        [
+          "This conversation didn’t move because that project isn’t available. Send a message here to continue where you are.",
+        ],
+        [
+          "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.",
+        ],
       ]);
     },
     { tools: { profile: "minimal", alsoAllow: ["session_project"] } },
