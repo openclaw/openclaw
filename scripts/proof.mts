@@ -11,7 +11,8 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 
 const scenario = "chat/stop-reconnect";
 const file = "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts";
-const usage = `Usage: pnpm proof ${scenario}\n  Offline Stop → reconnect → Retry one → Resume the rest → reload.\n  ${file}`;
+const handoff = "ui/src/pages/chat/chat-send-settings.test.ts";
+const usage = `Usage: pnpm proof ${scenario}\n  Automatic first-turn handoff: ${handoff}\n  Offline Stop → reconnect → Retry one → Resume the rest → reload: ${file}`;
 
 async function main() {
   const [name, ...extra] = process.argv.slice(2);
@@ -41,32 +42,37 @@ async function main() {
     );
     await prepareWorkerDarwinNativeAssets(process.cwd(), resolveFsSafePackageManifest());
   }
-  const spec = createPnpmRunnerSpawnSpec({
-    pnpmArgs: ["test:ui:e2e", file, "-t", scenario, "--reporter=verbose"],
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
   let verified = false;
-  const code = await runManagedCommand({
-    bin: spec.command,
-    args: spec.args,
-    ...spec.options,
-    onReady(child) {
-      for (const [source, target] of [
-        [child.stdout, process.stdout],
-        [child.stderr, process.stderr],
-      ] as const) {
-        if (source) {
-          source.pipe(target, { end: false });
-          createInterface({ input: source }).on("line", (line) => {
-            verified ||= line.includes(`[proof:${scenario}]`);
-          });
+  for (const pnpmArgs of [
+    ["test", handoff, "--maxWorkers=1"],
+    ["test:ui:e2e", file, "-t", scenario, "--reporter=verbose"],
+  ]) {
+    const spec = createPnpmRunnerSpawnSpec({
+      pnpmArgs,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const code = await runManagedCommand({
+      bin: spec.command,
+      args: spec.args,
+      ...spec.options,
+      onReady(child) {
+        for (const [source, target] of [
+          [child.stdout, process.stdout],
+          [child.stderr, process.stderr],
+        ] as const) {
+          if (source) {
+            source.pipe(target, { end: false });
+            createInterface({ input: source }).on("line", (line) => {
+              verified ||= line.includes(`[proof:${scenario}]`);
+            });
+          }
         }
-      }
-    },
-  });
-  if (code !== 0) {
-    return code;
+      },
+    });
+    if (code !== 0) {
+      return code;
+    }
   }
   if (!verified) {
     throw new Error(
