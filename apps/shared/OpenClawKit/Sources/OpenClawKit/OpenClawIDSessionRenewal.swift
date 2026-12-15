@@ -89,11 +89,12 @@ public actor OpenClawIDSessionRenewal {
     }
 
     /// Revokes the refresh token at the issuer, then deletes the session and the token. Deletion
-    /// does not depend on the issuer answering.
+    /// does not depend on the issuer answering; a sign-in saved meanwhile is kept.
     public func signOut() async {
         _ = await self.exclusive { renewal in
-            if let token = renewal.storage.load()?.refreshToken { try? await renewal.issuer.revoke(token) }
-            renewal.storage.save(nil)
+            guard let saved = renewal.storage.load() else { return nil }
+            if let token = saved.refreshToken { try? await renewal.issuer.revoke(token) }
+            if renewal.storage.load() == saved { renewal.storage.save(nil) }
             return nil
         }
     }

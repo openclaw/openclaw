@@ -121,6 +121,14 @@ struct OpenClawIDSessionRenewalTests {
         #expect(await renewal.session() == nil)
     }
 
+    @Test func `sign out keeps a sign in saved while the issuer answers`() async {
+        let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 6 * 3600))
+        let replacement = Self.session(expiresIn: 12 * 3600).with(refreshToken: "rt_new")
+        await http.onRevoke { storage.save(replacement) }
+        await renewal.signOut()
+        #expect(storage.load() == replacement)
+    }
+
     // MARK: Fixtures
 
     private static func fixture(saved: OpenClawIDDiscoverySession?)
@@ -181,6 +189,7 @@ struct OpenClawIDSessionRenewalTests {
         private var revokeStatus = 200
         private var discoveryDown = false
         private var tokenHook: (@Sendable () -> Void)?
+        private var revokeHook: (@Sendable () -> Void)?
 
         func reply(token: OpenClawIDNodeEnrollmentHTTPResponse?) {
             self.token = token
@@ -196,6 +205,10 @@ struct OpenClawIDSessionRenewalTests {
 
         func onToken(_ hook: @escaping @Sendable () -> Void) {
             self.tokenHook = hook
+        }
+
+        func onRevoke(_ hook: @escaping @Sendable () -> Void) {
+            self.revokeHook = hook
         }
 
         func send(_ request: URLRequest) async throws -> OpenClawIDNodeEnrollmentHTTPResponse {
@@ -222,6 +235,7 @@ struct OpenClawIDSessionRenewalTests {
                 guard let token = self.token else { throw URLError(.notConnectedToInternet) }
                 return token
             case "/api/auth/oauth2/revoke":
+                self.revokeHook?()
                 return .init(status: self.revokeStatus, body: Data())
             case "/v1/sessions":
                 if self.discoveryDown { throw URLError(.timedOut) }
