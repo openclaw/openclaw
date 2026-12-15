@@ -1506,10 +1506,16 @@ final class NodeAppModel {
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
         self.talkMode.newChatDraftProjectPreparation = { [weak self] sessionKey in
-            guard let viewModel = self?.chatPresentation.viewModel, viewModel.sessionKey == sessionKey else {
-                return !OpenClawChatViewModel.isProjectDraftKey(sessionKey)
+            if let viewModel = self?.chatPresentation.viewModel, viewModel.sessionKey == sessionKey {
+                return await viewModel.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
             }
-            return await viewModel.prepareNewChatDraftProjectForTurn(focusedSessionKey: sessionKey)
+            guard OpenClawChatViewModel.isProjectDraftKey(sessionKey) else { return true }
+            guard let self, let route = await self.operatorSession.currentRoute() else { return false }
+            let target = IOSGatewayChatTransport.sessionTarget(for: sessionKey, selectedAgentID: self.chatAgentId)
+            let bound = await OpenClawChatViewModel.projectBinding(for: target.sessionKey) {
+                try await self.operatorSession.request($0, ifCurrentRoute: route)
+            }
+            return bound == true
         }
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default

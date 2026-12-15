@@ -318,6 +318,7 @@ struct IOSGatewayChatTransportTests {
         emptyHistory: Bool = false,
         historyUnavailable: Bool = false,
         descriptorUnavailable: Bool = false,
+        settingsOnly: Bool = false,
         modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -385,12 +386,12 @@ struct IOSGatewayChatTransportTests {
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
-                case "sessions.describe" where historyUnavailable && !emptyHistory:
+                case "sessions.describe" where !emptyHistory:
                     try String(decoding: JSONSerialization.data(withJSONObject: [
                         "session": [
                             "key": #require(request.params["key"]?.value as? String),
                             "sessionId": "bound",
-                        ],
+                        ].merging(settingsOnly ? [:] : ["projectId": "sample-studio"]) { _, value in value },
                     ]), as: UTF8.self)
                 case "sessions.describe": #"{"session":null}"#
                 case "chat.history" where emptyHistory:
@@ -1418,6 +1419,39 @@ struct IOSGatewayChatTransportTests {
             #expect(moved.attachments.map(\.attachment.data) == [data])
             #expect(await store.loadComposerDraft(key: key)?.attachments.isEmpty == true)
         }
+    }
+
+    @Test(.testWaitLimit, arguments: [false, true]) @MainActor
+    func `restored settings and offscreen Talk require a real project binding`(bound: Bool) async throws {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let app = NodeAppModel(talkMode: manager)
+        defer { manager.stop() }
+        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
+        try await self.withSessionTransport(
+            gateway: app.operatorSession,
+            healthOK: true,
+            settingsOnly: !bound,
+            modelCatalog: {
+                #"{"models":[{"id":"other","name":"Other","provider":"fixture"}]}"#
+            }) { transport, recorder in
+                let model = OpenClawChatViewModel(sessionKey: key, transport: transport)
+                defer { model.detachTransport() }
+                model.load()
+                await model.bootstrapTask?.value
+                await model.loadComposerCapabilities(force: true)
+                #expect(model.requiresNewChatDestination == !bound)
+                #expect(model.composerModelMutationAvailable == bound)
+                model.selectModel("fixture/other")
+                await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
+                let patches = await recorder.all().filter { $0.method == "sessions.patch" }
+                #expect(patches.count == (bound ? 1 : 0))
+                try #require(app.chatPresentation.viewModel?.sessionKey != key)
+                let prepare = try #require(manager.newChatDraftProjectPreparation)
+                app.synchronizeTalkSessionKey(key)
+                #expect(await prepare(key) == bound)
+                #expect(app.chatPresentation.viewModel?.sessionKey != key)
+                #expect(await recorder.all().allSatisfy { $0.method != "sessions.create" && $0.method != "chat.send" })
+            }
     }
 
     enum RestoredDestination: CaseIterable {

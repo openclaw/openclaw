@@ -67,17 +67,21 @@ extension OpenClawChatViewModel {
             : OpenClawChatComposerCapabilityCatalog()
     }
 
+    private var canChangeDraftSettings: Bool {
+        !self.requiresNewChatDestination && (!self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey)
+    }
+
     var composerCapabilityControlsAvailable: Bool {
-        self.composerCapabilityCatalog.sessionSettingsAvailable
+        self.canChangeDraftSettings && self.composerCapabilityCatalog.sessionSettingsAvailable
     }
 
     var composerModelMutationAvailable: Bool {
-        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        guard self.canChangeDraftSettings else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.modelMutationAvailable
     }
 
     var composerEffortMutationAvailable: Bool {
-        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        guard self.canChangeDraftSettings else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.effortMutationAvailable
     }
 
@@ -97,7 +101,7 @@ extension OpenClawChatViewModel {
     }
 
     public var composerVerboseMutationAvailable: Bool {
-        guard !self.isSubmittingDraft || self.newChatDraft?.key != self.sessionKey else { return false }
+        guard self.canChangeDraftSettings else { return false }
         return !self.supportsComposerCapabilities || self.composerCapabilityCatalog.verboseMutationAvailable
     }
 

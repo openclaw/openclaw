@@ -1253,36 +1253,44 @@ extension OpenClawChatViewModel {
 
     public var requiresNewChatDestination: Bool {
         #if os(iOS)
-        guard self.newChatDraft?.key != self.sessionKey,
-              self.sessionId == nil, self.restoredProjectSessionExists != true,
-              Self.isProjectDraftKey(self.sessionKey)
-        else { return false }
-        return self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
+        self.newChatDraft?.key != self.sessionKey && self.projectBindingConfirmed != true &&
+            Self.isProjectDraftKey(self.sessionKey) &&
+            ChatPayloadDecoding.trimmedNonEmptyString(self.activeSessionEntry()?.projectId) == nil
         #else
         return false
         #endif
     }
 
     public var restoredDraftBindingUnknown: Bool {
-        self.requiresNewChatDestination && !self.hasLoadedLiveHistory && self.restoredProjectSessionExists == nil
+        self.requiresNewChatDestination && self.projectBindingConfirmed == nil
     }
 
-    func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
-        guard self.restoredDraftBindingUnknown, let gateway = self.transport as? any OpenClawChatGatewayTransport
-        else { return }
-        let key = self.composerSessionKey(for: session.key)
+    public static func projectBinding(
+        for key: String,
+        request: (OpenClawChatGatewayRequest) async throws -> Data) async -> Bool?
+    {
         struct Descriptor: Decodable {
             let session: OpenClawChatSessionEntry?
         }
-        let request = OpenClawChatGatewayRequest(
+        let lookup = OpenClawChatGatewayRequest(
             method: "sessions.describe",
             params: ["key": .init(key)],
             timeoutMs: 4000)
-        guard let data = try? await gateway.requestChatGateway(request),
-              self.isCurrentSession(session), self.restoredDraftBindingUnknown,
+        guard let data = try? await request(lookup),
               let descriptor = try? JSONDecoder().decode(Descriptor.self, from: data)
+        else { return nil }
+        guard let entry = descriptor.session, entry.key == key else { return false }
+        return ChatPayloadDecoding.trimmedNonEmptyString(entry.projectId) != nil
+    }
+
+    func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
+        guard self.requiresNewChatDestination, let gateway = self.transport as? any OpenClawChatGatewayTransport
         else { return }
-        self.restoredProjectSessionExists = descriptor.session != nil
+        let confirmed = await Self.projectBinding(for: self.composerSessionKey(for: session.key)) {
+            try await gateway.requestChatGateway($0)
+        }
+        guard self.isCurrentSession(session), self.requiresNewChatDestination else { return }
+        self.projectBindingConfirmed = confirmed
     }
 
     public var isNewChatDraft: Bool {
@@ -1413,6 +1421,7 @@ extension OpenClawChatViewModel {
                 projectID: project.id,
                 worktree: project.worktree)
             guard self.isCurrentSession(session) else { return false }
+            self.projectBindingConfirmed = true
             self.newChatDraft?.projectApplied = true
             return true
         } catch {

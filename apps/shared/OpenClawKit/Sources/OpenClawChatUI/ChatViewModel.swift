@@ -44,7 +44,7 @@ public final class OpenClawChatViewModel {
     }
 
     var newChatDraft: NewChatDraft?
-    var restoredProjectSessionExists: Bool?
+    var projectBindingConfirmed: Bool?
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
@@ -1158,11 +1158,12 @@ extension OpenClawChatViewModel {
             preservingHeldHistory: context.preservingHeldHistory,
             openingPage: openingPage)
         guard self.isCurrentBootstrap(context) else { return }
+        #if os(iOS)
+        await self.resolveRestoredDraftBinding(for: context.session)
+        guard self.isCurrentBootstrap(context) else { return }
+        #endif
         guard history.applied else {
             if let error = history.error { self.reportChatLoadFailure(error) }
-            #if os(iOS)
-            await self.resolveRestoredDraftBinding(for: context.session)
-            #endif
             return
         }
         _ = await branchRefresh
@@ -1450,7 +1451,7 @@ extension OpenClawChatViewModel {
 
     /// Clears state owned by the current session/agent before a new identity can consume events.
     func clearSessionOwnedState(preservingTranscriptPresentation: Bool = false) {
-        self.restoredProjectSessionExists = nil
+        self.projectBindingConfirmed = nil
         self.resetSessionPullRequests()
         self.activityChildren = ChatActivityChildren()
         self.goalActivity = ChatGoalActivity()
