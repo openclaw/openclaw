@@ -127,6 +127,7 @@ describe("simulator capability pair", () => {
     dependencies.create = async (...args) => ({
       ...(await create(...args)),
       testCapabilities: async () => {
+        events.push(`${args[0]}:test`);
         const result = passingResults();
         result.testNodes[0]!.nodeType = "UI test bundle";
         result.testNodes[0]!.children[0]!.nodeIdentifier = "private-result-identifier";
