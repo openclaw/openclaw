@@ -57,11 +57,6 @@ type ModelRequest = {
   tools?: Array<{ function?: { name: string } }>;
 };
 
-// Opt-in release E2E: supply an existing, writable, non-symlink directory below
-// /agent or /sandbox (e.g. a container mount) as OPENCLAW_TEST_OPENSHELL_ROOT.
-// The schema's real sandbox-path restriction is not bypassed for a host temp dir.
-// Only OpenShell's external exec/identity transport and model HTTP are fixtures;
-// configure, pairing, native processes, File Transfer, bootstrap and restart are real.
 it.skipIf(process.platform === "win32" || !sandboxRoot)(
   "keeps configured agent files canonical across native sessions and Gateway restart",
   async ({ signal }) => {
@@ -101,7 +96,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
         'if (JSON.stringify(command) === JSON.stringify(["openclaw", "node", "identity", "--json"])) {',
         "  console.log(JSON.stringify({deviceId:" + JSON.stringify(identity.deviceId) + "}));",
         '} else if (command[0] === process.execPath && command[1] === "-e" && command.length === 3) {',
-        // Execute the production validation script, rather than supplying its expected answer.
         '  const result = spawnSync(process.execPath, command.slice(1), { stdio: "inherit" });',
         "  if (result.error) throw result.error;",
         "  process.exitCode = result.status ?? 1;",
@@ -138,7 +132,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
     const frameMarks = new Map<string, number>();
     const providerErrors: unknown[] = [];
     const failed = createDeferred<never>();
-    // Mark rejection handled even if a provider assertion fails between awaited RPCs.
     void failed.promise.catch(() => {});
     const checked = <T>(promise: Promise<T>) =>
       withinTest(Promise.race([promise, failed.promise]), signal);
@@ -172,8 +165,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
           if (frameMark === undefined || !node) {
             throw new Error("missing node boundary observation");
           }
-          // The wire fixture records before all handler dispatch, including preflight
-          // reads. Zero matching frames means the node performed no target-path I/O.
           const frames = node.frames
             .slice(frameMark)
             .filter(
@@ -293,7 +284,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
           },
           mutateConfig: (config) => {
             config.agents!.defaults!.skipBootstrap = true;
-            // The fixed endpoint declares a non-reasoning model on the node.
             config.agents!.defaults!.thinkingDefault = "off";
             config.agents!.entries!.qa!.workspace = localRoot;
             config.agents!.entries!.qa!.tools = {
@@ -334,7 +324,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
                     },
                   },
                 },
-                // Exercise the runtime policy actually seeded by the production CLI.
                 "file-transfer": {
                   enabled: true,
                   config: { policyVersion: 2, nodes: {} },
@@ -487,8 +476,6 @@ it.skipIf(process.platform === "win32" || !sandboxRoot)(
         const beforeRevoke = await operator.request<{ hash: string }>("config.get", {});
         const connections = operatorConnections;
         const processId = gateway.pid;
-        // config.patch waits for the production runtime-application receipt, not
-        // just persistence or the earlier config.changed notification.
         const applied = await operator.request<{
           hash: string;
           sentinel: { payload: { stats: { requiresRestart: boolean } } };

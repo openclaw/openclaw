@@ -200,7 +200,6 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
         expect(abandoned).not.toHaveBeenCalled();
         expect(legacyAbandoned).toHaveBeenCalledOnce();
       } else {
-        // Wrappers abandon through the lifecycle; that must not consume a second retry.
         await combined.lifecycle?.onAbandoned();
         expect(abandoned).toHaveBeenCalledOnce();
       }
@@ -231,8 +230,6 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     const combined = fanInChannelIngressLifecycles([first, second, third]);
 
     await expect(combined.lifecycle?.onAdopted()).rejects.toThrow("claim reclaimed");
-    // The delivery catch abandons after a failed handoff; every claim must
-    // already carry a disposition by then rather than wait for recovery.
     await combined.abandon(new Error("delivery failed"));
 
     expect(order).toEqual(["adopted:first", "failed:second", "failed:third"]);

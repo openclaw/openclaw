@@ -23,6 +23,7 @@ import { ExtensionIcon } from "./extension-icons.tsx";
 import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginAuthor, renderPluginOfficialBadge } from "./plugin-card.tsx";
 import { renderPluginRowMessage } from "./plugin-row-message.tsx";
+import { PluginPreviewIcon } from "./preview-identity.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
@@ -49,8 +50,7 @@ function renderPluginSecurityAudit(status: string, auditUrl: string | null | und
         <h2 class="settings-section__heading oc-settings-section-title">
           {t("pluginsPage.detailSecurity")}
         </h2>
-        {/* Outside the audit link, whose page preview replaces any hint nested in it,
-            and outside the heading, whose uppercase type the hint would inherit. */}
+        {}
         <openclaw-tooltip
           prop:content={t("pluginsPage.detailSecurityInfo")}
           prop:describe={false}
@@ -316,7 +316,6 @@ function renderPackageRail(
   );
 }
 
-/** The detail rail shared by plugin and Template pages: audit, release facts, then categories. */
 export function renderPackageMetadata(options: {
   loading?: boolean;
   security?: { verdict?: string; auditUrl?: string };
@@ -326,7 +325,6 @@ export function renderPackageMetadata(options: {
   createdAt?: number;
   downloads?: number;
   categories?: readonly string[];
-  /** Plugin pages: every fact is a label above its value in one list, links included. */
   rail?: { links: JSX.Element };
 }): JSX.Element {
   const date = (value: number | undefined) =>
@@ -548,21 +546,21 @@ export function renderPluginCapabilitySection(
 function renderPluginMcpServers(
   names: readonly string[],
   details: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"],
-  description: string | undefined,
+  plugin: PluginMcpPreview["app"],
   onOpen: (server: PluginMcpPreview) => void,
 ): JSX.Element {
+  const app = names.length === 1 ? plugin : undefined;
   return renderPluginCapabilitySection(
-    t(names.length === 1 ? "pluginsPage.detailMcpServer" : "pluginsPage.detailMcpServers"),
+    t("pluginsPage.detailApps"),
     names.map((name) => ({
-      name,
-      onOpen: () =>
-        onOpen({ ...(details?.find((entry) => entry.name === name) ?? { name }), description }),
+      name: app?.name.trim() || name,
+      description: app?.description?.trim(),
+      onOpen: () => onOpen({ ...details?.find((entry) => entry.name === name), name, app }),
     })),
-    () => <Icon name="server" />,
+    () => <PluginPreviewIcon icon="server" iconUrl={app?.iconUrl} />,
   );
 }
 
-// Ordered, route-local artwork describes user capabilities, not runtime plumbing.
 const pluginCapabilityPaths = {
   speechProviders: "M3 5h8M7 5v10m-3 0h6m3-5h3l4-4v14l-4-4h-3Zm9 0v6",
   realtimeTranscriptionProviders:
@@ -621,7 +619,7 @@ export function renderPluginContentCapabilities(params: {
   toolsDescription?: string;
   mcpServers: readonly string[];
   mcpServerDetails?: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"];
-  mcpDescription?: string;
+  plugin?: PluginMcpPreview["app"];
   onOpenMcpServer: (server: PluginMcpPreview) => void;
 }): JSX.Element {
   return (
@@ -652,7 +650,7 @@ export function renderPluginContentCapabilities(params: {
       {renderPluginMcpServers(
         params.mcpServers,
         params.mcpServerDetails,
-        params.mcpDescription,
+        params.plugin,
         params.onOpenMcpServer,
       )}
     </>

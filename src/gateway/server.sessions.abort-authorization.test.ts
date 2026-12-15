@@ -102,7 +102,6 @@ async function startNativeRun(owner: Awaited<ReturnType<typeof openOperator>>, n
   let requestId: string | undefined;
   let terminal: ReturnType<typeof onceMessage> | undefined;
   const finishCommand = () => {
-    // Start the response deadline only when this modeled command can finish.
     terminal ??= onceMessage(
       owner.ws,
       (frame) =>
@@ -130,7 +129,6 @@ async function startNativeRun(owner: Awaited<ReturnType<typeof openOperator>>, n
       isAborted: () => runController.signal.aborted,
       isStreaming: () => !runController.signal.aborted,
     };
-    // Production relays the admitted controller signal into the native attempt.
     command.abortSignal!.addEventListener("abort", abort, { once: true });
     setActiveEmbeddedRun(command.sessionId!, handle, sessionKey);
     await command.onExecutionStarted?.();
@@ -247,8 +245,6 @@ test("rejects a foreign write-only device without cancellation effects", async (
   enqueueFollowupRun(run.sessionKey, queued, { mode: "collect" });
   const queue = getExistingFollowupQueue(run.sessionKey)!;
   try {
-    // A no-op on this same method proves that scope/participation gates admit
-    // this client before the live controller's separate ownership check.
     expect(
       await run.abort(foreign.ws, "sessions.abort", { runId: "no-such-native-run" }),
     ).toMatchObject({ ok: true, payload: { status: "no-active-run" } });
@@ -257,7 +253,6 @@ test("rejects a foreign write-only device without cancellation effects", async (
       error: { code: "INVALID_REQUEST", message: "unauthorized" },
     });
     const result = await run.abort(foreign.ws, "sessions.abort", { clearQueued: true });
-    // Drain the real publisher, then cross a same-socket response barrier.
     await flushPendingSessionsChangedEvents();
     await subscribe(owner.ws);
     expect
@@ -271,13 +266,10 @@ test("rejects a foreign write-only device without cancellation effects", async (
     expect.soft(queue.items).toEqual([queued]);
     expect.soft(queue.abortController.signal.aborted).toBe(false);
     expect.soft(events).toEqual([]);
-    // Witness the same subscription receiving a legitimate abort so the
-    // preceding absence check cannot pass merely because nothing was subscribed.
     expect(await run.abort(owner.ws)).toMatchObject({
       ok: true,
       payload: { status: "aborted", abortedRunId: run.runId },
     });
-    // Join the publisher and cross a same-socket response barrier.
     await flushPendingSessionsChangedEvents();
     await subscribe(owner.ws);
     expect(events).toContain("sessions.changed");
@@ -323,7 +315,6 @@ test.each(["chat.abort", "sessions.abort"])(
       params: run.params(method),
     };
     try {
-      // Explicit scope restrictions still reach, and fail, run ownership checks.
       await expect(callGatewayCli({ ...options, scopes: ["operator.write"] })).rejects.toThrow(
         "unauthorized",
       );

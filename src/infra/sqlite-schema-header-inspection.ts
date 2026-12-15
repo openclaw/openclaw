@@ -14,8 +14,6 @@ import {
 import { SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS } from "./sqlite-snapshot-policy.js";
 import { withSqliteSourceReadDatabase } from "./sqlite-source-handle.js";
 
-/** Fixed metadata inspection in the read-only child; no payload scan or backup
- * unless source journal state requires private recovery/artifact preservation. */
 export async function inspectSqliteSchemaHeaderInProcess(
   pathname: string,
   stagingRoot?: string,
@@ -47,15 +45,11 @@ export async function inspectSqliteSchemaHeaderInProcess(
         }
       });
     } catch (error) {
-      // Only SQLite's recovery-required refusal permits private recovery.
-      // Ordinary I/O, admission, and native close errors must stay failures.
       if (error !== readError || !requiresPrivateRollbackRecovery(canonicalPath, error)) {
         throw error;
       }
     }
   }
-  // An incomplete WAL family would create source sidecars on native open.
-  // The existing snapshot owner also handles hot rollback recovery privately.
   const prepared = await prepareSqliteReadOnlyLocationInProcess(canonicalPath, stagingRoot);
   return readSqliteSchemaHeaderFromSnapshot(
     prepared,

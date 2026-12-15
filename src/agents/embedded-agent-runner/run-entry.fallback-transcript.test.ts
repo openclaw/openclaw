@@ -12,6 +12,7 @@ import {
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
@@ -20,7 +21,6 @@ import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.t
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
-// Provider I/O and plugin preparation are fixtures; fallback decisions and durable writes are real.
 // mock-isolation: Candidate outcomes are explicit; exclude ambient credential-store discovery.
 vi.mock("../auth-profiles/source-check.js", () => ({
   hasAnyAuthProfileStoreSourceAsync: () => false,
@@ -39,7 +39,6 @@ describe("run entry durable fallback notices", () => {
   const backup = "anthropic/claude-haiku-3-5";
   const files = useTempSessionsFixture("fallback-transcript-");
   afterEach(() => {
-    // These cases share one session id and deliberately leave rate-limit stickiness behind.
     resetStickyRateLimitFallbacksForTest();
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
@@ -55,12 +54,15 @@ describe("run entry durable fallback notices", () => {
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
+      accessFallback?: boolean;
+      ultrafastFallback?: { current?: "fast" | "standard" };
+      sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
     const identity = {
       agentId: "main",
-      sessionKey: "agent:main:fallback-notice",
+      sessionKey: options.sessionKey ?? "agent:main:fallback-notice",
       sessionId: "fallback-notice-session",
       runId: "fallback-notice-run",
     };
@@ -91,7 +93,7 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
-          sessionEntry: entry,
+          sessionEntry: loadSessionEntry(scope) ?? entry,
           userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
@@ -129,6 +131,36 @@ describe("run entry durable fallback notices", () => {
               reason: "model_not_found",
             });
           }
+          if (options.accessFallback) {
+            return makeResult({
+              provider,
+              model,
+              text: "Completed answer",
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  cyberAccessProgramFallback: { previous: "daybreak_blue", program: "standard" },
+                },
+              },
+            });
+          }
+          if (options.ultrafastFallback) {
+            const ultrafastFallback = options.ultrafastFallback.current;
+            return makeResult({
+              provider,
+              model,
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  ...(ultrafastFallback ? { ultrafastFallback } : {}),
+                },
+              },
+            });
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -142,12 +174,61 @@ describe("run entry durable fallback notices", () => {
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
 
+  it("completes repeated turns with one durable System Access notice outside model context", async () => {
+    using f = await fixture({ accessFallback: true });
+    for (let turn = 0; turn < 2; turn += 1) {
+      const result = await f.run();
+      expect(result.result.payloads).toEqual([{ text: "Completed answer" }]);
+      expect(result.result.meta.aborted).toBe(false);
+    }
+    const notices = (await loadTranscriptEvents(f.scope)).filter(
+      (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+    );
+    expect(notices).toEqual([
+      expect.objectContaining({
+        type: "custom_message",
+        display: true,
+        excludeFromContext: true,
+        content: "Access level `blue` not available on this model, falling back to `standard`.",
+      }),
+    ]);
+  });
+
+  it.each(["agent:main:fallback-notice", "agent:main:cron:speed-job"])(
+    "records one speed notice per transition in %s",
+    async (sessionKey) => {
+      const speed: { current?: "fast" | "standard" } = { current: "fast" };
+      using f = await fixture({ sessionKey, ultrafastFallback: speed });
+      const notices = [];
+      for (const next of ["fast", "fast", "standard", undefined, "fast"] as const) {
+        speed.current = next;
+        const result = await f.run();
+        expect(result.provider).toBe("openai");
+        notices.push(result.result.meta.ultrafastFallbackNotice);
+      }
+      expect(notices).toEqual(["transcript", undefined, "transcript", undefined, "transcript"]);
+      const messages = (await loadTranscriptEvents(f.scope))
+        .map((event) => asOptionalRecord(event)?.message)
+        .filter(Boolean);
+      const model = "openai/gpt-4.1-mini";
+      expect(messages).toMatchObject(
+        [
+          `Fast: ${model} does not support Ultrafast.`,
+          `Standard: ${model} does not support Ultrafast or Fast.`,
+        ].map((text) => ({
+          content: [{ text: `Requested speed switched from Ultrafast to ${text}` }],
+          openclawDeliveryMirror: { kind: "model-fallback", runId: f.scope.runId, phase: "speed" },
+        })),
+      );
+      expect(readModelFallbackNotice(messages[0])).toBeUndefined();
+    },
+  );
+
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    // Stickiness skips the second transition; this test covers de-duplication across repeated transitions.
     resetStickyRateLimitFallbacksForTest();
     expect((await f.run()).provider).toBe("anthropic");
     expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
@@ -285,7 +366,6 @@ describe("run entry durable fallback notices", () => {
       if (boundary === "observer") {
         await expect(f.run()).rejects.toThrow(message);
       } else {
-        // The backup has returned; cancellation must win settlement and suppress its notice.
         expect((await f.run()).terminal.outcome).toMatchObject({
           status: "error",
           stopReason: "aborted",

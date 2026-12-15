@@ -2,7 +2,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "../infra/errors.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-/** Captured beside the trust decision; consumers never rediscover installation facts. */
 export type PluginTrust = {
   reason:
     | "bundled"
@@ -19,11 +18,9 @@ export type PluginTrust = {
   origin: PluginOrigin | "unknown";
   installSource?: PluginInstallRecord["source"];
   installSpec?: string;
-  /** The loaded install's approved capability review included conversation access. */
   conversationAccessAccepted?: true;
 };
 
-/** The same recorded explanation is rendered by CLI inspection and the runtime refusal. */
 export function formatPluginTrustDiagnostic(trust: PluginTrust): string {
   return [
     `reason=${trust.reason}`,
@@ -69,7 +66,6 @@ export class PluginTrustRefusalError extends Error {
   }
 }
 
-/** Plugins can wrap hook-turn refusals before channel startup sees them. */
 export function isPluginTrustRefusalError(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (current) => [current.cause]).some(
     (candidate) => extractErrorCode(candidate) === PLUGIN_TRUST_REFUSED_CODE,

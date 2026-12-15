@@ -87,7 +87,6 @@ export type ImportedCustomTheme = {
   dark: ThemeTokenMap;
 };
 
-// Validation runs during startup; the lazy importer localizes these failures.
 export class ThemeValidationError extends Error {}
 
 export function requireThemeId(value: string) {
@@ -134,7 +133,6 @@ function normalizeStoredTokenMap(value: Record<string, unknown> | undefined): Th
         : requireSafeCssValue(value[key], key);
     entries.push([key, normalized]);
   }
-  // The ordered token list visits every required key above.
   return Object.fromEntries(entries) as ThemeTokenMap;
 }
 

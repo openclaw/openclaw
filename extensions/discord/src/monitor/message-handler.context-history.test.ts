@@ -1,12 +1,15 @@
 import path from "node:path";
-import { ChannelType, type APIMessage } from "discord-api-types/v10";
+import { ChannelType, GatewayDispatchEvents, type APIMessage } from "discord-api-types/v10";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Message } from "../internal/discord.js";
+import { Client, Message } from "../internal/discord.js";
 import { setDiscordRuntime } from "../runtime.js";
+import { createDiscordHistoryEditWindow } from "./history-edits.js";
+import { DiscordMessageUpdateListener } from "./listeners.js";
 import { buildDiscordMessageProcessContext as buildProcessContext } from "./message-handler.context.js";
 import type { DiscordHistoryEntry } from "./message-handler.history.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
@@ -113,6 +116,122 @@ const writeSession = (
 describe("Discord native recent history through process context", () => {
   beforeEach(() => {
     setDiscordRuntime(createPluginRuntimeMock());
+  });
+
+  it("keeps the latest native caption and cached attachment on the same selected row", async () => {
+    const attachment = {
+      id: "image-899",
+      filename: "delivery.png",
+      url: "https://cdn.discordapp.com/attachments/delivery.png",
+      proxy_url: "https://media.discordapp.net/attachments/delivery.png",
+      size: 12,
+      content_type: "image/png",
+    };
+    const original = nativeMessage(899, "Thursday", {
+      attachments: [attachment],
+      embeds: [{ title: "Removed link preview", description: "Removed description" }],
+      edited_timestamp: "2026-01-01T00:00:09.000200Z",
+    });
+    const laterRest = nativeMessage(900, "REST caption", {
+      edited_timestamp: "2026-01-01T00:00:09.000350Z",
+    });
+    const client = new Client(
+      { clientId: "777", token: "fixture" },
+      { listeners: [new DiscordMessageUpdateListener()] },
+    );
+    const edit = (
+      content: string | undefined,
+      revision: string | null,
+      overrides: Partial<APIMessage> = {},
+    ) =>
+      client.dispatchGatewayEvent(GatewayDispatchEvents.MessageUpdate, {
+        id: original.id,
+        channel_id: original.channel_id,
+        author: original.author,
+        edited_timestamp: revision,
+        content,
+        ...overrides,
+      });
+    const image = { path: "/fixture/delivery.png", contentType: "image/png", messageId: "899" };
+    vi.spyOn(client.rest, "get").mockImplementation(async (url: string) => {
+      if (url === "/channels/c1/messages") {
+        return [laterRest, original];
+      }
+      await edit("stale before REST revision", "2026-01-01T00:00:09.000100Z", { id: laterRest.id });
+      await edit("Friday", "2026-01-01T01:00:09.000300+01:00");
+      await edit("stale during lookup", "2026-01-01T00:00:09.000250Z");
+      return { roles: ["333"], nick: "Reviewer" };
+    });
+    const ctx = await recentContext({
+      client,
+      cached: [
+        { ...cachedEntry("899", "Thursday"), mediaIds: ["attachment:image-899"], media: [image] },
+      ],
+      channelConfig: { allowed: true, roles: ["333"] },
+    });
+    ctx.cfg = { ...ctx.cfg, channels: { discord: { contextVisibility: "allowlist" } } };
+    const historyEdits = createDiscordHistoryEditWindow(client, "c1");
+    const stop = historyEdits.subscribe();
+    const retention = new AbortController();
+    try {
+      const { payload, selected, read } = await (async () => {
+        try {
+          const result = await buildProcessContext({
+            ctx,
+            text: "Which day?",
+            mediaList: [],
+            historyEdits,
+          });
+          const finalized = result?.ctxPayload;
+          expect(finalized?.InboundHistory?.map((row) => row.messageId)).toEqual(["899", "900"]);
+          expect(finalized?.InboundHistory?.[1]?.body).toBe("REST caption");
+          const row = finalized!.InboundHistory![0]!;
+          expect(row.body).toContain("Friday");
+          expect(row.media).toEqual([image]);
+          return {
+            payload: finalized,
+            selected: row,
+            read: historyEdits
+              .replyOptions(finalized!, 20)
+              ?.retainQueuedRows?.(() => [row], retention.signal),
+          };
+        } finally {
+          stop();
+        }
+      })();
+      await edit("Saturday", "2026-01-01T00:00:09.000500Z");
+      await edit("stale queued edit", "2026-01-01T00:00:09.000400Z");
+      await edit("same instant", "2025-12-31T19:00:09.000500-05:00");
+      await edit("no revision", null);
+      await edit("bad revision", "2026-02-30T00:00:09.000600Z");
+      await edit("not this channel", "2026-01-01T00:00:09.000600Z", { channel_id: "other" });
+      await edit("not this author", "2026-01-01T00:00:09.000700Z", {
+        author: { ...original.author, id: "222" },
+      });
+      const latest = selected.body.replace("Friday", "Saturday");
+      expect(read?.(selected)).toBe(latest);
+      expect(payload?.BodyForAgent).toBe("Which day?");
+      await edit("", "2026-01-01T00:00:09.000800Z", { embeds: [] });
+      const cleared = read?.(selected);
+      expect(cleared).toContain("<media:image>");
+      expect(cleared).not.toMatch(
+        /Removed link preview|Removed description|Thursday|Friday|Saturday/,
+      );
+      await edit("", "2026-01-01T00:00:09.000900Z");
+      expect(read?.(selected)).toBe(cleared);
+      await edit(undefined, "2026-01-01T00:00:09.000910Z", {
+        embeds: [{ title: "New preview" }],
+      });
+      expect(read?.(selected)).toContain("New preview");
+      await edit(undefined, "2026-01-01T00:00:09.000920Z", { embeds: [] });
+      expect(read?.(selected)).toBe(cleared);
+      expect(selected.media).toEqual([image]);
+      retention.abort();
+      await edit("after settlement", "2026-01-01T00:00:10.000000Z");
+      expect(read?.(selected)).toBe(cleared);
+    } finally {
+      retention.abort();
+    }
   });
 
   it("keeps quiet ingress quiet, then excludes each debounced original without losing its current text", async () => {
@@ -264,6 +383,45 @@ describe("Discord native recent history through process context", () => {
       }
     },
   );
+
+  it("consumes original cached rows while preserving fresh attachment context", async () => {
+    const selected = cachedEntry("900", "selected");
+    const fresh = cachedEntry("901", "fresh image");
+    fresh.mediaIds = ["attachment:fresh"];
+    fresh.media = [{ path: "/tmp/fresh.png", kind: "image", messageId: "901" }];
+    const ctx = await recentContext({ cached: [selected] });
+    const get = vi.fn(async () => {
+      ctx.guildHistories.get("c1")!.push(fresh);
+      return [nativeMessage(900)];
+    });
+    Object.assign(ctx.client, { rest: { get } });
+    const turn = await buildProcessContext({ ctx, text: "current", mediaList: [] });
+    expect(turn?.ctxPayload.InboundHistory?.[0]).not.toBe(selected);
+    createChannelHistoryWindow({ historyMap: ctx.guildHistories }).clear({
+      historyKey: "c1",
+      limit: 20,
+      capturedEntries: turn!.capturedHistory,
+    });
+    get.mockImplementation(async () => [
+      nativeMessage(901, "fresh image", {
+        attachments: [
+          {
+            id: "fresh",
+            filename: "fresh.png",
+            size: 40,
+            url: "https://cdn.discordapp.com/fresh.png",
+            proxy_url: "https://media.discordapp.net/fresh.png",
+            content_type: "image/png",
+          },
+        ],
+      }),
+    ]);
+    const next = await buildContext(ctx);
+    expect(next?.InboundHistory).toEqual([
+      expect.objectContaining({ messageId: "901", media: fresh.media }),
+    ]);
+    expect(ctx.guildHistories.get("c1")).toEqual([fresh]);
+  });
 
   it.each(["transport failure", "disabled history", "reset tombstone"])(
     "keeps the current turn without stale history on %s",

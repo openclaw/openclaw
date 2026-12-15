@@ -6,8 +6,6 @@ const jsonFields = (column: string, fields: string) =>
     .map((field) => `json_extract(${column}, '$.${field}')`)
     .join(", ");
 
-// Historical readers compare complete column definitions, so ALTER ADD defaults
-// cannot restore v12's NOT NULL columns; rebuild both exact original contracts.
 export const STATE_SCHEMA_13_TO_12_DOWNGRADE_SQL = `
 PRAGMA foreign_keys = OFF;
 BEGIN;

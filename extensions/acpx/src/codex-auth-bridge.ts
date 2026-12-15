@@ -1,7 +1,3 @@
-/**
- * Prepares isolated Codex and Claude ACP wrapper commands for ACPX. The bridge
- * copies safe auth/config state into plugin-owned homes and redacts diagnostics.
- */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -197,7 +193,6 @@ if (openClawCodexConfigs.length > 0) {
 function buildClaudeAcpWrapperScript(installedBinPath?: string): string {
   return buildAdapterWrapperScript({
     displayName: "Claude",
-    // This package is patched in OpenClaw; fallback must not float to an unpatched newer release.
     packageSpec: `${CLAUDE_ACP_PACKAGE}@${CLAUDE_ACP_PACKAGE_VERSION}`,
     binName: CLAUDE_ACP_BIN,
     installedBinPath,
@@ -251,9 +246,7 @@ async function writeAdapterWrapper(
   });
   try {
     await fs.chmod(wrapperPath, 0o755);
-  } catch {
-    // The wrapper is invoked via `node wrapper.mjs`; executable mode is only a convenience.
-  }
+  } catch {}
   return wrapperPath;
 }
 
@@ -413,8 +406,6 @@ function resolveCodexAdapterLaunch(
   if (!maintainedAdapterArgs) {
     return undefined;
   }
-  // The maintained adapter owns its CLI subcommands and forwarded Codex flags.
-  // Only the Zed package and bare legacy forms reach the migration branch above.
   return { args: maintainedAdapterArgs };
 }
 
@@ -433,7 +424,6 @@ function buildClaudeAcpWrapperCommand(
   return configuredCommand ?? buildWrapperCommand(wrapperPath);
 }
 
-/** Prepare ACPX agent commands and isolated auth homes for Codex/Claude adapters. */
 export async function prepareAcpxCodexAuthConfig(params: {
   pluginConfig: ResolvedAcpxPluginConfig;
   runtimeSource?: string;
@@ -448,7 +438,6 @@ export async function prepareAcpxCodexAuthConfig(params: {
     workspaceDir: params.pluginConfig.cwd,
     migratedConfig: codexLaunch?.migratedConfig,
   });
-  // The selected entry belongs to the installation; this module can be a disposable capture.
   const codexBinPath = await resolveInstalledAcpPackageBinPath(
     CODEX_ACP_PACKAGE,
     CODEX_ACP_BIN,

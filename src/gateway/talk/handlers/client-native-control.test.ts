@@ -135,8 +135,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
         ...(await connectNativeSession(fixture)),
         callback: AsyncLocalStorage.snapshot(),
       }));
-      // Real socket callbacks inherit the offer's async context, then arrive
-      // after HTTP setup has settled without closing the voice session.
       await offerWork.drain();
       expect(offerWork.signal.aborted).toBe(true);
       callback(() => socket.serverEvent(nativeDelegation("after-offer", "Report status.")));
@@ -276,7 +274,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
         parked,
         "Native task completed before workspace preparation",
       );
-      // Hold a real setup boundary past the separate registration deadline.
       await delay(1100);
     } finally {
       releasePreparation.resolve();
@@ -470,7 +467,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
             }
             await settleNativeBackend(finishModel.resolve);
             if (control !== "cancel") {
-              // The typed-turn owner finalizes the chat turn before the consult answer returns.
               await vi.waitFor(
                 () =>
                   expect(socket.sent.map((frame): unknown => JSON.parse(frame))).toContainEqual(
@@ -499,7 +495,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
               );
               expect(upstream.runEmbeddedAgent).toHaveBeenCalledOnce();
               socket.serverEvent(nativeDelegation("after-cancel", "Start a fresh small task."));
-              // Assert the terminal result below so a failed consultation cannot hang this fixture.
               await socket.waitForSent((frame) =>
                 frame.includes('"delegation_item_id":"after-cancel"'),
               );
@@ -546,7 +541,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
           await release.promise;
           return selected;
         });
-      // Agent execution is downstream of the persisted binding this case protects.
       const chatSend = vi
         .spyOn(chatSendHandler, "handleTrustedInternalChatSend")
         .mockImplementation(async ({ respond }) => {
@@ -606,7 +600,6 @@ describe("native Talk through the public OpenAI plugin registration", () => {
       expect(transcriptEvents()).toHaveLength(1);
       upstream.runEmbeddedAgent.mockImplementation(nativeConsult("Legacy provider consultation."));
       socket.serverEvent(nativeDelegation("legacy-status", "Status?"));
-      // The consult runs as a typed chat turn, whose preparation loads cold in this fixture.
       await vi.waitFor(
         () => expect(socket.sent.join("\n")).toContain("Legacy provider consultation."),
         { timeout: 5_000 },

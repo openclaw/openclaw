@@ -1,8 +1,3 @@
-// Owner-only startup measurement on an offline team-shape-fixture.ts directory.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-metadata-startup-measure.ts
-//   --state-dir <synthetic fixture> [--owner <frozen module with resolving relative imports>]
-// Run five interleaved A/A/B groups; timing and allocation are separate passes.
-// The WebSocket startup/recovery contract is covered by server.chat-metadata-boundary.test.ts.
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -53,7 +48,6 @@ const runtime = createGatewayChatMetadataRuntime({
 const inspector = new Session();
 inspector.connect();
 try {
-  // Real attachment's catch-up captures an empty generation before model publication.
   await runtime.refresh();
   const run = async (count: number) => {
     let retryable = 0;

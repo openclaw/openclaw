@@ -105,7 +105,6 @@ it.each([undefined, "sessions.json", "custom-sessions.json", "shared.sqlite"])(
       }
       for (const { agentId: childAgentId, sessionKey: childSessionKey } of targets) {
         const target = { childSessionKey, childAgentId, cfg };
-        // An explicit shared database has one raw-key namespace; the last global write wins.
         const expectedAgent =
           file === "shared.sqlite" && childSessionKey === "global" ? "worker" : childAgentId;
         await expectCompletion(target, `${expectedAgent}-child`);

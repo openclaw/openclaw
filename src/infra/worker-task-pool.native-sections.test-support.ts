@@ -32,7 +32,6 @@ if (!isMainThread) {
     const compress = () => {
       deflateSync(Buffer.from("a synthetic PDF page"), {
         get rejectGarbageAfterEnd() {
-          // Node reads this option after allocating the zlib handle, before init().
           if (Atomics.compareExchange(gate, 0, 0, 1) === 0) {
             Atomics.notify(gate, 0);
             assert.notEqual(Atomics.wait(gate, 1, 0, 10_000), "timed-out");
@@ -93,7 +92,6 @@ if (!isMainThread) {
         closeSettled = true;
       });
       await setImmediate();
-      // Against the old owner, keep the gate closed through the native destructor.
       await terminate.mock.calls[0]?.result;
       assert.deepEqual(
         [activeSettled, closeSettled, successorStarted],

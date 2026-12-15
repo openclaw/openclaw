@@ -12,7 +12,6 @@ export type ChatDisplayFrame =
   | { event: "chat"; payload: ChatEvent }
   | { event: "session.message"; payload: unknown };
 
-/** Replay the wire order: saved messages and terminals can both retire live text. */
 export function replayChatDisplay(frames: ChatDisplayFrame[], sessionKey: string, runId: string) {
   const state = createState(activeHistory(runId));
   state.sessionKey = sessionKey;

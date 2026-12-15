@@ -23,7 +23,6 @@ const REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "qwen"
 
 type LiveVideoModel = { providerId: string; modelRef: string };
 
-// Conservative resolutions avoid unsupported defaults and costly smoke lanes.
 export function resolveLiveVideoResolution(
   params: LiveVideoModel,
 ): "480P" | "540P" | "720P" | "768P" | "1080P" {
@@ -42,7 +41,6 @@ export function resolveLiveVideoResolution(
 
 export function canRunBufferBackedVideoToVideoLiveLane(params: LiveVideoModel): boolean {
   const providerId = normalizeLowercaseStringOrEmpty(params.providerId);
-  // These providers require remote URL references, not buffers.
   if (REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS.has(providerId)) {
     return false;
   }
@@ -58,8 +56,6 @@ export function canRunBufferBackedImageToVideoLiveLane(params: LiveVideoModel): 
     return false;
   }
   if (providerId === "alibaba" || providerId === "qwen") {
-    // The default T2V model routes a single local image to its I2V sibling.
-    // Wan 2.6 R2V still requires URL-backed images in reference_urls.
     const model = params.modelRef.replace(/^[^/]+\//u, "");
     return ["wan2.6-t2v", "wan2.6-i2v", "wan2.7-r2v"].includes(model);
   }

@@ -6,7 +6,6 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../config/sessions.js";
 
-/** Plugin callers may access an existing session only when they own its exact row. */
 export function resolvePluginSessionOwnershipError(params: {
   action: "adopt" | "delete" | "fork" | "link" | "patch" | "recover" | "reset";
   entry: SessionEntry | undefined;

@@ -1,5 +1,8 @@
 import { describeOpenAiCompatibleVideo } from "openclaw/plugin-sdk/media-understanding";
-import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderCatalogContext,
+  ProviderDefaultThinkingPolicyContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
@@ -207,12 +210,12 @@ function createQwenTokenPlanAuthMethod(region: "global" | "cn") {
   });
 }
 
-function resolveQwenTokenPlanThinkingProfile(modelId: string) {
+function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyContext) {
+  const { modelId, api } = ctx;
   const qwenProfile = resolveQwenThinkingProfile(modelId);
   if (qwenProfile) {
     return qwenProfile;
   }
-  // Uncataloged exact refs remain selectable, so family predicates preserve their request controls.
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
     return {
       levels: [{ id: "low" as const, label: "on" }],
@@ -230,9 +233,12 @@ function resolveQwenTokenPlanThinkingProfile(modelId: string) {
     const levels = supportsQwenTokenPlanGlmMaxThinking(modelId)
       ? QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS
       : QWEN_TOKEN_PLAN_GLM_NO_MAX_THINKING_LEVEL_IDS;
+    const requestedDefaultLevel =
+      api && api !== "openai-completions" ? undefined : ctx.modelProfileDefaultThinkingLevel;
     return {
       levels: levels.map((id) => ({ id })),
       defaultLevel: "high" as const,
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   return undefined;
@@ -317,7 +323,7 @@ export default defineSingleProviderPluginEntry({
       wrapStreamFn: wrapQwenProviderStream,
       wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
       classifyFailoverReason: classifyQwenFailoverReason,
-      resolveThinkingProfile: ({ modelId }) => resolveQwenTokenPlanThinkingProfile(modelId),
+      resolveThinkingProfile: resolveQwenTokenPlanThinkingProfile,
     });
     api.registerProvider({
       id: QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,

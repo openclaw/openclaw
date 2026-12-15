@@ -1,6 +1,7 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
@@ -43,7 +44,6 @@ import {
 } from "./session-event-target.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
-/** Prepare immutable producer context before the receipt acquires occurrence custody. */
 export function prepareSessionEventInput(text: string, options: SessionEventOptions) {
   const operatorAuthority = options.expectedTarget
     ? readSessionEventTargetOperatorAuthority(options.expectedTarget)
@@ -58,7 +58,6 @@ export function prepareSessionEventInput(text: string, options: SessionEventOpti
   const env = options.expectedTarget
     ? readSessionEventTargetEnvironment(options.expectedTarget)
     : undefined;
-  // Keep the captured destination across config remapping; live policy still gates effects.
   const storePath =
     options.expectedTarget?.storePath ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
@@ -74,7 +73,6 @@ export function prepareSessionEventInput(text: string, options: SessionEventOpti
   return { cfg, agentId, sessionKey, env, storePath, operatorAuthority };
 }
 
-/** Prepare cancellation and claim custody together before a receipt starts asynchronous work. */
 export function prepareSessionEventOccurrence(text: string, options: SessionEventOptions) {
   options.assertCurrent?.();
   options.expectedTarget?.assertCurrent?.();
@@ -126,7 +124,6 @@ export function prepareSessionEventOccurrence(text: string, options: SessionEven
   };
 }
 
-/** Durably stage the admitted occurrence before the reply owner starts it. */
 export async function stageSessionEventInput(
   recorder: UserTurnTranscriptRecorder,
   runId: string,
@@ -138,7 +135,6 @@ export async function stageSessionEventInput(
     !(await recorder.stageApproved({
       runId,
       assertCurrent,
-      // Only this live admission retry can reclaim its cancelled attempt.
       retryCancelled: readmissionAttempt > 0,
     }))
   ) {
@@ -146,7 +142,6 @@ export async function stageSessionEventInput(
   }
 }
 
-/** Validate and claim producer input; execution consumes this occurrence custody. */
 export function claimSessionEventOccurrenceInput(params: {
   text: string;
   options: SessionEventOptions;
@@ -181,7 +176,6 @@ export function claimSessionEventOccurrenceInput(params: {
           ),
           execRequestOwners,
         ),
-        // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
           occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
@@ -233,17 +227,23 @@ export function buildSessionEventContext(params: {
   text: string;
   options: Pick<
     SessionEventOptions,
-    "source" | "sourceTurnId" | "sourceRunId" | "completedToolCall" | "scheduledAutomation"
+    | "source"
+    | "sourceTurnId"
+    | "internalPluginId"
+    | "sourceRunId"
+    | "completedToolCall"
+    | "scheduledAutomation"
+    | "memoryImport"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
   deliveryContext?: DeliveryContext;
   target: SessionEventTarget;
   assertCurrent: SessionSourceAssertion;
+  automationCreator?: SessionCreatedActor;
 }): MsgContext {
   const { agentId, sessionKey, text, options, occurrenceId, deliveryContext, target } = params;
   const automation = options.scheduledAutomation;
-  // An internal session stores no route; its own WebChat route keeps replies in this conversation.
   const sessionRoute =
     channelRouteTargetsMatchExact({ left: deliveryContext, right: target.deliveryContext }) ||
     (!target.deliveryContext &&
@@ -256,7 +256,10 @@ export function buildSessionEventContext(params: {
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
-    GatewayRunToolBindings: scheduledKnowledgeScribeBindings(automation?.job),
+    GatewayRunToolBindings:
+      options.source === "restart" && options.memoryImport
+        ? { knowledge_scribe: options.memoryImport }
+        : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
     RawBody: "",
@@ -264,6 +267,9 @@ export function buildSessionEventContext(params: {
     InputProvenance: {
       kind: "internal_system",
       sourceTool: automation ? CRON_EXECUTION_SOURCE_TOOL : options.source,
+      ...(options.source === "plugin" && options.internalPluginId
+        ? { internalPluginId: options.internalPluginId }
+        : {}),
       ...(!automation && options.source === "tool_handoff" && options.completedToolCall
         ? { completedToolCall: options.completedToolCall }
         : {}),
@@ -284,7 +290,6 @@ export function buildSessionEventContext(params: {
     OriginatingTo: deliveryContext?.to,
     AccountId: deliveryContext?.accountId,
     MessageThreadId: deliveryContext?.threadId,
-    // Inbound dedupe retains an adopted attempt's id; a policy re-admission is a new dispatch.
     MessageSid: params.readmissionAttempt
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
@@ -292,11 +297,9 @@ export function buildSessionEventContext(params: {
   const creatorSandbox =
     automation &&
     resolveCreatorSandbox(params.cfg, {
-      actor: automation.job.createdActor,
+      actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
       openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
     });
-  // The ordinary session writer owns creation and the job's captured facts. An existing target
-  // still receives the owner's required sandbox, which session admission compares with its row.
   if (automation && (!target.sessionId || creatorSandbox)) {
     ctx.SessionCreation = {
       via: "cron",
@@ -313,7 +316,6 @@ export function buildSessionEventContext(params: {
         options.source === "exec" ||
         options.source === "tool_handoff" ||
         options.source === "restart" ||
-        // A scheduler turn about a job (not its run) acts for the job's restored operator source.
         options.source === "cron" ||
         options.source === "cron_failure_repair"
       ? readSessionEventTargetOperatorAuthority(target)
@@ -328,15 +330,12 @@ export function buildSessionEventContext(params: {
         }
       : undefined;
   if (operatorAuthority?.grant.owner) {
-    // The admitted grant is the turn's owner decision for every entry kind (restart, exec
-    // wake, tool handoff, scheduler turn); the internal event text stays unauthorized as a command.
     bindCommandOwnerAuthority(ctx, {
       operatorAuthority,
       isCurrent: () => {
         params.assertCurrent();
         return true;
       },
-      // Work that outlives this occurrence keeps the operator source admitted at its start.
       successor: {
         operatorAuthority,
         isCurrent: () => true,
@@ -366,7 +365,6 @@ export function buildSessionEventContext(params: {
         accountId: normalizeAccountId(requester.accountId),
         senderId: requester.senderId,
       };
-      // Target preparation admitted this native requester for this event.
       bindCommandOwnerAuthority(ctx, {
         channelPrincipal,
         recoveryReference: authority.recoveryReference,
@@ -383,9 +381,6 @@ export function buildSessionEventContext(params: {
           },
         },
       });
-      // Owner-checked effects (for example Gateway maintenance) recheck this sender at
-      // use. Project it only on the requester's own channel account, never across
-      // channels where the same raw ID can name someone else.
       if (
         deliveryContext?.channel === requester.channel &&
         normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)

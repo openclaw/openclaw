@@ -11,7 +11,8 @@ extension IOSGatewayChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         guard let route = await self.currentSessionMutationRoute() else {
             return OpenClawChatComposerCapabilityCatalog()
@@ -43,7 +44,7 @@ extension IOSGatewayChatTransport {
                 sessionKey: target.sessionKey,
                 agentID: target.agentID),
             as: ToolsEffectiveResult.self,
-            canRead: canRead,
+            canRead: canRead && !isLocalDraft,
             route: route)
         let configSurface = await configRequest
         let configuredServers = configSurface.value?.runtimeConfig.mcp?.servers ?? [:]

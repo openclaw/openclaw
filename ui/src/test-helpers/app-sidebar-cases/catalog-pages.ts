@@ -57,7 +57,6 @@ describe("AppSidebar session catalog pagination", () => {
     vi.useFakeTimers();
   });
   it("keeps an in-flight catalog refresh across a stable same-client Gateway notification", async () => {
-    // Shared UI workers retain real custom elements despite later module mocks.
     await vi.importActual("../../components/sidebar-attention.tsx");
     const pendingPage = deferred<SessionsCatalogListResult>();
     const request = vi.fn().mockReturnValue(pendingPage.promise);

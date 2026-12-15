@@ -43,7 +43,6 @@ import {
 
 const bootstrapLog = createSubsystemLogger("gateway/worker-environments");
 
-/** Allocation retains host and project authority independently of cancellation or cleanup. */
 export function createCrabboxProvisionAuthority(
   options: Parameters<WorkerProvider["provision"]>[2],
 ): { signal?: AbortSignal; assertCurrent: () => void } {
@@ -71,8 +70,6 @@ type ProvisionInspectContext = Omit<LeaseCommandContext, "id"> & {
   signal?: AbortSignal;
 };
 
-// Crabbox states describe lease usability, not proven cleanup: released leases can retain
-// resources, and Machine0 maps both DELETING and DELETED to `deleted`. Always stop explicitly.
 const NON_RUNNABLE_STATES = new Set([
   "archived",
   "cleanup",
@@ -93,7 +90,6 @@ export async function inspectWithContext(
     timeoutMs?: number;
     waitForReady?: boolean;
     requireConfirmedAbsence?: boolean;
-    /** Only receipt-bound stop may continue to its own independent deletion confirmation. */
     exactTeardown?: true;
     signal?: AbortSignal;
   },
@@ -119,8 +115,6 @@ export async function inspectWithContext(
     timeoutMs: params.timeoutMs ?? resolveCrabboxLifecycleTimeoutMs(params.provider),
   });
   if (result.termination === "exit" && result.code === 0) {
-    // A successful but malformed response cannot attest the fixed lease. Provision callers
-    // must preserve cleanup uncertainty so Gateway replay can inspect the lease later.
     let inspect: ParsedInspect;
     try {
       inspect = parseInspectJson(result.stdout, params.retention, params.resourceReceipt);
@@ -147,8 +141,6 @@ export async function inspectWithContext(
     }
     return inspect;
   }
-  // Ordinary callers accept lost-custody diagnostics; reconciliation requires
-  // provider-absence proof. Gateway teardown still verifies cleanup through stop.
   const unavailableResource =
     result.termination === "exit" &&
     result.stdout.trim() === "" &&
@@ -170,8 +162,6 @@ export async function inspectWithContext(
     }
     return undefined;
   }
-  // An inspect response may contain connection material, even on a failed
-  // command. Diagnostics must never echo that JSON back to the caller.
   throw crabboxCommandError(action, {
     ...result,
     stdout: /^\s*[[{]/u.test(result.stdout) ? "" : result.stdout,
@@ -188,8 +178,6 @@ export function remainingProvisionTimeout(deadline: number, maximum: number): nu
 
 export const isNonRunnableState = (state: string) => NON_RUNNABLE_STATES.has(state.toLowerCase());
 
-// Warmup mixes coordinator diagnostics and connection details into its text output.
-// Carry only the single coordinator clamp line from the requested lease's success receipt.
 const WARMUP_CLAMP =
   /^Lease policy clamped lifetime to [1-9]\d{0,4}s and idle timeout to [1-9]\d{0,4}s \(maximum [1-9]\d{0,4}s; extension (?:allow|deny)\)\.$/u;
 
@@ -208,7 +196,6 @@ export function confirmedWarmupLifetime(
   if (!ttl || !ceiling || !maxLifetimeMs || !idleTimeoutMs) {
     return lifetime;
   }
-  // The coordinator receives integer seconds. Inspect's expiresAt may be idle-limited.
   const requestedTtl = Math.floor(ttl / 1000);
   const requestedIdle = Math.floor(profile.idleTimeoutMs / 1000);
   const grantedTtl = Math.min(requestedTtl, ceiling / 1000);
@@ -255,7 +242,6 @@ export async function runProvisionWarmup(
     }
     return undefined;
   }
-  // Crabbox internal/cli/run.go rejects this capability before Warmup/Acquire.
   if (isFixedLeaseIdUnsupported(result, params.provider)) {
     throw new WorkerProviderError(
       `Crabbox backend ${params.provider} does not support fixed lease IDs that are safe to reuse. OpenClaw cloud workers need a Crabbox backend with fixed lease ID support.`,
@@ -272,7 +258,6 @@ export async function runProvisionWarmup(
         error.message += `; lease failure: ${observed.failureError}`;
       }
     } catch {
-      // Inspection only enriches the failure; it cannot change cleanup or replay authority.
       params.signal?.throwIfAborted();
     }
   }
@@ -318,11 +303,8 @@ export async function waitForProvisionReady(
   try {
     inspect = params.refresh ? await inspectAgain() : params.inspect;
     params.signal?.throwIfAborted();
-    // Reject forbidden state immediately; omitted AWS metadata is pending only until ready.
     assertProvisionSecurityPolicy({ inspect, provider: params.provider });
     while (inspect.ready !== true && !isNonRunnableState(inspect.state)) {
-      // A readiness probe may lag valid allocation. Poll without changing compute;
-      // a closed window still needs an explicitly authorized lifecycle operation.
       if (
         params.retention &&
         (inspect.retention?.state === "expired" || inspect.retention?.state === "suspended")
@@ -360,9 +342,6 @@ export async function waitForProvisionReady(
   }
 }
 
-// Setup runs on every provision attempt (including replay adoption), so commands
-// must be idempotent. A failed setup stops the lease before surfacing the error;
-// otherwise the caller cannot release a box it never learned about.
 export async function runProvisionSetup(
   params: ProvisionInspectContext & {
     phase: string;
@@ -370,7 +349,6 @@ export async function runProvisionSetup(
     timeoutMs?: number;
     forwardedEnv?: Record<string, string>;
     assertCurrent?: () => void;
-    /** The fork owner joins parallel preparation before stopping its lease. */
     deferCleanup?: boolean;
   },
 ): Promise<string> {
@@ -465,7 +443,6 @@ export async function prepareProvisionDesktop(
     return await failProvisionAfterCleanup({ ...params, id: params.inspect.id }, error);
   }
   if (params.prepareBeforeEnrollment) {
-    // Project capture needs the desktop prepared; other leases batch it with enrollment.
     await runProvisionSetup({ ...params, phase: "desktop setup", setup: desktop.setup });
   }
   return desktop;

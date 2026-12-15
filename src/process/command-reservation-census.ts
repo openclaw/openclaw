@@ -3,9 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 
-// A reservation spawns within the same tick (agent tools: after a short admission await).
 const BORN_AFTER_RESERVATION_MS = 15_000;
-// Linux reports boot time in whole seconds.
 const CLOCK_SLACK_MS = 2_000;
 const LINUX_CLOCK_TICKS_PER_SECOND = 100;
 
@@ -29,7 +27,6 @@ function readLinuxProcessBirths(): ProcessBirth[] {
       if (uids?.slice(1).some((id) => Number(id) === uid) !== true) {
         continue;
       }
-      // comm may contain spaces and parentheses; the fields follow its final ")".
       const stat = readFileSync(`/proc/${name}/stat`, "utf8");
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       births.push({
@@ -39,7 +36,6 @@ function readLinuxProcessBirths(): ProcessBirth[] {
         zombie: fields[0] === "Z",
       });
     } catch (error) {
-      // Only disappearance proves absence; any other inspection failure keeps custody.
       if (!["ENOENT", "ESRCH"].includes(extractErrorCode(error) ?? "")) {
         throw error;
       }
@@ -48,7 +44,6 @@ function readLinuxProcessBirths(): ProcessBirth[] {
   return births;
 }
 
-/** Parses `ps -o pid=,ppid=,uid=,stat=,lstart=`; ps prints high uids such as nobody as signed. */
 function parseDarwinProcessBirths(stdout: string): ProcessBirth[] {
   const uid = process.getuid?.();
   return stdout.split("\n").flatMap((line) => {
@@ -74,7 +69,6 @@ function parseDarwinProcessBirths(stdout: string): ProcessBirth[] {
   });
 }
 
-/** The sealed update helper has no native addon; ps is the Darwin census it can always run. */
 function readDarwinProcessBirths(): ProcessBirth[] {
   const census = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,uid=,stat=,lstart="], {
     encoding: "utf8",
@@ -88,12 +82,6 @@ function readDarwinProcessBirths(): ProcessBirth[] {
   return parseDarwinProcessBirths(census.stdout).filter(({ pid }) => pid !== census.pid);
 }
 
-/**
- * Same-account processes that may be the command an unbound reservation spawned: it
- * can only have started in the instant after reservation, and its spawner never got
- * to record which PID it was. Unreadable start times stay candidates. A dead spawner
- * starts nothing new, so an empty result stays true. Throws when no census is possible.
- */
 export function findCommandReservationCandidates(reservedAtMs: number): number[] {
   const births =
     process.platform === "linux"
@@ -104,9 +92,6 @@ export function findCommandReservationCandidates(reservedAtMs: number): number[]
   if (!births) {
     throw new Error(`Command reservation census is unavailable on ${process.platform}.`);
   }
-  // The inspector's launchers and its own workers are not the reserved command: a dead
-  // spawner's orphan never reparents beneath the process settling its custody, unless
-  // that process is init, which adopts every orphan.
   const byPid = new Map(births.map((birth) => [birth.pid, birth]));
   const ancestry = (pid: number) => {
     const chain = new Set<number>();
@@ -120,7 +105,6 @@ export function findCommandReservationCandidates(reservedAtMs: number): number[]
   return births
     .filter(
       ({ pid, bornAtMs, zombie }) =>
-        // A zombie leader may retain live Linux threads.
         !(zombie && isPidDefinitelyDead(pid)) &&
         !inspector.has(pid) &&
         (process.pid === 1 || !ancestry(pid).has(process.pid)) &&

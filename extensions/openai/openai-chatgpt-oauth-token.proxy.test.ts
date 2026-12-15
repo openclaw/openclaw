@@ -56,7 +56,6 @@ it.each([
     destinations.push(request.url ?? "");
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    // A rejected CONNECT proves proxy selection without contacting an auth service.
     socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
   });
   proxy.listen(0, "127.0.0.1");

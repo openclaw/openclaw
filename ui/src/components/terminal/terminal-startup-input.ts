@@ -12,7 +12,6 @@ export function createTerminalStartupInput(
   captureDeliveryError: () => (error: unknown) => void,
   canSend: () => boolean,
 ) {
-  // Preserve a valid startup prefix: after one drop, all later chunks stay dropped.
   const buffer = new BoundedBuffer<string>(
     MAX_PENDING_INPUT_CHARS,
     { mode: "latch" },

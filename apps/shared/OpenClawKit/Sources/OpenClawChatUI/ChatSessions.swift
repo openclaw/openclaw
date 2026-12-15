@@ -604,6 +604,14 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var participantCount: Int?
     public var visibility: SessionVisibility?
     public var sharingRole: SessionSharingRole?
+    public var invitedAccess: OpenClawChatSessionAccess?
+
+    var usesSuggestionComposer: Bool {
+        guard self.sharingRole == .member || self.sharingRole == .viewer else { return false }
+        if let invitedAccess { return invitedAccess == .suggest }
+        return self.sharingRole == .viewer && self.visibility == .suggest
+    }
+
     public var hiddenFromInvolvingMe: Bool?
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
@@ -661,6 +669,9 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastInteractionAt: Double?
     public var lastActivityAt: Double?
     public var sessionId: String?
+    #if os(iOS)
+    var lifecycleRevision: String?
+    #endif
 
     public var parentSessionKey: String?
     public var spawnedBy: String?
@@ -676,6 +687,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var swarmPhaseRank: Int?
     public var swarmLog: String?
     public var worktree: OpenClawChatSessionWorktree?
+    /// `ready`, or why the conversation's workspace is gone: `removed-snapshot`, `removed-fresh` or `unavailable`.
+    public var worktreeState: String?
     public var startedAt: Double?
     public var endedAt: Double?
     public var runtimeMs: Double?

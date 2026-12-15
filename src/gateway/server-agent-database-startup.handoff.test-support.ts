@@ -18,7 +18,6 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 
-/** Leave the first agent clean; the remaining stores require writable inspection. */
 export async function prepareAgentHandoffStores(agentIds: string[], env: NodeJS.ProcessEnv) {
   saveAuthProfileStore({
     version: 1,
@@ -45,7 +44,6 @@ export async function prepareAgentHandoffStores(agentIds: string[], env: NodeJS.
   }
 }
 
-/** Hold a real prepared agent's cleanup while its sibling publishes through the Gateway. */
 export function holdInspectedAgentHandoff(
   admission: NonNullable<ReturnType<typeof getAgentDatabaseStartupAdmission>>,
   options: {
@@ -64,7 +62,6 @@ export function holdInspectedAgentHandoff(
   vi.spyOn(admission, "activate").mockImplementation((activation) =>
     activate({
       ...activation,
-      // Minimal Gateways omit the normal post-listener configured model publication.
       preparationReady: activation.preparationReady.then(() =>
         refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
           gatewayLifecycle: true,

@@ -1,4 +1,3 @@
-// Protocol schema artifact tests cover the published document contract.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -70,8 +69,6 @@ describe("protocol-gen artifact", () => {
     const written = fs.readFileSync(outputPath, "utf8");
     const document = JSON.parse(written) as ProtocolSchemaDocument;
     expect(() => assertProtocolSchemaDocument(document)).not.toThrow();
-    // Rebuilding the envelope from the artifact's own parts fails the moment
-    // the generator stops emitting exactly what the shared owner produces.
     expect(
       JSON.stringify(
         buildProtocolSchemaDocument({

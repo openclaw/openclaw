@@ -77,7 +77,6 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         try {
           embeddings = await provider.embedBatch(texts, { inputType: "document", signal });
         } catch (err) {
-          // Cleanup failure must not replace the embedding error.
           await Promise.resolve()
             .then(() => provider.close?.())
             .catch(() => {});

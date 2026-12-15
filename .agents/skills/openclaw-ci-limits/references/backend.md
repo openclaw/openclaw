@@ -53,5 +53,4 @@ Deletion exposes any inherited organization setting; with neither setting,
 [recovery procedure](../../../../docs/ci/runners.md#runner-backend-modes) for the full routing
 contract.
 
-Scheduled health detection and automatic flipping are a follow-up, not part of
-the current circuit breaker.
+The circuit breaker is manual.

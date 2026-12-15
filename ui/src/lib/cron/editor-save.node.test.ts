@@ -17,7 +17,6 @@ import { addCronJob, cancelCronEdit, startCronEdit, switchCronJobToScript } from
 import type { CronFormState, CronState } from "./types.ts";
 
 function applyWirePatch(stored: CronStoredJob, params: unknown) {
-  // Exercise the Gateway's normalization against the serialized UI request.
   const serialized = JSON.stringify(params);
   const wire: { patch: unknown } = JSON.parse(serialized);
   const patch = normalizeCronJobPatch(wire.patch);
@@ -220,7 +219,6 @@ describe("automation save editor ownership", () => {
         }
         if (method === "cron.get") {
           exactReads += 1;
-          // Conflict reconciliation first refreshes the selected runtime, then its definition.
           return exactReads === 1 ? job : pending.promise;
         }
         if (method === "cron.list") {
@@ -304,7 +302,7 @@ it.each<
   [
     name: string,
     expr: string,
-    original: number,
+    original: number | undefined,
     exact: boolean,
     amount: string,
     expected: number | undefined,
@@ -312,6 +310,7 @@ it.each<
     unchanged?: boolean,
   ]
 >([
+  ["default hourly timing", "0 * * * *", undefined, false, "", 300_000, "15 * * * *"],
   ["disabling exact hourly timing", "0 * * * *", 0, false, "", 300_000],
   ["clearing a custom daily stagger", "0 7 * * *", 120_000, false, "", 0],
   ["changing the daily expression", "0 8 * * *", 120_000, false, "", undefined, "0 7 * * *"],
@@ -355,6 +354,9 @@ it.each<
         expected === undefined || expected === 0 ? "" : expected === 300_000 ? "5" : "45",
       staggerUnit: expected === 300_000 ? "minutes" : "seconds",
     });
+    if (originalExpr && !exact && !amount) {
+      expect(submittedSchedule).not.toHaveProperty("staggerMs");
+    }
     if (unchanged) {
       expect(submittedSchedule).toBeUndefined();
     }

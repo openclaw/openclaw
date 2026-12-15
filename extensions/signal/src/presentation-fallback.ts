@@ -7,7 +7,6 @@ import {
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 
-/** Materialize presentation content once before Signal's text-only delivery funnels. */
 export function materializeSignalPresentationFallback(
   payload: ReplyPayload,
   presentationOverride?: MessagePresentation,
@@ -19,8 +18,6 @@ export function materializeSignalPresentationFallback(
 
   const currentText = payload.text?.trim() ?? "";
   const approvalTextOwnsControls = Boolean(getExecApprovalReplyMetadata(payload) && currentText);
-  // Structured approval text already enumerates every command. Rendering its
-  // control blocks again would duplicate Allow/Deny guidance on text-only Signal.
   const fallbackPresentation = approvalTextOwnsControls
     ? {
         ...presentation,

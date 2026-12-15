@@ -32,7 +32,6 @@ const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
   { kind: "automation", key: "automations", icon: "clock" },
 ];
 
-/** Navigation is local presentation over the exact reviewed archive. It never edits the package. */
 export function TemplateReviewCard(props: {
   review: TemplateReviewData;
   byline?: string;

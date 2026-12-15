@@ -58,7 +58,6 @@ export function handleComposerAttachmentSelection(
   const { overlay } = menu;
   const { surface } = overlay;
   props.inputHandle.open(value, () => {
-    // The native picker needs the popover closed before user activation ends.
     const presentation = ["animation-name", "transition-property"].map((name) => ({
       name,
       value: surface.style.getPropertyValue(name),

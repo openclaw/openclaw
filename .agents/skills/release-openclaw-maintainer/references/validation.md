@@ -68,6 +68,9 @@ qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
 
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
+
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
 For newly publishable packages, read [first-package registry
@@ -142,8 +145,8 @@ FRV `normalCi` Windows Node shards and all other unwaived hard-gate failures
 block. Only the exact checked-in operator grants may accept a failed job;
 preserve their explicit scope. Default new approved job waivers to the exact
 release version, child role, and job for all future FRV runs, attempts, and
-candidates of that release. Do not bind ordinary waivers to the diagnostic run
-or candidate. Attempt-specific waivers are only for exceptionally high-risk
+candidates of that release. Do not bind ordinary waivers to the run that surfaced
+the failure or to one candidate. Attempt-specific waivers are only for exceptionally high-risk
 cases with an explicitly limited approval; document the risk and honor any
 operator-requested narrower scope. Decide blocker or flake for every failure,
 rerun flakes on the same Release SHA at most twice, and file a fix-in-parallel

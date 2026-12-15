@@ -42,7 +42,6 @@ type BrowserActResponse = {
   aborted?: BrowserBatchAbort;
   blockedByDialog?: boolean;
   browserState?: unknown;
-  /** Download info when a click/batch/evaluate action triggers a browser download. */
   downloads?: BrowserDownloadResult[];
 };
 
@@ -59,11 +58,9 @@ type BrowserTimedActionOptions = BrowserActionOptions & { timeoutMs?: number };
 export function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
   const operationTimeoutMs =
     clampPositiveTimerTimeoutMs(timeoutMs) ?? DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS;
-  // Let the browser operation report its own timeout/error before the client watchdog fires.
   return addTimerTimeoutGraceMs(operationTimeoutMs, BROWSER_ACTION_TRANSPORT_SLACK_MS) ?? 1;
 }
 
-// Keep optional fields as own properties in node-proxy requests.
 function projectBrowserOptions<Options extends object>(opts: Options, fields: (keyof Options)[]) {
   return Object.fromEntries(fields.map((key) => [key, opts[key]]));
 }
@@ -229,7 +226,6 @@ export async function browserErrors(
   );
 }
 
-/** Read bounded visible text without executing page-supplied code. */
 export async function browserPageText(
   baseUrl: BrowserClientTarget,
   opts: BrowserActionOptions & {

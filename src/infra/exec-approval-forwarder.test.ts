@@ -1,4 +1,3 @@
-// Covers exec approval forwarding to channel plugins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
@@ -389,7 +388,6 @@ describe("exec approval forwarder", () => {
     );
 
     describe("OpenClaw change approvals", () => {
-      // No approvals.* forwarding config: the requesting chat is the reply path.
       const unconfigured = {
         channels: {
           telegram: { execApprovals: { enabled: true, approvers: ["123"], target: "channel" } },
@@ -656,15 +654,11 @@ describe("exec approval forwarder", () => {
       await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
       await flushPendingDelivery();
 
-      // Make the expiry delivery throw — deliverToTargets catches this
-      // per-target and logs it, preventing an unhandled rejection.
       deliver.mockRejectedValue(new Error("channel delivery crashed"));
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       await flushPendingDelivery();
 
-      // deliverToTargets catches per-target errors and logs them
       expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining("failed to deliver"));
       expect(mockLogError).toHaveBeenCalledWith(
         expect.stringContaining("channel delivery crashed"),
@@ -680,17 +674,12 @@ describe("exec approval forwarder", () => {
         .mockImplementation(async (deliveryParams: { payloads?: Array<{ text?: string }> }) => {
           const text = deliveryParams.payloads?.[0]?.text ?? "";
           if (text.includes("expired")) {
-            // During expiry delivery, try to resolve the same request.
-            // If pending.delete happened before delivery, handleResolved
-            // will not find the entry and will not deliver a resolved notice.
             await forwarder.handleResolved({
               id: baseRequest.id,
               decision: "allow-once",
               resolvedBy: "slack:U123",
               ts: 7000,
             });
-            // handleResolved returns void, but if it tried to deliver,
-            // deliver would be called again. We track that below.
             pendingDeletedDuringDelivery = true;
           }
           return [];
@@ -701,16 +690,12 @@ describe("exec approval forwarder", () => {
       await flushPendingDelivery();
       deliver.mockClear();
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       for (let i = 0; i < 5; i += 1) {
         await flushPendingDelivery();
       }
 
       expect(pendingDeletedDuringDelivery).toBe(true);
-      // Only 1 delivery call (the expiry notification itself).
-      // handleResolved during delivery found no pending entry because
-      // pending.delete ran before deliverToTargets, so no resolved notice.
       expect(deliver).toHaveBeenCalledTimes(1);
     });
   });

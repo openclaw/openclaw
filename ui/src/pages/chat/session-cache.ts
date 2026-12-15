@@ -7,7 +7,6 @@ export function getSessionCacheValue<T>(map: Map<string, T>, sessionKey: string)
     return undefined;
   }
   const existing = map.get(sessionKey) as T;
-  // Refresh insertion order so recently used sessions stay cached.
   map.delete(sessionKey);
   map.set(sessionKey, existing);
   return existing;

@@ -99,7 +99,6 @@ type SoulRead =
   | { state: "ready"; html: string }
   | { state: "error"; message: string };
 
-/** The excerpt previews the soul; Show more reads the whole SOUL.md, formatted. */
 function TemplatePersonality(props: {
   view: TemplatesCatalogViewProps;
   name: string;
@@ -108,7 +107,6 @@ function TemplatePersonality(props: {
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const [read, setRead] = createSignal<SoulRead>();
-  // Only the latest read may settle; a keyed parent remounts this for another release.
   let attempt = 0;
   const load = () => {
     if (props.markdown !== undefined) {
@@ -202,7 +200,6 @@ function TemplatePersonality(props: {
 function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
   const contents = createMemo(() => props.view.readDetail()!.contents);
   const automation = createTemplateAutomationDialog();
-  // SOUL.md reads as the Template's personality; the page lists no other workspace files.
   const soul = createMemo(() =>
     contents().instructions.find((file) => file.name === "SOUL.md" && file.excerpt),
   );
@@ -293,7 +290,6 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
   );
 }
 
-/** The plugin page's rail; the catalog entry fills what it knows until the release arrives. */
 function TemplateMetadata(props: {
   entry: TemplateCatalogEntry;
   detail?: TemplateCatalogDetail | null;
@@ -354,7 +350,6 @@ export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) 
                   />
                 }
                 identity={renderPublisherIdentity({
-                  // The handle names the publisher; a display name only when it says more.
                   name: publisher().ownerHandle === "openclaw" ? "OpenClaw" : undefined,
                   handle: `@${publisher().ownerHandle}`,
                   official: publisher().official,

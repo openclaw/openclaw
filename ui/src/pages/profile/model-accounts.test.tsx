@@ -373,7 +373,6 @@ it("refreshes account defaults and appends later pages without losing earlier ch
   await waitForSolid(() => expect(h.query(auth("accounts-more"))).toBeNull());
   const choices = await h.accountChoices();
   expect(choices).toHaveLength(4);
-  // Identical labels are told apart by their stored profile ids.
   expect(choices[0]).toContain(first.authProfileId);
   expect(choices[2]).toContain(later.authProfileId);
   expect(choices[1]).not.toContain(updated.authProfileId);
@@ -735,6 +734,26 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   completion.resolve(connected);
   await waitForSolid(() => expect(h.text()).toContain(personal.label));
   expect(h.query(ui.alert)).toBeNull();
+});
+
+it("reports that sign-in is still pending when there is no current step", async () => {
+  const detail = "This step has changed.";
+  const h = await mount(
+    async (method) => {
+      if (method === "users.authConnect.status") {
+        return { status: "pending" };
+      }
+      expect(method).toBe("users.authConnect.answer");
+      return { status: "pending", error: detail };
+    },
+    { step: { id: "note", type: "note", message: "Fixture checkpoint" } },
+  );
+  await h.start();
+  h.button(".wizard-step__actions button.primary").click();
+  await waitForSolid(() => expect(h.error()).toBe(`Sign-in is still in progress. ${detail}`));
+  h.expectCall("users.authConnect.answer", { connectId: "connect-1", stepId: "note" });
+  expect(h.query(ui.flow)?.textContent).toContain(t("common.loading"));
+  expect(h.query(ui.answer)).toBeNull();
 });
 
 it("adds a catalog-provided account through its masked auth step without provider-specific controls", async () => {

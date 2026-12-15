@@ -1,4 +1,3 @@
-// Resolve Discord payload runtime values within their owning workspace package.
 import { createRequire } from "node:module";
 import type * as DiscordPayloadApiTypes from "discord-api-types/payloads/v10";
 

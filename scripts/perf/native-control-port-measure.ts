@@ -1,17 +1,3 @@
-/**
- * Real retained-native-worker control transport, including the supervisor relay.
- * Run unchanged on both revisions, alternating launches:
- * node --import ./scripts/tsx.mjs scripts/perf/native-control-port-measure.ts timing
- * node --import ./scripts/tsx.mjs scripts/perf/native-control-port-measure.ts allocation
- * Add `direct` after the mode for the retained worker's direct task port, cycling
- * 4 KiB command buffers through eight synthetic session actors without copying.
- * Add `references` instead for 42 real retained workers: each pass performs 5k
- * ref/unref cycles, then echoes through each worker as an ordered control barrier.
- * Message deltas include those 42 barrier requests/replies; startup is excluded.
- * Five 5k-message passes after warmup; heap sampling includes collected objects
- * and is separate from untraced main-thread CPU/GC timing. This measures the
- * transport owner, not whole-Gateway performance.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -53,7 +39,6 @@ const createWorker = () =>
   );
 const workers = Array.from({ length: references ? 42 : 1 }, createWorker);
 const worker = workers[0]!;
-// The fixture must await its barrier even when every measured handle is idle.
 const fixtureReference = references ? setInterval(() => {}, 60_000) : undefined;
 const ready = workers.map((entry) =>
   entry.started
@@ -96,8 +81,6 @@ async function referenceBatch() {
     entry.ref();
     entry.unref();
   }
-  // Post shares the supervisor FIFO with reference commands. Receiving all
-  // echoes proves the base processed its messages before the pass ends.
   referencePass++;
   target = received + workers.length;
   const done = new Promise<void>((resolve, reject) => {

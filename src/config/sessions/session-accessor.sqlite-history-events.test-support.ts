@@ -12,7 +12,6 @@ import {
 } from "./session-accessor.sqlite-history-query.js";
 import type { SessionTranscriptMessageEventPage } from "./session-accessor.sqlite-projection-read.js";
 
-// Exercise the worker's projection queries inside an owned SQLite snapshot.
 export function readTranscriptDisplayDelta(
   scope: SessionTranscriptReadScope,
   limits: SessionTranscriptRawDeltaLimits = {},

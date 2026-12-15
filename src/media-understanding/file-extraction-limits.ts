@@ -5,19 +5,11 @@ import {
   resolveInputFileLimits,
 } from "../media/input-file-limits.js";
 
-// Inbound channel/UI attachments are managed media already accepted under the
-// agent's media size cap (chat.send's mediaMaxMb / DEFAULT_CHAT_ATTACHMENT_MAX_MB).
-// Size inbound file extraction to that cap and the agent's PDF page budget rather
-// than the smaller OpenResponses input_file defaults (5 MB / 4 pages); otherwise
-// large managed PDFs reach text-only/locked-down agents as a bare attachment
-// marker instead of bounded document text. An explicit `responses.files` operator
-// config still wins per-field, and the byte/page ceilings bound host-side cost.
 const INBOUND_FILE_EXTRACTION_DEFAULT_MAX_MB = 20;
 const INBOUND_FILE_EXTRACTION_MAX_BYTES_CAP = 25 * 1024 * 1024;
 const INBOUND_FILE_EXTRACTION_DEFAULT_MAX_PAGES = 20;
 const INBOUND_FILE_EXTRACTION_MAX_PAGES_CAP = 150;
 
-/** Resolved inbound file limits plus whether the operator pinned an explicit MIME allowlist. */
 export type FileExtractionLimits = InputFileLimits & {
   allowedMimesConfigured: boolean;
 };

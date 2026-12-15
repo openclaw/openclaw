@@ -1,9 +1,8 @@
 import { lifecycleImpact } from "./lifecycle.js";
 import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
-import type { Prepared } from "./storage-types.js";
+import { encodeClaimPlan, type Plan, type Prepared } from "./storage-types.js";
 
-/** Describe the accepted operation from the same prepared records written to its journal. */
 export function publicationReceipt(
   requestId: string,
   prepared: Prepared,
@@ -62,4 +61,54 @@ export function publicationReceipt(
     }
   }
   return receipt;
+}
+
+export function claimReceipt(receipt: Receipt, requestId: string, record: LoadedRecord): Receipt {
+  const { id, path, revision, hash } = record;
+  return { ...receipt, requestId, id, path, revision, hash };
+}
+
+export function claimPublication(
+  plan: Plan,
+  receipt: Receipt,
+  claims: NonNullable<Prepared["claims"]>,
+  memberFiles: string[][],
+) {
+  const indices = new Map(plan.changes.map((change, i) => [change.path, i]));
+  const pending = {
+    ...receipt,
+    message:
+      "This group is waiting to be saved. Resume any source request using the OpenClaw version that started it or a newer version.",
+  };
+  const members = claims.map((claim, index) => {
+    const record = plan.records![index]!;
+    const files = memberFiles[index]!.flatMap((p) => {
+      const i = indices.get(`${plan.scope}/${p}`);
+      return i === undefined ? [] : [i];
+    });
+    const stub = {
+      bulk: true,
+      scope: plan.scope,
+      files,
+      before: plan.before,
+      after: plan.after,
+      rootIdentity: plan.rootIdentity,
+      actor: plan.actor,
+      record: {
+        id: record.id,
+        hash: record.hash,
+        revision: record.revision,
+        kind: record.kind,
+        title: record.title,
+        metadata: { claim_kind: record.metadata.claim_kind },
+      },
+      changes: [plan.changes.at(-1)!],
+    };
+    return {
+      ...claim,
+      plan: JSON.stringify(stub),
+      receipt: JSON.stringify(claimReceipt(pending, claim.request, record)),
+    };
+  });
+  return { plan: encodeClaimPlan(plan, indices), members };
 }

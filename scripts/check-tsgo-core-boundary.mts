@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Enforces core tsgo project boundaries and sparse-checkout safety.
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { reportLimitViolations } from "./lib/check-limits.mts";
@@ -68,7 +67,6 @@ async function runCompilerQuery(
               return;
             }
             outputBytes += chunk.byteLength;
-            // Inventory must be complete; preserve spawnSync's bound and fail rather than truncate.
             if (outputBytes > 256 * 1024 * 1024) {
               overflow.abort();
               return;
@@ -118,21 +116,17 @@ export type CoreTsgoGraph = {
   files: readonly string[];
 };
 
-/** Complete config membership, excluding the selected compiler's own libraries. */
 export async function readTsconfigFileMembership(
   config: string,
   cwd = repoRoot,
 ): Promise<string[]> {
   const bin = resolveRepoToolBinPath(resolveTypeCheckTool(), { cwd: repoRoot });
-  // Both compiler packages colocate their bundled libraries with the resolved
-  // native executable. Those are compiler identity, not repository membership.
   const libraryDirectory = `${realpathSync(path.dirname(bin))}${path.sep}`;
   return (await runCompilerQuery(bin, config, "--listFilesOnly", `${config} file listing`, cwd))
     .split(/\r?\n/u)
     .filter((file) => file && !path.resolve(cwd, file).startsWith(libraryDirectory));
 }
 
-/** Validates all boundaries and returns this invocation's compiler-resolved inputs. */
 export async function checkCoreTsgoGraphBoundary(
   options: { cwd?: string } = {},
 ): Promise<CoreTsgoGraph[]> {
@@ -154,7 +148,6 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
     name: shard.name,
     roots: (shard.expanded.files ?? []).map(normalize).filter((file) => testRootPattern.test(file)),
   }));
-  // Shard size is a cost signal no single change owns: report it, never fail on it.
   reportLimitViolations(
     findOversizedTsgoCoreTestShards({ shards: shardRoots }).map((message) => ({
       file: canonicalCoreTestConfig,
@@ -229,7 +222,6 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   return graphs;
 }
 
-/** Noncore discovery requires the caller to retain a separate blocking core boundary. */
 export async function inspectCiTsgoCheckGraphs(
   options: { cwd?: string; scope?: "all" | "noncore" } = {},
 ): Promise<CoreTsgoGraph[]> {

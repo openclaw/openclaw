@@ -77,7 +77,6 @@ async function normalizeQuestions(
       const existing = entries.find((entry) => entry.name === binding.name);
       return {
         ...question,
-        // Save the policy shown for consent, never inherit unseen hosts at submission.
         secretStore: {
           ...binding,
           allowedHosts: binding.allowedHosts ?? existing?.allowedHosts ?? [],
@@ -112,7 +111,6 @@ function questionForReader(
   );
 }
 
-/** Creates the lazily loaded question RPC surface for one Gateway lifetime. */
 export function createQuestionHandlers(
   manager: QuestionManager,
   storeWriteService: SecretStoreWriteService,
@@ -170,9 +168,6 @@ export function createQuestionHandlers(
       let accepted = false;
       const requiresSharing = () =>
         !isGatewayAdmin(client) && hasOperatorBoundary(client, context.getRuntimeConfig());
-      // Store-bound questions end in a secret-store write on resolve. Without
-      // this gate any operator.questions client could mint and self-answer one,
-      // bypassing the operator.admin requirement on secrets.store.set.
       if (storeBound && !isGatewayAdmin(client)) {
         respondError(
           respond,
@@ -193,8 +188,6 @@ export function createQuestionHandlers(
         );
         return;
       }
-      // Capture the admitted identity privately, not the caller's correlation fields.
-      // Revalidate this exact claim even if another execution reuses its runId.
       const requester = identity ? structuredClone(identity) : undefined;
       const operatorAuthority = client?.internal?.operatorRunAuthority;
       const isRequesterActive =
@@ -242,8 +235,6 @@ export function createQuestionHandlers(
           respond(false, undefined, requestedSession.error);
           return;
         }
-        // Every question is a retained producer, including secret and sessionless prompts.
-        // Admission failures must not enter the optional session-facts fallback below.
         producer = await prepareQuestionProducer(
           options,
           requestedSession?.ok ? requestedSession.agentId : request.agentId,
@@ -253,7 +244,6 @@ export function createQuestionHandlers(
           assertAdmittedRunOperatorAuthority(operatorAuthority);
         }
         if (narrow && requestedSession?.ok) {
-          // Starting a prompt retains the admitted producer's agent ceiling.
           const agentError = authorizeGatewaySessionCreation({
             cfg: context.getRuntimeConfig(),
             ...(producer ? { authority: producer.authority } : { client }),
@@ -320,10 +310,16 @@ export function createQuestionHandlers(
             const questionRequesterSessionKey =
               expectedRecord && prepareQuestionRequester(context, observation, current);
             try {
-              if (scoped || retained || questionRequesterSessionKey) {
+              if (scoped || retained || questionRequesterSessionKey || expectedRecord) {
                 context.broadcast(event, payload, {
                   ...scoped,
                   ...retained,
+                  ...(expectedRecord
+                    ? {
+                        questionPending: () => manager.isPending(expectedRecord),
+                        ...(observation?.ordinary ? { ordinaryQuestionNotice: true } : {}),
+                      }
+                    : {}),
                   ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),
                 });
               } else {
@@ -333,9 +329,7 @@ export function createQuestionHandlers(
               publishing = false;
             }
           };
-          // Preparation yielded; every caller must still own this initial mutation.
           authority.assertCurrent();
-          // The manager awaits returned promises while its public callback type stays void.
           const managerRequest = {
             ...(request.id ? { id: request.id } : {}),
             message: request.message,
@@ -391,8 +385,6 @@ export function createQuestionHandlers(
                 if (consumed || !observation.isCurrent()) {
                   throw error;
                 }
-                // A failed optional read grants no narrow access. Publish only to
-                // recipients the sharing owner admits with unknown session facts.
                 broadcastQuestion("question.resolved", event, observation, undefined);
               }
             },
@@ -437,8 +429,6 @@ export function createQuestionHandlers(
               },
             );
           } catch (error) {
-            // Broad/system workflows do not acquire narrow grants when optional facts fail.
-            // A required sharing check or a started mutation cannot use this outcome.
             if (consumed || narrow || requiresSharing()) {
               throw error;
             }
@@ -488,7 +478,6 @@ export function createQuestionHandlers(
           return;
         }
         const waiting = await selected.withCurrent(() => ({
-          // Register without yielding between final authorization and the exact-entry waiter.
           answer: manager.waitAnswer(request.id, request.timeoutMs, request.includeResolutionId),
         }));
         if (!waiting) {
@@ -521,7 +510,6 @@ export function createQuestionHandlers(
         await selected.withCurrent(() => {
           if ("cancel" in request) {
             authorize.assertCurrent();
-            // Only an accepted chat.send can label a cancellation as replacement input.
             const resolvedBy =
               request.resolvedBy === QUESTION_COMPOSER_REPLACEMENT ? undefined : request.resolvedBy;
             respond(true, manager.cancel(request.id, resolvedBy), undefined);
@@ -571,7 +559,6 @@ export function createQuestionHandlers(
             let authority: Awaited<ReturnType<typeof prepareQuestionCommitAuthority>> | undefined;
             try {
               const hosts = request.secretStoreAllowedHosts ?? binding.allowedHosts;
-              // Invalid input must leave the question pending without opening the store.
               const allowedHosts =
                 hosts === undefined ? undefined : normalizeSecretAllowedHosts(hosts);
               const currentAuthority = await prepareQuestionCommitAuthority(
@@ -580,7 +567,6 @@ export function createQuestionHandlers(
                 request.id,
               );
               authority = currentAuthority;
-              // Only the synthetic marker enters state, fanout, and waiting agents.
               const result = await manager.resolveWithCommit(
                 request.id,
                 { answers: { [secretQuestion.questionId]: ["stored"] } },

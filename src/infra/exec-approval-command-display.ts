@@ -1,11 +1,8 @@
 import { sanitizeExecApprovalDisplayText } from "./exec-approval-text-sanitize.js";
 import type { ExecApprovalRequestPayload } from "./exec-approvals.js";
 
-/** Resolves sanitized command and preview text for exec approval prompts. */
 export function resolveExecApprovalCommandDisplay(request: ExecApprovalRequestPayload): {
-  /** Primary command text rendered in the approval prompt. */
   commandText: string;
-  /** Optional shorter preview, omitted when it would duplicate the primary command text. */
   commandPreview: string | null;
 } {
   const commandTextSource =

@@ -5,7 +5,7 @@ description: "Performance work in OpenClaw: a slow or heavy flow (latency, CPU, 
 
 # OpenClaw Performance
 
-**Waste** is work a request does not need. Big speedups come from deleting waste, not from doing the same work faster. A cache is the last resort: it hides waste until its key, invalidation or hit rate breaks, and the waste returns.
+Count operations the request can skip. Delete them before considering a cache.
 
 ## 1. Measure
 
@@ -31,17 +31,14 @@ Done when the flow has a committed workload, a baseline table and a written rule
 
 ## 2. Find waste
 
-Ask of every counted operation: does this request need it? Look for:
+Trace each dominant count to its caller and decide whether the request needs it. Check for:
 
-- **Eager imports:** a registry lookup loading the plugin runtime, or startup loading optional runtimes.
-- **Repeated work:** a synchronous read per archived row, log patterns resolved per frame, or a child process per lookup.
-- **Redundant checks and backups:** rechecking schema or admission on a warm handle, or rescanning and backing up state just checked or written.
-- **Catalog rebuilds:** rebuilding per agent, per miss, or on every TTL expiry.
-- **Unrelated waits:** blocking the Usage page on optional provider plans or retrying unrelated reads.
-- **Unnecessary copies:** cloning a payload per turn or wrapping every value as it crosses a boundary.
-- **Work that grows with each delta:** reparsing the whole reply per token, rendering on every update, or resending full rows for one change.
-
-Done when each dominant count traces to the code that issues it, with a yes or no on "needed".
+- Optional runtimes loaded by startup or metadata lookups.
+- Reads per archived row, regex setup per frame, spawns per lookup.
+- Repeated admission, schema checks or backups on warm handles.
+- Catalog rebuilds per agent, miss or TTL expiry.
+- Optional provider calls blocking Usage, retries of unrelated reads.
+- Per-turn payload copies, full reparses per token, whole rows sent for one change.
 
 ## 3. Fix in this order
 
@@ -49,7 +46,7 @@ Done when each dominant count traces to the code that issues it, with a yes or n
 2. **Once at the owner:** callers consume the owner's recorded fact.
 3. **Carry the prepared fact** through the hot path.
 4. **Batch** independent work, and prove the batch keeps frames, latency tails and cold start steady.
-5. **Cache**, with a written reason why steps 1–4 do not apply. Follow root "Cache identity", invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Check whether readers evict each other or the budget causes repeated misses.
+5. **Cache**, with a written reason why steps 1–4 do not apply. Follow [root cache identity rules](../../../AGENTS.md#cross-directory-rules), invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Check whether readers evict each other or the budget causes repeated misses.
 
 A worker move or a deferral relocates cost; count main-thread and total work both.
 
@@ -60,10 +57,8 @@ Done when the waste is gone from the counts, or the PR says which step stopped a
 - Rerun the step 1 workload on baseline and candidate under the same rule.
 - **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A worse metric needs the owner's explicit acceptance in the PR. A 20% move in one cell is a stop, never "within spread".
 - Revert changes without a measurable gain.
-- **Proof lives in the PR**, not in new tests: the before/after counts are the evidence. Extend a flow's existing work-count test only when this waste has come back before; [test-audit](../test-audit/SKILL.md) owns test value.
+- Benchmark tables do not replace [committed regression coverage](../test-audit/SKILL.md#authoring-gate) for fixes or the interleaved cache test in step 3.
 - PR evidence: workload command, acceptance rule, before/after table (counts and times, median and p95, samples), waste removed, and any metric that moved the wrong way.
-
-Done when the table meets the rule written in step 1.
 
 ## Related
 

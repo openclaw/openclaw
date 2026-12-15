@@ -70,8 +70,6 @@ function admitWorkspaceOperation(
   stage: "transaction" | "commit",
   result?: string | false,
 ): WorkspacePathFacts {
-  // Physical lookup may block. Obtain live logical authority only after it completes;
-  // SQL consumes this observed target without resolving a possibly retargeted alias again.
   const pathFacts = observeWorkspaceOperation(input);
   requestSqliteWorkerOperationAdmission({
     stage,
@@ -84,7 +82,7 @@ function deleteWorkspace(
   database: WorkspaceStateDatabaseHandle,
   plan: WorkspaceStateDeletionPlan,
 ): WorkspaceStateDeletionReceipt {
-  const { lexicalAlias, currentCanonicalIdentity } = plan;
+  const { lexicalAlias } = plan;
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(database.db);
   const storedAlias = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -102,12 +100,7 @@ function deleteWorkspace(
   if (storedIdentity && storedIdentity.workspaceKey !== storedAlias?.workspace_key) {
     throw new Error("workspace path alias target is invalid");
   }
-  if (
-    storedIdentity &&
-    plan.pathEntryExisted &&
-    storedIdentity.workspaceKey !== currentCanonicalIdentity.workspaceKey
-  ) {
-    // A repointed alias no longer owns its former workspace; retire only its association.
+  const deleteAlias = () => {
     executeSqliteQuerySync(
       database.db,
       kysely
@@ -115,6 +108,25 @@ function deleteWorkspace(
         .where("alias_key", "=", lexicalAlias.workspaceKey),
     );
     workspaceStatePublication.stageDeletions(database.db, ["aliases"]);
+  };
+  if (plan.scope === "alias") {
+    // Unlinking a workspace name retires its registration, not the surviving
+    // target's setup state. Publish alias invalidation before that name is reused.
+    if (storedAlias) {
+      deleteAlias();
+    }
+    return {
+      kind: "workspace-alias-deleted",
+      aliasPath: lexicalAlias.workspacePath,
+    };
+  }
+  const { currentCanonicalIdentity } = plan;
+  if (
+    storedIdentity &&
+    plan.pathEntryExisted &&
+    storedIdentity.workspaceKey !== currentCanonicalIdentity.workspaceKey
+  ) {
+    deleteAlias();
     storedIdentity = undefined;
   }
   const identity =

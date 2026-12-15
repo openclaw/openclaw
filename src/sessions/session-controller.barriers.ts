@@ -1,4 +1,3 @@
-/** Operation-owned delivery and successor fences share one barrier registration path. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -48,8 +47,6 @@ function registerReplyRunAdmissionBarrier(
     initialSource,
     previous?.sources.get(initialSource.databaseIdentity),
   );
-  // Retain only the latest source per physical store in this pending chain.
-  // A foreign global barrier must not hide a same-store compaction successor.
   const sources = new Map(previous?.sources);
   sources.set(source.databaseIdentity, source);
   const settled = previous
@@ -74,13 +71,11 @@ function registerReplyRunAdmissionBarrier(
   return entry;
 }
 
-/** Fence successor admission until owner handoff started at slot clear settles. */
 export function registerReplyOperationSuccessorBarrier(params: {
   operation: ReplyOperation;
   sessionId: string;
   sessionKeys: readonly string[];
   start: () => PromiseLike<unknown>;
-  /** Resource release fences start at clear; moving an active owner does not release it. */
   deferUntilClear?: boolean;
 }): void {
   const settlement = createDeferredCore();
@@ -103,7 +98,6 @@ export function registerReplyOperationSuccessorBarrier(params: {
     publish();
   }
   let started = false;
-  // A failed handoff leaves the fence closed so callers never observe a partial release.
   const logHandoffFailed = () =>
     logSessionControllerPhase({
       phase: "successor-barrier",
@@ -145,13 +139,11 @@ export function registerReplyOperationSuccessorBarrier(params: {
   controllerStorage.successorBarrierStartsByOperation.set(params.operation, starts);
 }
 
-/** Resolve only the live operation admitted with this exact upstream signal. */
 export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
   | {
       sessionId: string;
       sessionKey: string;
       abort: () => boolean;
-      /** Arms producer-owned transcript settlement when the producer starts. */
       producer?: { abortSignal: AbortSignal; completed: Promise<unknown> };
     }
   | undefined {
@@ -173,7 +165,6 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
   return {
     sessionId,
     sessionKey,
-    // A retained selector must never cancel the operation that replaced this owner.
     abort: () => isCurrent() && operation.abortByUser(),
     producer: producerCompleted
       ? { abortSignal: operation.abortSignal, completed: producerCompleted }
@@ -183,8 +174,6 @@ export function resolveActiveReplyRunOwnerForSignal(signal: AbortSignal):
 
 export function startReplyOperationSuccessorBarriers(operation: ReplyOperation): void {
   const starts = controllerStorage.successorBarrierStartsByOperation.get(operation);
-  // These maps are operation-owned lifecycle metadata, not identity indexes.
-  // Clear drops both before handoff starts so adoption cannot retain stale groups.
   controllerStorage.successorBarrierStartsByOperation.delete(operation);
   controllerStorage.successorBarrierGroupsByOperation.delete(operation);
   if (!starts) {
@@ -240,8 +229,6 @@ export function registerFollowupAdmissionBarrier(
     resolveReplyRunAdmissionSource(operation, operation.sessionId),
     waitForReplyBarrierSettlement(barrier, timeout),
   );
-  // A later global barrier may belong to another store. Late callbacks still
-  // wait for this operation's own delivery before releasing admission.
   const afterClear: ReplyOperationAfterClear = controllerStorage.afterClearByOperation.get(
     operation,
   ) ?? { callbacks: new Set() };

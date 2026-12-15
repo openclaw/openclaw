@@ -167,7 +167,6 @@ async function pollutedIndex(mode: RetrievalMode) {
         .run(id, Buffer.from(new Float32Array([1, 0, 0, 0]).buffer));
     }
   };
-  // Bypass admission with >200 rows to catch filtering after the candidate LIMIT.
   for (let index = 0; index < 201; index++) {
     insertHistoricalChunk(`historical-helper-${index}`, helperPath, index + 1);
   }
@@ -229,10 +228,8 @@ it.for<RetrievalMode>(["keyword-only", "hybrid KNN", "hybrid embedding scan"])(
 
       expect(resultPaths(results)).toEqual(expectedPaths);
       expect(partialPaths.flat().every((pathname) => expectedPaths.includes(pathname))).toBe(true);
-      // Successful serving cannot be explained by cleanup winning the race.
       expect(countHelpers(writer)).toEqual({ n: 201 });
       if (mode === "hybrid KNN") {
-        // Large exclusion sets must use the scan, not an oversized native request.
         expect(nativeKnn).not.toHaveBeenCalled();
       }
     } finally {
@@ -323,7 +320,6 @@ it("excludes captured ownership, preserving older archives, unknown provenance a
     await seedTranscript(sessionId, sessionKey, "Alpha ownership canary.");
     await setOwnership(sessionId, sessionKey, pluginOwnerId);
   }
-  // Same-ID replacement neither revokes captured ownership nor reclassifies older archives.
   await setOwnership(ownerId, ownerScope.sessionKey);
   const currentEntry = await getSessionEntryAsync(ownerScope);
   expect(currentEntry?.sessionId).toBe(ownerId);
@@ -333,7 +329,6 @@ it("excludes captured ownership, preserving older archives, unknown provenance a
   expect(
     writer.prepare("SELECT plugin_owner_id FROM session_windows WHERE session_id = ?").get(ownerId),
   ).toEqual({ plugin_owner_id: "active-memory" });
-  // Current ownership cannot retroactively classify unknown-provenance bytes.
   writer
     .prepare(
       "UPDATE session_windows SET session_entry_provenance = 0, plugin_owner_id = NULL WHERE session_id = ?",
@@ -343,7 +338,6 @@ it("excludes captured ownership, preserving older archives, unknown provenance a
   const indexedPaths = () => sessionSources(writer);
   const preservedSources = preservedPaths.map((pathname) => ({ path: pathname }));
   expect(indexedPaths()).toEqual(preservedSources);
-  // Older versions admitted this exact owner even without a recall-shaped ID/key.
   insertKeywordFixture(writer, {
     id: "historical-owner-only",
     path: sessionPath(ownerId),
@@ -390,7 +384,6 @@ it("preserves an ordinary reused UUID and its unidentified index until normal re
       sessions: [{ sessionId }],
     }),
   ).toEqual([]);
-  // Older archive ownership cannot classify a live-shaped hit before stale-source cleanup.
   expect(await search(manager)).toMatchObject(expected);
   expect(indexedSources()).toEqual(before);
   await manager.sync({ reason: "cli" });

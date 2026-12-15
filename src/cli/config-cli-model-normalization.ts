@@ -34,7 +34,6 @@ export function shouldNormalizeConfigMutationProviderCatalogs(params: {
   if (!params.before.models?.providers && !params.after.models?.providers) {
     return false;
   }
-  // Plugin roots and activation can change catalog policies without changing IDs.
   return (
     resolvePluginControlPlaneFingerprint({ config: params.before, env: params.env }) !==
     resolvePluginControlPlaneFingerprint({ config: params.after, env: params.env })
@@ -62,7 +61,6 @@ export async function normalizeConfigMutationModelRefs(
   return withArtifactPreservingStateReads(async () => {
     const env = options.env ?? process.env;
     const candidate = options.pluginMetadataSnapshot;
-    // Preserve global normalization policies; config reads can include workspace plugins.
     const prepared =
       candidate && !hasInstalledPluginIndexWorkspaceScopeMismatch(candidate.index, undefined)
         ? candidate

@@ -1,4 +1,3 @@
-// Explicit schema exports keep public protocol changes reviewable.
 export * from "./schema/sessions-goal.js";
 export * from "./schema/session-processes.js";
 export * from "./schema/sessions-provider-review.js";
@@ -499,6 +498,7 @@ export {
   ChatPendingInputsDismissResultSchema,
   ChatSteerNowParamsSchema,
   ChatSteerNowResultSchema,
+  ChatSteerResultSchema,
   UpdateRunParamsSchema,
   UpdateRunRecordSchema,
   UpdateRunResultSchema,

@@ -67,7 +67,6 @@ async function startBasePathProxy(upstreamBaseUrl: string) {
       const upstream = await fetch(upstreamUrl, {
         headers: { Accept: request.headers.accept ?? "*/*" },
         method: request.method,
-        // Let Chromium observe redirects so the proxy cannot hide a root-mount regression.
         redirect: "manual",
       });
       response.statusCode = upstream.status;
@@ -160,7 +159,6 @@ suite.define(() => {
       },
       async ({ page }) => {
         const explicitGatewayUrl = "ws://127.0.0.1:29991/alternate";
-        // The Gateway cannot load its roster until this flow confirms the new URL.
         const gateway = await installMockGateway(page, { basePath, awaitInitialRoster: false });
 
         const url = new URL(`${basePath}/chat`, proxy.baseUrl);
@@ -187,8 +185,6 @@ suite.define(() => {
           basePath,
         );
 
-        // The proxy rejects root asset fallbacks. Assert the rewritten DOM and
-        // request paths so only main.ts can make these links load under the base path.
         const assetResults = await page.evaluate(async () =>
           Promise.all(
             [

@@ -151,7 +151,6 @@ describe("Telegram prompt composition", () => {
       deliveryOnly: false,
     },
     {
-      // Without topics the thread shares the DM session, so its native window stays.
       name: "existing DM reply thread sharing the DM session",
       existing: true,
       reply: false,
@@ -321,7 +320,6 @@ describe("Telegram prompt composition", () => {
         },
       },
     });
-    // Telegram links every plain topic message to the topic's creation service message.
     const topicRoot = {
       message_id: thread,
       date: 1_700_000_000,
@@ -445,7 +443,6 @@ describe("Telegram prompt composition", () => {
       const cfg = topicConfig();
       const storePath = cfg.session!.store!;
       await seedSession(storePath, "topic-before-reset", "old", 1_700_000_000_000);
-      // A reset gives the same key a new session id; no start time bounds the read here.
       await seedSession(storePath, "topic-after-reset", "new", 1_600_000_000_000);
       const botReply = {
         message_id: 251,
@@ -566,7 +563,6 @@ describe("Telegram prompt composition", () => {
         await cache.record({ accountId: "default", chatId: msg.chat.id, msg });
       }
 
-      // The current request has no reply: an older cached reply must not pull in another topic.
       await deliverTelegramUpdate(bot, { update_id: 22, message: own(22) });
       expect(harness.replySpy).toHaveBeenCalledTimes(1);
       const observed = harness.replySpy.mock.calls[0]![0];

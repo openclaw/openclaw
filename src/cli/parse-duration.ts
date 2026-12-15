@@ -6,7 +6,6 @@ type DurationMsParseOptions = {
 };
 
 const MAX_TOKEN_LENGTH = 100;
-// The token limit bounds decimal precision. Use one exact scale across units and segments.
 const DURATION_SCALE = 10n ** BigInt(MAX_TOKEN_LENGTH);
 
 const DURATION_UNIT_MS = new Map<string, number>([
@@ -53,7 +52,6 @@ export function parseDurationMs(raw: string, opts?: DurationMsParseOptions): num
     return roundSafeDurationMs(raw, parseScaledDurationToken(raw, value, unit));
   }
 
-  // Composite form (e.g. "1h30m", "2m500ms"); each token must include a unit.
   let scaledMs = 0n;
   let consumed = 0;
   const tokenRe = /(\d+(?:\.\d+)?)(ms|s|m|h|d)/g;

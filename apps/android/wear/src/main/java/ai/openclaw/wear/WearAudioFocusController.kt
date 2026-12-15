@@ -58,8 +58,6 @@ internal class WearAudioFocusController(
 
   private var hasFocus = false
 
-  // The system keeps an interrupted request on its focus stack and hands focus back to it when
-  // the interrupting app finishes, so a request stays ours to abandon after a reported loss.
   private var requestPending = false
   private var watchingForCalls = false
 
@@ -78,11 +76,11 @@ internal class WearAudioFocusController(
     synchronized(lock) {
       if (hasFocus) return true
       // Held across the call so a loss delivered right after the grant waits for this state.
-      hasFocus =
+      val granted =
         audioManager.requestAudioFocus(focusRequest) ==
-        AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-      // A denied retry leaves an earlier interrupted request in place.
-      if (hasFocus) {
+          AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+      hasFocus = granted
+      if (granted) {
         requestPending = true
         focusChange = AudioManager.AUDIOFOCUS_GAIN
       }

@@ -61,7 +61,6 @@ const runIsolatedHook = vi.hoisted(() =>
 // mock-isolation: Replace only the isolated hook model; terminal admission uses the real dispatcher.
 vi.mock("../../cron/isolated-agent.js", () => ({ runCronIsolatedAgentTurn: runIsolatedHook }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
-// Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([
   import("../dispatch.js"),
   import("./get-reply-from-config.runtime.js").then((runtime) =>
@@ -242,7 +241,6 @@ it.for([
       skip("Windows cannot replace an open database file");
     }
     await runEventFixture("session-event-permissions", onTestFinished, async (state) => {
-      // Config edits apply to the next turn; session settings still bound a started one.
       const configDowngrade = change.endsWith("config-downgrade");
       const config = await configureEventState(state, {
         tools: { profile: "coding", codeMode: false, toolSearch: false },
@@ -644,7 +642,6 @@ it.for([
         try {
           await expect(first.accepted).resolves.toEqual({ ok: true });
           await withinTest(firstStarted.promise, signal);
-          // Advance notice timers without moving mailbox enqueue timestamps into the future.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           const observed = [await recordWatchEvents(child, "notice-child")];
           const assertCursor = (notice: (typeof observed)[number], consumed = false) => {
@@ -713,7 +710,6 @@ it.for([
             );
           }
           observed.forEach((notice) => assertCursor(notice));
-          // Subsequent queue execution uses real time; only the notice coalescing window was advanced.
           vi.useRealTimers();
           releaseFirst.resolve();
           await expect(first.settled).resolves.toMatchObject({ status: "completed" });
@@ -861,7 +857,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
       const scope = { agentId: "main", sessionKey: "agent:main:owner-requester" };
       await replaceSessionEntry(scope, { sessionId: "owner-requester", updatedAt: Date.now() });
-      // The host-owned exec caller supplies the requester; the producer only asks to retain it.
       const senderId = requester === "guest" ? "789" : "456";
       const target = await withGatewayToolCallerIdentity(
         { ...scope, requesterOrigin: { ...scope, messageProvider: "telegram", senderId } },
@@ -873,8 +868,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       if (requester === "revoked-before-admission") {
         revoke();
       }
-      // Only the Gateway transport and final scheduler are stubbed; the real restart handler
-      // still rechecks the projected requester against current config.
       const scheduled = vi
         .spyOn(restartCoordinator, "scheduleSafeGatewayRestart")
         .mockReturnValue({ ok: true } as never);
@@ -886,6 +879,7 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         .mockImplementation(async (method, params) => {
           let response: unknown;
           await restartHandlers[method]!({
+            req: { type: "req", id: "owner-only-restart", method, params },
             params,
             context: { getRuntimeConfig: () => getRuntimeConfigSnapshot()! },
             respond: (ok, value, error) => {
@@ -903,7 +897,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       let senderIsOwner: boolean | undefined;
       let restart: unknown;
       runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
-        // The turn's assembled surface owns the owner-only gate for the model's call.
         const { tools, close } = await openEventToolHost(params, "completion admission", {
           includeOpenClawTools: true,
         });
@@ -966,8 +959,6 @@ it.for([
           permissionMode,
         });
       await setMode("full");
-      // The producer's captured ceiling lists only read; the follow-up may drop it only when the
-      // caller marked it as this session's own policy.
       const target = await withGatewayToolCallerIdentity(
         {
           agentId: "main",

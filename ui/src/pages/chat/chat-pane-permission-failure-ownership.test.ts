@@ -262,7 +262,6 @@ describe("chat permission failure ownership", () => {
       const operations: Promise<unknown>[] = [];
       try {
         await host.sessions.refresh({ agentId: "main", force: true });
-        // A scoped recovery must not serialize with the other agent's foreground list.
         await host.sessions.refresh({ agentId: "research", force: true });
         expect(host.sessions.state.agentId).toBe("research");
         expect(state.sessionsResult?.sessions[0]?.sessionId).toBe(original.sessionId);

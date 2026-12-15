@@ -73,8 +73,8 @@ openclaw_live_default_profile_file() {
   printf '%s\n' "$HOME/.profile"
 }
 
-# Live Docker wrappers share these host-side directories. Keep their lifecycle
-# here so every lane uses the same CI ownership and cleanup rules.
+
+
 openclaw_live_init_temp_dirs() {
   TEMP_DIRS=()
   cleanup_temp_dirs() {
@@ -424,8 +424,8 @@ openclaw_live_init_docker_run_args() {
     return 127
   fi
   quoted_timeout="$(printf '%q' "$timeout_value")"
-  # Provider CLIs can leave orphaned tooling grandchildren; Docker init reaps
-  # them so sequential Vitest process groups can join after teardown.
+
+
   if openclaw_live_timeout_supports_kill_after "$timeout_bin"; then
     eval "${target_array}=(${timeout_bin} --kill-after=30s ${quoted_timeout} docker run --init)"
   else

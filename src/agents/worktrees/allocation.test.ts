@@ -95,7 +95,6 @@ it("joins a dependency installation that holds allocation beyond ten minutes", a
   const now = performance.now.bind(performance);
   let elapsed = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
-  // Advance only contention's clock; the real lease and heartbeat remain live.
   vi.spyOn(backoff, "sleepWithAbort")
     .mockImplementationOnce(async () => {
       elapsed = 12 * 60_000;
@@ -130,7 +129,6 @@ it("retains disk debt until native settlement after lease loss", async ({ signal
       awaitGateBeforeSettlement(entered.promise, operation, "snapshot was not admitted"),
       signal,
     );
-    // Losing/replacing the operation lease cannot retire debt held by unfinished native work.
     runOpenClawStateWriteTransaction(
       ({ db }) =>
         executeSqliteQuerySync(
@@ -177,7 +175,6 @@ it("retries failed reservation cleanup before admitting later disk writes", asyn
 it("keeps allocation renewal off the parent thread and fences the body on heartbeat loss", async () => {
   const spawned = createDeferred<Worker>();
   heartbeatWorkers.onCreate = vi.fn(spawned.resolve);
-  // Advance the parent's renewal interval without changing the worker's wall clock.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   await expect(
     allocate(async (guard) => {

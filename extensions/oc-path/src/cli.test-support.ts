@@ -72,7 +72,6 @@ async function invokePathCli(args: string[], runtime: TestRuntime): Promise<void
   } finally {
     stdoutWrite.mockRestore();
     stderrWrite.mockRestore();
-    // Bun cannot clear a nonzero exit code with undefined, so restore an unset code as zero.
     process.exitCode = previousExitCode ?? 0;
   }
 }

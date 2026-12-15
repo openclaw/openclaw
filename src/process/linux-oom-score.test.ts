@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resolveOomScoreWrappedCommand } from "./linux-oom-score-spawn.js";
+import {
+  resolveOomScoreWrappedCommand,
+  spawnWithInheritedOomScore,
+} from "./linux-oom-score-spawn.js";
 import {
   prepareOomScoreAdjustedSpawn as prepareSpawn,
   prepareOomScoreAdjustedSpawnPreservingExecEnv as preparePreservingEnv,
@@ -105,6 +109,29 @@ it("does not pass command names that look like shell options to exec", () => {
     wrapped: false,
   });
 });
+
+it.runIf(process.platform === "linux" && !process.versions.bun)(
+  "raises the small owner's OOM score before forking an unwrapped target",
+  async ({ onTestFinished }) => {
+    const score = () => fs.readFileSync("/proc/self/oom_score_adj", "utf8").trim();
+    const original = score();
+    const channel = tracingChannel("child_process.spawn").start;
+    let inherited: string | undefined;
+    const observe = () => {
+      inherited = score();
+    };
+    channel.subscribe(observe);
+    onTestFinished(() => {
+      channel.unsubscribe(observe);
+    });
+    const child = spawnWithInheritedOomScore("/bin/true", [], {
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+    });
+    await once(child, "close");
+    expect(score()).toBe(original);
+    expect(inherited).toBe("1000");
+  },
+);
 
 it("preserves native ENOENT for missing plugin commands", async () => {
   const child = spawnOomScoreAdjusted("/openclaw-nonexistent-oom-test-command", [], {

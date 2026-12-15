@@ -22,7 +22,6 @@ const denial = {
   error: { code: "UNAVAILABLE", message: "Denied by host policy", reason: "security=deny" },
 };
 
-// This peer proves the TypeScript transport, not Swift policy or native execution.
 async function withExecPeer(
   run: (peer: {
     dir: string;
@@ -203,7 +202,6 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
         };
         onRequest(async (socket, received, id) => {
           expect(received).toEqual(request);
-          // Respond on a later event-loop turn: write EOF is not response EOF.
           await new Promise<void>((resolve) => {
             setImmediate(resolve);
           });

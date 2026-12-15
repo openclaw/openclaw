@@ -1,6 +1,3 @@
-/**
- * Tests channel reply transforms through the loaded plugin receiver.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";

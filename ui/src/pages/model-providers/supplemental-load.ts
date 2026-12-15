@@ -4,7 +4,6 @@ import { requestProviderUsage } from "../../lib/provider-usage-request.ts";
 import type { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
 import type { ModelProvidersData } from "./load.ts";
 
-/** Loads provider usage after the provider controls have their required data. */
 export class ModelProviderSupplementalLoader {
   private request: AbortController | null = null;
   private forceReload = false;
@@ -28,7 +27,6 @@ export class ModelProviderSupplementalLoader {
 
   adoptCoreData(client: GatewayBrowserClient | null, data: ModelProvidersData): void {
     const previous = client === this.options.getDataClient() ? this.options.getData() : null;
-    // Keep the last supplemental snapshot visible until its replacement finishes.
     this.options.setData({
       ...data,
       providerUsage: previous?.providerUsage ?? data.providerUsage,
@@ -43,8 +41,6 @@ export class ModelProviderSupplementalLoader {
           : (data.updatedAt ?? Date.now()),
       );
     }
-    // Cached core data stays visible during route reloads; only the settled
-    // loader starts supplemental work, so adopting its result cannot duplicate it.
     if (
       client &&
       !this.options.isCoreLoading() &&
@@ -124,7 +120,6 @@ export class ModelProviderSupplementalLoader {
         );
       }
     } catch {
-      // Supplemental failures leave the previous snapshot visible.
     } finally {
       if (this.request === request) {
         this.request = null;

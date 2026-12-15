@@ -105,7 +105,6 @@ async function runConfigMutation(
     if (!opts.localStateOwner) {
       await run();
     } else if (opts.cliOptions.dryRun) {
-      // Previews inspect installed plugin state without write custody.
       if (!databaseOnly && !getDatabaseEngineSelection()) {
         const { readConfigSnapshotForEngineSelection } =
           await import("../commands/config-preflight-snapshot.js");
@@ -128,8 +127,6 @@ async function runConfigMutation(
                 "Database settings select the state database the running Gateway holds open, so they change only offline.",
             }
           : {
-              // The Gateway stays the single config writer: this process prepares the same
-              // change it would write offline and the owner commits it against baseHash.
               onForeignOwner: async ({ env, requestOwner }) => {
                 const { bindConfigOwner } = await import("./config-cli-owner-patch.js");
                 await run(await bindConfigOwner(requestOwner, env));
@@ -156,7 +153,6 @@ export async function runConfigSet(opts: {
   cliOptions: ConfigSetOptions;
   runtime?: RuntimeEnv;
   beforePersistentApply?: () => void;
-  /** Embedded recovery needs the writer's typed postcommit/rollback outcome. */
   throwOnError?: boolean;
   localStateOwner?: ConfigMutationOwner;
 }) {
@@ -212,7 +208,6 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const parsedPath = parseConfigSetPath(opts.path);
     const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
     const { ensureValidConfigSnapshotForCli } = await import("./config-cli-validation.js");
-    // Plugins also extend provider model parameters within agent configuration.
     const needsPluginSchema = ["plugins", "channels", "agents"].includes(parsedPath[0] ?? "");
     const read = await readConfigFileSnapshotWithPluginMetadata({
       observe: false,
