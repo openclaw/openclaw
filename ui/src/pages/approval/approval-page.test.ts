@@ -176,6 +176,69 @@ function fullSystemRecord(description: string, overrides: Record<string, unknown
   };
 }
 
+it.each([
+  ["an authorization refusal", missingApprovalsScope, "missing-scope", "Approval access required"],
+  [
+    "a timeout",
+    () => new Error("gateway request timeout for approval.get"),
+    "connection-error",
+    null,
+  ],
+  [
+    "a missing record",
+    () =>
+      new GatewayRequestError({
+        code: "APPROVAL_NOT_FOUND",
+        message: "approval not found",
+        details: { reason: "APPROVAL_NOT_FOUND" },
+      }),
+    "unavailable",
+    null,
+  ],
+] as const)(
+  "shows a session-scoped viewer the outcome of %s",
+  async (_label, failure, state, heading) => {
+    const request = vi.fn<GatewayRequestHandler>(async () => {
+      throw failure();
+    });
+    const { page } = await createPage(request, operator(["operator.write"]));
+    await waitForSolid(() =>
+      expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe(state),
+    );
+    const retry = [...page.querySelectorAll("button")].find(
+      (button) => button.textContent === i18n.t("approvalPage.retry"),
+    );
+    if (state === "connection-error") {
+      expect(document.title).toContain(i18n.t("approvalPage.connectionErrorTitle"));
+      expect(retry?.disabled).toBe(false);
+      request.mockResolvedValueOnce(get());
+      retry!.click();
+      await waitForSolid(() =>
+        expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending"),
+      );
+    } else if (state === "unavailable") {
+      expect(document.title).toContain(i18n.t("approvalPage.unavailableTitle"));
+    } else {
+      expect(document.title).toContain(heading);
+    }
+    expect(page.textContent).not.toContain(
+      state === "missing-scope" ? "printf" : "operator.approvals",
+    );
+  },
+);
+
+it("shows a session-scoped creator that a settled request is gone, not an access problem", async () => {
+  vi.useFakeTimers();
+  const request = vi.fn<GatewayRequestHandler>(async () => get());
+  const { page } = await createPage(request, operator(["operator.write"]));
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending");
+  request.mockRejectedValue(missingApprovalsScope());
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle(page);
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("unavailable");
+  expect(document.title).toContain(i18n.t("approvalPage.unavailableTitle"));
+});
+
 it("lets a session-scoped creator read the full arguments of their participant's request", async () => {
   const id = "plugin:participant-write";
   const full = JSON.stringify({ path: "notes.txt", content: `BEGIN${"x".repeat(20_000)}END` });

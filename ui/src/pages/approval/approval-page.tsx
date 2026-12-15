@@ -45,7 +45,7 @@ const APPROVAL_POLL_INTERVAL_MS = 2_000;
 const APPROVAL_MIN_POLL_DELAY_MS = 250;
 const APPROVAL_REQUIRED_SCOPE = "operator.approvals";
 
-type ApprovalRequestError = "connection" | "unavailable" | null;
+type ApprovalRequestError = "access" | "connection" | "unavailable" | null;
 
 function isUnavailableApprovalError(error: unknown): boolean {
   if (!(error instanceof GatewayRequestError)) {
@@ -339,12 +339,13 @@ function createApprovalPage(
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
-      if (isUnavailableApprovalError(error)) {
+      const refused = error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN";
+      if (refused || isUnavailableApprovalError(error)) {
+        state.requestError = refused && !state.approval ? "access" : "unavailable";
         state.approval = null;
         state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
-        state.requestError = "unavailable";
       } else {
         state.requestError = "connection";
       }
@@ -529,7 +530,7 @@ function createApprovalPage(
   createDocumentTitle(() => {
     const current = view.read();
     const pageTitle =
-      current.connected && !current.approvalsAccess && !current.approval
+      current.requestError === "access"
         ? t("approvalPage.accessRequiredTitle")
         : current.requestError === "unavailable"
           ? t("approvalPage.unavailableTitle")
@@ -582,8 +583,7 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
         const approval = read().approval;
         return approval ? [approval] : [];
       };
-      const missingScope = () =>
-        read().connected && !read().approvalsAccess && !read().approval && !props.loading;
+      const missingScope = () => read().requestError === "access" && !props.loading;
       const disconnected = () => read().requestError === "connection" && !read().approval;
       const unavailable = () =>
         !missingScope() &&

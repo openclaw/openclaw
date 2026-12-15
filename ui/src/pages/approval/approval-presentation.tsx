@@ -20,7 +20,7 @@ export type ResolutionOrigin = "here" | "elsewhere" | "observed";
 type ApprovalPageView = {
   read: () => {
     resolutionOrigin: ResolutionOrigin;
-    requestError: "connection" | "unavailable" | null;
+    requestError: "access" | "connection" | "unavailable" | null;
     pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
