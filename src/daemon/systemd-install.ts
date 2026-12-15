@@ -208,7 +208,7 @@ async function assertSystemdInstallAllowed(env: GatewayServiceEnv, stagedUnit?: 
   if (legacy && legacy !== stagedUnit && `${resolveSystemdServiceName(env)}.service` === legacy) {
     await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined });
   }
-  await assertNoSystemGatewayOwnership(env);
+  await assertNoSystemGatewayOwnership(env, undefined, stagedUnit ? "write" : "lifecycle");
 }
 
 async function withSystemdInstall<T>(

@@ -244,7 +244,7 @@ export async function readSystemdDefinitionMutationCapability(
   env: GatewayServiceEnv,
   options?: {
     environment?: GatewayServiceEnv;
-    operation?: "write" | "activate";
+    operation?: "write" | "lifecycle";
     timeoutMs?: number;
     requireLoaded?: boolean;
     systemdReadBinding?: SystemdServiceReadBinding;

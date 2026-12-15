@@ -128,17 +128,30 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it("refuses a legacy profile reinstall when the canonical system service exists", async () => {
+it.each(["openclaw-work.service", "openclaw-gateway-work.service"])(
+  "refuses a legacy profile reinstall when the system owns %s",
+  async (systemUnit) => {
+    const { legacy, stage } = await legacyProfile();
+    const before = await fs.readFile(legacy);
+    native.checkSystemUnit.mockImplementation(async (unit) => {
+      if (unit === systemUnit) {
+        throw new Error("system service exists");
+      }
+    });
+    await expect(stage()).rejects.toThrow("system service exists");
+    expect(await fs.readFile(legacy)).toEqual(before);
+    expect(native.exec).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps standalone reinstall independent of a stopped system instance", async () => {
   const { legacy, stage } = await legacyProfile();
-  const before = await fs.readFile(legacy);
   native.checkSystemUnit.mockImplementation(async (unit) => {
-    if (unit === "openclaw-gateway-work.service") {
-      throw new Error("canonical service exists");
+    if (unit === "openclaw-gateway-work@gateway.service") {
+      throw new Error("separate system instance");
     }
   });
-  await expect(stage()).rejects.toThrow("canonical service exists");
-  expect(await fs.readFile(legacy)).toEqual(before);
-  expect(native.exec).not.toHaveBeenCalled();
+  await expect(stage()).resolves.toEqual({ unitPath: legacy });
 });
 
 it("keeps the verified legacy unit selected throughout transaction staging", async () => {
