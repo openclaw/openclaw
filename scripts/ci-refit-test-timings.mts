@@ -19,7 +19,7 @@ import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-s
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGhAsync } from "./lib/plain-gh.mjs";
 
-class UnavailableRunJobsError extends Error {}
+class UnavailableTimingRunError extends Error {}
 
 const jobPageSchema = z.object({
   total_count: z.number().int().nonnegative(),
@@ -184,7 +184,7 @@ async function main() {
               error.message,
             )
           ) {
-            throw new UnavailableRunJobsError(error.message, { cause: error });
+            throw new UnavailableTimingRunError(error.message, { cause: error });
           }
           throw error;
         }
@@ -275,18 +275,39 @@ async function main() {
     }
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
-      const attemptLogs: CiTimingRun["logs"] = await Promise.all(
+      const attemptLogs = await Promise.allSettled(
         timingJobs.map(async (job) => {
           console.error(`[ci-timings] ${run.id} attempt ${attempt}: ${job.name}`);
-          const text = await readGh([
-            "api",
-            `repos/${repo}/actions/jobs/${job.id}/logs`,
-            ...logFlags,
-          ]);
+          let text: string;
+          try {
+            text = await readGh(["api", `repos/${repo}/actions/jobs/${job.id}/logs`, ...logFlags]);
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              /^[^\r\n]+\r?\n(?:gh: (?:HTTP 404|[^\r\n]*\(HTTP 404\))|error: github returned status 404)\s*$/iu.test(
+                error.message,
+              )
+            ) {
+              throw new UnavailableTimingRunError(error.message, { cause: error });
+            }
+            throw error;
+          }
           return { kind: job.kind, labels: job.labels, text };
         }),
       );
-      logs.push(...attemptLogs);
+      const failure =
+        attemptLogs.find(
+          (result) =>
+            result.status === "rejected" && !(result.reason instanceof UnavailableTimingRunError),
+        ) ?? attemptLogs.find((result) => result.status === "rejected");
+      if (failure?.status === "rejected") {
+        throw failure.reason;
+      }
+      for (const result of attemptLogs) {
+        if (result.status === "fulfilled") {
+          logs.push(result.value);
+        }
+      }
     }
     const { conclusion } = run;
     if (conclusion !== "success" && conclusion !== "failure") {
@@ -453,7 +474,7 @@ async function main() {
             try {
               timingRun = await readRun(run, source, await firstPages.get(run.id));
             } catch (error) {
-              if (!(error instanceof UnavailableRunJobsError)) {
+              if (!(error instanceof UnavailableTimingRunError)) {
                 throw error;
               }
               console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
