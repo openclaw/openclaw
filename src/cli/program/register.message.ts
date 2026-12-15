@@ -56,7 +56,7 @@ const requiredOptions = {
 
 const GATEWAY_STOP_TIMEOUT_MS = 2500;
 type OfflineSendOwner = Extract<MessageSendOwner, { assertCurrent: () => void }>;
-type SendRoute = "local" | "gateway-with-local-account" | "gateway-only";
+type SendRoute = "local" | "gateway-with-local-account" | { allowedChannels: readonly string[] };
 
 async function requestExplicitGateway<R>(
   method: string,
@@ -290,29 +290,29 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                     if (!delegates(getChannelPlugin(named))) {
                       throw new Error(disabled);
                     }
-                  } else {
-                    try {
-                      const selection = await resolveMessageChannelSelection({
-                        cfg: config,
-                        channel,
-                        accountResolution: "read_only",
-                        allowBootstrap: false,
-                      });
-                      return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
-                    } catch (error) {
-                      if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
-                        throw error;
-                      }
-                      const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
-                      if (
-                        !candidates.length ||
-                        !candidates.every((id) => delegates(getChannelPlugin(id)))
-                      ) {
-                        throw error;
-                      }
-                    }
+                    return { allowedChannels: [named] };
                   }
-                  return "gateway-only";
+                  try {
+                    const selection = await resolveMessageChannelSelection({
+                      cfg: config,
+                      channel,
+                      accountResolution: "read_only",
+                      allowBootstrap: false,
+                    });
+                    return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
+                  } catch (error) {
+                    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+                      throw error;
+                    }
+                    const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
+                    if (
+                      !candidates.length ||
+                      !candidates.every((id) => delegates(getChannelPlugin(id)))
+                    ) {
+                      throw error;
+                    }
+                    return { allowedChannels: candidates };
+                  }
                 },
               );
             } finally {
@@ -329,7 +329,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               await ensureReady(!preloadPlugins);
             }
             const owner = requestOwner
-              ? { config: explicitConfig ?? (await readCommandConfig()), requestOwner }
+              ? {
+                  config: explicitConfig ?? (await readCommandConfig()),
+                  requestOwner,
+                  ...(typeof sendRoute === "object" ? sendRoute : {}),
+                }
               : offlineOwner;
             let pluginRegistry: PluginRegistry | undefined;
             try {
@@ -365,7 +369,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               onForeignOwner: ({ requestOwner }) => run(undefined, requestOwner),
               runLocal: (scope) => run(scope),
             });
-          } else if (sendRoute === "gateway-only") {
+          } else if (typeof sendRoute === "object") {
             result = await run(undefined, requestExplicitGateway);
           } else {
             result = await run();

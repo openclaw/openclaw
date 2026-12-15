@@ -357,9 +357,15 @@ describe("sendPoll channel normalization", () => {
     expect(callGatewayMock).toHaveBeenCalledOnce();
   });
 
-  it.each(["send", "poll"] as const)(
-    "checks a locally disabled prepared %s at the bound Gateway only for delegated delivery",
-    async (method) => {
+  it.each([
+    ["send", true],
+    ["send", false],
+    ["poll", true],
+    ["poll", false],
+  ] as const)(
+    "checks a locally disabled %s at the bound Gateway only for delegated delivery (prepared=%s)",
+    async (method, prepared) => {
+      setDemoPollRegistry({ deliveryMode: "gateway" });
       const preparedPlugin = {
         ...createChannelTestPluginBase({ id: "demo-alias-channel" }),
         outbound: createDemoAliasOutbound({ deliveryMode: "gateway" }),
@@ -374,7 +380,7 @@ describe("sendPoll channel normalization", () => {
       const send = (gatewayOwnedDelivery: boolean) => {
         const common = {
           cfg,
-          preparedPlugin,
+          preparedPlugin: prepared ? preparedPlugin : undefined,
           gateway,
           gatewayOwnedDelivery,
           channel: preparedPlugin.id,

@@ -396,7 +396,10 @@ describe("message actions through the CLI parser", () => {
         expect.not.objectContaining({ channel: expect.any(String) }),
         expect.anything(),
         expect.anything(),
-        expect.objectContaining({ requestOwner: expect.any(Function) }),
+        expect.objectContaining({
+          requestOwner: expect.any(Function),
+          allowedChannels: scenario === "single" ? ["telegram"] : ["telegram", "discord"],
+        }),
       );
     },
   );

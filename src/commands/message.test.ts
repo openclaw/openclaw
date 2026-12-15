@@ -306,6 +306,36 @@ describe("messageCommand", () => {
     expect(runMessageActionMock).not.toHaveBeenCalled();
   });
 
+  it.each(["telegram", "discord"])(
+    "checks the Gateway's implicit %s destination before sending",
+    async (channel) => {
+      const requestOwner = vi
+        .fn()
+        .mockResolvedValueOnce({
+          channelAccounts: { [channel]: [{ accountId: "main", configured: true, enabled: true }] },
+        })
+        .mockResolvedValueOnce({ messageId: "sent" });
+      const result = messageCommand(
+        { action: "send", target: "123456", message: "hi", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner, allowedChannels: ["telegram"] },
+      );
+      if (channel === "telegram") {
+        await result;
+        expect(requestOwner).toHaveBeenNthCalledWith(
+          2,
+          "message.action",
+          expect.objectContaining({ channel }),
+        );
+      } else {
+        await expect(result).rejects.toThrow("Gateway selected a different channel");
+        expect(requestOwner).toHaveBeenCalledExactlyOnceWith("channels.status", {});
+      }
+      expect(runMessageActionMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("surfaces an uncertain Gateway result without attempting a direct send", async () => {
     const failure = new Error("Gateway outcome unknown");
     const requestOwner = vi.fn().mockRejectedValue(failure);
