@@ -326,32 +326,41 @@ export function detectWindowsServiceExecutionMarker(
           ? [command]
           : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] });
     }
-    const { position, runtimeCwd } = resolveRuntimeScriptPosition(argv);
-    const script = typeof position === "number";
-    if (script) {
-      commandArgs = argv.slice(position + 1);
+    const { position, runtimeCwd, operands } = resolveRuntimeScriptPosition(argv);
+    const resolveFrom = (value: string, base?: string | null) =>
+      base && isLocalAbsolutePath(base) && !path.win32.isAbsolute(value)
+        ? path.win32.resolve(base, value)
+        : value;
+    const directory = runtimeCwd === undefined ? cwd : runtimeCwd && resolveFrom(runtimeCwd, cwd);
+    const collect = (value?: string | null) => {
+      if (value && (isLocalAbsolutePath(value) || /openclaw/iu.test(value))) {
+        npmCommands.add(value);
+      }
+    };
+    collect(cwd);
+    if (runtimeCwd) {
+      collect(directory);
     }
-    let entry = argv[script ? position : 0];
-    if (
-      entry &&
-      (script ? inline || !hasGatewaySubcommandArg(argv) : isOpenClawWindowsShim(entry))
-    ) {
-      const directory = runtimeCwd === undefined ? cwd : runtimeCwd;
-      if (
-        !path.win32.isAbsolute(entry) &&
-        (script || /[\\/]/u.test(entry)) &&
-        directory &&
-        isLocalAbsolutePath(directory)
-      ) {
-        entry = path.win32.resolve(directory, entry);
+    for (const executable of [file, argv[0]]) {
+      if (executable && /[\\/]/u.test(executable)) {
+        collect(resolveFrom(executable, cwd));
       }
-      if (isLocalAbsolutePath(entry)) {
-        npmCommands.add(
-          script ? entry : path.join(path.win32.dirname(entry), "node_modules", "openclaw"),
-        );
-      } else if (!script || /openclaw/iu.test(entry)) {
-        npmCommands.add(entry);
+    }
+    for (const { value } of operands) {
+      collect(resolveFrom(value, directory));
+    }
+    if (typeof position === "number") {
+      commandArgs = argv.slice(position + 1);
+      if (inline || !hasGatewaySubcommandArg(argv)) {
+        collect(resolveFrom(argv[position]!, directory));
       }
+    } else if (argv[0] && isOpenClawWindowsShim(argv[0])) {
+      const entry = /[\\/]/u.test(argv[0]) ? resolveFrom(argv[0], directory) : argv[0];
+      npmCommands.add(
+        isLocalAbsolutePath(entry)
+          ? path.join(path.win32.dirname(entry), "node_modules", "openclaw")
+          : entry,
+      );
     }
   }
   if (

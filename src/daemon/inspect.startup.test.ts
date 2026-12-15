@@ -798,6 +798,16 @@ describe("inventory projections", () => {
       "cmd.exe",
       '/d /c node.exe --no-warnings "C:/npm/node_modules/openclaw/dist/entry.js" status',
     ),
+    task("Report executable", "C:/npm/node_modules/openclaw/bin/worker.exe", "status"),
+    task("Wrapped report", "cmd.exe", "/d /c C:/npm/node_modules/openclaw/bin/worker.exe status"),
+    task("Report directory", [
+      { ...action("C:/Node/node.exe", "C:/Ops/report.mjs"), workingDirectory: npmRoot },
+    ]),
+    task(
+      "Report preload",
+      "C:/Node/node.exe",
+      '--require "C:/npm/node_modules/openclaw/package.json" C:/Ops/report.mjs',
+    ),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
@@ -837,7 +847,12 @@ describe("inventory projections", () => {
         "node.exe",
         '"C:/npm/node_modules/openclaw/openclaw.mjs" gateway run',
       ),
-      task("Other", "node.exe", '"C:/npm/node_modules/openclaw-other/openclaw.mjs" status'),
+      task("Other", [
+        {
+          ...action("node.exe", "--require ./package.json openclaw.mjs status"),
+          workingDirectory: "C:/npm/node_modules/openclaw-other",
+        },
+      ]),
     ]);
     await expect(
       hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
