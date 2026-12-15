@@ -3,8 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { describe, expect, it, vi } from "vitest";
-import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "../../scripts/lib/native-typescript.mts";
 import { resolveRepoRoot } from "../../scripts/lib/repo-root.mjs";
 import { visitModuleSpecifiers } from "../../scripts/lib/ts-guard-utils.mts";
 
@@ -92,4 +96,19 @@ async function nested() {
       descend.mockRestore();
     }
   });
+});
+
+it("preserves imports when the standalone parser strips a leading BOM from text", () => {
+  const api = new API({
+    cwd: process.cwd(),
+    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+  });
+  try {
+    using parsed = api.createSourceFile("bom.ts", "\ufeff;import './dep.js';");
+    const references: string[] = [];
+    visitModuleSpecifiers(parsed.sourceFile, ({ specifier }) => references.push(specifier));
+    expect(references).toEqual(["./dep.js"]);
+  } finally {
+    api.close();
+  }
 });

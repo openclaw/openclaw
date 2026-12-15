@@ -185,12 +185,13 @@ export function visitModuleSpecifiers(
     includeImportMetaUrl?: boolean;
   } = {},
 ) {
-  const containsModuleReference = containsTrigger(
-    sourceFile.text,
-    /\b(?:import|export|require|URL)\b/gu,
-  );
+  const text = sourceFile.text;
+  const containsModuleReference =
+    sourceFile.end === text.length
+      ? containsTrigger(text, /\b(?:import|export|require|URL)\b/gu)
+      : undefined;
   function walk(node: ts.Node): void {
-    if (!containsModuleReference(node)) {
+    if (containsModuleReference && !containsModuleReference(node)) {
       return;
     }
     let kind: ModuleSpecifierKind | undefined;
