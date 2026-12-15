@@ -6,9 +6,10 @@ import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type SqliteLifecycleTargetSnapshot = Array<{
   entry: InternalSessionEntry;
+  archiveUndoMarker?: string;
   sessionKey: string;
   window?: SessionEntryWindowFacts;
-  sideTables?: { memberIdsJson: string; hasBoard: boolean };
+  sideTables?: { memberIdsJson: string; memberAccessJson?: string; hasBoard: boolean };
   row?: ResolvedSessionEntryRow["row"];
 }>;
 
@@ -19,8 +20,6 @@ export function sqliteSessionEntriesEqual(
   if (!left || !right) {
     return left === right;
   }
-  // Participant history is a separately mutable projection. All other fields
-  // retain JSON omission semantics; replica deltas can retain older nested key order.
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   for (const key of keys) {
     if (key === "participants" || key === "participantCount") {

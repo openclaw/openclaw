@@ -246,7 +246,6 @@ it("reports committed changes and cold retirement without reporting reads, inclu
       await flushPendingSessionsChangedEvents(context);
       expect(broadcastToConnIds.mock.calls).toEqual([eventFor("b")]);
       broadcastToConnIds.mockClear();
-      // Reopening drops the receipt replica: retirement must carry its own identity.
       await closeOpenClawStateDatabaseAsync();
       const reopenedStore = createWorkerSessionPlacementStore({ database });
       const publishRetirement = publisher(reopenedStore);

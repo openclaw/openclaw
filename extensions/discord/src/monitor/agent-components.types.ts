@@ -29,7 +29,8 @@ export type AgentComponentContext = {
   accountId: string;
   discordConfig?: DiscordAccountConfig;
   runtime?: import("openclaw/plugin-sdk/runtime-env").RuntimeEnv;
-  channelRuntime?: PluginRuntime["channel"];
+  channelRuntime: Pick<PluginRuntime["channel"], "inbound"> &
+    Partial<Pick<PluginRuntime["channel"], "reply">>;
   token?: string;
   guildEntries?: Record<string, DiscordGuildEntryResolved>;
   allowFrom?: string[];

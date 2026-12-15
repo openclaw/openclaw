@@ -60,7 +60,6 @@ it("releases a prepared consumer without retiring the shared Gateway provider", 
     signal.throwIfAborted();
     return answer;
   });
-  // Prepared generation custody activates its finite primary registry without making it root.
   markPluginRegistryActive(target);
   const pending = run();
   await Promise.race([entered.promise, pending]);

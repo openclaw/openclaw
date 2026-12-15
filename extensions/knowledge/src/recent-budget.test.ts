@@ -5,8 +5,6 @@ import { hostJsonBoundary } from "./host-json-test-support.js";
 import { recentActivity } from "./recent-activity.js";
 import { RecentOutput } from "./recent.js";
 import { afterTest, jsonRoundTrip } from "./test-support.js";
-// Exercise the host's actual boundary through the SDK, not a copy of our budget helper.
-// records-budget.test.ts proves this boundary rejects oversized values.
 const isHostJson = hostJsonBoundary();
 
 function fixture(

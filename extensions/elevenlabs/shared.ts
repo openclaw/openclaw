@@ -9,21 +9,15 @@ function normalizeElevenLabsBaseUrlWithProtocols(
   allowedProtocols: readonly string[],
 ): string {
   const trimmed = baseUrl?.trim();
-  // Only an absent/blank value falls back to the default endpoint. An explicit
-  // custom endpoint is operator intent, so never silently retarget it.
   if (!trimmed) {
     return DEFAULT_ELEVENLABS_BASE_URL;
   }
   const normalized = trimmed.replace(/\/+$/, "");
   const parsed = URL.parse(normalized);
   if (!parsed) {
-    // Do not interpolate the raw value: an explicit baseUrl may embed userinfo
-    // (https://user:token@host) or credential-bearing query params that would
-    // otherwise leak into logs/diagnostics via this error.
     throw new Error("Invalid ElevenLabs baseUrl: value is not a valid URL");
   }
   if (!allowedProtocols.includes(parsed.protocol)) {
-    // Only the scheme is safe to surface; the rest of the URL may carry secrets.
     throw new Error(
       `Invalid ElevenLabs baseUrl: unsupported scheme "${parsed.protocol}" (expected ${allowedProtocols.join(" or ")})`,
     );

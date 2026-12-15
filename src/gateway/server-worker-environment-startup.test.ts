@@ -308,13 +308,17 @@ it.each([false, true])(
   "verifies the actual checkout before adopting it (source changed: %s)",
   async (changed) => {
     await withPreparedNodeAcknowledgement(await preparedRoot("ack"), async (f) => {
+      await f.register();
       if (changed) {
         await fs.writeFile(path.join(f.prepared.workspaceDir, "source.txt"), "changed source\n");
-        await expect(f.register()).rejects.toThrow("source does not match its manifest");
-        expect(await f.preparedStore.find(f.record.environmentId)).toBeUndefined();
+        await f.attach();
+        await expect(f.bind()).rejects.toThrow("source does not match its manifest");
+        expect(await f.preparedStore.find(f.record.environmentId)).toMatchObject({
+          session_id: null,
+          bound_at_ms: null,
+        });
         return;
       }
-      await f.register();
       await f.attach();
       await f.bind();
       expect(f.received.map((response) => response.ok)).toEqual([true, true]);
@@ -351,7 +355,6 @@ it.each([
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let lookup = 0;
-    // Hold the invoke's lookup after node enumeration captured the original proof.
     f.holdPairing(async () => {
       if (++lookup === 2) {
         entered.resolve();
@@ -408,9 +411,9 @@ it("cancels a register before its node commits after the caller aborts", async (
   await withPreparedNodeAcknowledgement(await preparedRoot("abort"), async (f) => {
     const entered = createDeferredCore();
     const release = createDeferredCore();
-    const capture = workspaceCommands.captureManifest;
-    vi.spyOn(workspaceCommands, "captureManifest").mockImplementation(async (params) => {
-      const result = await capture(params);
+    const read = workspaceCommands.readWorkspaceManifest;
+    vi.spyOn(workspaceCommands, "readWorkspaceManifest").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
       entered.resolve();
       await release.promise;
       return result;

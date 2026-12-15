@@ -91,7 +91,6 @@ export function freezeCatalogDirectoryClocks() {
   const lstat = fs.lstat;
   vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
     const stat = await lstat(...args);
-    // Delivered events must invalidate healthy caches even on coarse directory clocks.
     if (stat.isDirectory()) {
       stat.ctimeMs = 0;
       stat.mtimeMs = 0;

@@ -52,7 +52,6 @@ suite.define(() => {
         await accentSection.locator(`[data-accent-preset="${preset}"]`).click();
         const request = await gateway.waitForRequest("users.prefs.set", { after });
         expect(request.params).toEqual({ entries: { "ui.accent": accent } });
-        // Profile reads must observe the commit before its successful reply.
         await gateway.setMethodResponse("users.prefs.get", {
           status: "ok",
           entries: accent === null ? {} : { "ui.accent": accent },
@@ -62,6 +61,11 @@ suite.define(() => {
       await accentSection.scrollIntoViewIfNeeded();
       expect(await swatches.first().getAttribute("data-accent-preset")).toBe("default");
       await expectSelection("default", 0);
+      expect(
+        await page
+          .getByRole("group", { name: "Theme", exact: true })
+          .getAttribute("id", { timeout: 2000 }),
+      ).toBe("local.theme");
       await capture(page, "theme-default-selected.png");
 
       await selectAccent("coral", "#ff8066");

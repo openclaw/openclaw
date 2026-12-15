@@ -33,6 +33,7 @@ import {
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
 import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
 
@@ -202,10 +203,7 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
       return await classifyWorkspaceMemoryPaths(params);
     },
     resolveMemoryBackendConfig,
-    async closeAllMemorySearchManagers() {
-      const { createMemoryRuntime } = await loadRuntimeProviderModule();
-      await createMemoryRuntime(host).closeAllMemorySearchManagers();
-    },
+    closeAllMemorySearchManagers,
     async closeMemorySearchManager(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       await createMemoryRuntime(host).closeMemorySearchManager(params);
@@ -265,8 +263,6 @@ export default definePluginEntry({
         id: "memory-core-index",
         reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
         start({ config, logger }) {
-          // Restore watched indexes without opening untouched agents' databases
-          // and workers just because another agent used memory before this reload.
           const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
           if (agentIds.length === 0) {
             return;
@@ -283,11 +279,9 @@ export default definePluginEntry({
               }),
             );
           };
-          // Database preparation starts after services return; joining here deadlocks startup.
           indexStartup = api.lifecycle.runInBackgroundContext
             ? api.lifecycle.runInBackgroundContext(activate)
             : activate();
-          // Forced retirement may reject before the cleanup owner reaches this task.
           void indexStartup.catch(() => {});
         },
         stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
@@ -318,7 +312,6 @@ export default definePluginEntry({
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
       promptBuilder: (params) => {
-        // Curated writes use file tools, so project guidance is independent of recall availability.
         const projectInstruction = buildProjectMemoryWriteInstruction(params.projectKey);
         if (
           !params.availableTools.has("memory_search") &&
@@ -398,7 +391,6 @@ export default definePluginEntry({
           agentId,
           prompt: event.prompt,
           assertCurrent: invocation.assertActive,
-          // Match the native chat identity the intent tool stores as its conversation scope.
           ...((ctx.chatId ?? ctx.channelId)
             ? { channel: (ctx.chatId ?? ctx.channelId) as string }
             : {}),

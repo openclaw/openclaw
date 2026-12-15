@@ -1,4 +1,3 @@
-// `openclaw plugins list`: builds registry reports and defers terminal-only formatting modules.
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
@@ -15,7 +14,6 @@ export async function runPluginsListCommand(
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
   const { buildPluginRegistrySnapshotReport } = await import("../plugins/status-snapshot.js");
-  // The inventory projector owns plugin metadata validation from the installed index.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const report = buildPluginRegistrySnapshotReport({
     config: cfg,
@@ -32,8 +30,6 @@ export async function runPluginsListCommand(
         diagnostics: report.registryDiagnostics,
       },
       plugins: list.map((plugin) => {
-        // Snapshot listing never imports plugin runtimes, so it cannot observe harness registrations.
-        // Omit the field instead of serializing the registry-compatible empty placeholder.
         const { agentHarnessIds: _agentHarnessIds, ...record } = plugin;
         return record;
       }),

@@ -88,4 +88,25 @@ describe("Muse process pool", () => {
       await pool.dispose();
     }
   });
+
+  it("releases terminated session hosts while keeping active hosts", async () => {
+    const pool = new MusePool(fixture);
+    const registrySize = () => (Reflect.get(pool, "entries") as Map<unknown, unknown>).size;
+    try {
+      const first = await pool.acquire(workspace, undefined, false, undefined, "first");
+      const active = await pool.acquire(workspace, undefined, false, undefined, "active");
+      expect(registrySize()).toBe(2);
+      await first.runtime.close();
+      await first.runtime.host.exited;
+      first.release();
+      expect(registrySize()).toBe(1);
+      expect(active.runtime.closing).toBe(false);
+      await active.runtime.close();
+      await active.runtime.host.exited;
+      active.release();
+      expect(registrySize()).toBe(0);
+    } finally {
+      await pool.dispose();
+    }
+  });
 });

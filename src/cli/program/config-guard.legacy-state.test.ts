@@ -61,7 +61,6 @@ it.each(["message send", "gateway run"])(
               loadPlugins: false,
             });
             if (commandPath[0] === "message") {
-              // Message actions own local preparation after the outer bootstrap defers it.
               await ensureConfigReady({ runtime, commandPath, suppressDoctorStdout: true });
             }
           };

@@ -9,7 +9,7 @@ export async function dispatchMattermostInteractionReply(
   monitor: MattermostMonitorContext,
   eventPlan: MattermostEventPlan,
   params: {
-    ctxPayload: ReturnType<MattermostEventPlan["finalizeContext"]>;
+    ctxPayload: ReturnType<MattermostEventPlan["buildContext"]>;
     interactionMessageSid: string;
     sourcePostId: string;
     kind: "button-click" | "model picker";
@@ -28,7 +28,6 @@ export async function dispatchMattermostInteractionReply(
     delivery: {
       observeMessageSent: true,
       deliver: async (payload) => {
-        // Picker confirmations preserve their immediate, pre-trimmed text path.
         const reply = isModelPicker
           ? {
               ...payload,

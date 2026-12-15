@@ -3,7 +3,6 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 const MAX_BROWSER_ANNOTATION_ATTACHMENTS = 4;
 const MAX_BROWSER_ANNOTATION_CONTEXT_CHARS = 8_000;
 
-/** Enforces one aggregate bound for both a new annotation candidate and Undo. */
 export function canAdmitBrowserAnnotation(
   attachments: readonly ChatAttachment[],
   modelContext: string,

@@ -249,8 +249,6 @@ export async function readClawHubSkillsLockfile(
 ): Promise<ClawHubSkillsLockfile> {
   const candidate = path.join(workspaceDir, DOT_DIR, "lock.json");
   try {
-    // Missing metadata is normal before installation. Leave present-file races
-    // and uncertain paths to the strict reader, including its error diagnostics.
     if (!(await statRegularFile(candidate).catch(() => undefined))?.missing) {
       return parseClawHubSkillsLockfile(await readJson<Partial<ClawHubSkillsLockfile>>(candidate));
     }
@@ -273,6 +271,7 @@ async function writeClawHubTrackingJson(
 ): Promise<void> {
   assertCurrent?.();
   await replaceFileAtomic({
+    allowDrvfsRenameRecovery: true,
     filePath,
     content: `${JSON.stringify(value, null, 2)}\n`,
     mode: 0o600,
@@ -411,7 +410,6 @@ async function readInstalledSkillFileLock(
   return undefined;
 }
 
-/** Finalize native tracking beside the installed files, preserving other tracked skills. */
 export function clawHubSkillLockEntry(
   origin: ClawHubSkillOrigin,
   verification?: ClawHubSkillLockEntry["verification"],
@@ -462,7 +460,6 @@ export async function replaceClawHubSkillLockEntryExpected(params: {
   let destinationMutated = false;
   const assertBeforeMutation = () => {
     params.assertCurrent?.();
-    // Copy fallback owns the replacement after removing the original.
     if (destinationMutated) {
       return;
     }
@@ -505,7 +502,6 @@ export async function untrackClawHubSkill(
   authorizeMutation?: (phase: "apply" | "rollback") => Promise<void>,
 ): Promise<() => Promise<void>> {
   const trackedSlug = normalizeTrackedSkillSlug(slug);
-  // Remote authorization can wait; read current tracking only after it returns.
   if (authorizeMutation) {
     await authorizeMutation("apply");
   }
@@ -514,7 +510,6 @@ export async function untrackClawHubSkill(
   if (!previous) {
     return async () => undefined;
   }
-  // Revalidate live authority at each mutation after asynchronous staging.
   const writeLock = (value: ClawHubSkillsLockfile, assertCurrent = beforePersistentApply) =>
     writeClawHubTrackingJson(path.join(workspaceDir, DOT_DIR, "lock.json"), value, assertCurrent);
   delete lock.skills[trackedSlug];
@@ -532,7 +527,6 @@ export async function untrackClawHubSkill(
   };
 }
 
-/** Check the native target and tracking before acquiring an archive. */
 export async function assertClawHubSkillInstallState(
   params: Parameters<WorkspaceSkillLifecycle["assertClawHubSkillInstallState"]>[0],
 ): Promise<void> {
@@ -540,7 +534,6 @@ export async function assertClawHubSkillInstallState(
   if (!params.force && (await pathExists(targetDir))) {
     throw new Error(`Skill already exists at ${targetDir}. Re-run with force/update.`);
   }
-  // Reread at publication too, retaining skills tracked during download.
   await readClawHubSkillsLockfile(params.workspaceDir);
 }
 

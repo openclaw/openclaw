@@ -20,11 +20,16 @@ import {
   readTranscriptContextVersionInTransaction as readVersion,
   touchTranscriptMutationInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
-import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
-  readPreparedSessionTranscriptChange,
-  readFinalSessionTranscriptProjection,
+  appendTranscriptEventInTransaction,
+  replaceSqliteTranscriptEventsInTransaction,
+} from "./session-accessor.sqlite-transcript-store.js";
+import {
+  parseSessionTranscriptAuthorityReceipts,
   publishUnchangedSessionTranscriptAuthority,
+  readFinalSessionTranscriptProjection,
+  readPreparedSessionTranscriptChange,
+  readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthority } from "./session-transcript-authority.types.js";
 import { withTranscriptDatabase } from "./session-transcript-fixture.test-support.js";
@@ -300,8 +305,6 @@ it("keeps a delayed worker mutation postimage after native content-preserving pu
             receipt.facts.kind === "session-manager-authority"
           ) {
             interposed = true;
-            // The real worker has committed; delay only host delivery while the native owner
-            // publishes the same unchanged-content fact used by cold materialization/reconcile.
             writeTransaction(
               (current) => {
                 publishUnchangedSessionTranscriptAuthority(current, scope.sessionKey);
@@ -368,5 +371,58 @@ it.each(["ready", "dirty", "rollback"] as const)(
       expect(ready).toMatchObject(
         outcome === "ready" ? [{ sessionId: scope.sessionId, projectionReady: true }] : [],
       );
+    }),
+);
+
+it.each(["append", "replace"] as const)(
+  "certifies forward continuity across the whole transferred receipt: %s then append",
+  (firstWrite) =>
+    withNativeSeeded(`transfer-${firstWrite}`, async ({ database, scope, state, manager }) => {
+      const target = resolveSqliteTranscriptScope(scope);
+      const entry = (id: string, parentId: string | null) => ({
+        type: "message" as const,
+        id,
+        parentId,
+        timestamp: new Date(2).toISOString(),
+        message: message(id, 2),
+      });
+      const first = entry("middle", firstWrite === "append" ? manager.getLeafId() : null);
+      const receipts = writeTransaction(
+        (current) => {
+          if (firstWrite === "append") {
+            expect(appendTranscriptEventInTransaction(current, target, first)).not.toBe(false);
+          } else {
+            replaceSqliteTranscriptEventsInTransaction(current, target, [first], {
+              rebuildProjectionSynchronously: true,
+            });
+          }
+          const prior = readStagedSessionTranscriptAuthority(current)?.[0];
+          expect(prior?.facts.get(scope.sessionKey)).toMatchObject({
+            kind: "postimage",
+            value:
+              firstWrite === "append"
+                ? { forwardSearchAppend: true }
+                : { destructiveRewrite: true },
+          });
+          const tail = entry("tail", first.id);
+          expect(appendTranscriptEventInTransaction(current, target, tail)).not.toBe(false);
+          return readStagedSessionTranscriptAuthority(current);
+        },
+        { agentId: scope.agentId, path: database.path, env: state.env },
+      );
+      const transferred = parseSessionTranscriptAuthorityReceipts(structuredClone(receipts));
+      expect(transferred).toHaveLength(1);
+      const facts = transferred?.[0]?.facts;
+      expect(facts?.size).toBe(1);
+      const fact = facts?.get(scope.sessionKey);
+      if (fact?.kind !== "postimage") {
+        throw new Error("Expected the final transcript postimage for the written key");
+      }
+      expect(fact.value).toMatchObject({
+        leafEventId: "tail",
+        needsRebuild: 0,
+        projectionReady: true,
+      });
+      expect(fact.value.forwardSearchAppend).toBe(firstWrite === "append" ? true : undefined);
     }),
 );

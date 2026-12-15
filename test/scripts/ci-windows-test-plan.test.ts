@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isPrExemptRuntimeTestFile } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { isPrExemptRuntimeTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { createWindowsTestShards } from "../../scripts/lib/ci-windows-test-plan.mts";
 import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 
@@ -33,7 +33,6 @@ describe("Windows CI whole-file placement", () => {
     const inventory = [1, 2].flatMap((part) =>
       scripts[`test:windows:ci:${part}`].slice(command.length + 1).split(" "),
     );
-    // Includes the unmeasured managed-handoff regression's 3s fallback envelope.
     const shards = expectPlacement(scripts, inventory, 432);
     expect(shards).toHaveLength(5);
     expect(

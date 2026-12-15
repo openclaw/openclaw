@@ -286,6 +286,10 @@ struct OnboardingOpenClawIDSignInTests {
         }
 
         func observe(hostname _: String, state _: OpenClawIDNodeTrustState) {}
+        func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+            _ = try request.replacement(for: nil)
+        }
+
         func commit(_: OpenClawIDNodeTrustTarget) async {
             self.commits += 1
             if self.commits == 2 {

@@ -13,8 +13,10 @@ top-level keys, see [Configuration reference](/gateway/configuration-reference).
 
 OpenClaw stamps `agents.ownership: "explicit"` when creating a multi-agent fleet. Such fleets have no default: channels and ambient services need bindings or surface-specific `agentId` targets. Doctor materializes legacy owners during upgrade; sole-agent configs need no marker.
 
-On a fresh install, interactive onboarding asks for the first agent's name and
-uses `main` as the suggested value. Automated onboarding keeps the historical
+On a fresh install, interactive onboarding creates a single agent with ID
+`main` without asking for a name. When you open the first chat, OpenClaw names
+that agent Molty and gives it the lobster avatar. Pass `--agent-name <name>`
+during setup to choose your own name instead. Automated onboarding keeps the historical
 `main` default unless you pass `openclaw onboard --non-interactive --agent-name
 <name> ...`. A sole named agent uses the same default workspace and shared auth
 store as `main`; onboarding also migrates legacy `agent:main:*` session history
@@ -76,6 +78,7 @@ entry points at the page that now holds the content.
 - <a id="agents.defaults.compaction" /><a id="agents-defaults-compaction" />[`agents.defaults.compaction`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.compaction)
 - <a id="agents.defaults.contextpruning" /><a id="agents-defaults-contextpruning" />[`agents.defaults.contextPruning`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.contextpruning)
 - <a id="cache-ttl-mode-behavior" />[cache-ttl mode behavior](/gateway/config-agents/heartbeat-compaction-and-streaming#cache-ttl-mode-behavior)
+- <a id="agents.defaults.promptcachekeepwarm" /><a id="agents-defaults-promptcachekeepwarm" />[`agents.defaults.promptCacheKeepWarm`](/gateway/config-agents/heartbeat-compaction-and-streaming#agents.defaults.promptcachekeepwarm)
 - <a id="block-streaming" />[Block streaming](/gateway/config-agents/heartbeat-compaction-and-streaming#block-streaming)
 - <a id="typing-indicators" />[Typing indicators](/gateway/config-agents/heartbeat-compaction-and-streaming#typing-indicators)
 - <a id="agentsdefaultssandbox" />[`agents.defaults.sandbox`](/gateway/config-agents/sandbox#agentsdefaultssandbox)

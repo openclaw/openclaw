@@ -87,7 +87,6 @@ function decodeSeal(
   };
 }
 
-/** The caller supplies fstat from its retained descriptor; closing a new one can release SQLite locks. */
 export function readSqliteCleanCloseSeal(
   pathname: string,
   file: BigIntStats,
@@ -108,12 +107,10 @@ export function readSqliteCleanCloseSeal(
     }
     return hasNoJournal(pathname) ? proof : refuse("journal-present");
   } catch (error) {
-    // Torn writes and unreadable seals fall back to the ordinary full validation.
     return refuse(hasErrnoCode(error, "ENOENT") ? "no-proof" : "malformed-proof");
   }
 }
 
-/** The descriptor remains owned by the host; only seal and journal metadata is read here. */
 export async function readSqliteCleanCloseSealAsync(
   pathname: string,
   file: BigIntStats,
@@ -181,15 +178,12 @@ export function writeSqliteCleanCloseSeal(
       facts: proof.facts,
       identity: proof.identity,
     });
-    // No rename/fsync is needed: a partial write cannot pass the checksum and file-state checks.
     fs.writeFileSync(sealPath, JSON.stringify({ payload, checksum: checksum(payload) }));
     return true;
   } catch {
     try {
       invalidateSqliteCleanCloseSeal(pathname);
-    } catch {
-      // Publication is best effort; failed invalidation still cannot authorize a write.
-    }
+    } catch {}
     return false;
   }
 }

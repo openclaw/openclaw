@@ -111,7 +111,6 @@ function parseConsolidationPlan(
         {
           candidateKey: value.candidateKey,
           action: value.action,
-          // The model selects existing entries; only source evidence supplies new text.
           resultEntry: buildCandidateResultEntry(candidate, maxPromotedSnippetTokens),
           priorEntries: value.priorEntries.map((entry) => entry.trim()),
           ...(lineageKey ? { lineageKey } : {}),
@@ -372,7 +371,6 @@ export function applyMemoryConsolidationPlan(params: {
     merged: params.plan.operations.filter((operation) => operation.action === "merged").length,
     superseded: params.plan.operations.filter((operation) => operation.action === "superseded")
       .length,
-    // Each excerpt uses its replacement's unioned origins so the ordinary scrubber can erase it.
     highlights: params.plan.operations
       .flatMap(({ candidateKey, resultEntry, priorEntries }) =>
         [`+ ${resultEntry}`, ...priorEntries.map((entry) => `- ${entry}`)].map(

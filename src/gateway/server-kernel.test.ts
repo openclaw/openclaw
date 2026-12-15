@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import * as subagentRegistry from "../agents/subagents/registry/subagent-registry.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
 import * as deviceIdentity from "../infra/device-identity-async.js";
@@ -29,6 +30,7 @@ import { createMaintenanceHandles } from "./server-runtime-services.test-harness
 import { expectCoreAgentDatabaseReadiness } from "./server-startup-readiness.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { withPreparedSessionEventRow } from "./session-event-prepared-row.js";
+import * as restartResume from "./session-restart-resume.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 function idleSidecar() {
@@ -204,7 +206,6 @@ describe("createGatewayKernel", () => {
         if (entry === "public") {
           const { startGatewayServerCore } = await import("./server-start.js");
           const createKernel = createGatewayKernel;
-          // Capture public startup's real owner without retaining the spy through shutdown.
           const factory = vi
             .spyOn(await import("./server-kernel.js"), "createGatewayKernel")
             .mockImplementation(async (...args) => {
@@ -268,7 +269,6 @@ describe("createGatewayKernel", () => {
           });
         });
         const boundHost = kernel.gatewayRequestContext.hostLifecycle!;
-        // Handoff consumption compares the private owner, not a copied predicate.
         expect(boundHost.externalRestart).toBe(hostLifecycle.externalRestart);
         pendingStop = expect(boundHost.request("stop", () => {})).rejects.toThrow(
           "closed instance",
@@ -323,7 +323,6 @@ describe("createGatewayKernel", () => {
         await nextTurn();
         expect(reloadSettled).toHaveBeenCalledOnce();
         if (server) {
-          // Finishing reload alone must not bypass the other admitted producer.
           expectCalls(0, terminalDispose, gatewayStop);
         }
         recoveryStop.resolve();
@@ -400,6 +399,9 @@ describe("createGatewayKernel", () => {
       expect(getReadiness()).toMatchObject(notReady);
       await expect(dispatch("chat.send", chatParams)).rejects.toThrow(
         "chat.send unavailable during gateway startup",
+      );
+      await expect(dispatch("models.authStatus", { agentId: "main" })).rejects.toThrow(
+        "models.authStatus unavailable during gateway startup",
       );
 
       kernel.dedupe.set(`chat:${runId}`, {
@@ -611,6 +613,40 @@ describe("createGatewayKernel", () => {
     await withinTest(waitForPluginRegistryRetirement(ambientRegistry), signal);
     expect(capturedRegistryCleanup).toHaveBeenCalledOnce();
     expect(inspectAccount).not.toHaveBeenCalled();
+  });
+
+  it("records restart markers after an in-place update removes their installed chunks", async () => {
+    const fixture = await createKernelFixture("gateway-kernel-rotated-shutdown-chunks");
+    const { state } = fixture;
+    const rotatedChunks = [
+      "./session-restart-resume.js",
+      "../agents/subagents/registry/subagent-registry.js",
+    ];
+    let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+    try {
+      await fixture.configure();
+      kernel = await fixture.open();
+      const config = kernel.gatewayRequestContext.getRuntimeConfig();
+      kernel.runtimeState.configReloader.getCommittedRuntimeConfig = () => config;
+      const markers = vi.spyOn(restartResume, "persistRunningSessionsForRestart");
+      const subagents = vi.spyOn(subagentRegistry, "terminateLiveSubagentsForShutdown");
+      for (const chunk of rotatedChunks) {
+        vi.doMock(chunk, () => {
+          throw Object.assign(new Error(`installed ${chunk} chunk was removed`), {
+            code: "ERR_MODULE_NOT_FOUND",
+          });
+        });
+      }
+      await kernel.closeOnStartupFailure();
+      expect(markers).toHaveBeenCalledOnce();
+      expect(subagents).toHaveBeenCalledOnce();
+    } finally {
+      for (const chunk of rotatedChunks) {
+        vi.doUnmock(chunk);
+      }
+      vi.restoreAllMocks();
+      await closeKernelFixture(kernel, state);
+    }
   });
 
   it("runs kernel teardown when required TLS material is unavailable", async () => {

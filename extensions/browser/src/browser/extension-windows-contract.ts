@@ -15,7 +15,6 @@ export const WINDOWS_MANIFEST = BROWSER_NATIVE_HOST_NAME + ".json";
 export const WINDOWS_OFFICIAL_ORIGIN = "chrome-extension://kcdjddhmeafeomebliikmbpblkmkfoig/";
 const windowsPathKey = (value: string) => value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 export const sameWindowsPath = (a: string, b: string) => windowsPathKey(a) === windowsPathKey(b);
-// In Unicode mode, paired surrogates form a scalar and do not match this range.
 const wellFormed = (value: string) => !/[\uD800-\uDFFF]/u.test(value);
 export function isWindowsNativePath(value: string): boolean {
   if (
@@ -194,7 +193,6 @@ export const windowsManifestSchema = z.strictObject({
   allowed_origins: originsSchema,
 });
 
-/** Reuse the browser's duplicate-key owner; version tokens and UTF-8 are ABI-specific. */
 export function parseWindowsJson(bytes: Buffer, compact = false): Record<string, unknown> {
   if (
     !bytes.length ||

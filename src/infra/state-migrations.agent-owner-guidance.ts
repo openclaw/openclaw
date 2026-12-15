@@ -15,7 +15,6 @@ export function formatAgentDatabaseCorruptionRepairHint(
   agentId: string,
   error: unknown,
 ): string | undefined {
-  // A failed private snapshot does not prove that the serving database is damaged.
   if (formatSqliteReadOnlyInspectionFailure(error).includes("creating its private snapshot:")) {
     return undefined;
   }
@@ -40,7 +39,6 @@ export function formatAgentDatabaseOwnershipRepairHint(pathname: string): string
       fs.lstatSync(file, { throwIfNoEntry: false }),
     ),
   );
-  // The recovery owner moves journals first and the main database last.
   moves.sort((a, b) => Number(a.sourcePath === pathname) - Number(b.sourcePath === pathname));
   const action = moves
     .map(({ sourcePath, destinationPath }) =>

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessCleanup } from "../process/exec-result.js";
 import {
   resolveCommandProcessSignal,
   retainCommandProcessCleanup,
@@ -15,7 +15,6 @@ import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.j
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
-/** Hosted Doctor keeps its synchronous checks and process-global state outside the Gateway. */
 export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -48,7 +47,6 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
       state.pending = state.pending.slice(newline + 1);
     }
   };
-  // Hosted diagnosis is read-only. Bound its lifetime, then join process-tree cleanup.
   const worker = trackAsyncWork(() =>
     runOutsideCommandProcessScope(() =>
       runUtf8CommandWithTimeout([process.execPath, ...resolveRuntimeWorkerArgv(workerUrl)], {
@@ -70,7 +68,16 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
           append(stream, output[stream].decoder.write(accepted));
         },
       }),
-    ),
+    ).then(async (result) => {
+      const pending = readCommandProcessCleanup(result);
+      if (!pending) {
+        return result;
+      }
+      const cleanup = await pending.catch((cause: unknown) => {
+        throw new CommandProcessCleanupError({ cause });
+      });
+      return { ...result, cleanup };
+    }),
   );
   const settlement = worker.then((result) => {
     if (result.cleanup === "uncertain") {
@@ -90,9 +97,7 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
         write(stream, output[stream].pending);
       }
     }
-    if (result.cleanup === "uncertain") {
-      throw new CommandProcessCleanupError();
-    }
+    await settlement;
     if (outputFailure) {
       throw outputFailure.error;
     }

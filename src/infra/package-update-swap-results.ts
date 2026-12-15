@@ -9,7 +9,6 @@ import type { NpmGlobalPrefixLayout } from "./update-npm-prefix.js";
 import { verifyRuntimeLauncher } from "./update-runtime-relocation.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-/** Result reporting shares warnings with the swap owner but never performs recovery effects. */
 export function createPackageSwapResults(
   params: StagedPackageSwapParams,
   targetLayout: Pick<NpmGlobalPrefixLayout, "globalRoot"> | null,
@@ -68,10 +67,15 @@ export function createPackageSwapResults(
       }
       for (const { destination } of launchers) {
         try {
-          await verifyRuntimeLauncher(destination, "openclaw.mjs");
+          if ((await verifyRuntimeLauncher(destination, "openclaw.mjs")) === "unknown-format") {
+            warnings.push(
+              `Published launcher ${destination} could not be verified: Cannot resolve the launcher's executable target. Reinstall the current ${params.packageName} version with ${params.installTarget.manager} to recreate the launcher.`,
+            );
+          }
         } catch (error) {
-          warnings.push(
-            `Published launcher ${destination} could not be verified: ${formatErrorMessage(error)}. Reinstall the current ${params.packageName} version with ${params.installTarget.manager} to recreate the launcher.`,
+          throw new Error(
+            `Published launcher ${destination} cannot start ${params.packageName}: ${formatErrorMessage(error)}`,
+            { cause: error },
           );
         }
       }

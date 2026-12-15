@@ -1,6 +1,5 @@
 import type { ModelDefinitionConfig } from "./types.models.js";
 
-/** Merge rates without letting inherited tiers silently replace authored flat or zero pricing. */
 export function mergeModelCost(
   lowerPriority: ModelDefinitionConfig["cost"] | undefined,
   higherPriority: ModelDefinitionConfig["cost"] | undefined,

@@ -5,7 +5,10 @@ import type {
   SessionsCompanionResetResult,
   SessionsCompanionStateResult,
 } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
-import { SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS } from "../../../../packages/gateway-protocol/src/session-companion-contract.js";
+import {
+  SESSION_COMPANION_MAX_MS,
+  SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS,
+} from "../../../../packages/gateway-protocol/src/session-companion-contract.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { FastMode } from "../../api/types.ts";
@@ -15,6 +18,7 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import type { ChatAttachment, DurableComposerDraftScope } from "../../lib/chat/chat-types.ts";
 import { showToast } from "../../lib/toast.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
   generateAttachmentId,
@@ -29,8 +33,10 @@ registerChatSessionEnglish();
 
 const COMPANION_BUSY_DETAIL_CODE = "SESSION_COMPANION_BUSY";
 const MAX_COMPANION_EXCHANGES = 24;
-const COMPANION_ASK_TIMEOUT_MS = 70_000;
+const COMPANION_ASK_TIMEOUT_MS = SESSION_COMPANION_MAX_MS + 10_000;
 const COMPANION_FAILURE_HINTS = new Map([
+  ["timeout", "timeout"],
+  ["stopped", "stopped"],
   ["context-unavailable", "history-unavailable"],
   ["session-missing", "missing"],
   ["rate-limited", "rate-limited"],
@@ -42,26 +48,25 @@ export type ChatSessionCompanionTurn = {
   question: string;
   attachments?: ChatAttachment[];
 } & (
-  | { status: "pending"; startedAt: number }
+  | { status: "pending"; startedAt: number; askId?: string }
   | ({ status: "answered" } & SessionCompanionExchange)
   | {
       status: "failed";
-      /** Carried over from the pending turn; Object.assign keeps it on failure. */
       startedAt: number;
       hint:
         | "busy"
+        | "timeout"
+        | "stopped"
         | "history-unavailable"
         | "missing"
         | "model-unavailable"
         | "image-unsupported"
         | "rate-limited"
         | "unavailable";
-      /** Whether the user can explicitly retry; independent of automatic transport retry. */
       retryable: boolean;
     }
 );
 
-/** Side chat's own model controls; empty fields use the Gateway's Side chat defaults. */
 export type ChatSessionCompanionModelSelection = {
   model?: string;
   thinkingLevel?: string;
@@ -73,10 +78,8 @@ export type ChatSessionCompanionThread = {
   loading: boolean;
   draft: string;
   attachments?: ChatAttachment[];
-  /** A pending browser draft write, not an unanswered Side chat question. */
   commentsSaving?: boolean;
   attachmentReads?: ChatAttachmentReadLifecycle;
-  /** Model the Gateway answers with when no model is chosen; absent until hydrated. */
   defaultModel?: string;
   modelSelection?: ChatSessionCompanionModelSelection;
 };
@@ -86,7 +89,6 @@ type MutableCompanionThread = ChatSessionCompanionThread & {
   revision: number;
   draftRevision: number;
   pendingResets: Set<Deferred>;
-  // Bounded response identities retain the canonical turn even after UI pruning.
   responses: Map<ChatSessionCompanionTurn, string>;
 };
 
@@ -98,7 +100,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
   const previousAttachments = thread.turns.flatMap((turn) => turn.attachments ?? []);
   const known = [...thread.responses];
   const snapshot = exchanges.map((exchange) => ({ exchange, key: exchangeKey(exchange) }));
-  // Gateway only removes from the front; retain the longest observed suffix still present.
   while (known.length) {
     let cursor = 0;
     if (
@@ -118,7 +119,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
   });
   const remaining = [...entries];
   const positions = new Map<ChatSessionCompanionTurn, number>();
-  // Pruned responses still anchor older unseen history before the retained turns.
   const pruned = new Set(
     entries
       .filter(({ turn, fresh }) => !fresh && !thread.turns.includes(turn))
@@ -140,7 +140,6 @@ function reconcileTurns(thread: MutableCompanionThread, exchanges: SessionCompan
     return !match && turn.status === "answered" ? [] : [turn];
   });
   for (const { turn, position } of remaining) {
-    // Gateway order places new answers around retries that keep their original local slot.
     const last = turns.findLastIndex(
       (candidate) => (positions.get(candidate) ?? Infinity) < position,
     );
@@ -167,13 +166,10 @@ function companionThreadKey(sessionKey: string, agentId?: string | null): string
   return `${companionAgentKey(agentId)}\0${sessionKey.trim()}`;
 }
 
-/** Pane-owned companion threads; unsent comments reuse account-scoped draft storage. */
 export class ChatSessionCompanionThreads {
   private readonly threads = new Map<string, MutableCompanionThread>();
   private readonly hydrationTokens = new Map<string, symbol>();
   private readonly submissionTokens = new Map<string, Deferred>();
-  // Model choices follow the agent across its sessions for this pane's lifetime;
-  // only unsent comments are persisted. The Gateway catalog owns model validity.
   private readonly modelSelections = new Map<string, ChatSessionCompanionModelSelection>();
 
   private publish?: () => void;
@@ -238,7 +234,6 @@ export class ChatSessionCompanionThreads {
     attachments: ChatAttachment[],
     agentId?: string | null,
   ): boolean {
-    // Reject edits before replacing the correctable draft or releasing its payloads.
     if (
       (companionSelectionContext(attachments)?.length ?? 0) >
       SESSION_COMPANION_SELECTION_CONTEXT_MAX_CHARS
@@ -291,8 +286,6 @@ export class ChatSessionCompanionThreads {
       thread.revision += 1;
       this.notify();
     } catch {
-      // A disconnected Gateway should not erase a thread already
-      // visible in this pane. Ask failures surface an actionable inline hint.
     } finally {
       if (this.hydrationTokens.get(key) === token) {
         this.hydrationTokens.delete(key);
@@ -309,6 +302,7 @@ export class ChatSessionCompanionThreads {
       sessionKey: string,
       question: string,
       attachments?: ChatAttachment[],
+      askId?: string,
     ) => Promise<SessionsCompanionAskResult>,
     agentId?: string | null,
   ): Promise<void> {
@@ -323,8 +317,6 @@ export class ChatSessionCompanionThreads {
     if (typeof question === "string" && comments) {
       const draftRevision = thread.draftRevision;
       const editRevision = comments.editRevision;
-      // The first read owns saved context too. Recheck live intent after it
-      // settles before consuming any draft or issuing the question.
       await comments.restoration;
       if (
         !comments.ready ||
@@ -352,6 +344,7 @@ export class ChatSessionCompanionThreads {
     const turn: ChatSessionCompanionTurn = {
       question: normalized,
       status: "pending",
+      askId: generateUUID(),
       startedAt: Date.now(),
       ...(attachments?.length ? { attachments } : {}),
     };
@@ -366,7 +359,6 @@ export class ChatSessionCompanionThreads {
       thread.draftRevision += 1;
       this.persistComments(thread);
     } else {
-      // A retry is new intent in the same slot, outside any earlier Clear snapshot.
       thread.turns = thread.turns.map((previous) => (previous === question ? turn : previous));
     }
     thread.revision += 1;
@@ -374,7 +366,7 @@ export class ChatSessionCompanionThreads {
     this.submissionTokens.set(key, token);
     this.notify();
     try {
-      const result = await ask(targetSessionKey, normalized, turn.attachments);
+      const result = await ask(targetSessionKey, normalized, turn.attachments, turn.askId);
       if (this.submissionTokens.get(key) !== token) {
         return;
       }
@@ -389,7 +381,10 @@ export class ChatSessionCompanionThreads {
       }
       const details = asRecord(asRecord(error).details);
       const reason = readStringField(details, "reason") ?? null;
-      const imageUnsupported = reason === "image-input-unsupported";
+      const canRetryManually =
+        reason === "image-input-unsupported" ||
+        reason === "utility-model-unavailable" ||
+        reason === "unavailable";
       const hint =
         details.code === COMPANION_BUSY_DETAIL_CODE
           ? "busy"
@@ -397,8 +392,7 @@ export class ChatSessionCompanionThreads {
       Object.assign(turn, {
         status: "failed",
         hint,
-        // Changing the model is a user action, not an automatic retry condition.
-        retryable: imageUnsupported || Boolean(asRecord(error).retryable) || reason === null,
+        retryable: canRetryManually || Boolean(asRecord(error).retryable) || reason === null,
       });
     } finally {
       token.resolve();
@@ -435,8 +429,6 @@ export class ChatSessionCompanionThreads {
     thread.pendingResets.add(reset);
     const comments = thread.comments;
     const editRevision = comments?.editRevision;
-    // Snapshot restored identities as soon as the read settles. Clear owns
-    // that saved input, not comments added while its server request is pending.
     const restoredComments = comments?.restoration.then(() => {
       if (comments.ready && comments.editRevision === editRevision) {
         for (const attachment of thread.attachments ?? []) {
@@ -460,7 +452,6 @@ export class ChatSessionCompanionThreads {
         ...(thread.attachments ?? []),
         ...thread.turns.flatMap((turn) => turn.attachments ?? []),
       ];
-      // Clear owns the content present at the click, not later composer or send intent.
       thread.turns = thread.turns.filter((turn) => !priorTurns.has(turn));
       thread.responses = new Map([...thread.responses].filter(([turn]) => !priorTurns.has(turn)));
       if (thread.draftRevision === draftRevision) {
@@ -599,32 +590,32 @@ function companionSelectionContext(attachments: readonly ChatAttachment[]): stri
   return selections.length ? selections.join("\n\n") : undefined;
 }
 
-export function requestSessionCompanionAnswer(
+export function createSessionCompanionAsk(
   client: Pick<GatewayBrowserClient, "request">,
-  sessionKey: string,
-  question: string,
   agentId?: string | null,
-  attachments?: ChatAttachment[],
   uploadConfig?: ApplicationConfigCapability,
   selection?: ChatSessionCompanionModelSelection,
-): Promise<SessionsCompanionAskResult> {
-  const selectionContext = companionSelectionContext(attachments ?? []);
-  const media = attachments?.filter((attachment) => !attachment.selectionAnnotation);
-  if (media?.length) {
-    assertUploadsEnabled(uploadConfig);
-  }
-  return client.request<SessionsCompanionAskResult>(
-    "sessions.companion.ask",
-    {
-      sessionKey,
-      ...(agentId ? { agentId } : {}),
-      question,
-      ...(selectionContext ? { selectionContext } : {}),
-      ...(media?.length ? { attachments: buildChatApiAttachments(media) } : {}),
-      ...(selection?.model ? { model: selection.model } : {}),
-      ...(selection?.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
-      ...(selection?.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
-    },
-    { timeoutMs: COMPANION_ASK_TIMEOUT_MS },
-  );
+): Parameters<ChatSessionCompanionThreads["submit"]>[2] {
+  return (sessionKey, question, attachments, askId) => {
+    const selectionContext = companionSelectionContext(attachments ?? []);
+    const media = attachments?.filter((attachment) => !attachment.selectionAnnotation);
+    if (media?.length) {
+      assertUploadsEnabled(uploadConfig);
+    }
+    return client.request<SessionsCompanionAskResult>(
+      "sessions.companion.ask",
+      {
+        sessionKey,
+        ...(agentId ? { agentId } : {}),
+        ...(askId ? { askId } : {}),
+        question,
+        ...(selectionContext ? { selectionContext } : {}),
+        ...(media?.length ? { attachments: buildChatApiAttachments(media) } : {}),
+        ...(selection?.model ? { model: selection.model } : {}),
+        ...(selection?.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
+        ...(selection?.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
+      },
+      { timeoutMs: COMPANION_ASK_TIMEOUT_MS },
+    );
+  };
 }

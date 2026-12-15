@@ -1,15 +1,11 @@
 import type { PluginCompatRecord } from "./types.js";
 
-/** Named compatibility contract for the shipped parallel media projection. */
 export const MEDIA_LEGACY_PROJECTION_COMPAT_RECORD = {
   code: "media-legacy-projection",
   status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-07-24",
   warningStarts: "2026-07-24",
-  // Operator-approved window: two release trains / >=60 days after the
-  // replacement APIs ship. Deletion additionally gates on a clean
-  // published-plugin artifact sweep at removal time.
   removeAfter: "2026-10-01",
   replacement:
     "ordered `MsgContext.media` / `InboundMediaFacts[]`; typed hook `media` and `originalMedia`; `Attachment*` template variables; and `openclaw/plugin-sdk/media-local-roots`; retain until a clean published-plugin artifact sweep verifies that the legacy media surfaces have no readers",

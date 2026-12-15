@@ -6,7 +6,6 @@ const messages = {
     `not listed (${publication?.state === "failed" ? publication.code : "pending"})`,
 };
 
-// Runs the steps and returns the last state each step reported.
 async function run(actions: Parameters<typeof runLinkSteps>[0]) {
   const states = new Map<LinkStep, LinkStepState>();
   const outcome = await runLinkSteps(actions, messages, (step, state) =>
@@ -59,8 +58,6 @@ describe("Make reachable linking steps", () => {
 });
 
 describe("Make reachable relay step", () => {
-  // Watches a relay whose reads answer from `online` in turn (the last answer repeats), on a
-  // clock that each sleep advances; returns every relay state reported and the sleeps taken.
   async function watch(online: boolean[], active = () => true) {
     let clock = 0;
     let reads = 0;
@@ -82,7 +79,7 @@ describe("Make reachable relay step", () => {
         states.push(state);
       },
     );
-    return { states, sleeps, reads };
+    return { states, sleeps };
   }
 
   it("finishes at once when the relay is already up", async () => {

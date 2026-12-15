@@ -13,8 +13,6 @@ const PHONE_CONTROL_PLUGIN_ID = "phone-control";
 const ARM_STATE_NAMESPACE = "armed";
 const RETIRED_ARM_GROUPS = new Set(["camera", "screen", "computer", "mobile-ui", "writes", "all"]);
 
-// This is the exact pre-retirement setup seed. Keep it independent of the
-// current dangerous-command set so future policy changes cannot widen cleanup.
 const RETIRED_PHONE_CONTROL_SEEDED_DENY_COMMANDS = [
   "camera.snap",
   "camera.clip",
@@ -174,9 +172,6 @@ async function readRetiredArmStates(env: NodeJS.ProcessEnv) {
     !inspectionUnsafe &&
     !sqliteReadFailed &&
     (hasCanonicalState || legacyInspection.status !== "file" || legacyStateValid);
-  // SQLite became the canonical journal before retirement. A legacy source may
-  // coexist after an interrupted older migration, but it must not contribute
-  // cleanup deltas when the authoritative SQLite record exists.
   const states = cleanupSafe
     ? hasCanonicalState
       ? sqliteEntries.map((entry) => entry.value)
@@ -231,7 +226,6 @@ function withCommandLists(
   };
 }
 
-/** Plans canonical config cleanup while retaining the journal until the config write succeeds. */
 export async function prepareRetiredPhoneControlCleanup(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -263,8 +257,6 @@ export async function prepareRetiredPhoneControlCleanup(params: {
     ...[...new Set(leaseRemovedDenies)].filter((command) => !currentDenySet.has(command)),
   ];
   const removeSeededDeny = currentDeny !== undefined && isExactSeededDenyList(reconstructedDeny);
-  // The lease journal snapshots persistentAllows through deny-wins policy before
-  // activation, so commands in removedFromDeny are lease-only even if also allowed.
   const leaseShadowedAllows = removeSeededDeny ? new Set(leaseRemovedDenies) : undefined;
   const nextAllow = currentAllow?.filter(
     (command) => !leaseAddedAllows.has(command.trim()) && !leaseShadowedAllows?.has(command.trim()),
@@ -296,7 +288,6 @@ export async function prepareRetiredPhoneControlCleanup(params: {
   };
 }
 
-/** Drops SQLite journal rows and archives the legacy file after config persistence. */
 export async function finalizeRetiredPhoneControlCleanup(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
@@ -316,8 +307,6 @@ export async function finalizeRetiredPhoneControlCleanup(params: {
       changes,
       warnings,
     });
-    // SQLite is authoritative while both sources exist. Keep that record until
-    // the stale fallback source is gone, or a later retry could replay it.
     const postArchiveInspection = await inspectStatePath(
       legacyPath,
       "retired Phone Control lease state",

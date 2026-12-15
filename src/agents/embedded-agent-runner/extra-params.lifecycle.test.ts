@@ -49,6 +49,24 @@ function prepareAgent(
   return { agent, preparedModel };
 }
 
+it("uses config selection at standalone transport intake without reviving a deferred profile", () => {
+  const cfg = { agents: { defaults: { modelProfile: "unknown/missing" } } };
+  const providerRuntimeHandle: ProviderRuntimePluginHandle = {
+    provider: modelDefaults.provider,
+    modelId: "fixture-model",
+    config: cfg,
+    plugin: { ...pluginDefaults },
+  };
+  const params = {
+    cfg,
+    provider: modelDefaults.provider,
+    modelId: "fixture-model",
+    providerRuntimeHandle,
+  };
+  expect(() => resolvePreparedExtraParams(params)).toThrow("Unknown profile: unknown/missing");
+  expect(() => resolvePreparedExtraParams({ ...params, modelProfile: undefined })).not.toThrow();
+});
+
 it("keeps shared MiMo request and output policy when a provider decorates the stream", async () => {
   const model = makeProviderModelFixture({
     ...modelDefaults,

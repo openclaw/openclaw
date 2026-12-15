@@ -128,7 +128,6 @@ export function registerNativeAdmissionTests() {
         });
         const candidate = async ({ validateCandidate }: Candidate) => {
           await validateCandidate(dir);
-          // Models the package/Git publisher which follows successful validation.
           events.push("publish");
           return successfulUpdate;
         };
@@ -161,7 +160,6 @@ export function registerNativeAdmissionTests() {
     running?: boolean;
     late?: boolean;
     refused?: boolean;
-    route?: "git";
     consumer?: "selected" | "same-profile-other-service";
     unreadableFirst?: boolean;
     selectedRunning?: boolean;
@@ -176,7 +174,6 @@ export function registerNativeAdmissionTests() {
     ["sibling starts during selected stop", { selectedRunning: true, startsDuringStop: true }],
     ["disjoint roots, shared entrypoint", { shared: false, linkedDist: true }],
     ["sibling starts during staging", { late: true }],
-    ["Git shared publication", { route: "git" }],
     ["selected package no-restart", { consumer: "selected", refused: false }],
     ["same-profile other service", { consumer: "same-profile-other-service" }],
     ["unreadable unrelated definition", { unreadableFirst: true, shared: false, refused: false }],
@@ -187,8 +184,6 @@ export function registerNativeAdmissionTests() {
     async (_name, overrides) => {
       const scenario = { shared: true, running: true, late: false, refused: true, ...overrides };
       if (process.platform === "darwin") {
-        // Model the Linux service reader, while retaining the real host self
-        // identity used by the executor's POSIX lease and SQLite lifecycle.
         expect(getFileLockProcessStartTime(process.pid)).not.toBeNull();
         mockProcessPlatform("linux");
       }
@@ -328,17 +323,8 @@ export function registerNativeAdmissionTests() {
           await fs.writeFile(artifact, "replacement runtime");
           return successfulUpdate;
         });
-        mocks.runGitUpdate.mockImplementation(
-          async (options: Parameters<typeof updateGitInstall>[0]) => {
-            const target = { schemaVersions: { state: 15, agent: 19 } };
-            await options.inspectGitTarget?.(target);
-            await options.beforeGitMutation?.(target);
-            await fs.writeFile(artifact, "replacement runtime");
-            return { ...successfulUpdate, mode: "git" };
-          },
-        );
         const params = {
-          ...executionParams(scenario.route ?? "package"),
+          ...executionParams("package"),
           root,
           ...(scenario.consumer ? { shouldRestart: false } : {}),
         };
@@ -360,13 +346,8 @@ export function registerNativeAdmissionTests() {
           expect(execution?.mutationStarted).toBe(false);
           expect(execution?.result.steps).toContainEqual(
             expect.objectContaining({
-              stderrTail: expect.stringContaining(
-                scenario.consumer === "same-profile-other-service"
-                  ? process.platform === "win32"
-                    ? "OpenClaw Other"
-                    : "openclaw-other"
-                  : consumerEnv.OPENCLAW_PROFILE,
-              ),
+              name: "runtime-artifact-publication",
+              stderrTail: expect.stringContaining(consumerEnv.OPENCLAW_PROFILE),
             }),
           );
         }

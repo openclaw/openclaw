@@ -62,10 +62,7 @@ it("sends output schemas through tool_describe only on explicit request", async 
     await control(TOOL_SEARCH_RAW_TOOL_NAME).execute("search", { query: "orchard ledger" }),
   );
   expect(searchText).toContain('"output":');
-  expect(
-    (describeTool.parameters as { properties: Record<string, { description?: string }> })
-      .properties[option]?.description,
-  ).toMatch(/^Rarely needed;.*tens of thousands of characters.*before calling/);
+  expect(describeTool.parameters).toHaveProperty(["properties", option, "type"], "boolean");
   for (const text of [
     searchText,
     ...[...compacted.tools, ...controls].map((tool) => tool.description),

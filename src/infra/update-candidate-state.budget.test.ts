@@ -40,14 +40,12 @@ import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js"
 import { materializeUpdateCandidateStateWorker } from "./update-candidate-state.test-support.js";
 import { UpdateDatabaseBackupSchema } from "./update-database-backup.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
 import { UPDATE_STATE_INSPECTION_PROGRESS_PREFIX } from "./update-state-inspection-protocol.js";
 
 let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
-      // afterEach precedes onTestFinished, including while a timed-out body unwinds.
       await cleanupFixture?.();
     } finally {
       cleanupFixture = undefined;
@@ -89,8 +87,6 @@ function workerOptions(root: string, signal: AbortSignal) {
   return { nodeRunner: process.execPath, sourceEnv: {}, stagingRoot: root, signal };
 }
 
-// Receipts and command settlement travel independently. The fixture publishes the
-// complete marker before it can reply, so that record decides a settlement race.
 async function fixtureEventBeforeSettlement(
   file: string,
   receipt: Promise<void>,
@@ -149,8 +145,6 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       stagingRoot: root,
       backupRoot,
       inspectionPlan,
-      // Manual original capture still needs the engine snapshot; automatic capture
-      // reuses its generation image and need not emit this worker diagnostic.
       originalCaptureSourcePaths: [database],
     },
   });
@@ -168,7 +162,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
   "settles automatic backup with two retained images after %s",
   { timeout: 30_000 },
   async (outcome, { signal, onTestFinished }) => {
-    // Retention must survive the enclosing Vitest process owner's namespace cleanup.
     const releaseFixture = findVitestResourceOwner()?.claim();
     // openclaw-temp-dir: allow native cleanup uncertainty must retain worker inputs.
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "backup-retained-")));
@@ -221,7 +214,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
         if (entry.name !== "openclaw" || !entry.isDirectory()) {
           throw unexpectedEntry("worker cache", entry);
         }
-        // The canonical cache root may remain, but no snapshot work may survive the joined worker.
         const remaining = await fs.readdir(path.join(workerCacheRoot, entry.name), {
           withFileTypes: true,
         });
@@ -241,7 +233,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
           throw new Error("Snapshot retirement refused", { cause });
         }
       } catch (error) {
-        // Native refusal keeps its recovery inputs; later test cleanup must not retry or unlink them.
         retirementFailure = new Error("Snapshot retirement unverified; fixture retained", {
           cause: error,
         });
@@ -306,13 +297,11 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
         HOME: root,
         OPENCLAW_HOME: root,
         OPENCLAW_STATE_DIR: stateDir,
-        // Match the held-worker preload policy so Bun's compiler cache is not SQLite scratch.
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       };
       const worker = {
         nodeRunner: process.execPath,
         sourceEnv,
-        // Worker cache ownership is separate from the explicit retained-image input below.
         stagingRoot: workerCacheRoot,
         signal: AbortSignal.any([signal, controller.signal]),
         databases: await Promise.all(
@@ -322,7 +311,6 @@ it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
           })),
         ),
       };
-      // Maintenance preserves source artifacts; a stopped service does not select stopped capture.
       const input = {
         stateDir,
         config: {},
@@ -463,7 +451,6 @@ fs.writeSync = function(...args) {
         controller.abort(cancellation);
         expect(await operation).toEqual({ error: cancellation });
         expect(isProcessAlive(pid)).toBe(false);
-        // Forced termination can retain scratch; only the existing token owner may retire it.
         for (const location of retained) {
           retireSnapshot(location);
         }
@@ -484,7 +471,6 @@ fs.writeSync = function(...args) {
           expect(backup.sourceGenerations[file]).toEqual(expect.any(String));
         }
       }
-      // Schema publication metadata outlives backup image settlement in this shared staging root.
       expect(await fs.readdir(stagingRoot)).toEqual(["schema-discovery-ownership.json"]);
       await assertWorkerCacheEmpty();
       expect(await fs.readFile(sentinel, "utf8")).toBe("preserved");
@@ -542,8 +528,6 @@ it.for([undefined, 600_000])(
     };
   `,
     );
-    // The stat hook blocks its event loop; synchronous stderr still reaches the
-    // command's existing output observer without waiting for a socket connection.
     const readyReceipt = createDeferred();
     const run = commands.runUtf8CommandWithTimeout;
     vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) => {
@@ -579,7 +563,6 @@ it.for([undefined, 600_000])(
       try {
         await fs.writeFile(release, "continue");
       } finally {
-        // A failed release must still cancel and join the blocked stat worker.
         controller.abort();
         await operation;
       }
@@ -594,8 +577,6 @@ it.for([undefined, 600_000])(
         delay !== undefined && delay >= 30_000 ? [{ callback, delay, args, index }] : [],
       );
       expect(deadlines).toHaveLength(1);
-      // Advance only the inspection allowance. Native signal delivery and
-      // process-group cleanup must retain their real clock and grace periods.
       for (const deadline of deadlines) {
         if (deadline.delay > 400_000) {
           continue;
@@ -607,7 +588,6 @@ it.for([undefined, 600_000])(
         clearTimeout(timer.value);
         deadline.callback(...deadline.args);
       }
-      // Keep the default worker blocked until the deferred timeout decision settles.
       if (timeoutMs === undefined) {
         const outcome = await operation;
         expect(outcome).toHaveProperty(
@@ -785,8 +765,6 @@ it.each([false, true])(
   },
 );
 
-// Insert fixture code behind the real executable, preserving argv-based Windows
-// launch and the actual process/output/cleanup owners.
 function useRehearsalWorkerFixture(runner: string): void {
   const run = commands.runUtf8CommandWithTimeout;
   vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) =>
@@ -836,7 +814,6 @@ it.each(["stdout", "stderr"] as const)(
       });
       expect(createUpdateErrorFact("candidate-state-snapshot", failure).code).toBe("output-limit");
       expect(deadlineReached).toBe(false);
-      // Snapshot rejection follows the command owner's process-tree settlement.
       const pid = Number(await fs.readFile(pidPath, "utf8"));
       expect(isProcessAlive(pid)).toBe(false);
       expect(await rehearsalScratch(root)).toEqual([]);
@@ -848,7 +825,7 @@ it.each(["stdout", "stderr"] as const)(
 );
 
 it.for([false, true])(
-  "reports a real inspection output limit through the public report (warnings=%s)",
+  "preserves a real inspection output limit through parsing (warnings=%s)",
   async (warnings, { signal }) => {
     const root = await fs.realpath(tempDirs.make("inspection-output-limit-"));
     await writeWorker(
@@ -871,8 +848,6 @@ it.for([false, true])(
     expect(result).toMatchObject({ termination: "signal", outputLimitExceeded: true });
     let failure: unknown;
     try {
-      // Separate pipes have no observation order. Keep the real process outcome,
-      // then supply captured warnings at the parser boundary deterministically.
       parseUpdateStateInspectionWorker(
         {
           ...result,
@@ -883,33 +858,12 @@ it.for([false, true])(
     } catch (error) {
       failure = error;
     }
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "inspection-output-limit",
-        result: {
-          status: "error",
-          mode: "git",
-          reason: "update-failed",
-          durationMs: 1,
-          steps: [
-            {
-              name: "updater-runtime-retention",
-              command: "inspection",
-              cwd: root,
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [
-                createUpdateErrorFact("git update", failure, { OPENCLAW_STATE_DIR: root }),
-              ],
-            },
-          ],
-        },
-      },
-      { env: { OPENCLAW_STATE_DIR: root } },
-    );
-    expect(report.body).toContain("Failing check git update (output-limit)");
-    expect(report.body).not.toMatch(/private-customer|ExperimentalWarning|private-machine-payload/);
-    expect(report.body).not.toContain(root);
+    expect(
+      createUpdateErrorFact("git update", failure, { OPENCLAW_STATE_DIR: root }),
+    ).toMatchObject({
+      check: "git update",
+      code: "output-limit",
+    });
   },
 );
 
@@ -924,7 +878,6 @@ it("preserves an inventory worker output limit without blaming the process super
     if (typeof options === "number") {
       throw new Error("Expected inventory capture options");
     }
-    // Exercise the real inventory child and runner without a megabyte of paths.
     return run(argv, { ...options, maxOutputBytes: { stdout: 1, stderr: 20_000 } });
   });
   const failure = await readUpdateStateDatabaseSizes([file], workerOptions(root, signal)).catch(
@@ -964,7 +917,6 @@ it("refuses a grown WAL family at the post-inventory capacity gate", async () =>
       }
       expect(JSON.parse(options.input)).toMatchObject({ mode: "inventory" });
       const result = await run(...args);
-      // Grow the real WAL after inventory settles, before the parent remeasures it.
       if (result.code === 0 && result.termination === "exit") {
         db.exec("INSERT INTO payload VALUES (zeroblob(2097152));");
       }

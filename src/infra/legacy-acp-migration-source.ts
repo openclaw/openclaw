@@ -95,7 +95,6 @@ export function hasLegacyAcpMigrationCompletion(
   return true;
 }
 
-/** Canonical supersession and legacy import consume the same source component. */
 export function recordLegacyAcpMigrationCompletion(
   database: EngineConnection,
   source: LegacyAcpMigrationSource,

@@ -5,7 +5,6 @@ import type {
   WorkboardDiagnostic,
   WorkboardExecution,
   WorkboardExecutionStatus,
-  WorkboardObservationOutcome,
   WorkboardLaunchState,
   WorkboardMetadata,
   WorkboardStaleState,
@@ -30,7 +29,6 @@ import {
   shouldSyncWorkboardLifecycleStatus,
 } from "./store-card-helpers.js";
 import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
-import { appendEvidence, buildLifecycleObservation } from "./store-evidence.js";
 import type {
   WorkboardBulkInput,
   WorkboardDiagnosticsResult,
@@ -158,7 +156,6 @@ function executionAssociationPatch(
   };
 }
 
-// Capability layers share persistence handles and the runtime's mutation ordering.
 export class WorkboardStore extends WorkboardNotificationStore {
   async prepareExecutionLaunch(
     id: string,
@@ -269,8 +266,6 @@ export class WorkboardStore extends WorkboardNotificationStore {
       stale: WorkboardStaleState | undefined;
       now: number;
       association?: WorkboardLifecycleAssociation;
-      /** Terminal run outcome the session lifecycle reported; recorded as an observation. */
-      observedOutcome?: WorkboardObservationOutcome;
     },
   ): Promise<boolean> {
     return await this.enqueueMutation(async () => {
@@ -282,8 +277,6 @@ export class WorkboardStore extends WorkboardNotificationStore {
         let metadata: Record<string, unknown> | undefined;
         const launch = card.metadata?.automation?.launch;
         const association = input.association;
-        // Run IDs fence late hooks even while a retry is prepared. Runless recovery
-        // observations belong to the accepted launch only while its session is linked.
         const retiredAttempt =
           launch &&
           association &&
@@ -316,29 +309,15 @@ export class WorkboardStore extends WorkboardNotificationStore {
         if (!associationIsCurrent) {
           return undefined;
         }
-        const observation =
-          // Reports without a run ID cannot be tied to one run, so they record nothing.
-          input.observedOutcome && input.association?.runId
-            ? buildLifecycleObservation(
-                card,
-                {
-                  outcome: input.observedOutcome,
-                  sessionKey: input.association.sessionKey,
-                  runId: input.association.runId,
-                  observedAt: input.sourceUpdatedAt ?? input.now,
-                },
-                input.now,
-              )
-            : undefined;
-        if (observation) {
-          patch.ownedEvidence = appendEvidence(card.metadata?.automation?.evidence, [observation]);
-        }
         if (
           input.sourceUpdatedAt !== undefined &&
           shouldSyncWorkboardLifecycleStatus(card, input.targetStatus)
         ) {
           patch.status = input.targetStatus;
-          metadata = { lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt };
+          metadata = {
+            lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
+            ...(input.targetStatus === "blocked" ? { claim: null } : {}),
+          };
         }
         const acceptedLaunch = input.association
           ? acceptedLaunchForAssociation(card, input.association)
@@ -458,11 +437,9 @@ export class WorkboardStore extends WorkboardNotificationStore {
       const orchestrated: WorkboardCard[] = [];
       const orchestratedByBoard = new Map<string, number>();
       for (const card of await this.list({ boardId })) {
-        // Archived cards remain readable and restorable, but must never re-enter automation.
         if (card.metadata?.archivedAt) {
           continue;
         }
-        // Keep the batch FIFO, but accepted work on one card cannot admit the next.
         await this.withMutationAuthority(async () => {
           let latest = await this.promoteDependencyReady(await this.requireCard(card.id), now);
           const wasPromoted = latest.status !== card.status;
@@ -631,11 +608,13 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return (await this.readWithWorkerContext(id)).workerContext;
   }
 
-  async readWithWorkerContext(id: string): Promise<{
-    card: WorkboardCard;
-    workerContext: string;
-  }> {
-    const card = await this.requireCard(id);
+  async readWithWorkerContext(
+    id: string,
+    options?: { allowPrefix?: boolean },
+  ): Promise<{ card: WorkboardCard; workerContext: string }> {
+    const card = options?.allowPrefix
+      ? await this.requireCardByIdOrPrefix(id)
+      : await this.requireCard(id);
     const parentIds = cardParentIds(card);
     const relatedCards =
       parentIds.length > 0 || card.agentId

@@ -3,10 +3,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
-import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  attachChatRealtimeActions,
+  attachChatRealtimePageActions,
   createInitialChatRealtimeState,
   stopChatRealtimeTalk,
   type ChatRealtimeState,
@@ -88,14 +88,28 @@ function fixture() {
       return () => listeners.delete(listener);
     },
   } as unknown as GatewayBrowserClient;
-  const state = {
+  const realtimeState = {
     client,
     connected: true,
     sessionKey: "main",
     chatMessages: [],
     ...createInitialChatRealtimeState(),
   } as unknown as ChatRealtimeState;
-  attachChatRealtimeActions(state);
+  const state: Parameters<typeof attachChatRealtimePageActions>[0] = {
+    ...realtimeState,
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
+    chatToolMessages: [],
+    chatStreamSegments: [],
+  };
+  attachChatRealtimePageActions(
+    state,
+    () => true,
+    async () => {
+      throw new Error("Unexpected split Talk send in realtime fixture");
+    },
+    () => resolveSpeechTextLimit(undefined),
+  );
   const reader = new GatewaySpeechPlayback();
   const calls = new Set<RealtimeTalkSession>();
   let reading: Promise<void> | undefined;

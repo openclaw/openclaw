@@ -365,6 +365,7 @@ openclaw browser download e12 report.pdf
 openclaw browser waitfordownload report.pdf
 openclaw browser upload /tmp/openclaw/uploads/file.pdf
 openclaw browser upload /tmp/openclaw/uploads/file.pdf --ref e12
+openclaw browser upload job-a/report.pdf --ref e12
 openclaw browser upload media://inbound/file.pdf
 openclaw browser fill --fields '[{"ref":"1","type":"text","value":"Ada"}]'
 openclaw browser dialog --accept
@@ -420,6 +421,12 @@ Notes:
   `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved
   path inside the managed inbound media directory. Nested media refs,
   traversal, symlinks, hardlinks, and arbitrary local paths are still rejected.
+- For generated files with the same name, create a separate job folder under the
+  temp uploads root. For example, keep `<uploads-root>/job-a/report.pdf` and
+  `<uploads-root>/job-b/report.pdf`, then pass `job-a/report.pdf` or
+  `job-b/report.pdf` to `upload`. Relative paths start at the uploads root.
+  Copy or generate regular files there instead of linking them. Job folders
+  under `media/inbound` are not supported.
 - `upload` can also set file inputs directly via `--input-ref` or `--element`; these operations honor the upload timeout.
 - Dialog prompt text preserves whitespace and empty strings exactly. Reading all local or session storage preserves empty keys and keys such as `__proto__`.
 
@@ -436,6 +443,7 @@ Snapshot flags at a glance:
 - `--efficient` (or `--mode efficient`): compact role snapshot preset. Set `browser.snapshotDefaults.mode: "efficient"` to make this the default (see [Gateway configuration](/gateway/config-browser-ui-desktop#browser)).
 - `--interactive`, `--compact`, `--depth`, `--selector` force a role snapshot with `ref=e12` refs. `--frame "<iframe>"` scopes role snapshots to an iframe.
 - Selector- and frame-scoped role refs bind to the captured DOM controls, including shadow DOM and external `aria-owns` members. Reordering controls does not retarget those refs. Removed controls or failed bindings require a new snapshot instead of matching another control by name.
+- `--depth` (and the efficient preset's default depth) does not count ignored nodes or unnamed generic wrappers, so controls inside deeply nested `div`s stay within reach. Page-wide snapshots still show those wrapper lines.
 - In scoped role snapshots, ignored nodes and unnamed generic wrappers are transparent before depth filtering. Depth counts the remaining role nodes from the selected root; wrapper lines and ref numbers can differ from older snapshots. State attributes, URL appendices, and output limits still apply.
 - A selector-scoped snapshot is a point-in-time observation. If no element matches at request time, it returns an empty snapshot immediately. It does not wait for the snapshot timeout. Use `openclaw browser wait "<selector>"` when the page is expected to add the element later.
 - `--selector` does not change the behavior of page-wide or frame-scoped transport failures. Those still use the configured snapshot timeout and diagnostics.
@@ -548,8 +556,10 @@ profiles. Send actions individually there.
 
 You can wait on more than just time/text:
 
-- Wait for URL (globs supported by Playwright):
+- Wait for URL:
   - `openclaw browser wait --url "**/dash"`
+  - On every profile driver and for `responsebody`, `*` matches within one path segment, `**` matches across `/`, and a pattern with `*` must match the whole URL, including any query string.
+  - Managed and raw CDP profiles follow Playwright's URL glob rules: `/**/` also matches zero segments, `{a,b}` matches either alternative, `\` escapes the next character, a full URL in the pattern is normalized first (scheme and host case, default port, a missing `/` path), and a pattern without glob syntax, such as `https://example.com/dash`, must equal the whole URL. On existing-session profiles and for `responsebody`, braces and `\` are plain characters, `/**/` needs both slashes, a pattern without `*`, such as `/dash` or a full URL, matches any URL that contains it, and `*` alone matches any URL.
 - Wait for load state:
   - `openclaw browser wait --load networkidle`
   - Supported on managed `openclaw` and raw/remote CDP profiles. Profiles using the `existing-session` driver (including the default `user` profile) reject `networkidle`. Use `--url`, `--text`, a selector, or `--fn` waits there.

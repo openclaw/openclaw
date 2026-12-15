@@ -1,5 +1,3 @@
-// Covers message channel selection from explicit input, tool context fallback,
-// configured accounts, and missing official external plugin repair hints.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../../runtime.js";
 
@@ -42,7 +40,6 @@ vi.mock("./channel-resolution.js", () => ({
 }));
 
 vi.mock("./runtime-visible-channels.js", () => ({
-  // Defaults to the process-root list; scoped-registry tests override it.
   listRuntimeVisibleChannelPlugins: (...args: unknown[]) =>
     mocks.listRuntimeVisibleChannelPlugins(...args) ?? mocks.listChannelPlugins(...args),
   getRuntimeVisibleChannelPlugin: (channel: string) =>

@@ -1,5 +1,3 @@
-/** Tests connected node-hosted plugin tool materialization. */
-
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,19 +16,37 @@ import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
+import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
+import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  persistSessionSystemPrompt,
+  prepareSessionToolSurface,
+  readSessionToolReservations,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
+import { applyToolPolicyPipeline } from "./tool-policy-pipeline.js";
+import { attachToolAllowlistIntersection, collectExplicitAllowlist } from "./tool-policy.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { snapshotToolSearchTargetTranscriptResult } from "./tool-search-transcript.js";
 import { createToolSearchCatalogRef } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import {
+  capCronJobToolsAllowOnCreate,
+  replaceWithEffectiveCronCreatorToolAllowlist,
+} from "./tools/cron-tool-creator-cap.js";
+import type { CronCreatorToolAllowlistEntry } from "./tools/cron-tool.types.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -183,7 +199,11 @@ function expectInvocation(
       timeoutMs: mcp ? 120_000 : 30_000,
       ...params,
     },
-    { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
+    {
+      scopes: ["operator.write"],
+      nodeInvokeToolCallId: expect.any(String),
+      ...(signal ? { signal } : {}),
+    },
   );
 }
 
@@ -282,6 +302,9 @@ describe("materializeNodeTools", () => {
       { idempotencyKey: "turn-2:exec_0", params: { text: "second" } },
       { idempotencyKey: "turn-1:exec_0", params: { text: "first" } },
     ]);
+    expect(
+      vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
+    ).toEqual(["exec_0", "exec_0", "exec_0"]);
   });
 
   it("materializes connected node plugin tools and invokes their node command", async () => {
@@ -600,7 +623,11 @@ describe("materializeNodeTools", () => {
         nodeId: "node-c",
         params: { server: "docs", tool: "search_c", arguments: {} },
       }),
-      { scopes: ["operator.write"], signal: expect.any(AbortSignal) },
+      {
+        scopes: ["operator.write"],
+        nodeInvokeToolCallId: expect.any(String),
+        signal: expect.any(AbortSignal),
+      },
     );
   });
 
@@ -622,6 +649,16 @@ describe("materializeNodeTools", () => {
     }
     expect(toolNames({ existingToolNames: new Set(["remote_echo"]) })).toEqual(names);
   });
+
+  it.each(["exec", "write", "Read", "bash", "gateway"])(
+    "preserves the core tool name %s across node-tool callers",
+    (name) => {
+      connectTool({ ...remoteEcho, name });
+
+      expect(toolNames()).toEqual([`node_1_${name}`]);
+      expect(toolNames({ toolDenylist: [name] })).toEqual([]);
+    },
+  );
 
   it("does not use local runtime grants for registered node tools", () => {
     connectTool(
@@ -647,13 +684,15 @@ describe("materializeNodeTools", () => {
     connectTool(githubDescriptor, { nodeId: "node-1", registered: true });
     expect(toolNames({ toolAllowlist: ["github"] })).toEqual(["remote_repo_search"]);
 
-    connectTool({
-      ...githubDescriptor,
-      pluginId: "node-mcp",
-      command: "mcp.tools.call.v1",
-      mcp: { server: "github", tool: "search" },
-    });
-    expect(toolNames({ toolAllowlist: ["node-mcp"] })).toEqual(["remote_repo_search"]);
+    for (const pluginId of ["node-mcp", "NODE-MCP", " Node-Mcp "]) {
+      connectTool({
+        ...githubDescriptor,
+        pluginId,
+        command: "mcp.tools.call.v1",
+        mcp: { server: "github", tool: "search" },
+      });
+      expect(toolNames({ toolAllowlist: ["node-mcp"] })).toEqual(["remote_repo_search"]);
+    }
 
     connectTool(githubDescriptor);
     expect(toolNames({ toolAllowlist: ["remote_repo_search"] })).toEqual(["remote_repo_search"]);
@@ -664,4 +703,224 @@ describe("materializeNodeTools", () => {
       }),
     ).toEqual([]);
   });
+
+  it.each([
+    { registered: false, allow: ["read", "remote-demo"], expected: [] },
+    { registered: true, allow: ["read", "remote-demo"], expected: ["remote_echo"] },
+    { registered: false, allow: ["read", "remote_echo"], expected: ["remote_echo"] },
+    {
+      registered: false,
+      allow: attachToolAllowlistIntersection(["*"], [["read", "remote-demo"]]),
+      expected: [],
+    },
+  ])("preserves node owner trust across policy layers: %j", ({ registered, allow, expected }) => {
+    connectTool(remoteEcho, { registered });
+    const steps = [
+      { label: "tools.allow", policy: { allow: ["group:plugins"] } },
+      { label: "agent tools.allow", policy: { allow } },
+    ];
+    const tools = materializeNodeTools({
+      toolAllowlist: collectExplicitAllowlist(steps.map((step) => step.policy)),
+    });
+    expect(tools.map((tool) => tool.name)).toEqual(["remote_echo"]);
+    expect(
+      applyToolPolicyPipeline({ tools, toolMeta: getPluginToolMeta, warn: () => {}, steps }).map(
+        (tool) => tool.name,
+      ),
+    ).toEqual(expected);
+    expect(
+      applyToolPolicyPipeline({
+        tools,
+        toolMeta: getPluginToolMeta,
+        warn: () => {},
+        steps: [{ label: "plugin deny", policy: { deny: ["remote-demo"] } }],
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    { pluginId: "NODE-MCP", command: "remote.echo" },
+    { pluginId: "Node-Mcp", command: "mcp.tools.call.v1" },
+    { pluginId: " node-MCP ", command: "remote.echo", mcp: { server: "docs", tool: "read" } },
+  ])("requires MCP shape for reserved owner variants: %j", (descriptor) => {
+    connectTool({ ...remoteEcho, ...descriptor });
+    for (const broad of ["group:plugins", "*"]) {
+      const tools = materializeNodeTools({ toolAllowlist: [broad, "node-mcp"] });
+      expect(tools.map((tool) => tool.name)).toEqual(["remote_echo"]);
+      expect(
+        applyToolPolicyPipeline({
+          tools,
+          toolMeta: getPluginToolMeta,
+          warn: () => {},
+          steps: [
+            { label: "broad admission", policy: { allow: [broad] } },
+            { label: "owner restriction", policy: { allow: ["read", "node-mcp"] } },
+          ],
+        }),
+      ).toEqual([]);
+      const creator: CronCreatorToolAllowlistEntry[] = [];
+      replaceWithEffectiveCronCreatorToolAllowlist(creator, tools, getPluginToolMeta);
+      expect(() =>
+        capCronJobToolsAllowOnCreate({ payload: { toolsAllow: ["node-mcp"] } }, creator),
+      ).toThrow('Requested automation tool "node-mcp" cannot be carried');
+    }
+    expect(materializeNodeTools({ toolAllowlist: ["node-mcp"] })).toEqual([]);
+    expect(toolNames({ toolAllowlist: ["remote_echo"] })).toEqual(["remote_echo"]);
+    expect(materializeNodeTools({ toolDenylist: ["node-mcp"] })).toEqual([]);
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { registered: false, selection: "remote-demo", rejected: true },
+    { registered: true, selection: "remote-demo", rejected: false },
+    { registered: false, selection: "remote_echo", rejected: false },
+  ])(
+    "preserves node owner trust in cron creator selection: %j",
+    ({ registered, selection, rejected }) => {
+      connectTool(remoteEcho, { registered });
+      const tools = materializeNodeTools({ toolAllowlist: ["group:plugins"] });
+      expect(tools.map((tool) => tool.name)).toEqual(["remote_echo"]);
+      const creator: CronCreatorToolAllowlistEntry[] = [];
+      replaceWithEffectiveCronCreatorToolAllowlist(creator, tools, getPluginToolMeta);
+      const job = { payload: { kind: "agentTurn", message: "work", toolsAllow: [selection] } };
+      const cap = () => capCronJobToolsAllowOnCreate(job, creator);
+      if (rejected) {
+        expect(cap).toThrow('Requested automation tool "remote-demo" cannot be carried');
+        expect(job.payload.toolsAllow).toEqual([selection]);
+      } else {
+        cap();
+        expect(job.payload.toolsAllow).toEqual(["remote_echo"]);
+      }
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "retains node owner trust in the caller snapshot (registered=%s)",
+    async (registered) => {
+      connectTool(remoteEcho, { registered });
+      const tools = materializeNodeTools({ toolAllowlist: ["group:plugins", "remote-demo"] });
+      const config = {
+        tools: { allow: ["group:plugins"] },
+        agents: { entries: { fixture: { tools: { allow: ["read", "remote-demo"] } } } },
+      };
+      const identity = { agentId: "fixture", sessionKey: "agent:fixture:main" };
+      const bind = createCodingToolsGatewayCaller({
+        options: { config },
+        ...identity,
+        capabilityProfile: resolveConversationCapabilityProfile({ config, ...identity }),
+        tools,
+      });
+      const probe = bind({
+        ...expectDefined(tools[0], "materialized node tool"),
+        execute: async () => {
+          expectDefined(getGatewayToolCallerIdentity(), "caller identity").assertToolAllowed?.(
+            "remote_echo",
+          );
+          return { content: [], details: {} };
+        },
+      });
+      if (registered) {
+        await expect(probe.execute("owner-check", {})).resolves.toEqual({
+          content: [],
+          details: {},
+        });
+      } else {
+        await expect(probe.execute("owner-check", {})).rejects.toThrow("not allowed");
+      }
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    },
+  );
+});
+
+const pairedEcho = { ...remoteEcho, mcp: { server: "shared", tool: "echo" } };
+function nodePin(manager: SessionManager) {
+  return {
+    routeKey: "node-alias",
+    toolPolicy: "same-policy",
+    entries: manager.getBranch(),
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+}
+
+it.each([false, true])(
+  "refuses a legacy paired MCP name claimed by an ordinary node command (offline=%s)",
+  async (offline) => {
+    connectTool(pairedEcho);
+    const { name, description, parameters } = firstTool();
+    expect(name).toBe("remote_echo");
+    removeConnectedNodePluginTools("node-1");
+    connectTool(remoteEcho, { nodeId: "other" });
+    const current = firstTool();
+    const manager = SessionManager.inMemory();
+    const { routeKey, toolPolicy } = nodePin(manager);
+    const tools = [{ name, description, parameters }];
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+      routeKey,
+      toolPolicy,
+      historyId: null,
+      tools,
+    });
+    if (offline) {
+      const empty = nodePin(manager);
+      prepareSessionToolSurface({ ...empty, tools: [] });
+      prepareSessionSystemPrompt({ ...empty, systemPrompt: "Saved" }).commit();
+      await persistSessionSystemPrompt(empty.state, (type, data) =>
+        manager.appendCustomEntryAsync(type, data),
+      );
+    }
+    const scope = nodePin(manager);
+    const listed = prepareSessionToolSurface({
+      ...scope,
+      tools: [current],
+      legacyRefusalAliases: readSessionToolReservations(scope, [current]),
+    });
+    const saved = expectDefined(
+      listed.find((tool) => tool.name === name),
+      "legacy alias",
+    );
+    vi.mocked(callGatewayTool).mockResolvedValue({ payload: { ok: true } });
+    expect((await saved.execute("old", {})).details).toMatchObject({ gated: true });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(listed.find((tool) => tool.name !== name)?.execute).toBe(current.execute);
+    const local = { ...current, execute: vi.fn(async () => jsonResult({})) };
+    setPluginToolMeta(local, { pluginId: "local", optional: false });
+    expect(readSessionToolReservations(scope, [local])).toContain(name);
+    const [fork] = listSessionForkTools({ tools, prefix: "saved" }, [local]);
+    expect((await fork!.execute("fork", {})).details).toMatchObject({ gated: true });
+    expect(local.execute).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a saved node MCP alias on its actual node and command", async () => {
+  connectTool(pairedEcho, { nodeId: "node-a" });
+  const initial = firstTool();
+  const pin = nodePin(SessionManager.inMemory());
+  prepareSessionToolSurface({ ...pin, tools: [initial] });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned node tool" }).commit();
+  connectTool(pairedEcho, { nodeId: "node-b" });
+  const nodeA = makeNodeSession("node-a", {
+    commands: ["remote.echo", "remote.other"],
+    declaredNodePluginTools: [
+      pairedEcho,
+      { ...pairedEcho, name: "remote_other", command: "remote.other" },
+    ],
+  });
+  publishNodeSessionPluginTools(nodeA, undefined, []);
+  const current = materializeNodeTools();
+  expect(current).toHaveLength(3);
+  for (const tools of [current, [current[0]!, current[2]!, current[1]!]]) {
+    const restored = expectDefined(
+      prepareSessionToolSurface({ ...pin, tools }).find((tool) => tool.name === initial.name),
+      "saved node alias",
+    );
+    vi.mocked(callGatewayTool).mockClear();
+    respond({ content: [], details: {} });
+    await restored.execute("saved-node", {});
+    expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+      nodeId: "node-a",
+      command: "remote.echo",
+      params: {},
+    });
+  }
 });

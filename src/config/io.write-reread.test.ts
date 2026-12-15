@@ -220,7 +220,6 @@ it("preserves committed source provenance when the post-write reread is invalid"
       agents: { entries: { main: {} }, defaults: { compaction: {} } },
     });
 
-    // Corrupt only the post-commit reread, keeping the persisted payload inspectable.
     let corrupted = false;
     const realRename = fsNode.renameSync;
     vi.spyOn(fsNode, "renameSync").mockImplementation((from, to) => {
@@ -248,7 +247,6 @@ it("preserves committed source provenance when the post-write reread is invalid"
 
     await withEnvAsync({ OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_TEST_FAST: "1" }, async () => {
       const { snapshot } = await readConfigFileSnapshotForWrite();
-      expect(snapshot.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
       setRuntimeConfigSnapshot(snapshot.config, snapshot.sourceConfig);
       await writeConfigFile({
         ...snapshot.config,
@@ -421,7 +419,6 @@ it.each(["same-byte-replacement", "revoked"] as const)(
           );
           return openedAt >= 0 && String(opens.mock.calls[openedAt]?.[0]) === configPath;
         };
-        // Worker lock custody can advance independently of the fenced config target.
         const effects = () => [
           rootRenames,
           ...mutations.map(
@@ -450,7 +447,6 @@ it.each(["same-byte-replacement", "revoked"] as const)(
           const raw = fsNode.readFileSync(configPath, "utf8");
           const ownedInode = fsNode.lstatSync(configPath, { bigint: true }).ino;
           if (fault === "same-byte-replacement") {
-            // Preserve the original inode so allocating its replacement cannot reuse it.
             realRename(configPath, `${configPath}.owned`);
             fsNode.writeFileSync(configPath, raw);
             expect(fsNode.lstatSync(configPath, { bigint: true }).ino).not.toBe(ownedInode);

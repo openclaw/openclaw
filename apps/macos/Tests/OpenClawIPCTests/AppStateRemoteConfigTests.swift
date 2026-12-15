@@ -53,6 +53,50 @@ private actor GatewayConfigReadGate {
 @MainActor
 struct AppStateRemoteConfigTests {
     @Test
+    func `settings stored by the previous stable release carry an explicit Phase sounds opt-out to the chimes`() async {
+        // The previous stable release stored no chime keys. A user who explicitly turned Phase sounds
+        // off inherits off for all three chimes, independently of later Phase sounds edits.
+        await TestIsolation.withIsolatedState(defaults: [
+            talkPhaseSoundsEnabledKey: false,
+            TalkChimePlayer.startPreferenceKey: nil,
+            TalkChimePlayer.endPreferenceKey: nil,
+            TalkChimePlayer.replyPreferenceKey: nil,
+        ]) {
+            let state = AppState(preview: true)
+            #expect(!state.talkPhaseSoundsEnabled)
+            #expect(!state.talkStartChimeEnabled)
+            #expect(!state.talkEndChimeEnabled)
+            #expect(!state.talkReplyChimeEnabled)
+            #expect(AppDefaults.standard.object(forKey: talkPhaseSoundsEnabledKey) as? Bool == false)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.startPreferenceKey) as? Bool == false)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.endPreferenceKey) as? Bool == false)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.replyPreferenceKey) as? Bool == false)
+        }
+    }
+
+    @Test
+    func `first-load chime defaults stay independent of later Phase sounds changes`() async {
+        await TestIsolation.withIsolatedState(defaults: [
+            talkPhaseSoundsEnabledKey: nil,
+            TalkChimePlayer.startPreferenceKey: nil,
+            TalkChimePlayer.endPreferenceKey: nil,
+            TalkChimePlayer.replyPreferenceKey: nil,
+        ]) {
+            let state = AppState(preview: true)
+            #expect(state.talkPhaseSoundsEnabled)
+            #expect(state.talkStartChimeEnabled)
+            #expect(state.talkEndChimeEnabled)
+            #expect(state.talkReplyChimeEnabled)
+            AppDefaults.standard.set(false, forKey: talkPhaseSoundsEnabledKey)
+            let restored = AppState(preview: true)
+            #expect(!restored.talkPhaseSoundsEnabled)
+            #expect(restored.talkStartChimeEnabled)
+            #expect(restored.talkEndChimeEnabled)
+            #expect(restored.talkReplyChimeEnabled)
+        }
+    }
+
+    @Test
     func `July discovery preference remains readable`() async {
         await TestIsolation.withIsolatedState(defaults: ["gateway.preferredStableID": "gateway-july"]) {
             #expect(GatewayDiscoveryPreferences.preferredStableID() == "gateway-july")
@@ -360,6 +404,9 @@ struct AppStateRemoteConfigTests {
             let state = AppState(preview: true)
             state._testEnableGatewayConfigSync()
             let nextURL = try #require(URL(string: "wss://gateway-b.example.test:443"))
+            let expectedURL = try #require(URL(string: promoteProfile
+                    ? "wss://gateway-b.example.test:443"
+                    : "wss://gateway-b.example.test"))
             let adapter = DashboardPrimaryGatewayAdapter(
                 state: state,
                 endpoint: { _ in
@@ -382,7 +429,7 @@ struct AppStateRemoteConfigTests {
             await state._testAwaitGatewayConfigSync()
 
             let persisted = OpenClawConfigFile.loadDict()
-            #expect(GatewayRemoteConfig.resolveGatewayUrl(root: persisted) == nextURL)
+            #expect(GatewayRemoteConfig.resolveGatewayUrl(root: persisted) == expectedURL)
             #expect(GatewayRemoteConfig.resolveTokenString(root: persisted) ==
                 (promoteProfile ? "gateway-b-token" : nil))
             if !promoteProfile {
@@ -398,7 +445,7 @@ struct AppStateRemoteConfigTests {
             #expect(GatewayRemoteConfig.resolveTLSFingerprint(root: persisted) == nil)
             #expect(state.connectionMode == .remote)
             #expect(state.remoteTransport == .direct)
-            #expect(state.remoteUrl == nextURL.absoluteString)
+            #expect(state.remoteUrl == expectedURL.absoluteString)
             #expect(state.remoteToken == (promoteProfile ? "gateway-b-token" : ""))
             #expect(!state.remoteTokenUnsupported)
             #expect(state.gatewayConfigIsCurrentForRouting)
@@ -581,7 +628,10 @@ struct AppStateRemoteConfigTests {
             let root = OpenClawConfigFile.loadDict()
             let expectedHost = interruption == "cancel" || interruption == "observed-file-round-trip" ? "previous" :
                 canPromote ? "delayed" : "newer"
-            #expect(GatewayRemoteConfig.resolveUrlString(root: root) == "wss://\(expectedHost).example:443")
+            let expectedURL = interruption == "selection"
+                ? "wss://newer.example"
+                : "wss://\(expectedHost).example:443"
+            #expect(GatewayRemoteConfig.resolveUrlString(root: root) == expectedURL)
             #expect(GatewayRemoteConfig.resolveTokenString(root: root) == "\(expectedHost)-token")
             if interruption != "cancel", interruption != "selection" {
                 #expect((root["agents"] as? [String: [String: String]])?["defaults"]?["workspace"] ==
@@ -1459,7 +1509,7 @@ extension AppStateRemoteConfigTests {
         }
     }
 
-    /// "Set up later" is kept in the app's defaults (#187841): the file's `gateway.mode` belongs to
+    /// "Set up later" is kept in the app's defaults: the file's `gateway.mode` belongs to
     /// whichever Gateway runs from it, so the selection must not write, and the re-read after the
     /// sync must not snap the app back to the file's mode.
     @Test(arguments: ["local", "remote"])

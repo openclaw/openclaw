@@ -1,9 +1,3 @@
-/**
- * Real in-memory SDK session/attempt cleanup benchmark, isolated from Gateway I/O.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-listener-owner.ts
- *   --output <json> [--baseline-dir <exact-source-overlay>] [--allocations]
- * Alternate fresh baseline/candidate processes; use unchanged runs for A/A.
- */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

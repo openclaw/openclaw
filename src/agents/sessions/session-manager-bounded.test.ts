@@ -270,7 +270,6 @@ it.each(["sync", "async"] as const)(
         const reply = buildAssistantMessage("reply");
         const replyId =
           mode === "sync" ? fenced.appendMessage(reply) : await fenced.appendMessageAsync(reply);
-        // Reload already carries canonical rows; walking the old payloads copies discarded history.
         expect(readObsoletePayload).not.toHaveBeenCalled();
         expect(fenced.getBranch().map((entry) => entry.id)).toEqual([
           earlierUserId,
@@ -370,7 +369,7 @@ it("excludes interleaved display payloads without inventing events or losing fen
   const limits = { maxEvents: 3, maxBytes: 4096 };
   const read = () => readSessionTranscriptBoundedActiveContextCore(scope, limits);
   const context = read();
-  expect(context.events).toHaveLength(4); // Header plus the three real context events.
+  expect(context.events).toHaveLength(4);
   expect(context.serializedBytes).toBe(
     context.events.reduce<number>(
       (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
@@ -500,7 +499,7 @@ it.each(["assistant", "toolResult"] as const)(
                 timestamp: 4,
               };
         expect(() => fenced.appendMessage(reply)).toThrow(
-          "SQLite transcript changed while preparing rewrite",
+          "Transcript changed while preparing rewrite",
         );
       },
     );

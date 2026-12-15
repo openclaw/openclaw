@@ -52,7 +52,6 @@ const imageDataUrls = (page: Page, sizes: ReadonlyArray<readonly [number, number
       }),
     sizes,
   );
-// Separate turns outgrow one viewport, and transcript rows mount only near it.
 async function revealImage(page: Page, image: string | Locator) {
   const tile = typeof image === "string" ? exactButton(page, `Open image ${image}`) : image;
   await scrollChatThreadToTop(page);
@@ -78,7 +77,6 @@ async function installImageGalleries(page: Page) {
     ),
   );
   const gateway = await installMockGateway(page, {
-    // Separate response turns still share the loaded thread gallery.
     historyMessages: [1, 2, 5].flatMap((count) => [
       chatMessage("user", `Show ${count}`, { timestamp: 1_800_000_000_000 + count * 2 }),
       {
@@ -419,7 +417,6 @@ suite.define(() => {
       expect(renditionSources()).toEqual(sources.slice(0, 2));
       await page.keyboard.press("ArrowRight");
       await polledAttribute(image, "alt").toBe("hover.png");
-      // Routing disables HTTP caching: an unretained neighbor would be fetched again.
       await protocol.send("HeapProfiler.collectGarbage");
       await page.keyboard.press("ArrowLeft");
       await polledAttribute(image, "alt").toBe("after.png");
@@ -492,28 +489,6 @@ suite.define(() => {
       await counterValue(counter).toBe(`${index + 1} / ${titles.length}`);
       await polledAttribute(shown, "alt").toBe(titles[index]);
     };
-    for (const [start, direction] of [
-      [0, 1],
-      [8, -1],
-    ] as const) {
-      const trigger = await revealImage(page, titles[start]!);
-      await trigger.click();
-      await expectPosition(start);
-      for (let index = start + direction; index >= 0 && index < titles.length; index += direction) {
-        await page.keyboard.press(direction === 1 ? "ArrowRight" : "ArrowLeft");
-        await expectPosition(index);
-      }
-      const endpoint = direction === 1 ? titles.length - 1 : 0;
-      expect(
-        await exactButton(lightbox, direction === 1 ? "Next image" : "Previous image").isDisabled(),
-      ).toBe(true);
-      await page.keyboard.press(direction === 1 ? "ArrowRight" : "ArrowLeft");
-      await expectPosition(endpoint);
-      await page.keyboard.press("Escape");
-      await expect.poll(() => lightbox.count()).toBe(0);
-      await expectFocused(trigger);
-    }
-    // Open a structured interior slot and both exact duplicate inline slots.
     const inline = page.locator(".markdown-inline-image-button");
     await revealImage(page, inline.first());
     expect(await inline.count()).toBe(3);

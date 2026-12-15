@@ -11,7 +11,7 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const fixture = fileURLToPath(new URL("./archive-runtime.test-support.mjs", import.meta.url));
 const { createTempDir } = createScriptTestHarness();
 
-describe("archive compression without global Buffer mutation", () => {
+describe("archive compression with a frozen Buffer.concat", () => {
   it.each(["esm", "commonjs"])("round-trips tar archives through the %s entry", (entry) => {
     const output = execFileSync(
       resolveTestNodeExecPath(),
@@ -21,7 +21,7 @@ describe("archive compression without global Buffer mutation", () => {
     expect(output).toBe("archive round trip passed\n");
   });
 
-  it("ships the repaired archive runtime without loading installed dependencies", async () => {
+  it("ships a dependency-free archive runtime", async () => {
     const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
     const selected = configs.find(
       (config) =>

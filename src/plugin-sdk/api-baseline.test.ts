@@ -398,7 +398,6 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("renders a checkout reached through a symlinked alias", async () => {
-  // macOS temporary revision checkouts sit behind the /var -> /private/var alias.
   const baseline = await renderSourceFixture(
     "export declare function measure(value: string): number;\n",
     ["fixture"],
@@ -477,6 +476,24 @@ export {};`,
   expect(firstExport(changed)?.closureHash).not.toBe(firstExport(baseline)?.closureHash);
 });
 
+it("keeps resolved runtime-only side-effect imports out of the declaration closure", async () => {
+  const source = "export type Fixture = string;";
+  const baseline = await renderSourceFixture(source);
+  const withRuntime = await renderSourceFixture({
+    "fixture.ts": `import "../../runtime.mjs";
+${source}`,
+    "../../runtime.mjs": "globalThis.fixtureInitialized = true;",
+  });
+
+  expect(withRuntime).toEqual(baseline);
+});
+
+it("rejects a missing runtime side-effect import instead of dropping it", async () => {
+  await expect(
+    renderSourceFixture('import "../../missing.mjs";\nexport type Fixture = string;'),
+  ).rejects.toThrow("src/plugin-sdk/fixture.ts -> ../../missing.mjs");
+});
+
 it("ignores unreachable declarations beside a transitive export", async () => {
   const render = (extra = "") =>
     renderSourceFixture({
@@ -504,7 +521,6 @@ it("bounds repeated work inside a cyclic declaration fanout without sharing part
   using native = nativeProject(repoRoot, files, tsOptions);
   const { program } = native.project;
   const printer = native.api.printer;
-  // Materialize the native API's instance-cached method before Vitest wraps it.
   void printer.printNode;
   const print = vi.spyOn(printer, "printNode");
   const render = createDeclarationClosureRenderer({
@@ -520,7 +536,6 @@ it("bounds repeated work inside a cyclic declaration fanout without sharing part
     files.map((_, index) => `C${index}`),
   );
   expect(second).toEqual(first);
-  // A dense cycle previously printed 3,914 declarations for these two roots.
   expect(print.mock.calls.length).toBeLessThan(100);
 });
 
@@ -551,7 +566,6 @@ it("reuses complete namespace fallbacks without caching partial cycle roots", ()
   const first = render(source, "first");
   resolve.mockClear();
   const second = render(source, "second");
-  // Resolve this export's import literal, but do not traverse A -> B -> A again.
   expect(resolve).toHaveBeenCalledTimes(1);
   const other = render(source, "other");
   const wholeFiles = (closure: typeof first) =>

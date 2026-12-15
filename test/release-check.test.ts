@@ -63,7 +63,6 @@ const isolatedEnv = (home: string) => ({
   AWS_CONFIG_FILE: join(home, ".aws", "config"),
 });
 
-// Prepare the public SDK graph through the test runner before the consumer test deadline.
 await import("openclaw/plugin-sdk/channel-outbound");
 
 it("requires lane-floor appcast builds on and after lane-floor cutover", () => {
@@ -207,7 +206,6 @@ it.each([
   ).toStrictEqual(errors);
 });
 
-// Windows does not support Unix executable permission bits.
 it.skipIf(process.platform === "win32")("flags non-executable skill shell scripts", () => {
   const script = "skills/openai-whisper-api/scripts/transcribe.sh";
   const root = fixture({ [script]: "#!/usr/bin/env bash\necho test\n" });

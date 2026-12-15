@@ -30,7 +30,6 @@ import type {
 } from "./types.js";
 
 const WORKTREE_CREATE_LEASE_MS = 60_000;
-// A dependency install can take 15 minutes; contenders also wait for checkout and cleanup.
 export const WORKTREE_CREATE_LEASE_WAIT_MS = 30 * 60_000;
 
 export type WorktreeAllocationGuard = WorktreeFilesystemOptions & {
@@ -41,6 +40,7 @@ export type WorktreeAllocationGuard = WorktreeFilesystemOptions & {
 };
 
 type WorktreeLeaseParams = {
+  idleIoPriority?: boolean;
   env: NodeJS.ProcessEnv;
   id?: string;
   waitBudget?: WorktreeWaitBudget;
@@ -50,7 +50,6 @@ type WorktreeLeaseParams = {
   workerAuthority?: WorktreeWorkerAuthority;
 };
 
-/** Serialize slot admission and count-changing maintenance across repositories and processes. */
 export async function withWorktreeAllocationLease<T>(
   params: WorktreeLeaseParams,
   run: (guard: WorktreeAllocationGuard) => Promise<T>,
@@ -68,7 +67,6 @@ export async function withWorktreeAllocationLease<T>(
   );
 }
 
-/** Registered retirement owns only its checkout; disk admission accounts for concurrent writes. */
 export async function withWorktreeMutationLease<T>(
   params: WorktreeLeaseParams & { id: string },
   run: (guard: WorktreeAllocationGuard) => Promise<T>,
@@ -137,7 +135,6 @@ export function startWorktreeWait(budget?: WorktreeWaitBudget) {
   };
 }
 
-/** Charge source acquisition once, ending before any protected work starts. */
 export async function withWorktreeSourceWait<T>(
   withSource: WorktreeSourceStage,
   budget: WorktreeWaitBudget | undefined,
@@ -145,7 +142,6 @@ export async function withWorktreeSourceWait<T>(
   acquisition?: { waitMs?: number },
 ): Promise<T> {
   if (!budget || acquisition?.waitMs !== undefined) {
-    // Immediate reservation refusal must retain its typed busy outcome for safe re-entry.
     return await withSource(run, acquisition);
   }
   const waiting = startWorktreeWait(budget);
@@ -221,13 +217,11 @@ async function withWorktreeLease<T>(
           context,
           async (authority) => {
             finishWait();
-            // Caller cancellation stops new work; ownership survives through native settlement.
             params.signal?.removeEventListener("abort", abortAcquisition);
             const signal = params.signal
               ? AbortSignal.any([params.signal, lease.signal])
               : lease.signal;
             const assertOwned = () => {
-              // The lease owner checks its live phase, token custody, and shared heartbeat expiry.
               authority.assertCurrent();
             };
             const commitGuard = composeSessionSourceAssertion(
@@ -265,6 +259,7 @@ async function withWorktreeLease<T>(
             let releaseCapacity = true;
             try {
               const result = await run({
+                idleIoPriority: params.idleIoPriority,
                 signal,
                 waitBudget: params.waitBudget,
                 commitGuard,

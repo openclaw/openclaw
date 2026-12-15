@@ -31,6 +31,8 @@ vi.mock("../../infra/exec-approvals-store.js", () => ({
 }));
 
 beforeEach(() => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   approvalMocks.loadExecApprovalsReadOnly.mockReset().mockReturnValue({ version: 1, agents: {} });
 });
 
@@ -445,7 +447,6 @@ describe("native hook relay approval wait handling", () => {
           throw new Error("fixture shared approval signal missing");
         }
         signals.push(extra.signal);
-        // Ignore cancellation deliberately: late transport completion must be harmless.
         return await held[signals.length - 1]!.promise;
       }
       throw new Error(`unexpected gateway method: ${method}`);
@@ -516,6 +517,50 @@ describe("native hook relay approval wait handling", () => {
       await relay.drain();
       host.closeHost();
       host.closeAdmission();
+    }
+  });
+
+  it("asks once per identical permission request that carries no tool call id", async () => {
+    const held = [
+      createDeferredCore<{ id: string; decision: string }>(),
+      createDeferredCore<{ id: string; decision: string }>(),
+    ];
+    let requests = 0;
+    mockCallGatewayTool.mockImplementation(async (method) => {
+      if (method !== "plugin.approval.request") {
+        throw new Error(`unexpected gateway method: ${method}`);
+      }
+      return await held[requests++]!.promise;
+    });
+    const relay = registerRelay({ sessionId: "anonymous-calls", runId: "anonymous-calls" });
+    const invoke = () =>
+      invokeNativeHookRelay({
+        provider: "codex",
+        relayId: relay.relayId,
+        event: "permission_request",
+        rawPayload: {
+          hook_event_name: "PermissionRequest",
+          tool_name: "mcp__counter__increment",
+          tool_input: { by: 1 },
+        },
+      });
+    const calls = [invoke(), invoke()];
+    try {
+      await vi.waitFor(() => expect(requests).toBe(2));
+      expect(nativeHookRelayState.pendingPermissionApprovals.size).toBe(2);
+      held[0]!.resolve({ id: "first", decision: "allow-once" });
+      held[1]!.resolve({ id: "second", decision: "deny" });
+      const behaviors = (await Promise.all(calls)).map(
+        (response) => JSON.parse(response.stdout).hookSpecificOutput.decision.behavior,
+      );
+      expect(behaviors.toSorted((a, b) => a.localeCompare(b))).toEqual(["allow", "deny"]);
+      expect(nativeHookRelayState.pendingPermissionApprovals.size).toBe(0);
+    } finally {
+      for (const pending of held) {
+        pending.resolve({ id: "cleanup", decision: "deny" });
+      }
+      relay.unregister();
+      await Promise.allSettled(calls);
     }
   });
 

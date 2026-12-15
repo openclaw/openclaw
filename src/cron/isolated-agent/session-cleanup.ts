@@ -33,8 +33,6 @@ export async function deleteCronSessionViaGateway(params: {
       expectedLifecycleRevision: params.lifecycleRevision,
       expectedSessionUpdatedAt: params.sessionUpdatedAt,
     },
-    // History archival can outlive a response deadline. Keep the guarded lifecycle
-    // request and its authority alive until deletion settles.
     timeoutMs: null,
   });
   return result.deleted === true;
@@ -66,8 +64,6 @@ export async function cleanupCronRunSessionAfterRun(params: {
       });
       return "retired";
     }
-    // Persistent custom targets survive transport failures. The caller may
-    // restore delivery state with the same lifecycle revision as an atomic guard.
     return "survived";
   }
 }

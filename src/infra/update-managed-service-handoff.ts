@@ -1,7 +1,3 @@
-// Readiness/transfer timeouts finish before online staging, validation and ten-minute repair.
-// Native activation requires exact parent exit; foreground activation joins server/lock closure.
-// Both use the same prepared helper before activation, migration and successor verification.
-// No-op updates and failed validation leave the serving parent untouched.
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -32,7 +28,7 @@ import {
   type ControlPlaneUpdateSentinelMetaFile,
 } from "./update-control-plane-sentinel.js";
 import { applyDevUpdateTargetEnv } from "./update-dev-target.js";
-import { verifyPackageUpdateRecovery } from "./update-global.js";
+import { resolvePnpmGlobalInstallOwner, verifyPackageUpdateRecovery } from "./update-global.js";
 import { resolveUpdateInstallRoot } from "./update-install-root.js";
 import { MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX } from "./update-managed-service-handoff-cleanup.js";
 import { MANAGED_HANDOFF_COMMAND_SOURCE } from "./update-managed-service-handoff-command-source.js";
@@ -105,7 +101,6 @@ import { createUpdateRunProcessIdentityWarning } from "./update-run-write.async.
 import { readCurrentGitUpdateRecovery } from "./update-runner-git-recovery.js";
 import { looksLikeGitCheckout } from "./update-runner-install-surface.js";
 
-// The activation deadline covers Gateway drain plus this shutdown reserve.
 const PARENT_EXIT_SHUTDOWN_RESERVE_MS = 30_000;
 const HANDOFF_READY_MARKER = "OPENCLAW_UPDATE_HANDOFF_READY\n";
 const HANDOFF_BUSY_MARKER = "HANDOFF_BUSY ";
@@ -117,7 +112,7 @@ const { pathToFileURL } = require("node:url");
 
 ${MANAGED_HANDOFF_BOOTSTRAP_SOURCE}
 
-const { parseLaunchctlJob, classifyUpdateOutcome, OPENCLAW_STATE_SCHEMA_SQL, assertOpenClawStateWriteAllowed, prepareManagedHandoffLeaseStore, extractSqliteTableSchema, inspectManagedHandoffSentinelRowSync, recordManagedHandoffSentinelOutcomeRowSync, resolveImmutableSqliteFileUri, resolveUpdateRestartNoticeMeta, shouldPublishUpdateRestartNotice, procCgroupMembershipMatches, prepareManagedHandoffLedger, packageActivationIdentity, resolveUpdateInstallRoot, recoverInterruptedManagedUpdate, readManagedHandoffGatewayStop, findUpdateGatewayStop } =
+const { formatErrorMessage, parseLaunchctlJob, classifyUpdateOutcome, OPENCLAW_STATE_SCHEMA_SQL, assertOpenClawStateWriteAllowed, prepareManagedHandoffLeaseStore, readStagedWindowsProcessBirth, extractSqliteTableSchema, inspectManagedHandoffSentinelRowSync, recordManagedHandoffSentinelOutcomeRowSync, resolveImmutableSqliteFileUri, resolveUpdateRestartNoticeMeta, shouldPublishUpdateRestartNotice, procCgroupMembershipMatches, prepareManagedHandoffLedger, packageActivationIdentity, resolveUpdateInstallRoot, recoverInterruptedManagedUpdate, readManagedHandoffGatewayStop, findUpdateGatewayStop } =
   require("./runtime/${MANAGED_HANDOFF_RUNTIME_ENTRY}");
 if (!params.updateLeaseDatabaseIdentity) {
   throw new Error("Managed handoff requires its prepared lease database identity");
@@ -508,6 +503,7 @@ async function collectUpdateFailureTriage() {
   leaseStore = await prepareManagedHandoffLeaseStore({
     databasePath: params.updateLeaseDatabasePath,
     serviceManagerEnv: params.serviceManagerEnv,
+    readBirth: process.platform === "win32" ? readStagedWindowsProcessBirth : undefined,
     existingIdentity: params.updateLeaseDatabaseIdentity,
     onProcessIdentityWarning: (pid, message) => {
       appendLog(message);
@@ -525,13 +521,7 @@ async function collectUpdateFailureTriage() {
   ) {
     throw new Error("managed update parent process identity is unavailable");
   }
-  if (
-    !params.triageTransition &&
-    isPidAlive(params.parentPid) &&
-    !parentIdentityCurrent()
-  ) {
-    throw new Error("managed update parent process identity changed");
-  }
+  if (!params.triageTransition) verifiedParentIsLive();
   if (
     !["update", "triage"].includes(params.action) ||
     !Number.isFinite(params.parentExitTimeoutMs) ||
@@ -633,9 +623,7 @@ async function collectUpdateFailureTriage() {
       if (terminationRequested) { outcome = "restore"; break; }
       if (!ownsManagedUpdateLease())
         throw new Error("managed update lease no longer owns the helper");
-      if (!parentIdentityCurrent()) {
-        if (isPidAlive(params.parentPid))
-          throw new Error("managed update parent process identity changed");
+      if (!verifiedParentIsLive()) {
         await new Promise((resolve) => setImmediate(resolve));
         if (!commands.length) break;
       }
@@ -747,7 +735,7 @@ async function collectUpdateFailureTriage() {
     // Success may change install roots; only recovery requires the original root.
     // Sentinels and diagnostic exports never authorize activation.
     const result = outputOverflow ? null : parseManagedUpdateResult(updaterOutput);
-    if ((exit.signal || !result) && shouldRecoverInterruptedUpdater()) {
+    if (shouldRecoverInterruptedUpdater(exit.signal, result)) {
       await recoverInterruptedUpdater();
       return;
     }
@@ -808,7 +796,7 @@ async function collectUpdateFailureTriage() {
         [recoveryRun.before, recoveryRun.after, result.before, result.after].every((version) => version.buildId === recovery.buildId)) && recoveryRun.steps.some((step) =>
         step.step === "previous generation restoration" && step.status === "completed");
     if (exit.code === ${MANAGED_SERVICE_UPDATE_UNSAFE_EXIT_CODE} && !previousGeneration) {
-      appendLog((recovery?.dataAtRisk ? "keep the gateway stopped: data at risk (" + recovery.dataAtRisk + ")" : "managed update recovery failed (" + (recovery?.reason || result?.reason || "unverified recovery") + ")") + "; run openclaw update repair and openclaw gateway status --deep");
+      appendLog(recovery?.dataAtRisk ? "gateway left stopped: data at risk (" + recovery.dataAtRisk + ") recorded and not yet verified; run openclaw update repair to verify the state and restart the gateway" : "managed update recovery failed (" + (recovery?.reason || result?.reason || "unverified recovery") + "); run openclaw update repair and openclaw gateway status --deep");
       await recordManagedUpdateOutcome("managed-service-handoff-unsafe-recovery");
       finalExitCode = exit.code;
     } else if (!resultRoot || result?.status !== "ok" ||
@@ -834,7 +822,7 @@ async function collectUpdateFailureTriage() {
         (childStatus === "skipped" && restored && !exit.signal && !reportedFailure ? 0 : 1);
     }
   } catch (err) {
-    appendLog("handoff failed: " + (err && err.stack ? err.stack : String(err)));
+    appendLog("handoff failed: " + formatErrorMessage(err, { includeCode: true }) + "\n" + (err && err.stack ? err.stack : String(err)));
     const reason = err?.code === "owner_required" ? "owner_required" : "managed-service-handoff-helper-failed";
     if (params.action === "update") runOutcome = { status: "failed", reason };
     if (hasManagedUpdateLease()) {
@@ -852,19 +840,20 @@ async function collectUpdateFailureTriage() {
     }
     if (params.action === "update" && !terminationRequested) await collectUpdateFailureTriage();
     releaseManagedUpdateLease();
+    const notifyForeground = foregroundClosed && parentIdentityCurrent();
     cleanupSensitiveFiles();
     stopTriageScope();
     wakeTermination = undefined;
     if (terminationRequested) finalExitCode = 143;
     appendLog("managed update helper completed code=" + (finalExitCode || 0));
     if (params.operatorRestartWarning) fs.writeSync(1, ${JSON.stringify(SYSTEM_SERVICE_UPDATE_SETTLED_MARKER)});
-    if (foregroundClosed && parentIdentityCurrent())
+    if (notifyForeground)
       fs.writeSync(1, "foreground-settled:" + (foregroundRespawn ? "respawn" : "stopped") + "\n");
     process.stdin.destroy();
     process.exitCode = finalExitCode;
   }
 })().catch((err) => {
-  appendLog("handoff setup failed: " + (err && err.stack ? err.stack : String(err)));
+  appendLog("handoff setup failed: " + formatErrorMessage(err, { includeCode: true }) + "\n" + (err && err.stack ? err.stack : String(err)));
   cleanupSensitiveFiles();
   stopTriageScope();
   process.stdin.destroy();
@@ -901,9 +890,7 @@ async function spawnManagedServiceUpdateHandoff(
   const handoffNodeExecutable =
     params.execPath ?? (await resolveManagedHandoffNodeExecutable(serviceEnv, params.supervisor));
   const runtimeArgs = resolveRuntimeArgs(handoffNodeExecutable);
-  owner.requesterAuthority?.assertCurrent();
   owner.requesterAuthority?.signal?.throwIfAborted();
-  // The helper and its parent retain one database identity through settlement.
   const identityStore = await prepareManagedHandoffParentStore({
     databasePath: owner.leaseDatabaseIdentity?.databasePath,
     installRoot: rootIdentity,
@@ -912,7 +899,6 @@ async function spawnManagedServiceUpdateHandoff(
     onProcessIdentityWarning: createUpdateRunProcessIdentityWarning(params.runId, serviceEnv),
   });
   owner.leaseStore = identityStore;
-  owner.requesterAuthority?.assertCurrent();
   owner.requesterAuthority?.signal?.throwIfAborted();
   const updateLeaseDatabaseIdentity = identityStore.databaseIdentity;
   owner.leaseDatabaseIdentity = updateLeaseDatabaseIdentity;
@@ -961,6 +947,9 @@ async function spawnManagedServiceUpdateHandoff(
     version: 1,
     meta: {
       ...params.meta,
+      ...(params.devTarget?.mode === "detached" && params.devTarget.cursor
+        ? { historicalDev: { sha: params.devTarget.ref, cursor: params.devTarget.cursor } }
+        : {}),
       ...(params.runId ? { runId: params.runId } : {}),
       root: rootIdentity,
       triageContextPath,
@@ -1044,7 +1033,6 @@ async function spawnManagedServiceUpdateHandoff(
       installationTarget,
       { env: serviceEnv },
     ),
-    // This hint becomes a model/channel notice; host paths remain in the helper log.
     triageHint:
       "Update triage runs after service recovery; see the managed update helper log for the outcome and the installation-specific openclaw triage command.",
     commandLabel,
@@ -1077,13 +1065,17 @@ async function spawnManagedServiceUpdateHandoff(
       ? readCurrentGitUpdateRecovery(rootIdentity, owner.recoveryTimeoutMs)
       : verifyPackageUpdateRecovery(rootIdentity)),
     recoveryModulePath: path.join(rootIdentity, "dist", "cli", "daemon-cli.js"),
+    installLink: await resolvePnpmGlobalInstallOwner(rootIdentity).then(
+      (installation) =>
+        installation?.packageRoot === rootIdentity ? undefined : installation?.packageRoot,
+      () => undefined,
+    ),
   };
 
   let child!: HandoffChild;
   let helperLog: fs.FileHandle | undefined;
   let readiness!: string;
   const onExit = () => {
-    // Keep exact ownership until cancellation proves the durable lease was released.
     owner.exited = true;
     owner.releaseRequesterObserver?.();
   };
@@ -1097,9 +1089,7 @@ async function spawnManagedServiceUpdateHandoff(
     await fs.writeFile(metaPath, `${JSON.stringify(metaFile, null, 2)}\n`, { mode: 0o600 });
 
     helperLog = await fs.open(logPath, "a", 0o600).catch(() => undefined);
-    // An earlier macOS Gateway's store keeps fencing its unsettled custody.
     await identityStore.assertCurrent();
-    owner.requesterAuthority?.assertCurrent();
     owner.requesterAuthority?.signal?.throwIfAborted();
     if (params.foregroundOrigin && isGatewayRestartDraining()) {
       throw new GatewayDrainingError();
@@ -1172,7 +1162,6 @@ async function spawnManagedServiceUpdateHandoff(
     });
     child.stdin.on("error", () => child.stdin.destroy()).once("close", () => child.stdin.destroy());
     child.once("exit", onExit);
-    // Stdout is already flowing; observe readiness and exit before worker admission yields.
     [readiness] = await Promise.all([
       waitForHandoffResponse(child, owner.recoveryTimeoutMs),
       resolveHandoffLauncherStartIdentity(child, identityStore).then((identity) => {
@@ -1224,6 +1213,7 @@ async function spawnManagedServiceUpdateHandoff(
       kind: "managed-update-handoff" as const,
       installRoot: rootIdentity,
       handoffId: owner.handoffId,
+      ...(owner.updateRunId ? { updateRunId: owner.updateRunId } : {}),
     };
     const isCurrentOwner = async () => {
       try {
@@ -1233,7 +1223,6 @@ async function spawnManagedServiceUpdateHandoff(
           !owner.exited
         );
       } catch {
-        // A replaced or unreadable native owner cannot accept a park receipt.
         return false;
       }
     };
@@ -1258,10 +1247,8 @@ async function spawnManagedServiceUpdateHandoff(
         if (!(await isCurrent())) {
           return;
         }
-        owner.requesterAuthority?.assertCurrent();
         await owner.beforePark?.();
         if (await isCurrent()) {
-          owner.requesterAuthority?.assertCurrent();
           owner.requesterAuthority?.signal?.throwIfAborted();
           if (!requiresAcceptance) {
             owner.parkReady = true;
@@ -1313,7 +1300,6 @@ export async function startManagedServiceUpdateHandoff(
   ) {
     throw new Error("Profile update requires its original Gateway admission and park owner.");
   }
-  params.requesterAuthority?.assertCurrent();
   params.requesterAuthority?.signal?.throwIfAborted();
   if (params.action && params.supervisor !== "systemd") {
     throw new Error(
@@ -1365,7 +1351,6 @@ export async function startManagedServiceUpdateHandoff(
     ) {
       unsettledOwner = lease.lease.owner;
     }
-    // Another request may have replaced the exited owner while its worker settled.
     if (activeManagedServiceUpdateHandoffs.get(root) !== active) {
       active = activeManagedServiceUpdateHandoffs.get(root);
       unsettledOwner = undefined;
@@ -1373,8 +1358,6 @@ export async function startManagedServiceUpdateHandoff(
     }
     break;
   }
-  // After a transferred helper exits, durable admission fences any surviving
-  // updater. An exited local owner must not pin no-ops or replacement helpers.
   if (
     active?.flight &&
     (!active.exited ||
@@ -1408,6 +1391,7 @@ export async function startManagedServiceUpdateHandoff(
   }
   const owner: ActiveManagedServiceUpdateHandoff = {
     handoffId: params.handoffId ?? randomUUID(),
+    ...(params.runId ? { updateRunId: params.runId } : {}),
     operatorRestartWarning,
     recoveryTimeoutMs: params.recoveryTimeoutMs ?? params.timeoutMs ?? 30 * 60_000,
     parentExitTimeoutMs: Math.min(
@@ -1425,8 +1409,6 @@ export async function startManagedServiceUpdateHandoff(
   const requesterSignal = owner.requesterAuthority?.signal;
   if (requesterSignal) {
     const cancelRevokedRequester = () => {
-      // Readiness owns its response stream. Cancellation joins that admission
-      // before using the same pipe and remains attached until helper acceptance.
       void owner.flight?.then(
         async () => {
           if (!owner.parkAdmitted && activeManagedServiceUpdateHandoffs.get(root) === owner) {
@@ -1618,8 +1600,6 @@ export async function completeForegroundUpdateHandoffAfterClose(
     return "pending";
   }
   const response = await sendManagedServiceUpdateHandoffCommand(identity, "closed");
-  // The helper's settled reply is sent only after joining the updater and releasing its lease.
-  // Join its process too; a timeout or unknown outcome never reopens the old module graph.
   await owner.closed;
   if ((await readManagedServiceUpdateHandoffLease(root, owner)) !== null) {
     return "pending";
@@ -1650,8 +1630,6 @@ export async function requestManagedServiceUpdateHandoffPark(
     return true;
   }
   await owner?.beforePark?.();
-  // A notice can await transport recovery. Only the same live helper may
-  // receive park after that await; a replacement never inherits this effect.
   if (
     !(await claimManagedServiceUpdateHandoff(identity)) ||
     activeManagedServiceUpdateHandoffs.get(root) !== owner
@@ -1697,16 +1675,12 @@ export async function transferManagedServiceUpdateHandoff(
   ) {
     return false;
   }
-  active.requesterAuthority?.assertCurrent();
   active.requesterAuthority?.signal?.throwIfAborted();
   active.transferred = true;
   if ((await sendManagedServiceUpdateHandoffCommand(identity, "transfer")) !== "transferred") {
     active.transferred = false;
     return false;
   }
-  // The acknowledged helper may already have bound its lease to the validating
-  // child. Only acknowledged transfer releases the child and its control pipes;
-  // readiness still owns cancellation through native exit.
   child.unref();
   unrefHandoffPipe(child.stdin);
   unrefHandoffPipe(child.stdout);
@@ -1775,5 +1749,3 @@ export async function cancelManagedServiceUpdateHandoff(
     }
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

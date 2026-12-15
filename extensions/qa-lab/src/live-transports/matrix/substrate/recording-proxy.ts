@@ -13,7 +13,6 @@ type MatrixQaRecordedExchange = {
 
 export async function startMatrixQaRecordingProxy(params: { targetBaseUrl: string }) {
   const records: MatrixQaRecordedExchange[] = [];
-  // Scenarios count completed native media uploads; never retain bodies, headers or query tokens.
   const observer: MatrixQaFaultProxyObserver = {
     onExchange: ({ request, response }) => {
       records.push({

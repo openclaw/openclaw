@@ -1,4 +1,3 @@
-// Control UI tests cover public assets behavior.
 import { afterEach, describe, expect, it } from "vitest";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { controlUiPublicAssetPath, inferControlUiPublicAssetPath } from "./public-assets.ts";

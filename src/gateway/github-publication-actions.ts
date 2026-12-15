@@ -4,13 +4,9 @@ import type {
   SessionGitHubActionResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { prepareGitCoauthorAttribution } from "../agents/git-coauthor-attribution.js";
-import {
-  getGatewayToolCallerIdentity,
-  resolveGatewayToolOperatorSelection,
-} from "../agents/tools/gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { redactToolDetail } from "../logging/redact.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { preparePublishingSession, pullRequestState } from "./github-publication-action-target.js";
 import {
   assertExpectedSharedGitHubPublisher,
@@ -23,33 +19,96 @@ import {
 } from "./github-publication-git-transport.js";
 import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import {
+  captureGitHubPublicationActionAuthority,
+  admitGitHubPublicationRequester,
+} from "./github-publication-requester.js";
 import { prepareSelectedGitHubPullRequestReader } from "./github-publication-selected-read.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 type Options = Omit<GatewayRequestHandlerOptions, "params"> & {
   params: Exclude<
     SessionGitHubActionParams,
-    { action: "refresh_base" | "inspect_pr" | "prepare_pr" }
+    { action: "refresh_base" | "inspect_pr" | "prepare_pr" | "create_issue" }
   >;
 };
+const COAUTHOR_TRAILER = /^Co-authored-by:\s*([^<>\r\n]+?)\s*<([^<>\s]+@[^<>\s]+)>$/iu;
+const GITHUB_APP_BOT_EMAIL = /^(?:\d+\+)?[^@\s]*\[bot\]@users\.noreply\.github\.com$/iu;
+
+const TRAILER_LINE = /^[A-Za-z0-9-]+:[ \t]/u;
+// GitHub's pull request commits API returns at most 250 commits.
+const PULL_REQUEST_COMMIT_LIMIT = 250;
+const PULL_REQUEST_COMMITS_JQ =
+  ".[] | {type: .author.type, id: .author.id, name: .commit.author.name, email: .commit.author.email, message: .commit.message} | tojson";
+
+/**
+ * Human commit authors and terminal Co-authored-by trailers, minus bots and the publisher.
+ * Input is one compact commit per line from PULL_REQUEST_COMMITS_JQ.
+ */
+function sourceCommitCredit(
+  lines: string,
+  publisher: { accountId: number; login: string },
+): string[] {
+  const commits = lines
+    .split("\n")
+    .filter(Boolean)
+    .map((line): unknown => JSON.parse(line));
+  if (commits.length >= PULL_REQUEST_COMMIT_LIMIT) {
+    throw new Error(
+      `GitHub lists only the first ${PULL_REQUEST_COMMIT_LIMIT} PR commits, so contributor credit cannot be verified; land this PR with a reviewed squash message instead.`,
+    );
+  }
+  const publisherEmail =
+    `${publisher.accountId}+${publisher.login}@users.noreply.github.com`.toLowerCase();
+  const human = (email: string) =>
+    !GITHUB_APP_BOT_EMAIL.test(email) && email.toLowerCase() !== publisherEmail;
+  return commits.filter(isRecord).flatMap((commit) => {
+    const credit: string[] = [];
+    const { name, email, message } = commit;
+    if (
+      commit.type === "User" &&
+      commit.id !== publisher.accountId &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      !/[<>\r\n]/u.test(name) &&
+      /^[^<>\s]+@[^<>\s]+$/u.test(email) &&
+      human(email)
+    ) {
+      credit.push(`Co-authored-by: ${name.trim()} <${email}>`);
+    }
+    // Only a terminal trailer block after the subject is Git credit.
+    const paragraphs =
+      typeof message === "string" ? message.trimEnd().split(/\r?\n(?:[ \t]*\r?\n)+/u) : [];
+    const block = paragraphs.length > 1 ? (paragraphs.at(-1)?.split(/\r?\n/u) ?? []) : [];
+    // Git folds indented continuation lines into the preceding trailer.
+    if (
+      TRAILER_LINE.test(block[0] ?? "") &&
+      block.every((line) => TRAILER_LINE.test(line) || /^[ \t]/u.test(line))
+    ) {
+      for (const line of block) {
+        const match = COAUTHOR_TRAILER.exec(line.trimEnd());
+        if (match?.[1] && match[2] && human(match[2])) {
+          credit.push(`Co-authored-by: ${match[1]} <${match[2]}>`);
+        }
+      }
+    }
+    return credit;
+  });
+}
+
 function assertPreservedPublicationFooter(before: string, after: string) {
-  const marker = before.indexOf("\n\n<!-- openclaw-publication:");
-  const credit = before.indexOf("\n\n## Worked on by\n\n");
-  // Preserve the whole original suffix; added lookalike blocks cannot replace its identity.
-  const start = marker < 0 ? credit : credit < 0 ? marker : Math.min(marker, credit);
+  const start = before.search(
+    /\n\n(?:Requested by [^\r\n]* via OpenClaw(?:\n|$)|## Worked on by\n\n|<!-- openclaw-publication:)/u,
+  );
   if (start >= 0 && !after.includes(before.slice(start))) {
     throw new Error("Keep the existing PR attribution, publication marker and footer unchanged.");
   }
 }
 
-/** Execute an authorized action against an explicitly verified PR or the session's PR. */
 export async function performSessionGitHubAction(options: Options): Promise<void> {
   const { params, context } = options;
   const caller = getGatewayToolCallerIdentity();
-  const callerOperator = caller
-    ? resolveGatewayToolOperatorSelection().operatorAuthority
-    : undefined;
   if (
     caller &&
     (params.sessionKey !== caller.sessionKey ||
@@ -67,6 +126,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   }
   const evidenceUpload = params.action === "upload_evidence" ? params : undefined;
   const requestReview = params.action === "request_review";
+  const assignment = params.action === "add_assignee" ? params : undefined;
   const ownPublicationAction = Boolean(edit || requestReview || evidenceUpload);
   const editsMetadata = edit && (edit.title !== undefined || edit.body !== undefined);
   if (
@@ -93,7 +153,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   using resources = new DisposableStack();
   const target = await preparePublishingSession(
     { ...params, agentId: caller?.agentId ?? params.agentId },
-    () => options.sessionMutationAuthorization?.assertCurrent(),
+    () => options.signal?.throwIfAborted(),
     resources,
   );
   const loaded = target.selected.readCurrent();
@@ -104,31 +164,19 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     agentId: loaded.agentId,
     lifecycleRevision: entry.lifecycleRevision ?? null,
   };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
-  // The in-process bridge is System-backed; it cannot mint the tool caller's operator authority.
-  const actionScopes = caller
-    ? intersectOperatorScopes(admitted.requester.snapshot.scopes, callerOperator?.scopes ?? [])
-    : admitted.requester.snapshot.scopes;
-  const requiresOperatorWrite =
-    !ownPublicationAction &&
-    !(params.action === "ready" && params.publishingSessionKey === undefined);
+  if (
+    params.action === "merge" &&
+    !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
+  ) {
+    throw new OperatorRefusalError("role-denies", {
+      action: `run the ${params.action} action on this PR`,
+    });
+  }
   const assertRequester = () => {
     target.assertCurrent();
     admitted.requester.assertCurrent();
-    if (requiresOperatorWrite) {
-      callerOperator?.assertCurrent();
-    }
-    if (
-      requiresOperatorWrite &&
-      !roleScopesAllow({
-        role: "operator",
-        requestedScopes: ["operator.write"],
-        allowedScopes: actionScopes,
-      })
-    ) {
-      throw new Error("GitHub pull request actions require full operator write permission.");
-    }
   };
   const explicit = explicitPullRequestUrl
     ? await inspectOwnGitHubPullRequest({
@@ -161,8 +209,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       ? undefined
       : ownPublicationAction
         ? await service.latestPublishedShared(session, readCurrent)
-        : await service.latestShared(session, undefined, undefined, readCurrent);
-  // A failed later push leaves the published PR as it was; an in-flight one still refuses.
+        : await service.latestShared(session, undefined, readCurrent);
   if (receipt?.result.status === "failed") {
     receipt = await service.latestPublishedShared(session, readCurrent);
   }
@@ -238,9 +285,9 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   };
   const present = (
     state: ReturnType<typeof pullRequestState>,
-    extra?: Pick<SessionGitHubActionResult, "reviewRequest" | "evidence">,
+    extra?: Pick<SessionGitHubActionResult, "reviewRequest" | "evidence" | "assignment">,
   ): void => {
-    const { nodeId: _, title, body, ...facts } = state;
+    const { nodeId: _, title, body, assignees: _assignees, ...facts } = state;
     const result: SessionGitHubActionResult = {
       ...(publication ? { publication } : { pullRequest }),
       publishingSessionKey: session.sessionKey,
@@ -272,7 +319,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   assertHead(before);
   const prepareImportedEffect = async () => {
     if (explicitPullRequestUrl) {
-      // Metadata and lifecycle actions do not require permission to push source or an unprotected head branch.
       const current = await read();
       assertHead(current);
       if (current.state === "closed" || current.state === "merged") {
@@ -367,6 +413,20 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   if (requestReview && (before.state === "merged" || before.state === "closed")) {
     throw new Error("The published PR is closed; no re-review request was posted.");
   }
+  const assignedLogin = (state: ReturnType<typeof pullRequestState>) =>
+    state.assignees?.find((login) => login.toLowerCase() === assignment?.assignee.toLowerCase());
+  if (assignment) {
+    if (before.state === "merged" || before.state === "closed") {
+      throw new Error("The PR is closed; no assignee was added.");
+    }
+    if (!before.assignees) {
+      throw new Error("GitHub did not return the current PR assignees; no assignee was added.");
+    }
+    const login = assignedLogin(before);
+    if (login) {
+      return present(before, { assignment: { status: "already_assigned", login } });
+    }
+  }
   if (
     before.state === "merged" ||
     (params.action === "ready" && before.state === "open") ||
@@ -397,6 +457,37 @@ export async function performSessionGitHubAction(options: Options): Promise<void
           excludeAccountId: identity.account.accountId,
         })
       : undefined;
+  // An explicit squash message replaces GitHub's default body, which carries every
+  // published commit's credit. Keep that credit beside this session's participants.
+  let squashCredit: string[] = [];
+  if (attribution?.attribution) {
+    const result = await runPublicationCommand(
+      [
+        ...githubPublicationApiArgs(`${endpoint}/commits?per_page=100`, "GET", host),
+        "--paginate",
+        "--jq",
+        PULL_REQUEST_COMMITS_JQ,
+      ],
+      // 250 compact commits; messages dominate the size.
+      { env: identity.env, beforeRun: assertCurrent, maxOutputBytes: 16 * 1024 * 1024 },
+    );
+    assertCurrent();
+    if (result.code !== 0) {
+      throw new Error(
+        result.code === null
+          ? "GitHub PR commits could not be read within the time or size limit, so contributor credit cannot be verified; land this PR with a reviewed squash message instead."
+          : "GitHub PR commits are unavailable; check the publisher's repository access and retry merge.",
+      );
+    }
+    const seen = new Set<string>();
+    squashCredit = [
+      ...attribution.attribution.trailers,
+      ...sourceCommitCredit(result.stdout.toString("utf8"), identity.account),
+    ].filter((line) => {
+      const email = /<([^<>]+)>$/u.exec(line)?.[1]?.toLowerCase();
+      return email !== undefined && !seen.has(email) && Boolean(seen.add(email));
+    });
+  }
   if (binding && attribution) {
     const current = await read();
     assertHead(current);
@@ -413,7 +504,14 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     }
   }
   if (!edit) {
-    await prepareImportedEffect();
+    const current = await prepareImportedEffect();
+    if (assignment && current) {
+      assertHead(current);
+      const login = assignedLogin(current);
+      if (login) {
+        return present(current, { assignment: { status: "already_assigned", login } });
+      }
+    }
   }
   const assertEffect = () => {
     assertCurrent();
@@ -423,21 +521,20 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       );
     }
   };
-  // The transport never retries writes. Lifecycle state can be reread; a lost comment response stays uncertain.
   let commandResult: string;
   let reviewCommentUrl: string | undefined;
   const reviewCommand = "@clawsweeper re-review";
   try {
     const result = await runPublicationCommand(
       githubPublicationApiArgs(
-        requestReview
-          ? `repos/${pullRequest.repository}/issues/${number}/comments`
+        assignment || requestReview
+          ? `repos/${pullRequest.repository}/issues/${number}/${assignment ? "assignees" : "comments"}`
           : params.action === "ready"
             ? "graphql"
             : params.action === "close" || edit
               ? endpoint
               : `${endpoint}/merge`,
-        requestReview || params.action === "ready"
+        assignment || requestReview || params.action === "ready"
           ? "POST"
           : params.action === "close" || edit
             ? "PATCH"
@@ -448,31 +545,31 @@ export async function performSessionGitHubAction(options: Options): Promise<void
         env: identity.env,
         beforeRun: assertEffect,
         input: JSON.stringify(
-          requestReview
-            ? { body: reviewCommand }
-            : params.action === "ready"
-              ? {
-                  query:
-                    "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id } } }",
-                  variables: { id: before.nodeId },
-                }
-              : edit
+          assignment
+            ? { assignees: [assignment.assignee] }
+            : requestReview
+              ? { body: reviewCommand }
+              : params.action === "ready"
                 ? {
-                    ...(edit.title !== undefined ? { title: edit.title } : {}),
-                    ...(edit.body !== undefined ? { body: edit.body } : {}),
+                    query:
+                      "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id } } }",
+                    variables: { id: before.nodeId },
                   }
-                : params.action === "close"
-                  ? { state: "closed" }
-                  : {
-                      sha: params.expectedHeadCommit,
-                      merge_method: params.action === "merge" ? params.mergeMethod : undefined,
-                      ...(params.action === "merge" && params.mergeMethod === "squash"
-                        ? { commit_title: before.title }
-                        : {}),
-                      ...(attribution?.attribution?.trailers.length
-                        ? { commit_message: attribution.attribution.trailers.join("\n") }
-                        : {}),
-                    },
+                : edit
+                  ? {
+                      ...(edit.title !== undefined ? { title: edit.title } : {}),
+                      ...(edit.body !== undefined ? { body: edit.body } : {}),
+                    }
+                  : params.action === "close"
+                    ? { state: "closed" }
+                    : {
+                        sha: params.expectedHeadCommit,
+                        merge_method: params.action === "merge" ? params.mergeMethod : undefined,
+                        ...(params.action === "merge" && params.mergeMethod === "squash"
+                          ? { commit_title: before.title }
+                          : {}),
+                        ...(squashCredit.length ? { commit_message: squashCredit.join("\n") } : {}),
+                      },
         ),
       },
     );
@@ -503,7 +600,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     assertEffect();
     commandResult = error instanceof Error ? error.message : String(error);
   }
-  // Redact the complete diagnostic before truncating, so a cut cannot expose part of a secret.
   const failureDetail = commandResult
     ? ` Command result: ${redactToolDetail(commandResult).slice(0, 2000)}`
     : "";
@@ -529,6 +625,15 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     }
     throw error;
   });
+  if (assignment) {
+    const login = assignedLogin(after);
+    if (login) {
+      return present(after, { assignment: { status: "assigned", login } });
+    }
+    throw new Error(
+      `GitHub did not confirm that ${assignment.assignee} was assigned. Check the PR assignees and repository permissions before retrying.${failureDetail}`,
+    );
+  }
   assertHead(after, failureDetail);
   if (edit) {
     if (metadataMatches(after)) {

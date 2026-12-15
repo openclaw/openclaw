@@ -1,18 +1,12 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { chunkByParagraph, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { chunkTextForOutbound, findCodeRegions } from "openclaw/plugin-sdk/text-chunking";
-import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
+import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 
 type ChunkDiscordTextOpts = {
-  /** Max characters per Discord message. Default: 2000. */
   maxChars?: number;
-  /**
-   * Soft max line count per message. Default: 17.
-   *
-   * Discord clients can clip/collapse very tall messages in the UI; splitting
-   * by lines keeps long multi-paragraph replies readable.
-   */
   maxLines?: number;
 };
 
@@ -43,8 +37,6 @@ function countLines(text: string) {
   return count;
 }
 
-// Keep Discord's existing fence grammar. Tiny caps retain original source when a synthetic
-// marker pair cannot fit; otherwise drop an oversized language hint only on continuation fences.
 function parseFenceLine(line: string, maxChars = Number.POSITIVE_INFINITY): OpenFence | null {
   const match = line.match(FENCE_RE);
   if (!match) {
@@ -63,7 +55,10 @@ function closesFence(open: OpenFence, close: OpenFence): boolean {
 
 type DiscordFrame = { start: number; end: number };
 function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string[] {
-  const hardMaxChars = resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1 });
+  const hardMaxChars = resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, {
+    min: 1,
+    max: DEFAULT_MAX_CHARS,
+  });
   const maxLines = resolveIntegerOption(opts.maxLines, DEFAULT_MAX_LINES, { min: 1 });
   if (!text) {
     return [];
@@ -80,7 +75,6 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   let current: DiscordFrame | undefined;
   let consumed = 0;
   let lineStart = 0;
-  // Keep existing soft breaks based on source bytes; render measures the full payload.
   const raw = (frame: DiscordFrame, body = text.slice(frame.start, frame.end)) => {
     const prefix = ranges.fenceAt(frame.start)?.reopenLine ?? "";
     return prefix + (prefix ? "\n" : "") + body;
@@ -98,7 +92,6 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   };
   const fits = (frame: DiscordFrame) => {
     const payload = render(frame);
-    // The line limit is soft: a balanced fence needs its opener, body and closer.
     return (
       payload !== undefined &&
       payload.length <= maxChars &&
@@ -113,19 +106,14 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     let end = ranges.overlaps(frame.start, frame.end)
       ? ranges.cutBoundary(frame.start, frame.end)
       : ranges.boundary(frame.start, frame.end);
-    // A rejected nonempty range needs more source before its atomic unit can be emitted.
     if (frame.end > frame.start && end <= frame.start) {
       return frame;
     }
-    // A single Unicode code point can exceed a one-unit cap; retain the existing safe split.
     const minimum = ranges.boundary(frame.start, frame.start + 1);
     while (end > minimum && !fits({ ...frame, end })) {
       const cut = ranges.cutBoundary(frame.start, end - 1);
       end = cut > frame.start ? cut : minimum;
     }
-    // The line loop splits on LF and drops the terminator at a chunk boundary. Drop a
-    // trailing CRLF as one separator too; otherwise the chunk ends in a bare CR and the LF
-    // is lost when the next line starts after it. A cut inside code keeps the pair.
     const dropsCrLf =
       end === frame.end - 1 &&
       text[end] === "\r" &&
@@ -145,7 +133,6 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     const charLimit = maxChars - (fence ? fence.closeLine.length + 1 : 0);
     const lineLimit = Math.max(1, maxLines - (fence ? 1 : 0));
     const content = current ? raw(current) : (ranges.fenceAt(consumed)?.reopenLine ?? "");
-    // An original closer consumes its reservation; splitting it first would turn markers into code.
     const segmentLimit =
       openFence?.reopenLine &&
       openFence.closeStart === lineStart &&
@@ -167,7 +154,6 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
       const start =
         current?.start ?? (ranges.joins(consumed, segmentStart) ? consumed : segmentStart);
       const candidate = { start, end };
-      // An original closing fence consumes the reservation; do not reserve a second closer.
       const closesBlock = openFence && !ranges.fenceAt(end);
       let candidateText = raw(candidate);
       const exceeds = closesBlock
@@ -202,7 +188,7 @@ export function chunkDiscordTextWithMode(
   }
   const lineChunks = chunkByParagraph(
     text,
-    resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1 }),
+    resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, { min: 1, max: DEFAULT_MAX_CHARS }),
     { splitLongParagraphs: false },
   );
   return lineChunks.flatMap((line) => {
@@ -211,8 +197,6 @@ export function chunkDiscordTextWithMode(
   });
 }
 
-// Find the end of a leading fenced or inline code span. This deliberately reuses the chunker's
-// fence grammar so italics balancing cannot disagree about indentation, marker type, or length.
 function leadingCodePrefixEnd(body: string): number {
   let offset = 0;
   let prefixEnd = -1;
@@ -223,8 +207,6 @@ function leadingCodePrefixEnd(body: string): number {
     if (!marker) {
       return prefixEnd;
     }
-    // Fence continuations keep the legacy close rule; inline runs must match exactly,
-    // including spans across CRLF or blank lines that CommonMark treats as blocks.
     const pattern = fence
       ? `\\n( {0,3}${marker[0]}{${marker.length},} *)(?=[\\t ]*_?[\\t ]*(?:\\n|$))`
       : "(?<!`)`{" + marker.length + "}(?!`)";
@@ -244,9 +226,6 @@ function leadingCodePrefixEnd(body: string): number {
   return prefixEnd;
 }
 
-// Keep italics intact for reasoning payloads that are wrapped once with `_…_`.
-// When Discord chunking splits the message, we close italics at the end of
-// each chunk and reopen at the start of the next. Code-leading continuations reopen after code.
 function rebalanceReasoningItalics(source: string, chunks: string[], maxChars: number): string[] {
   if (
     chunks.length <= 1 ||
@@ -281,7 +260,6 @@ function rebalanceReasoningItalics(source: string, chunks: string[], maxChars: n
 }
 
 function renderInlineCode(body: string, delimiter: string): string | undefined {
-  // A cut can shorten an interior backtick run to match the original delimiter.
   const runs = new Set(Array.from(body.matchAll(/`+/g), (match) => match[0].length));
   let marker = delimiter;
   if (runs.has(marker.length) || (marker.length >= 3 && /[\r\n]/.test(body))) {
@@ -290,8 +268,6 @@ function renderInlineCode(body: string, delimiter: string): string | undefined {
       marker += "`";
     }
   }
-  // A multiline fragment with a fence-sized opener needs a backtick in its first line,
-  // or Markdown would interpret it as a block. The range owner must cut it earlier.
   if (
     marker.length >= 3 &&
     /[\r\n]/.test(body) &&
@@ -314,7 +290,6 @@ type FenceRange = DiscordFrame &
     bodyStart: number;
     closeStart: number;
   };
-// Inline spans are collected only between Discord fences, using the existing close grammar.
 function createDiscordRanges(source: string, maxChars: number, maxLines: number) {
   const spans: (DiscordFrame & {
     code: NonNullable<ReturnType<typeof findCodeRegions>[number]["source"]>;
@@ -396,13 +371,45 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
     }
     return low;
   };
-  // The parser emits disjoint inline spans in source order.
+  const labels: DiscordFrame[] = [];
+  if (maxChars >= 6 && /^\*\*\S.*\*\*\r?$/mu.test(source)) {
+    for (const block of fromMarkdown(source).children) {
+      if (block.type !== "paragraph") {
+        continue;
+      }
+      for (const child of block.children) {
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (
+          child.type === "strong" &&
+          start !== undefined &&
+          end !== undefined &&
+          child.position?.start.column === 1 &&
+          child.position.start.line === child.position.end.line &&
+          source.startsWith("**", start) &&
+          source.startsWith("**", end - 2) &&
+          (end === source.length || source[end] === "\n" || source[end] === "\r")
+        ) {
+          labels.push({ start, end });
+        }
+      }
+    }
+  }
+  const labelAtCut = (position: number) => {
+    const label =
+      labels[
+        firstMatchingIndex(
+          labels.length,
+          (index) => expectDefined(labels[index], "Discord row label").end <= position,
+        )
+      ];
+    return label && label.start < position ? label : undefined;
+  };
   const firstSpanEndingAfter = (position: number) =>
     firstMatchingIndex(
       spans.length,
       (index) => expectDefined(spans[index], "Discord inline span").end <= position,
     );
-  // Spans in the same container can share a prefix; prefix ends remain ordered.
   const firstPrefixEndingAfter = (position: number) =>
     spans[
       firstMatchingIndex(spans.length, (index) => {
@@ -412,7 +419,7 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
     ];
   const overlaps = (start: number, end: number) => {
     const span = spans[firstSpanEndingAfter(start)];
-    return Boolean(span && span.start < end);
+    return Boolean((span && span.start < end) || labelAtCut(start) || labelAtCut(end));
   };
   const joins = (end: number, start: number) => {
     if (end > start) {
@@ -425,8 +432,9 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
     const span = spans[firstSpanEndingAfter(position)];
     return Boolean(span && span.start < position && position < span.end);
   };
+  const findEnd = createGraphemeChunkEndFinder(source);
   const boundary = (start: number, end: number) => {
-    let safe = findGraphemeChunkEnd(source, start, end);
+    let safe = findEnd(start, end);
     const prefixSpan = firstPrefixEndingAfter(safe);
     if (prefixSpan && prefixSpan.base + prefixSpan.code.prefix.start < safe) {
       return prefixSpan.base + prefixSpan.code.prefix.start;
@@ -454,7 +462,6 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       }
       const prefix = span.code.prefix;
       const prefixStart = span.base + prefix.start;
-      // Reopen only containers whose original marker was emitted in an earlier message.
       if (start > span.base + prefix.ownerStart && cursor <= prefixStart) {
         text += source.slice(cursor, prefixStart) + prefix.text;
         cursor = span.base + prefix.end;
@@ -477,9 +484,15 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       }
       cursor = Math.min(end, span.end);
     }
-    return text + source.slice(cursor, end);
+    let body = text + source.slice(cursor, end);
+    if (labelAtCut(start)) {
+      body = body.replace(/^(\s*)(?=\S)/u, "$1**");
+    }
+    if (labelAtCut(end)) {
+      body = body.replace(/(?<=\S)(\s*)$/u, "**$1");
+    }
+    return body;
   };
-  // The scanner emits disjoint fences in source order, including an open final fence.
   const fenceEndingAtOrAfter = (position: number) =>
     fences[
       firstMatchingIndex(
@@ -487,7 +500,6 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
         (index) => expectDefined(fences[index], "Discord fence range").end < position,
       )
     ];
-  // A partial closing line is still inside the fence until its original text is consumed.
   const fenceAt = (position: number) => {
     const range = fenceEndingAtOrAfter(position);
     return range &&
@@ -497,8 +509,34 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       : undefined;
   };
   const cutBoundary = (start: number, end: number) => {
-    const safe = boundary(start, end);
-    // Keep marker lines intact and leave an opening fence with its body.
+    let safe = boundary(start, end);
+    const label = labelAtCut(safe);
+    if (label) {
+      if (start < label.start) {
+        return label.start;
+      }
+      const floor = Math.max(start, label.start + 2);
+      let cut = boundary(start, Math.min(safe, label.end - 3));
+      const fallback = cut;
+      while (cut > floor) {
+        let slash = cut;
+        while (slash > start && source[slash - 1] === "\\") {
+          slash--;
+        }
+        if ((cut - slash) % 2 === 0 && !/\s/u.test(source.slice(cut - 1, cut + 1))) {
+          break;
+        }
+        const previous = boundary(start, cut - 1);
+        if (previous >= cut) {
+          break;
+        }
+        cut = previous;
+      }
+      safe = cut > floor ? cut : fallback;
+      if (safe <= label.start + 2) {
+        return label.start;
+      }
+    }
     const range = fenceEndingAtOrAfter(safe);
     if (range) {
       if (start < range.start && range.start < safe && safe <= range.bodyStart) {

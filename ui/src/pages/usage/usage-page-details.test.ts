@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { SessionsUsageResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
@@ -28,6 +28,7 @@ import {
   usageButton,
 } from "./usage-page.test-support.ts";
 import { openUsageDisplay } from "./view-render.test-support.ts";
+import { buildAggregatesFromSessions, usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 
@@ -38,6 +39,121 @@ function detailCalls<T extends readonly unknown[]>(request: { mock: { calls: T[]
 }
 
 describe("UsagePage detail requests", () => {
+  it("supersedes an initial log read on manual refresh", async () => {
+    const snapshot = cacheSnapshot("fresh");
+    const session = {
+      key: "agent:main:pending-refresh",
+      label: "Pending refresh",
+      agentId: "main",
+      usage: snapshot.result.totals,
+    };
+    const result = { ...snapshot.result, sessions: [session] };
+    const initial = deferred<unknown>();
+    let logCount = 0;
+    const request = vi.fn(
+      async (method: string, _params?: unknown, _options?: { signal?: AbortSignal }) => {
+        if (method === "sessions.usage.logs") {
+          return ++logCount === 1
+            ? initial.promise
+            : { logs: [{ timestamp: 2, role: "user", content: "Refreshed conversation" }] };
+        }
+        return method === "sessions.usage" ? result : { providers: [], points: [] };
+      },
+    );
+    const { page } = await loadUsagePage(request);
+    selectUsageSession(page);
+    await waitForFast(() => expect(logCount).toBe(1));
+    const signal = detailCalls(request).find(([method]) => method === "sessions.usage.logs")?.[2]
+      ?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    await settleUsagePage(page);
+    refreshButton(page).click();
+    await waitForFast(() =>
+      expect(page.read().detail.sessionLogs?.[0]?.content).toBe("Refreshed conversation"),
+    );
+    expect(logCount).toBe(2);
+    expect(signal?.aborted).toBe(true);
+    initial.resolve({ logs: [{ timestamp: 1, role: "user", content: "Previous conversation" }] });
+    await settleUsagePage(page);
+    expect(page.read().detail.sessionLogs?.[0]?.content).toBe("Refreshed conversation");
+  });
+
+  it("retires the old timeline and brush when a displayed day changes", async () => {
+    const first = "2026-05-13";
+    const last = "2026-05-14";
+    const midnight = Date.parse("2026-05-14T00:00:00Z");
+    const key = "agent:main:day-selection";
+    const early = usagePoints(midnight - 2000, 2, 0.25);
+    const late = usagePoints(midnight, 2, 0.5);
+    const daily = [first, last].map((date, index) => {
+      const cost = (index + 1) / 2;
+      return Object.assign(usageTotals(200, cost), { date, tokens: 200, cost });
+    });
+    const session = {
+      key,
+      agentId: "main",
+      usage: {
+        ...usageTotals(400, 1.5),
+        activityDates: [first, last],
+        dailyBreakdown: daily,
+      },
+    };
+    const result = {
+      ...cacheSnapshot("fresh").result,
+      sessions: [session],
+      totals: session.usage,
+      aggregates: { ...buildAggregatesFromSessions([session]), costDaily: daily },
+    };
+    const pending = deferred<{ points: typeof early }>();
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "sessions.usage") {
+        return result;
+      }
+      if (method === "sessions.usage.timeseries") {
+        return params?.selectedDays ? pending.promise : { points: [...early, ...late] };
+      }
+      return method === "sessions.usage.logs" ? { logs: [] } : { providers: [] };
+    });
+    const { page } = await loadUsagePage(request);
+    page.read().callbacks.filters.onScopeChange({ timeZone: "utc" });
+    page.read().callbacks.filters.onDatesChange({ startDate: first, endDate: last });
+    await settleUsagePage(page);
+    selectUsageSession(page);
+    const summary = () => textOf(page, ".timeseries-summary");
+    await waitForFast(() => expect(summary()).toContain("$1.50"));
+    page.read().callbacks.details.onTimeSeriesCursorRangeChange(midnight, midnight + 1000);
+    await page.updateComplete;
+    expect(summary()).toContain("$1.00");
+
+    const selectFirst = () => {
+      const button = page.querySelector<HTMLElement>(
+        '.daily-bar-wrapper[aria-label^="May 13, 2026:"]',
+      );
+      assert(button);
+      button.click();
+    };
+    selectFirst();
+    await waitForFast(() =>
+      expect(usageCalls(request, "sessions.usage.timeseries").at(-1)?.[1]).toMatchObject({
+        key,
+        mode: "utc",
+        startDate: first,
+        endDate: last,
+        selectedDays: [first],
+      }),
+    );
+    expect(page.read().detail.timeSeries).toBeNull();
+    expect(page.read().detail.timeSeriesCursorStart).toBeNull();
+    selectFirst();
+    await waitForFast(() => expect(summary()).toContain("$1.50"));
+    pending.resolve({ points: early });
+    await pending.promise;
+    await page.updateComplete;
+    expect(summary()).toContain("$1.50");
+    expect(page.read().detail.timeSeriesCursorEnd).toBeNull();
+  });
+
   it("retains accepted details while refreshes wait, fail, and retry", async () => {
     const snapshot = cacheSnapshot("fresh");
     const session = {
@@ -461,12 +577,16 @@ describe("UsagePage detail requests", () => {
     };
     const first = deferred<SessionsUsageResult>();
     const second = deferred<SessionsUsageResult>();
+    const logs = deferred<{ logs: [] }>();
     const request = vi.fn(
       async (
         method: string,
         params?: Record<string, unknown>,
         _options?: { signal?: AbortSignal },
       ): Promise<unknown> => {
+        if (method === "sessions.usage.logs") {
+          return logs.promise;
+        }
         if (method === "sessions.usage") {
           if (params?.key === keys[0]) {
             return first.promise;
@@ -497,9 +617,14 @@ describe("UsagePage detail requests", () => {
       includeContextWeight: true,
     });
     expect(firstContext[2]?.signal?.aborted).toBe(false);
+    const firstLogs = usageCalls(request, "sessions.usage.logs").at(-1);
+    expect(firstLogs?.[2]?.signal?.aborted).toBe(false);
 
     selectSession(1);
     expect(firstContext[2]?.signal?.aborted).toBe(true);
+    expect(firstLogs?.[2]?.signal?.aborted).toBe(true);
+    const secondLogs = usageCalls(request, "sessions.usage.logs").at(-1);
+    expect(secondLogs?.[2]?.signal?.aborted).toBe(false);
     first.resolve({
       ...result,
       sessions: [{ ...result.sessions[0]!, contextWeight: contextWeight("stale-context") }],
@@ -512,16 +637,18 @@ describe("UsagePage detail requests", () => {
     expect(textOf(page, ".context-details-panel")).not.toContain("No context data yet.");
 
     request.mockImplementation(async (method, params) =>
-      method === "sessions.usage" && params?.key === keys[1]
-        ? {
-            ...result,
-            sessions: [
-              { ...result.sessions[1]!, contextWeight: contextWeight("selected-context") },
-            ],
-          }
-        : method === "sessions.usage"
-          ? { ...result, sessions: params?.key ? [result.sessions[2]!] : result.sessions }
-          : { logs: [], points: [] },
+      method === "sessions.usage.logs"
+        ? logs.promise
+        : method === "sessions.usage" && params?.key === keys[1]
+          ? {
+              ...result,
+              sessions: [
+                { ...result.sessions[1]!, contextWeight: contextWeight("selected-context") },
+              ],
+            }
+          : method === "sessions.usage"
+            ? { ...result, sessions: params?.key ? [result.sessions[2]!] : result.sessions }
+            : { logs: [], points: [] },
     );
     expect(page.querySelector(".usage-detail-error--context button")).toBeNull();
     context.setGatewaySnapshot({ suspensionPhase: "draining" });
@@ -539,6 +666,11 @@ describe("UsagePage detail requests", () => {
       expect(textOf(page, ".context-details-panel")).toContain("No context data yet."),
     );
     expect(usageCalls(request)).toHaveLength(contextCalls + 2);
+    const thirdLogs = usageCalls(request, "sessions.usage.logs").at(-1);
+    expect(thirdLogs?.[2]?.signal?.aborted).toBe(false);
+    page.remove();
+    expect(thirdLogs?.[2]?.signal?.aborted).toBe(true);
+    logs.resolve({ logs: [] });
   });
 
   it("refreshes selected details and clears context when its report disappears", async () => {
@@ -700,11 +832,8 @@ describe("UsagePage detail requests", () => {
       await vi.advanceTimersByTimeAsync(5_000 * 2 ** attempt);
     }
 
-    // Route data carries only session usage, so the page makes the first provider read
-    // itself when it applies; that read plus the three-attempt retry budget makes four.
     expect(usageCalls(request, "usage.status")).toHaveLength(4);
     expect(page.read().data.providerUsageStalled).toBe(true);
-    // Retries for incomplete provider plans never re-read session usage.
     expect(usageCalls(request, "sessions.usage")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(usageCalls(request, "usage.status")).toHaveLength(4);

@@ -52,7 +52,6 @@ function main() {
   const runId = positiveInteger(options.get("--run-id"), "run ID");
   const runAttempt = positiveInteger(options.get("--run-attempt"), "run attempt");
 
-  // Bind evidence only to the exact producer captured before untrusted code ran.
   const result = spawnSync("gh", ["api", `repos/${repository}/actions/jobs/${jobId}`], {
     encoding: "utf8",
     maxBuffer: 1024 * 1024,

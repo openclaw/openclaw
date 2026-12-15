@@ -1,16 +1,3 @@
-/**
- * Synthetic sandbox image replay through the real hydration/provider owners.
- * Prepare once outside measurements (62,000 files, about 1.1 GiB):
- * node --import ./scripts/tsx.mjs scripts/perf/native-image-replay-measure.ts --root <new-dir> --prepare
- * Copy this unchanged script to both revisions, then run serial A/A and ABAB arms:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/native-image-replay-measure.ts --root <dir> --label A1
- * Use --mode allocation separately; --sessions 2000 exercises session turnover.
- * Acceptance: initially deliver every image; after deletion emit one failure notice
- * per request and at most one failed validation per session. Repeated validation
- * must fall without a >20% CPU, allocation, or latency regression after A/A controls.
- * This owner does no session DB or workspace scan: no synthetic 35-GiB DB is opened.
- * This is filesystem/owner proof, not Gateway, btrfs, live-model, or production proof.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -27,6 +14,7 @@ import {
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
 import { createHostSandboxFsBridge } from "../../src/agents/test-helpers/host-sandbox-fs-bridge.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -50,7 +38,6 @@ const requests = Number(values.requests);
 assert([files, fileBytes, sessions, requests].every((n) => Number.isSafeInteger(n) && n > 0));
 const manifestPath = path.join(root, "native-image-fixture.json");
 if (values.prepare) {
-  // Refuse existing directories; never replace an operator's workspace.
   await fs.mkdir(root);
   const payload = Buffer.alloc(fileBytes, 0x61);
   for (let index = 0; index < files; index++) {
@@ -117,7 +104,6 @@ let sampledBytes: number | undefined;
 const loadBefore = os.loadavg();
 const memoryBefore = process.memoryUsage();
 try {
-  // Warm image parsing and module lazy imports outside all recorded samples.
   await fs.writeFile(imagePath, image);
   await hydratePromptMediaMessages([message], {
     workspaceDir: root,
@@ -127,12 +113,7 @@ try {
   initialValidations = 0;
   global.gc?.();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   for (let session = 0; session < sessions; session++) {
     const options = {
@@ -214,7 +195,6 @@ console.log(
     replayCpuMs: cpuMicros / 1000,
     initialElapsedMs,
     initialCpuMs: initialCpuMicros / 1000,
-    // Allocation includes initial inclusion and fixture writes/unlinks, identically in both arms.
     sampledBytes,
     loadBefore,
     loadAfter: os.loadavg(),

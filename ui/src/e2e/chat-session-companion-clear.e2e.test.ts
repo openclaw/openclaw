@@ -34,7 +34,6 @@ async function withCompanion(
       viewport: { height: 800, width },
     },
     async ({ page }) => {
-      // Desktop side tabs reset on close; Clear remains available in the main pane.
       if (width === 1200 && placement === "main") {
         await page.addInitScript(
           ({ key, companionSessionKey }) =>
@@ -91,7 +90,13 @@ async function companionSurface(page: Page) {
       },
     },
     sessions: [
-      { key: sessionKey, kind: "direct", label: "Original", updatedAt: 2 },
+      {
+        key: sessionKey,
+        kind: "direct",
+        label: "Original",
+        updatedAt: 2,
+        worktree: { id: "companion", branch: "feature/companion", repoRoot: "/workspace/openclaw" },
+      },
       { key: nextSessionKey, kind: "direct", label: "Next", updatedAt: 1 },
     ],
     sessionKey,

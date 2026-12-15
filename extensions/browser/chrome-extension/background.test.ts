@@ -397,7 +397,7 @@ describe("relay command authorization", () => {
     expectUnused(response, harness.tabsGet, harness.tabsGroup);
     harness.releaseTabAccessInitialization();
     await waitCalled(response, { ok: true, accessible: false, denied: true });
-    expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([46]);
+    expect(harness.storageValues.deniedTabIdsV1).toEqual([46]);
     expectUnused(harness.tabsGroup);
   });
   it("rejects a negative getTabAccess tab id without querying Chrome", async () => {
@@ -444,7 +444,7 @@ describe("relay command authorization", () => {
       error: "Browser access mode changed. Refresh and retry.",
     });
     expectUnused(harness.tabsGroup);
-    expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1");
   });
   it("keeps a Selected barrier ahead of a queued All-mode widening", async () => {
     const harness = await load("selected", [206]);
@@ -494,8 +494,8 @@ describe("relay command authorization", () => {
       harness.socket.send.mockClear();
       let releaseMutation = () => {};
       if (accessMode === "all") {
-        releaseMutation = harness.deferNextSessionStorageSet();
-        harness.sessionStorageSet.mockClear();
+        releaseMutation = harness.deferNextTabPauseStorageSet();
+        harness.storageSet.mockClear();
       } else {
         const pendingDetach = new Promise<void>((resolve) => {
           releaseMutation = resolve;
@@ -508,7 +508,7 @@ describe("relay command authorization", () => {
       }
       const toggling = toggle(harness, 202, accessMode);
       if (accessMode === "all") {
-        await waitCalled(harness.sessionStorageSet);
+        await waitCalled(harness.storageSet);
       } else {
         await waitCalled(harness.debuggerDetach, { targetId: "tab-202" });
       }
@@ -534,7 +534,9 @@ describe("relay command authorization", () => {
     },
   );
   it("refreshes targets on selected-to-all while keeping session-denied tabs hidden", async () => {
-    const harness = await ready("selected", [71, 72], { sessionConfig: { deniedTabIdsV1: [72] } });
+    const harness = await ready("selected", [71, 72], {
+      storedConfig: { ...relayConfig("selected"), deniedTabIdsV1: [72] },
+    });
     await expectMode(setMode(harness, "all"), "all");
     await vi.waitFor(() => {
       const refreshes = harness.frames().filter((frame) => frame.type === "tabs");
@@ -547,7 +549,7 @@ describe("relay command authorization", () => {
     socket.receive({ type: "attach", seq: 30, tabId: 81 });
     await waitCalled(harness.debuggerAttach);
     harness.debuggerDetachListener({ tabId: 81 }, "canceled_by_user");
-    await vi.waitFor(() => expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([81]));
+    await vi.waitFor(() => expect(harness.storageValues.deniedTabIdsV1).toEqual([81]));
     expect(await harness.request({ type: "attach", tabId: 81 })).toEqual({
       type: "error",
       seq: expect.any(Number),
@@ -558,13 +560,11 @@ describe("relay command authorization", () => {
       accessible: true,
       denied: false,
     });
-    expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1");
     harness.debuggerDetachListener({ tabId: 81 }, "canceled_by_user");
-    await vi.waitFor(() => expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([81]));
+    await vi.waitFor(() => expect(harness.storageValues.deniedTabIdsV1).toEqual([81]));
     harness.tabsRemovedListener(81);
-    await vi.waitFor(() =>
-      expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1"),
-    );
+    await vi.waitFor(() => expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1"));
   });
   it("revokes selected access on group removal", async () => {
     const harness = await ready("selected", [{ id: 111, groupId: 7 }]);

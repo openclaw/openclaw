@@ -31,7 +31,6 @@ const { providersMock } = vi.hoisted(() => ({
 // mock-isolation: Only local provider descriptors participate in this configuration-presence matrix.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: providersMock,
-  resolveRuntimeWebSearchProviders: providersMock,
 }));
 
 const provider = createWebSearchTestProvider({

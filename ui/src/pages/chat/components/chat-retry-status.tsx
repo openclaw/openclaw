@@ -2,7 +2,6 @@ import { createMemo } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 
-/** Counts down an owner-reported deadline; never guesses timing from provider text. */
 export function ChatRetryStatus(props: { retryAt: number | null }) {
   const remaining = createMemo(() => {
     const now = Date.now();

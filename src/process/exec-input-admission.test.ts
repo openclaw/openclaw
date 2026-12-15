@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -143,7 +144,6 @@ describe("child input admission", () => {
         },
       };
       if (kind === "async") {
-        // An untyped caller can violate the synchronous callback contract.
         Reflect.set(options, "beforeInput", async (childPid: number) => {
           pid = childPid;
           throw refusal;
@@ -187,7 +187,6 @@ describe("child input admission", () => {
         ],
         {
           timeoutMs: 3_000,
-          // Exceed the pipe buffer so early closure exercises the pending write.
           input: "x".repeat(8 * 1024 * 1024),
           ...(admitted ? { beforeInput } : {}),
         },
@@ -261,8 +260,6 @@ describe("child input admission", () => {
       const spawned = execSpawn.spawnCommandWithInvocation<{ buffer: false }>(argv, spawnOptions);
       let restoreSpawn: (() => void) | undefined;
       try {
-        // The real child must install its signal handler before admission rejects.
-        // Its synchronous read prevents SIGTERM handling until input reaches EOF.
         expect(await once(spawned.child.stdout!, "data", { signal })).toEqual([
           Buffer.from("ready"),
         ]);
@@ -308,15 +305,14 @@ describe("child input admission", () => {
       const argv = [
         process.execPath,
         "-e",
-        "require('node:fs').closeSync(0);process.on('message',()=>process.exit(0));require('node:fs').writeSync(1,'ready')",
+        "const fs=require('node:fs');fs.closeSync(0);fs.readFile(3,'utf8',(error,text)=>process.exit(!error&&text==='finish'?0:1));fs.writeSync(1,'ready')",
       ];
       const spawnOptions = {
         buffer: false,
         detached: true,
         encoding: "buffer",
-        ipc: true,
         reject: false,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
       } satisfies Parameters<typeof execSpawn.spawnCommandWithInvocation>[1];
       const spawned = execSpawn.spawnCommandWithInvocation<{ buffer: false }>(argv, spawnOptions);
       let restoreSpawn: (() => void) | undefined;
@@ -331,9 +327,12 @@ describe("child input admission", () => {
             return spawned;
           });
         restoreSpawn = () => spawnSpy.mockRestore();
+        const control = spawned.child.nodeChildProcess.stdio[3];
+        if (!(control instanceof Writable)) {
+          throw new Error("Expected a writable child control pipe");
+        }
         const beforeInput = vi.fn(() => {
-          // Keep the peer alive through input publication; cancellation may win the reply.
-          setImmediate(() => spawned.child.nodeChildProcess.send("finish", () => {}));
+          setImmediate(() => control.end("finish"));
         });
         const work = runCommandWithTimeout(argv, {
           input,

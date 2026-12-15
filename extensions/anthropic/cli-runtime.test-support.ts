@@ -15,7 +15,6 @@ import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
 export function withClaudeCliTestDeadline(context: CliBackendExecuteContext) {
-  // Default deadlines belong to one request, not its reusable native session.
   return { ...context, abortSignal: context.abortSignal ?? AbortSignal.timeout(10_000) };
 }
 
@@ -114,8 +113,8 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
 export async function prepareClaudeCli(
   context: CliBackendExecuteContext,
   authCredential: { type: "token"; token: string } | { type: "api_key"; key: string },
-  backend = buildAnthropicCliBackend(),
 ) {
+  const backend = buildAnthropicCliBackend();
   const prepared = (await backend.prepareExecution?.({
     workspaceDir: context.cwd,
     provider: "claude-cli",
@@ -143,7 +142,6 @@ export function recordCredentialBuffers(input: ClaudeCliSecretInput) {
   return buffers;
 }
 
-// The transport joins its root and signal dispatch, not foreign descendant extinction.
 export async function waitForProcessExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(running)) {
     await waitForProcessTick(10, undefined, { signal });

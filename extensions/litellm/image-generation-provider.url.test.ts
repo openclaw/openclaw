@@ -1,4 +1,3 @@
-// Preload lazy SDK imports before starting provider deadlines.
 import "openclaw/plugin-sdk/image-generation";
 import "openclaw/plugin-sdk/provider-http";
 import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generation";

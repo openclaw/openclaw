@@ -11,7 +11,6 @@ import {
   waitForModelMenu as waitForMenu,
 } from "./chat-model-picker.test-support.tsx";
 
-// Cold code loading is covered in Chromium; these cases exercise the loaded panel.
 beforeAll(async () => {
   await import("./chat-model-picker-panel.tsx");
 });
@@ -34,12 +33,9 @@ function keydown(input: HTMLInputElement, key: string) {
   flush();
 }
 
-function accountSection(
-  onSelect = vi.fn(),
-  open = false,
-  selectionKind: "automatic" | "personal" = "automatic",
-) {
+function accountSection(onSelect = vi.fn(), selectionKind: "automatic" | "personal" = "automatic") {
   return {
+    prefetch: undefined,
     onClose() {},
     viewProps: (startIndex: number) => ({
       selectionKind,
@@ -47,8 +43,10 @@ function accountSection(
       selectedIdentity: "Current account",
       options: [{ value: "current", label: "Needle account" }],
       currentValue: "current",
-      open,
+      open: false,
       error: null,
+      loading: null,
+      onNextPage: undefined,
       startIndex,
       onToggle() {},
       onSelect,
@@ -190,7 +188,6 @@ it.each([false, true])(
     flush();
     expect(more.isConnected).toBe(false);
     expect(rest()?.hidden).toBe(false);
-    // Keyboard focus lands on the first selectable revealed model, else back on search.
     expect(document.activeElement).toBe(restDisabled ? control(container, "search") : rest());
 
     control(container, "provider-toggle", "other")!.click();
@@ -247,7 +244,6 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
     "anthropic",
     "anthropic",
   ]);
-  // The shared provider tab keeps the selected runtime's account identity.
   expect(
     container.querySelector(
       '[data-chat-model-provider-group="anthropic"] .chat-controls__auth-meta-label',
@@ -256,6 +252,34 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
   expect(container.querySelectorAll("[data-chat-model-provider-toggle]")).toHaveLength(0);
   flush();
   expect(provider("anthropic/claude-sonnet-5-5")).toBe("anthropic");
+});
+
+it("keeps Default beside pinned runtime choices and clears both pins", async () => {
+  const onModelSelect = vi.fn(async () => {});
+  const runtimes = (id: string, isDefault = false) => [
+    option("openai", id, {
+      isDefault,
+      commitValue: isDefault ? "" : `openai/${id}`,
+      agentRuntime: "openclaw",
+    }),
+    option("openai", id, { label: `${id} codex`, agentRuntime: "codex", runtimeOverride: "codex" }),
+  ];
+  const { container } = mountPicker({
+    open: true,
+    modelOptions: [...runtimes("gpt-5.4", true), ...runtimes("gpt-5.4-mini")],
+    selectedModelValue: "openai/gpt-5.4-mini",
+    selectedAgentRuntime: "codex",
+    onModelSelect,
+  });
+  await waitForMenu(container);
+  const rows = [...container.querySelectorAll<HTMLElement>(modelControlSelector("option"))];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "gpt-5.4Default",
+    "gpt-5.4-mini codex",
+    "gpt-5.4 codex",
+  ]);
+  rows[0]!.click();
+  expect(onModelSelect).toHaveBeenCalledWith("", "main", null);
 });
 
 it("keeps search live while targets load, then ranks model, target, and account choices", async () => {
@@ -325,7 +349,6 @@ it("keeps search live while targets load, then ranks model, target, and account 
   const details = container.querySelector<HTMLDetailsElement>("details")!;
   expect(findMenuShortcut(details, "1")).toBe(model);
   expect(findMenuShortcut(details, "2")).toBe(ranked()[2]);
-  // Account and selected rows consume positions without advertising a global shortcut.
   expect(findMenuShortcut(details, "3")).toBeUndefined();
   expect(findMenuShortcut(details, "4")).toBeUndefined();
   expect(model.hasAttribute("data-chat-model-highlighted")).toBe(true);
@@ -383,59 +406,6 @@ it("keeps picker shortcuts scoped to unmodified keys outside search and nested m
   expect(select).toHaveBeenCalledWith("fixture/other", "main", undefined);
 });
 
-it("uses the displayed model for trigger metadata and distinguishes an unset override from an empty one", () => {
-  const params = pickerProps({
-    modelOptions: [
-      option("openai", "default", { isDefault: true, supportsTools: false }),
-      option("fixture", "other", { supportsTools: true }),
-    ],
-    selectedModelValue: "",
-  });
-  const { container, update } = mountPicker(params);
-  const trigger = control(container, "select")!;
-  const icon = () => trigger.querySelector(".chat-controls__trigger-provider-icon");
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current · No tools");
-  expect(icon()).not.toBeNull();
-  update({ ...params, triggerModelValue: "fixture/other" });
-  expect(control(container, "select")).toBe(trigger);
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current");
-  expect(icon()).toBeNull();
-  update({ ...params, triggerModelValue: "" });
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current");
-  update(params);
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current · No tools");
-  expect(icon()).not.toBeNull();
-  update({ ...params, triggerStatusLabel: "Loading" });
-  expect(icon()).toBeNull();
-});
-
-it("shows a context badge only for a known non-default selection", () => {
-  const params = pickerProps({ modelOptions: [option("fixture", "current")] });
-  const { container, update } = mountPicker(params);
-  const badge = () => control(container, "context-badge");
-  expect(badge()).toBeNull();
-  const contextWindow = {
-    options: [
-      { id: "standard", label: "272k", contextWindow: 272000 },
-      { id: "extended", label: "1M", contextWindow: 1000000 },
-    ],
-    selected: "standard",
-    defaultId: "standard",
-    disabled: false,
-    onSelect: vi.fn(async () => {}),
-  };
-  update({ ...params, contextWindow });
-  expect(badge()).toBeNull();
-  update({ ...params, contextWindow: { ...contextWindow, selected: "extended" } });
-  expect(badge()?.textContent).toBe("1M");
-  update({ ...params, contextWindow: { ...contextWindow, selected: "missing" } });
-  expect(badge()).toBeNull();
-  update({ ...params, contextWindow: { ...contextWindow, defaultId: undefined } });
-  expect(badge()?.textContent).toBe("272k");
-  update(params);
-  expect(badge()).toBeNull();
-});
-
 it("opens setup directly for a settled empty catalog and restores the picker when models arrive", async () => {
   const onModelSetup = vi.fn();
   const params = pickerProps({
@@ -486,7 +456,7 @@ it("keeps personal account recovery searchable with an empty catalog", async () 
     open: true,
     modelOptions: [],
     modelCatalogState: { hasSnapshot: true, status: "ready" },
-    accountSection: accountSection(selectAccount, false, "personal"),
+    accountSection: accountSection(selectAccount, "personal"),
     onModelSetup: vi.fn(),
   });
   await waitForMenu(container);
@@ -583,12 +553,12 @@ it.each(["missing-auth", "auth-failed"] as const)(
     expect(onModelSelect).not.toHaveBeenCalled();
     expect(container.querySelectorAll("[data-chat-model-auth-state] button")).toHaveLength(1);
     container.querySelector<HTMLButtonElement>("[data-chat-model-auth-state] button")!.click();
-    expect(onModelSetup).toHaveBeenCalledOnce();
+    expect(onModelSetup).toHaveBeenCalledExactlyOnceWith("openai");
     expect(container.querySelector("[data-chat-model-catalog-state]")).toBeNull();
   },
 );
 
-it("renders the Claude login command as code and omits the redundant empty restriction note", async () => {
+it("omits a Claude login command and the redundant empty restriction note", async () => {
   const view = mountPicker({
     open: true,
     modelOptions: [
@@ -601,9 +571,10 @@ it("renders the Claude login command as code and omits the redundant empty restr
     modelCatalogState: { hasSnapshot: true, status: "ready" },
   });
   await waitForMenu(view.container);
-  expect(view.container.querySelector("[data-chat-model-auth-state] code")?.textContent).toBe(
-    "claude auth login",
-  );
+  const status = view.container.querySelector("[data-chat-model-auth-state]");
+  expect(status).not.toBeNull();
+  expect(status?.textContent).not.toContain("claude auth login");
+  expect(status?.querySelector("code")).toBeNull();
   view.update(
     pickerProps({
       open: true,

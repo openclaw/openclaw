@@ -1,24 +1,3 @@
-/**
- * Owner-boundary proof for discarded tool-event copies and duplicate memory-reader captures.
- * node --import ./scripts/tsx.mjs scripts/perf/gateway-clone-measure.ts --workload tool
- * Use --workload history for queued actor reads; --allocation measures allocation separately.
- * --source-dir points to baseline files saved with their src/gateway-relative paths.
- * --workload sharing measures sharing snapshots across 10k synthetic sessions with
- * 40 plugin tool names. Its --source-dir contains session-accessor.sqlite-entry-cache.types.ts.
- * --workload memory-command or memory-append uses 1,000 incognito sessions with 32 KiB
- * skills metadata. Its --source-dir contains session-actor-memory.ts. --counts counts clones
- * separately from uninstrumented CPU and sampled allocation runs.
- * --workload turn combines 1,000 retained messages, twenty ~500-KiB PNGs,
- * a modifying prompt hook, 20 tool events delivered to four metadata subscribers,
- * and a sharing publication/comparison rotated through 10,000 session keys.
- * --workload events isolates the same event dispatch. Both load baseline owner files
- * host-hook-runtime.ts, session-actor-reducers.ts, and
- * session-accessor.sqlite-entry-cache.types.ts from --source-dir.
- * These are in-memory owner workloads: no provider, database, or workspace I/O.
- * Accept fewer copies/lower allocation with unchanged isolation; compare CPU in
- * separate untraced passes, alternating baseline/candidate order for five pairs.
- * Run baseline/candidate in alternating order; this is not whole-Gateway stress evidence.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -33,6 +12,7 @@ import type { WorkerLiveEventParams } from "../../packages/gateway-protocol/src/
 import type { SessionActor } from "../../src/config/sessions/session-actor-contract.js";
 import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -183,7 +163,6 @@ if (turnWorkload) {
         content.push({ type: "image", mimeType: "image/png", data: bytes.toString("base64") });
       }
       const message = { role: "user" as const, timestamp: index, content };
-      // Use the transcript producer's actual normalization and ownership admission.
       normalizeTranscriptJsonValue(message, "message");
       return freezeJsonSnapshot(message);
     }),
@@ -355,7 +334,6 @@ if (turnWorkload) {
 } else if (values.workload === "tool") {
   const { prepareWorkerLiveEventData } =
     await import("../../src/gateway/worker-environments/live-event-projection.js");
-  // A search/list result and a tool screenshot exercise payloads common to busy agent turns.
   const result = {
     content: [
       { type: "text", text: "synthetic output ".repeat(1024) },
@@ -461,12 +439,7 @@ for (let index = 0; index < 200; index++) {
 }
 const inspector = new Session();
 if (values.allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const diagnostics = startGatewayBenchDiagnostics();
 const hostLoad = loadavg();
