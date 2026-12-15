@@ -12,6 +12,7 @@ import {
   resolveActivePluginInstallRoots,
 } from "./install-root-context.js";
 import {
+  assertPluginCacheCurrent,
   getPluginCache,
   getPluginCacheRetirementSignal,
   getProcessPluginCache,
@@ -97,7 +98,7 @@ export function readBundledDiscoveryModeMemoized(
     const owner = getPluginCache();
     const prepared = owner.preparedBundledDiscoveryModes.get(key);
     if (prepared && "value" in prepared) {
-      getPluginCacheRetirementSignal(owner).throwIfAborted();
+      assertPluginCacheCurrent(getPluginCacheRetirementSignal(owner));
       discoveryState.memoized = { key, value: prepared.value.value };
     } else {
       discoveryState.memoized = {

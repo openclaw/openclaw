@@ -12,14 +12,18 @@ import {
   type FetchLike,
   type Transport,
   type JSONRPCMessage,
+  isInitializeRequest,
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 import {
   collectRequestHeaderSecretValues,
   createNormalizedSecretRedactor,
 } from "../infra/request-header-secrets.js";
+import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
@@ -492,14 +496,43 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (post) {
         this.postRefused = false;
       }
-      const response = limitMcpHttpResponse(
-        await this.cleanupFetch(input, init).catch((error: unknown) => {
-          if (post && !init.signal?.aborted) {
-            this.postRefused = true;
+      const fetchResponse = async () =>
+        limitMcpHttpResponse(
+          await this.cleanupFetch(input, init).catch((error: unknown) => {
+            if (post && !init.signal?.aborted) {
+              this.postRefused = true;
+            }
+            throw error;
+          }),
+        );
+      let response = await fetchResponse();
+      if (
+        response.status === 429 &&
+        init?.method === "POST" &&
+        typeof init.body === "string" &&
+        isInitializeRequest(JSON.parse(init.body))
+      ) {
+        for (let retry = 0; retry < 2 && response.status === 429; retry += 1) {
+          if (response.headers.has("mcp-session-id")) {
+            break;
           }
-          throw error;
-        }),
-      );
+          const retryAfterSeconds = parseRetryAfterHeaderSeconds(
+            response.headers.get("retry-after"),
+          );
+          let remainingMs = Math.ceil((retryAfterSeconds ?? 2 ** retry) * 1_000);
+          void response.body?.cancel().catch(() => undefined);
+          while (remainingMs > 0) {
+            const delayMs = Math.min(remainingMs, MAX_TIMER_TIMEOUT_MS);
+            await sleepWithAbort(delayMs, init.signal ?? undefined);
+            remainingMs -= delayMs;
+          }
+          init.signal?.throwIfAborted();
+          if (this.closed) {
+            throw new Error("MCP Streamable HTTP transport is closed");
+          }
+          response = await fetchResponse();
+        }
+      }
       if (post && (response.status === 401 || response.status === 403)) {
         this.postRefused = true;
       }

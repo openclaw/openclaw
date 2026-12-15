@@ -69,6 +69,12 @@ cover agent inspections only. `stateSealCount`, `stateIntegrityCheckCount`, and
 check. State preflight time also includes reader startup, schema and ownership
 inspection, target registry reads, and cleanup.
 
+When startup requires full verification of current-schema shared state, the
+runtime open can reuse the inspection process result for that start. Reuse
+requires the same physical database, unchanged database and journal metadata,
+the same schema cookie, and compatible SQLite and validation policy. If any of
+these checks fails, runtime admission verifies the store again.
+
 Any rejected clean-close seal takes bounded admission on an otherwise current
 agent database; its rejection reason is diagnostic, not evidence of corruption.
 The writable owner repairs canonical
@@ -160,10 +166,13 @@ Each owned database can have a regular file named `<database>.seal` beside it,
 for example `openclaw.sqlite.seal`. The database admission owner writes this file
 after the final accepted writer settles, a `TRUNCATE` checkpoint completes, and
 the native database closes successfully. Failed or unfinished cleanup cannot
-publish a seal. The Gateway owner-lease release seals only when no read still
-borrows the shared handle; a restart whose startup outlived its stop budget
-keeps that handle open, releases its lease, and the next startup validates
-instead. The seal contains the admitted schema and integrity facts, a
+publish a seal. During Gateway shutdown, the state owner drains shared-state
+resources before releasing the Gateway owner lease. The lease deletion is the
+final write and its connection checkpoints and closes before publishing the
+seal. If update staging created the ledger while the Gateway was running, the
+lease connection checks that this canonical addition is the only catalog change
+before carrying forward the existing verification. The seal contains the
+admitted schema and integrity facts, a
 schema identity, the time and kind of the accepted verification, and the final
 physical file metadata. A recovery-quick receipt remains distinct from a full
 verification. The seal is reconstructible verification metadata, not database state
@@ -201,8 +210,8 @@ inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
 `fstat`, not a database query. Before publishing or reusing a seal, the owner compares
 the catalog’s schema cookie with the checkpointed file header on that descriptor.
-A peer can create a first-use table after the catalog was captured. A mismatch leaves
-the next reader to admit the current catalog. SQLite can also create its own
+A remaining mismatch leaves the next reader to admit the current catalog.
+SQLite can also create its own
 `sqlite_stat1` table during planner maintenance. Admission tracks `ANALYZE` and
 write-capable `PRAGMA optimize` calls so a clean close can seal that catalog.
 WAL and rollback-journal files must be absent or empty. The accepted verification
