@@ -292,7 +292,12 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
+export function waitForExecYieldWake(
+  runId: string,
+  sessionKey: string,
+  signal: AbortSignal,
+  waitFor: "first" | "all" = "first",
+) {
   const sessions = yieldWaiters.get(runId);
   if (
     signal.aborted ||
@@ -311,9 +316,12 @@ export function waitForExecYieldWake(runId: string, sessionKey: string, signal: 
     }
     wake.resolve(adopted);
   };
+  let allAdopted = true;
   const settled = (adopted: boolean) => {
-    if (adopted || --pending === 0) {
-      finish(adopted);
+    allAdopted &&= adopted;
+    pending -= 1;
+    if (pending === 0 || (adopted && waitFor === "first")) {
+      finish(waitFor === "all" ? allAdopted : adopted);
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
