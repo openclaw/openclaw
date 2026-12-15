@@ -1,3 +1,4 @@
+import type { SessionsPatchManyParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import type { SessionsListResult } from "../api/types.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
@@ -56,3 +57,44 @@ export interface SessionOrganizerDependencies {
   selectSession(sessionKey: string): void;
   sidebarSessionStatusFilter(): SidebarSessionStatusFilter;
 }
+
+export type SessionActionRow = Pick<
+  SidebarRecentSession,
+  | "key"
+  | "agentId"
+  | "sessionId"
+  | "incognito"
+  | "label"
+  | "pinned"
+  | "archived"
+  | "active"
+  | "category"
+  | "sharingRole"
+> & {
+  gatewayHasActiveRun?: boolean;
+  hasActiveRun?: boolean;
+  hasActiveSubagentRun?: boolean;
+  isChild?: boolean;
+  pinnable?: boolean;
+  sidebarRoot?: boolean;
+  hasArchiveDescendants?: boolean;
+  hasAutomation?: boolean;
+  archiveGuard?: Pick<
+    SessionsPatchManyParams["targets"][number],
+    "expectedSidebarRoot" | "expectedCategory" | "expectedArchived" | "expectedSidebarAncestors"
+  >;
+};
+
+export type SessionActionHost = Pick<
+  SessionOrganizerDependencies,
+  "pruneSidebarSessionEntry" | "selectSession" | "sidebarSessionStatusFilter"
+> & {
+  readonly sessionData: Pick<
+    SessionOrganizerDependencies["sessionData"],
+    "isSessionMutationScopeCurrent" | "publishSessionMutationError" | "refreshSidebarSessions"
+  >;
+};
+
+export type SessionGroupActionHost = SessionActionHost & {
+  knownSessionGroups(): string[];
+};

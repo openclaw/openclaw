@@ -28,15 +28,16 @@ import {
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
+import { requireSessionMutationAccess } from "./session-organizer-access.ts";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
-import {
-  patchSessionRows,
-  requireSessionMutationAccess,
-} from "./session-organizer-batch-mutations.ts";
-import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
+import { patchSessionRows } from "./session-organizer-batch-mutations.ts";
 import { rememberSessionGroup } from "./session-organizer-catalog.ts";
 import { needsGroupPromotion, patchSession } from "./session-organizer-patch.runtime.ts";
-import type { SessionOrganizerDependencies } from "./session-organizer.ts";
+import type {
+  SessionActionHost,
+  SessionActionRow,
+  SessionOrganizerDependencies,
+} from "./session-organizer-types.ts";
 import {
   formatBatchSessionRemovalError,
   withSessionWorkspaceRecovery,
@@ -46,7 +47,6 @@ registerSessionOrganizationEnglish();
 
 registerNewSessionSetupEnglish();
 
-export type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 export {
   deleteSessionGroup,
   renameSessionGroup,

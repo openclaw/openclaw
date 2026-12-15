@@ -1,10 +1,6 @@
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
-import {
-  readSessionMethodAccess,
-  type SessionMethodAccessRequest,
-} from "../lib/session-method-access.ts";
 import { isSessionDeferredPatch, type SessionPatchOptions } from "../lib/sessions/patch.ts";
 import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import { showToast } from "../lib/toast.ts";
@@ -13,23 +9,14 @@ import type {
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
-import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
-import type { SessionGroupActionHost } from "./session-organizer-catalog.ts";
+import { requireSessionMutationAccess } from "./session-organizer-access.ts";
+import type {
+  SessionActionHost,
+  SessionActionRow,
+  SessionGroupActionHost,
+} from "./session-organizer-types.ts";
 
 registerSessionOrganizationSharedEnglish();
-
-export function requireSessionMutationAccess(
-  deps: SessionActionHost,
-  scope: SidebarSessionMutationScope,
-  request: SessionMethodAccessRequest,
-): boolean {
-  const access = readSessionMethodAccess(scope.gateway.snapshot, request);
-  if (access.allowed) {
-    return true;
-  }
-  deps.sessionData.publishSessionMutationError(scope, access.reason);
-  return false;
-}
 
 export function needsGroupPromotion(session: SessionActionRow): boolean {
   return (

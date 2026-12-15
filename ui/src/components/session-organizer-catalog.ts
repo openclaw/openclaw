@@ -7,15 +7,12 @@ import type {
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 import { showConfirmDialog } from "./confirm-dialog.ts";
-import {
-  requireSessionMutationAccess,
-  type SessionActionHost,
-} from "./session-organizer-batch-mutations.ts";
-import type { SessionOrganizerDependencies } from "./session-organizer.ts";
-
-export type SessionGroupActionHost = SessionActionHost & {
-  knownSessionGroups(): string[];
-};
+import { requireSessionMutationAccess } from "./session-organizer-access.ts";
+import type {
+  SessionActionHost,
+  SessionGroupActionHost,
+  SessionOrganizerDependencies,
+} from "./session-organizer-types.ts";
 
 export async function rememberSessionGroup(
   deps: SessionGroupActionHost,

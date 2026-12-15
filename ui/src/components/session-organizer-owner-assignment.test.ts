@@ -5,8 +5,8 @@ import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
-import type { SessionActionHost } from "./session-organizer-batch-mutations.ts";
 import { assignSessionOwner } from "./session-organizer-operations.runtime.ts";
+import type { SessionActionHost } from "./session-organizer-types.ts";
 
 function createHarness() {
   let current = true;

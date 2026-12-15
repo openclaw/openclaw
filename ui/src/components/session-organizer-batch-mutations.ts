@@ -12,54 +12,14 @@ import { readSessionMethodAccess, sessionAccessRowForBatch } from "../lib/sessio
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import type {
-  SidebarRecentSession,
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
-import { requireSessionMutationAccess } from "./session-organizer-patch.runtime.ts";
-import type { SessionOrganizerDependencies } from "./session-organizer.ts";
+import { requireSessionMutationAccess } from "./session-organizer-access.ts";
+import type { SessionActionHost, SessionActionRow } from "./session-organizer-types.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
 registerSessionOrganizationSharedEnglish();
-
-export { requireSessionMutationAccess };
-
-export type SessionActionRow = Pick<
-  SidebarRecentSession,
-  | "key"
-  | "agentId"
-  | "sessionId"
-  | "incognito"
-  | "label"
-  | "pinned"
-  | "archived"
-  | "active"
-  | "category"
-  | "sharingRole"
-> & {
-  gatewayHasActiveRun?: boolean;
-  hasActiveRun?: boolean;
-  hasActiveSubagentRun?: boolean;
-  isChild?: boolean;
-  pinnable?: boolean;
-  sidebarRoot?: boolean;
-  hasArchiveDescendants?: boolean;
-  hasAutomation?: boolean;
-  archiveGuard?: Pick<
-    SessionsPatchManyParams["targets"][number],
-    "expectedSidebarRoot" | "expectedCategory" | "expectedArchived" | "expectedSidebarAncestors"
-  >;
-};
-
-export type SessionActionHost = Pick<
-  SessionOrganizerDependencies,
-  "pruneSidebarSessionEntry" | "selectSession" | "sidebarSessionStatusFilter"
-> & {
-  readonly sessionData: Pick<
-    SessionOrganizerDependencies["sessionData"],
-    "isSessionMutationScopeCurrent" | "publishSessionMutationError" | "refreshSidebarSessions"
-  >;
-};
 
 async function refreshSessionsAfterBatch(
   deps: SessionActionHost,

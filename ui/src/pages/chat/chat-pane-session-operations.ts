@@ -4,8 +4,11 @@ import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "../../components/app-sidebar-session-types.ts";
-import type { SessionGroupActionHost } from "../../components/session-organizer-catalog.ts";
-import type * as SessionOperations from "../../components/session-organizer-operations.runtime.ts";
+import type { SessionRenameHost } from "../../components/session-organizer-operations.runtime.ts";
+import type {
+  SessionActionRow,
+  SessionGroupActionHost,
+} from "../../components/session-organizer-types.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenameValue } from "../../lib/session-rename.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -49,10 +52,10 @@ export async function runHeaderSessionOperation(
   scope: SidebarSessionMutationScope,
   callbacks: {
     host: SessionGroupActionHost;
-    session: SessionOperations.SessionActionRow;
+    session: SessionActionRow;
     resolveCurrentSession: (
       notify?: boolean,
-    ) => (SessionOperations.SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
+    ) => (SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
     state(): ChatPageHost | undefined;
     draftSignal: AbortSignal;
     beginRename(state: ChatPageHost): {
@@ -111,7 +114,7 @@ export async function runHeaderSessionOperation(
       };
       const isCurrent = (candidate: SidebarSessionMutationScope) =>
         !draftSignal.aborted && candidate === attempt.scope && attempt.isCurrent();
-      const renameHost: SessionOperations.SessionRenameHost = {
+      const renameHost: SessionRenameHost = {
         ...host,
         sessionData: {
           ...host.sessionData,

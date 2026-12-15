@@ -28,13 +28,10 @@ import {
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
-import {
-  patchSessionRows,
-  requireSessionMutationAccess,
-  type SessionActionHost,
-  type SessionActionRow,
-} from "./session-organizer-batch-mutations.ts";
+import { requireSessionMutationAccess } from "./session-organizer-access.ts";
+import { patchSessionRows } from "./session-organizer-batch-mutations.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
+import type { SessionActionHost, SessionActionRow } from "./session-organizer-types.ts";
 
 registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();

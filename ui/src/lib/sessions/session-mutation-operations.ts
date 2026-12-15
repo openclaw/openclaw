@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionConnectionOwner, SessionConnectionScope } from "./session-types.ts";
 
 export type SessionMutationOperations = Pick<
@@ -22,7 +23,10 @@ export function withSessionMutationOperations<T>(
 ) {
   return runtime
     ? run(runtime)
-    : import("./session-mutation-operations.runtime.ts").then(run, onLoadError);
+    : retryControlUiImport(() => import("./session-mutation-operations.runtime.ts")).then(
+        run,
+        onLoadError,
+      );
 }
 
 export function prepareSessionDeferredMutation(
