@@ -443,9 +443,12 @@ export async function resolveLegacySystemdUninstallTarget(
   }
 
   const home = resolveDaemonHomeDir(env);
+  if (!isPathInside(home, unitPath)) {
+    return undefined;
+  }
+  const definition = await fs.lstat(unitPath).catch(ignoreMissingPath);
   if (
-    !isPathInside(home, unitPath) ||
-    !(await fs.lstat(unitPath).catch(ignoreMissingPath))?.isFile() ||
+    !definition?.isFile() ||
     (await fs.realpath(path.dirname(unitPath))) !==
       path.resolve(await fs.realpath(home), path.relative(home, path.dirname(unitPath)))
   ) {
@@ -463,7 +466,25 @@ export async function resolveLegacySystemdUninstallTarget(
   ) {
     return undefined;
   }
+  let startedAt: number | undefined;
+  if (unit.activestate !== "inactive") {
+    const started = await execSystemctlUser(
+      { ...env, LC_ALL: "C" },
+      ["show", unitName, "--property=ExecMainStartTimestamp", "--value", "--timestamp=us+utc"],
+      5000,
+    );
+    if (started.termination !== "exit" || started.code !== 0) {
+      throw new Error(inspectionFailed);
+    }
+    startedAt = Date.parse(started.stdout.trim());
+  }
   for (const file of command.definitionPaths ?? [unitPath]) {
+    if (startedAt !== undefined) {
+      const changedAt = file === unitPath ? definition.ctimeMs : (await fs.stat(file)).ctimeMs;
+      if (!(startedAt > changedAt)) {
+        return undefined;
+      }
+    }
     const lines = splitSystemdLogicalLines(await fs.readFile(file, "utf8"));
     if (lines.some((line) => /^\s*Also\s*=\s*\S/u.test(line))) {
       return undefined;

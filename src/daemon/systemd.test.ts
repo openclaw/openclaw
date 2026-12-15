@@ -1745,6 +1745,7 @@ describe("systemd service install and uninstall", () => {
     ["lookup-timeout", true],
     ["on-success", true],
     ["active-file", true],
+    ["reloaded", true],
     ["stop-hook", true],
     ["companion", true],
     ["requisite", true],
@@ -1805,6 +1806,11 @@ describe("systemd service install and uninstall", () => {
           return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
         }
         if (args.includes("show") && args.includes(name)) {
+          if (args.includes("--property=ExecMainStartTimestamp")) {
+            const changedAt = (await fs.stat(legacy)).ctimeMs;
+            const startedAt = changedAt + (kind === "reloaded" ? -1000 : 1000);
+            return nativeExit(new Date(startedAt).toUTCString());
+          }
           if (kind === "lookup-timeout") {
             return failure("", { termination: "timeout" });
           }
