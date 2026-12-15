@@ -398,7 +398,16 @@ export function createApprovalHandlers(
           respondApprovalNotFound(respond);
           return;
         }
-        respond(true, { applied: false, approval }, undefined);
+        respond(
+          true,
+          {
+            applied: false,
+            approval: supportsApprovalReviewEvidence(client?.connect.caps)
+              ? approval
+              : approvalSnapshotForReleasedClient(approval),
+          },
+          undefined,
+        );
         return;
       }
       const resolver = custody
@@ -473,7 +482,16 @@ export function createApprovalHandlers(
         respondApprovalNotFound(respond);
         return;
       }
-      respond(true, { applied: resolution.applied, approval }, undefined);
+      respond(
+        true,
+        {
+          applied: resolution.applied,
+          approval: supportsApprovalReviewEvidence(client?.connect.caps)
+            ? approval
+            : approvalSnapshotForReleasedClient(approval),
+        },
+        undefined,
+      );
       if (resolution.applied && resolution.liveRecord) {
         void publishAppliedApprovalResolution({
           ...params,

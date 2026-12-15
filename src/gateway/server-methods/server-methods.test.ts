@@ -1145,6 +1145,15 @@ describe("exec approval handlers", () => {
       params: { command: "   ", host: "gateway", nodeId: undefined, systemRunPlan: undefined },
       message: "command is required",
     },
+    {
+      params: {
+        host: "gateway",
+        nodeId: undefined,
+        systemRunPlan: undefined,
+        scope: { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      },
+      message: "The participant-session-grant scope is reserved for participant access requests.",
+    },
   ])("rejects invalid approval requests: $message", async ({ params, message }, testContext) => {
     await expectRejectedExecApprovalRequest(testContext, params, message);
   });

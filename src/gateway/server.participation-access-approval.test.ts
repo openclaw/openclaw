@@ -521,11 +521,18 @@ it("allows a participant's tool for the session from their next message", async 
         ];
         const turn = participantTurn(runId);
         const card = await nextRequest(before + 1, turn);
-        await sender.request(
-          "plugin.approval.resolve",
-          { id: card.id, decision: "deny" },
-          { signal },
-        );
+        type Resolved = { applied: boolean; approval: { presentation: Record<string, unknown> } };
+        const resolve = () =>
+          sender.request<Resolved>(
+            "approval.resolve",
+            { id: card.id, kind: "plugin", decision: "deny" },
+            { signal },
+          );
+        for (const applied of [true, false]) {
+          const reply = await resolve();
+          expect(reply.applied).toBe(applied);
+          expect(reply.approval.presentation).not.toHaveProperty("scope");
+        }
         await expect(turn).resolves.toMatchObject({ status: "ok" });
         await expect(fs.access(file(name))).rejects.toThrow();
       };

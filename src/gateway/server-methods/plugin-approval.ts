@@ -71,6 +71,12 @@ export function createPluginApprovalHandlers(
         const reject = (message: string) =>
           respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
         const p = params;
+        if (p.scope?.kind === "participant-session-grant") {
+          reject(
+            "The participant-session-grant scope is reserved for participant access requests.",
+          );
+          return;
+        }
         const hostApprovalOwnerId = normalizeOptionalString(
           client?.internal?.pluginApprovalRequestOwnerId,
         );

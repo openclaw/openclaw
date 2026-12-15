@@ -91,8 +91,11 @@ and, when the tool can be allowed for the session, the
   `canDecide` and these presentation fields.
 - Clients that connect with the `approval-review-evidence` capability receive
   them in `plugin.approval.requested` and `plugin.approval.resolved` events,
-  `plugin.approval.list` results, `session.approval` events, session
-  approval replay, and `approval.history`.
+  `plugin.approval.list` results, `approval.resolve` replies,
+  `session.approval` events, session approval replay, and `approval.history`.
+
+Only the Gateway issues the `participant-session-grant` scope;
+`plugin.approval.request` and `exec.approval.request` refuse it.
 
 Without either, a pending request offers only Allow once and Deny, and a
 recorded session grant appears as an `allow-always` decision without its scope.
