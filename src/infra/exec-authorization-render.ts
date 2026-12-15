@@ -244,7 +244,34 @@ export function buildAuthorizedShellCommandFromPlan(params: {
     if ("ok" in replacement) {
       return replacement;
     }
-    replacements.push(replacement);
+    const required = candidate.requiredCwd;
+    if (required) {
+      const step = candidate.sourceStep;
+      if (
+        params.mode !== "enforced" ||
+        candidate.transport.kind !== "direct" ||
+        replacement.startIndex !== step.span.startIndex ||
+        !/^\/[a-zA-Z0-9_./-]*$/u.test(required)
+      ) {
+        return { ok: false, reason: "cannot enforce working directory" };
+      }
+      // Preserve trailing newlines in physical paths using a sentinel. Keep the
+      // check and command in the same shell group, including inside pipelines.
+      const guard = `command test "$(command pwd -P && command printf .)" = '${required}\n.' || exit 126`;
+      const tail = params.plan.originalCommand.slice(replacement.endIndex, step.span.endIndex);
+      const guarded = validatedReplacement(
+        params.plan.originalCommand,
+        step.span,
+        step.text,
+        `{ ${guard}; ${replacement.text}${tail}; }`,
+      );
+      if ("ok" in guarded) {
+        return guarded;
+      }
+      replacements.push(guarded);
+    } else {
+      replacements.push(replacement);
+    }
   }
   return applyReplacements({
     command: params.plan.originalCommand,

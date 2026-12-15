@@ -58,7 +58,7 @@ export type ExecAuthorizationCandidate = {
   transport: ExecAuthorizationTransport;
   trustMode: ExecAuthorizationTrustMode;
   allowAlways: boolean;
-  shellBuiltinOnly?: true;
+  requiredCwd?: string;
   effectiveCwd?: string | null;
   reasons: string[];
 };
@@ -91,6 +91,7 @@ type CommandStepWithSegment = {
 
 type PlanningContext = {
   remoteExecution?: boolean;
+  deferDirectoryEvaluation?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -486,13 +487,26 @@ async function literalCd(step: CommandStep): Promise<Directory> {
   return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
 }
 
-async function applyDirectoryContext(
+export async function applyDirectoryContext(
   groups: ExecAuthorizationGroup[],
   operators: CommandOperator[],
   context: PlanningContext,
+  visit?: (candidate: ExecAuthorizationCandidate) => Promise<boolean>,
 ) {
   const links = new Map(operators.map((op) => [op.fromCommandId, op.kind]));
-  const mergeDirectory = (a: Directory, b: Directory): Directory => (a === b ? a : null);
+  const mergeDirectory = (a: Directory, b: Directory): Directory => {
+    if (a === b) {
+      return a;
+    }
+    // Keep the explicit destination so the renderer checks even a same-path join.
+    if (
+      context.cwd &&
+      (a === undefined ? context.cwd : a) === (b === undefined ? context.cwd : b)
+    ) {
+      return context.cwd;
+    }
+    return null;
+  };
   let success: Directory;
   let failure: Directory;
   let link: CommandOperator["kind"] | undefined;
@@ -509,22 +523,20 @@ async function applyDirectoryContext(
         candidate.allowAlways = false;
         candidate.effectiveCwd = input;
       }
-      // Pin cd to the same builtin decision used by allowlist evaluation and rendering.
-      if (
-        (head === "cd" || input !== undefined) &&
-        candidate.trustMode !== "prompt-only" &&
-        isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform })
-      ) {
-        candidate.shellBuiltinOnly = true;
-        if (head !== "cd" || !/^cd[ \t]+\.$/u.test(step.text.trim())) {
-          candidate.allowAlways = false;
-        }
+      const builtin = visit
+        ? await visit(candidate)
+        : isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform });
+      if (head === "cd" && !builtin && !context.remoteExecution) {
+        continue;
+      }
+      if (head === "cd" && !/^cd[ \t]+\.$/u.test(step.text.trim())) {
+        candidate.allowAlways = false;
       }
       // Earlier stages cannot change the parent. The final stage may run in it.
       if (candidate !== group.candidates.at(-1)) {
         continue;
       }
-      if (head === "cd" && candidate.shellBuiltinOnly && group.candidates.length === 1) {
+      if (head === "cd" && group.candidates.length === 1) {
         if (/^cd[ \t]+\.$/u.test(step.text.trim())) {
           continue;
         }
@@ -536,7 +548,7 @@ async function applyDirectoryContext(
         }
         // A Gateway cannot verify a paired node's filesystem with local realpath.
         const destination = context.remoteExecution ? null : await literalCd(step);
-        passed = destination !== null && destination === context.cwd ? undefined : destination;
+        passed = destination;
       } else if (
         head === "cd" ||
         head === "pushd" ||
@@ -613,7 +625,9 @@ async function planFromExplanation(params: {
       reason: "no commands to authorize",
     });
   }
-  await applyDirectoryContext(groups, params.explanation.operators ?? [], params.context);
+  if (!params.context.deferDirectoryEvaluation) {
+    await applyDirectoryContext(groups, params.explanation.operators ?? [], params.context);
+  }
   return {
     ok: true,
     dialect: "posix-shell",
@@ -625,6 +639,7 @@ async function planFromExplanation(params: {
 
 export async function planShellAuthorization(params: {
   remoteExecution?: boolean;
+  deferDirectoryEvaluation?: boolean;
   command: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -644,6 +659,7 @@ export async function planShellAuthorization(params: {
       explanation,
       context: {
         remoteExecution: params.remoteExecution,
+        deferDirectoryEvaluation: params.deferDirectoryEvaluation,
         cwd: params.cwd,
         env: params.env,
         platform: normalizePlanningPlatform(params.platform),

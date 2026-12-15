@@ -31,12 +31,16 @@ import {
 } from "./exec-approvals-analysis.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
+  applyDirectoryContext,
   canUseReusableWrapperPayloadCandidates,
   isPathScopedExecutableToken,
   planShellAuthorization,
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
-import { resolveExecutableRealPath } from "./exec-command-resolution.js";
+import {
+  isCwdBoundHashedArgPattern,
+  resolveExecutableRealPath,
+} from "./exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
   SAFE_BIN_PROFILES,
@@ -192,6 +196,7 @@ type ExecAllowlistContext = {
   skillBins?: readonly SkillBinTrustEntry[];
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
+  enforceDirectoryAtLaunch?: boolean;
   remoteExecution?: boolean;
   remoteAbsolutePaths?: boolean;
 };
@@ -717,13 +722,21 @@ async function evaluateAuthorizationPlan(params: {
   const skillBins = params.context.skillBins ?? [];
   const allowSkills = params.context.autoAllowSkills === true && skillBins.length > 0;
   const skillBinTrust = buildSkillBinTrustIndex(skillBins);
-  for (const group of params.plan.groups) {
-    for (const candidate of group.candidates) {
+  await applyDirectoryContext(
+    params.plan.groups,
+    params.plan.operators,
+    {
+      cwd: params.context.cwd,
+      platform: params.context.platform as NodeJS.Platform | undefined,
+      remoteExecution:
+        params.context.remoteExecution ||
+        params.context.remoteAbsolutePaths ||
+        !params.context.enforceDirectoryAtLaunch,
+    },
+    async (candidate) => {
       let match: ExecAllowlistEntry | null = null;
       let satisfiedBy: ExecSegmentSatisfiedBy = null;
-      if (candidate.shellBuiltinOnly) {
-        satisfiedBy = "safeBuiltins";
-      } else if (
+      if (
         candidate.trustMode !== "prompt-only" &&
         (candidate.effectiveCwd === undefined ||
           hasIndependentLookup(candidate.sourceSegment, params.context))
@@ -747,6 +760,9 @@ async function evaluateAuthorizationPlan(params: {
         });
       }
       if (match) {
+        if (candidate.effectiveCwd && isCwdBoundHashedArgPattern(match.argPattern)) {
+          candidate.requiredCwd = candidate.effectiveCwd;
+        }
         result.allowlistMatches.push(match);
       }
       result.segments.push(candidate.sourceSegment);
@@ -755,8 +771,9 @@ async function evaluateAuthorizationPlan(params: {
       if (!satisfiedBy) {
         result.allowlistSatisfied = false;
       }
-    }
-  }
+      return satisfiedBy === "safeBuiltins";
+    },
+  );
   return result;
 }
 
@@ -1194,7 +1211,7 @@ export async function evaluateShellAllowlistWithAuthorization(
   const allowlistContext = { ...params, allowShellBuiltins: true };
   const authorizationPlan = await planShellAuthorization({
     ...params,
-    remoteExecution: params.remoteExecution || params.remoteAbsolutePaths,
+    deferDirectoryEvaluation: true,
   });
   if (!authorizationPlan.ok) {
     return {

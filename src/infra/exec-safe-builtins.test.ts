@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { explainShellCommand } from "./command-explainer/extract.js";
@@ -9,6 +9,8 @@ import {
 } from "./exec-approvals-allowlist.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
+  makeExecApprovalsTempDir,
+  makeExecutable,
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
@@ -110,6 +112,7 @@ describe.skipIf(process.platform === "win32")(
       "checks the reachable directory for %s",
       async (command, directory, expected, cwd = "/tmp") => {
         const result = await evaluateShellAllowlistWithAuthorization({
+          enforceDirectoryAtLaunch: true,
           command,
           cwd,
           env: { ...process.env, HOME: "/" },
@@ -155,6 +158,7 @@ describe.skipIf(process.platform === "win32")(
       "does not infer a remote directory from local paths (absolute mode %s)",
       async (remoteAbsolutePaths) => {
         const result = await evaluateShellAllowlistWithAuthorization({
+          enforceDirectoryAtLaunch: true,
           command: "cd / && /bin/pwd",
           cwd: "/tmp",
           remoteExecution: true,
@@ -181,6 +185,7 @@ describe.skipIf(process.platform === "win32")(
       ["cd / && /bin/pwd", "one-shot"],
     ] as const)("checks directory persistence for %s", async (command, kind) => {
       const result = await evaluateShellAllowlistWithAuthorization({
+        enforceDirectoryAtLaunch: true,
         command,
         cwd: "/tmp",
         safeBins: new Set(),
@@ -202,13 +207,40 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
+    it("preserves an explicit cd executable and request directory", async () => {
+      const dir = makeExecApprovalsTempDir();
+      const executable = makeExecutable(dir, "cd");
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command: "cd / && /bin/pwd",
+        cwd: "/tmp",
+        env: { PATH: dir },
+        safeBins: new Set(),
+        enforceDirectoryAtLaunch: true,
+        allowlist: [
+          { pattern: executable },
+          {
+            pattern: "**/pwd",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], "/tmp", process.platform),
+          },
+        ],
+      });
+      expect(result.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
+      const rendered = buildAuthorizedShellCommandFromPlan({
+        plan: expectDefined(result.authorizationPlan, "expected plan"),
+        mode: "enforced",
+        segmentSatisfiedBy: result.segmentSatisfiedBy,
+      });
+      expect(rendered).toMatchObject({ ok: true, command: expect.stringContaining(executable) });
+    });
+
     it("runs the enforced builtin in the directory used for the grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({
+        enforceDirectoryAtLaunch: true,
         command: "cd / && /bin/pwd",
         cwd: "/tmp",
         safeBins: new Set(),
         allowlist: [
-          { pattern: "**/cd" },
           {
             pattern: "**/pwd",
             source: "allow-always",
@@ -226,7 +258,11 @@ describe.skipIf(process.platform === "win32")(
       if (!rendered.ok) {
         throw new Error(rendered.reason);
       }
-      expect(rendered.command).toMatch(/^cd \/ && /u);
+      expect(rendered.command).toContain("command pwd -P");
+      const guardedStep = rendered.command.slice(rendered.command.indexOf("{"));
+      const mismatch = spawnSync("/bin/sh", ["-c", guardedStep], { cwd: "/tmp", encoding: "utf8" });
+      expect(mismatch.status).toBe(126);
+      expect(mismatch.stdout).toBe("");
       expect(
         execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
       ).toBe("/");
