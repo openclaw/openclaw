@@ -180,9 +180,11 @@ different transports do not establish that they are the same resource.
 The observer resolves an identified resource against all registered workspaces,
 including a destination owned by another agent. It reads and settles mutations through that sandbox's own
 authorized transport, so a disconnected workspace-reading transport does not
-block a reachable sandbox. OpenShell resolves the configured root in the selected
-sandbox and rejects aliases; configure the resolved root required by File Transfer.
-This keeps both providers' durable resource IDs consistent.
+block a reachable sandbox. OpenShell resolves the configured File Transfer roots
+in the selected sandbox and rejects aliases; configure the resolved roots required
+by File Transfer. If a memory path belongs to multiple canonical roots on that
+node, the mutation fails before changing the file. This keeps both providers'
+durable resource IDs consistent.
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and

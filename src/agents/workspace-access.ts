@@ -193,11 +193,11 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
   return preparation;
 }
 
-export function declareAgentWorkspaceAccess(workspaceDir: string): void;
 export function declareAgentWorkspaceAccess(
   workspaceDir: string,
   resource: AgentWorkspaceMemoryResourceV1,
 ): void;
+export function declareAgentWorkspaceAccess(workspaceDir: string): void;
 export function declareAgentWorkspaceAccess(
   workspaceDir: string,
   resource?: AgentWorkspaceMemoryResourceV1 | number,

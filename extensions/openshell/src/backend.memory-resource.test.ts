@@ -36,8 +36,9 @@ it("identifies only the configured canonical workspace on the selected node", as
   const nodeId = "a".repeat(64);
   let returnedId = nodeId;
   let code = 0;
-  let canonicalRoot = "/agent/canonical";
   const configuredWorkspace = { nodeId, remoteRoot: "/agent/canonical" };
+  const workspaces: Record<string, typeof configuredWorkspace> = { main: configuredWorkspace };
+  const canonicalRoots = new Map<string, string>();
   const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
   sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
     params.remoteCommand.includes("node identity --json")
@@ -47,7 +48,19 @@ it("identifies only the configured canonical workspace on the selected node", as
           stderr: Buffer.alloc(0),
         }
       : params.remoteCommand.includes("readlink -n -f --")
-        ? { code: 0, stdout: Buffer.from(canonicalRoot), stderr: Buffer.alloc(0) }
+        ? {
+            code: 0,
+            stdout: Buffer.from(
+              (() => {
+                const root = Object.values(workspaces)
+                  .map((entry) => entry.remoteRoot)
+                  .sort((a, b) => b.length - a.length)
+                  .find((root) => params.remoteCommand.includes(root))!;
+                return canonicalRoots.get(root) ?? root;
+              })(),
+            ),
+            stderr: Buffer.alloc(0),
+          }
         : run(params),
   );
   try {
@@ -56,7 +69,7 @@ it("identifies only the configured canonical workspace on the selected node", as
         plugins: {
           entries: {
             "file-transfer": {
-              config: { workspaces: { main: configuredWorkspace } },
+              config: { workspaces },
             },
           },
         },
@@ -83,22 +96,37 @@ it("identifies only the configured canonical workspace on the selected node", as
       id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
       relativePath: "MEMORY.md",
     });
-    canonicalRoot = "/physical/canonical";
-    configuredWorkspace.remoteRoot = canonicalRoot;
-    await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
-      "must use its resolved root",
-    );
+    canonicalRoots.set("/agent/canonical", "/physical/canonical");
+    configuredWorkspace.remoteRoot = "/physical/canonical";
+    expect(await resolve("/physical/canonical/MEMORY.md")).toEqual({
+      version: 1,
+      id: JSON.stringify(["node", nodeId, "/physical/canonical"]),
+      relativePath: "MEMORY.md",
+    });
     configuredWorkspace.remoteRoot = "/agent/canonical";
     await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
       "must use its resolved root",
     );
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
-    canonicalRoot = "/agent/canonical";
+    canonicalRoots.clear();
     configuredWorkspace.remoteRoot = "/alias/canonical";
+    canonicalRoots.set(configuredWorkspace.remoteRoot, "/agent/canonical");
     await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow(
       "must use its resolved root",
     );
-    configuredWorkspace.remoteRoot = canonicalRoot;
+    canonicalRoots.clear();
+    configuredWorkspace.remoteRoot = "/agent/canonical/memory/nested";
+    expect(await resolve("/agent/canonical/memory/nested/MEMORY.md")).toEqual({
+      version: 1,
+      id: JSON.stringify(["node", nodeId, configuredWorkspace.remoteRoot]),
+      relativePath: "MEMORY.md",
+    });
+    workspaces.other = { nodeId, remoteRoot: "/agent/canonical" };
+    await expect(resolve("/agent/canonical/memory/nested/MEMORY.md")).rejects.toThrow(
+      "overlaps multiple canonical workspaces",
+    );
+    delete workspaces.other;
+    configuredWorkspace.remoteRoot = "/agent/canonical";
     returnedId = "b".repeat(64);
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
     code = 1;

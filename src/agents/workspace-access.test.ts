@@ -170,6 +170,9 @@ describe("host-owned workspace access", () => {
   });
 
   it("preserves unary array-callback declarations", () => {
+    const forward = (...args: Parameters<typeof declareAgentWorkspaceAccess>) =>
+      declareAgentWorkspaceAccess(...args);
+    forward(root);
     [root].forEach(declareAgentWorkspaceAccess);
     expectUnavailable();
   });
