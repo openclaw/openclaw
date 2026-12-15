@@ -279,10 +279,6 @@ async function handleDesktopAct(
           "COMPUTER_UNSUPPORTED_ACTION: modifier-held scroll is unsupported by cua-driver",
         );
       }
-      // Scroll coordinates are optional: without them there is no echoed frame
-      // to verify, so scroll at the current frame's center instead of failing
-      // as a stale frame. Partial coordinates still go through verifyFrame and
-      // scalePoint, which reject them as an invalid request.
       const point =
         desktopParams.x === undefined && desktopParams.y === undefined
           ? frameCenterPoint(frameState, await liveScreenSize(driver, frameState, signal))

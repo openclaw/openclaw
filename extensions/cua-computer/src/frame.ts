@@ -383,10 +383,6 @@ export function verifyFrame(
   return frame;
 }
 
-// Coordinate-less scroll (like the window-scoped path and the macOS
-// Peekaboo provider) needs no echoed frame id: the driver still requires a
-// point, so scroll at the center of the current frame. A missing frame is an
-// invalid request, not a stale frame; a geometry change is still stale.
 export function frameCenterPoint(
   state: CuaFrameState,
   currentScreenSize: CuaScreenSize,

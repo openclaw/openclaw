@@ -716,14 +716,11 @@ describe("cua-computer desktop frames", () => {
 
   it("scrolls at the current frame center without coordinates", async () => {
     const { computer, screen, scroll, click } = await desktopExecution();
-    // The agent tool layer sends refWidth but no displayFrameId or coordinates
-    // for a coordinate-less scroll.
     await computer.send("scroll", { scrollDirection: "down", refWidth: screen.width });
     expect(scroll).toHaveBeenCalledExactlyOnceWith(
       { x: 50, y: 25, direction: ScrollDirection.Down, amount: 3n },
       undefined,
     );
-    // The frame must survive: a later framed action reusing it still works.
     await computer.send("left_click", { ...frameTarget(screen), x: 10, y: 20 });
     expect(click).toHaveBeenCalledTimes(1);
   });
