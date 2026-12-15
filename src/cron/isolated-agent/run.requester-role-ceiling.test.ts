@@ -9,6 +9,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../../agents/tools/gateway.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -33,7 +34,6 @@ import {
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
@@ -373,7 +373,7 @@ async function observeRun(
     const get = await call(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: JOB_ID });
     const getOther = await call(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: OTHER_JOB_ID });
     const automations = await call(AUTOMATIONS_TOOL_NAME, { action: "list" });
-    const adminRpc = await dispatchGatewayMethodInProcess("exec.approvals.get", {}).then(
+    const adminRpc = await callGatewayTool("exec.approvals.get", {}, {}).then(
       () => "ok",
       (error: unknown) => `refused: ${error instanceof Error ? error.message : String(error)}`,
     );
