@@ -13,6 +13,7 @@ import {
 import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
+import { waitForBrokerChildCompletion } from "../../process/spawn-broker/child-completion.js";
 import { spawnProcessToFile } from "../../process/spawn-to-file.js";
 import {
   buildSandboxContainerEngineArgv,
@@ -105,12 +106,20 @@ async function archive(
         return launch();
       },
     );
+    const completed = waitForBrokerChildCompletion(spawned.child);
     let detail = "";
-    spawned.child.stderr?.on("data", (chunk: Buffer) => {
-      if (detail.length < 8192) {
-        detail += chunk.toString("utf8");
+    let stderrAttached = false;
+    const drainStderr = () => {
+      if (!spawned.child.stderr || stderrAttached) {
+        return;
       }
-    });
+      stderrAttached = true;
+      spawned.child.stderr.on("data", (chunk: Buffer) => {
+        detail += chunk.toString("utf8").slice(0, 8192 - detail.length);
+      });
+    };
+    spawned.child.once("spawn", drainStderr);
+    drainStderr();
     const cancel = () => {
       spawned.child.kill("SIGKILL");
     };
@@ -121,9 +130,11 @@ async function archive(
     let bytes: number;
     try {
       bytes = await spawned.output;
+      await completed;
       operationSignal.throwIfAborted();
     } finally {
       operationSignal.removeEventListener("abort", cancel);
+      spawned.child.removeListener("spawn", drainStderr);
     }
     if (spawned.child.exitCode !== 0) {
       throw new Error(

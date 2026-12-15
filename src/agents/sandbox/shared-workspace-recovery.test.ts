@@ -13,7 +13,7 @@ import type { SharedWorkspaceMigration } from "./shared-workspace-migration.type
 import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
-const archiveExit = vi.hoisted(() => ({ code: 1, wait: false, data: "" }));
+const archiveExit = vi.hoisted(() => ({ code: 1, wait: false, data: "", stderr: false }));
 const archiveArgs = vi.hoisted(() => [] as string[][]);
 const helperId = "2".repeat(64);
 const startBroker = useSpawnBrokerTestFixture(afterEach);
@@ -49,7 +49,7 @@ vi.mock("../../process/spawn-to-file.js", async (importOriginal) => {
         process.execPath,
         [
           "-e",
-          `process.stdout.write(Buffer.from(${JSON.stringify(archiveExit.data)},'base64'));${archiveExit.wait ? "setInterval(()=>{},1000)" : `process.exit(${archiveExit.code})`}`,
+          `${archiveExit.stderr ? "require('node:fs').writeSync(2,'x'.repeat(512*1024));" : ""}process.stdout.write(Buffer.from(${JSON.stringify(archiveExit.data)},'base64'));${archiveExit.wait ? "setInterval(()=>{},1000)" : `process.exit(${archiveExit.code})`}`,
         ],
         options,
         output,
@@ -69,6 +69,7 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", directory);
   archiveExit.code = 1;
   archiveExit.wait = false;
+  archiveExit.stderr = false;
   archiveArgs.length = 0;
   vi.mocked(startSharedWorkspaceRecoveryHelper).mockReset().mockResolvedValue(helperId);
   vi.mocked(resolveSandboxRecoverableTmpfsMounts).mockReset().mockResolvedValue([]);
@@ -146,6 +147,7 @@ it.skipIf(!supportsSpawnBrokerCommandTransport())(
   async () => {
     const broker = await startBroker();
     archiveExit.code = 0;
+    archiveExit.stderr = true;
     const receipts: SharedWorkspaceMigration[] = [];
     const remove = vi.fn();
     await runWithSpawnBroker(broker, () =>
