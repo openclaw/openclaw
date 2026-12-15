@@ -630,6 +630,30 @@ it("allows a participant's tool for the session from their next message", async 
       expect(await listGrants()).toHaveLength(1);
       await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
       expect(await listGrants()).toEqual([]);
+
+      script = [
+        (response) =>
+          writeToolCall(response, "write", { path: file("pending-reset.txt"), content: "RESET" }),
+      ];
+      const pendingTurn = participantTurn("grant-pending-reset");
+      const pendingCard = await nextRequest(requests.length + 1, pendingTurn);
+      await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
+      const lateGrant = await sender
+        .request(
+          "plugin.approval.resolve",
+          { id: pendingCard.id, decision: "allow-always" },
+          { signal },
+        )
+        .then(
+          () => "accepted",
+          () => "refused",
+        );
+      await pendingTurn.catch(() => undefined);
+      expect({ lateGrant, grants: await listGrants() }).toEqual({
+        lateGrant: "refused",
+        grants: [],
+      });
+      await expect(fs.access(file("pending-reset.txt"))).rejects.toThrow();
     },
     {
       maxInvitedAccess: "send",
