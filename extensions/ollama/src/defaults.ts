@@ -18,12 +18,6 @@ export const OLLAMA_CLOUD_PROVIDER_ID = "ollama-cloud";
 export const OLLAMA_GLM52_CLOUD_MODEL_ID = "glm-5.2";
 export const OLLAMA_CLOUD_DEFAULT_MODELS = [
   {
-    id: "minimax-m2.7",
-    contextWindow: 196_608,
-    maxTokens: 131_072,
-    capabilities: ["completion", "thinking", "tools"],
-  },
-  {
     id: "minimax-m3",
     contextWindow: 524_288,
     maxTokens: 131_072,

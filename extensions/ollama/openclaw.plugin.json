@@ -218,48 +218,12 @@
             }
           },
           {
-            "id": "minimax-m2.7",
-            "name": "MiniMax M2.7",
-            "reasoning": true,
-            "input": ["text"],
-            "contextWindow": 196608,
-            "maxTokens": 131072,
-            "compat": {
-              "supportsTools": true,
-              "supportsUsageInStreaming": true
-            }
-          },
-          {
             "id": "minimax-m3",
             "name": "MiniMax M3",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 524288,
             "maxTokens": 131072,
-            "compat": {
-              "supportsTools": true,
-              "supportsUsageInStreaming": true
-            }
-          },
-          {
-            "id": "mistral-large-3:675b",
-            "name": "Mistral Large 3 675B",
-            "reasoning": false,
-            "input": ["text", "image"],
-            "contextWindow": 262144,
-            "maxTokens": 262144,
-            "compat": {
-              "supportsTools": true,
-              "supportsUsageInStreaming": true
-            }
-          },
-          {
-            "id": "nemotron-3-nano:30b",
-            "name": "Nemotron 3 Nano 30B",
-            "reasoning": true,
-            "input": ["text"],
-            "contextWindow": 262144,
-            "maxTokens": 262144,
             "compat": {
               "supportsTools": true,
               "supportsUsageInStreaming": true
@@ -295,7 +259,24 @@
     "discovery": {
       "ollama": "refreshable",
       "ollama-cloud": "refreshable"
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "ollama-cloud",
+        "model": "minimax-m2.7",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Use ollama-cloud/glm-5.3-flash."
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "mistral-large-3:675b",
+        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Use ollama-cloud/glm-5.3-flash."
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "nemotron-3-nano:30b",
+        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Use ollama-cloud/glm-5.3-flash."
+      }
+    ]
   },
   "contracts": {
     "embeddingProviders": ["ollama"],

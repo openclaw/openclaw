@@ -1,9 +1,13 @@
+import { resolveRecommendedStarterModel } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import {
+  OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_API_KEY,
 } from "./defaults.js";
+
+const OLLAMA_CLOUD_DEFAULT_MODEL_REF = `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`;
 
 export function createOllamaCloudAuthMethod() {
   return createProviderApiKeyAuthMethod({
@@ -20,7 +24,16 @@ export function createOllamaCloudAuthMethod() {
         ? "Ollama Cloud requires a hosted API key from https://ollama.com/settings/keys; " +
           "ollama-local is only for local Ollama hosts."
         : undefined,
-    defaultModel: `${OLLAMA_CLOUD_PROVIDER_ID}/${OLLAMA_CLOUD_DEFAULT_MODELS[0].id}`,
+    defaultModel: OLLAMA_CLOUD_DEFAULT_MODEL_REF,
+    resolveDefaultModel: async ({ apiKey, config, signal }) =>
+      (await resolveRecommendedStarterModel({
+        providerId: OLLAMA_CLOUD_PROVIDER_ID,
+        config,
+        endpoint: `${OLLAMA_CLOUD_BASE_URL}/v1/models`,
+        apiKey,
+        auditContext: "ollama-cloud-onboarding-model-discovery",
+        ...(signal ? { signal } : {}),
+      })) ?? OLLAMA_CLOUD_DEFAULT_MODEL_REF,
     noteTitle: "Ollama Cloud",
     noteMessage: "Manage API keys at https://ollama.com/settings/keys",
     wizard: {

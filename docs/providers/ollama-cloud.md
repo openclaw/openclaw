@@ -36,7 +36,10 @@ Non-interactive onboarding accepts the key directly:
 openclaw onboard --auth-choice ollama-cloud --ollama-cloud-api-key "<key>"
 ```
 
-Onboarding sets the default model to `ollama-cloud/minimax-m2.7`.
+Onboarding sets the default model to the first model in OpenClaw's
+recommended Ollama Cloud list that Ollama Cloud currently serves. If none is
+served, the lookup fails, or `models.catalogRefresh` is disabled, it uses
+`ollama-cloud/minimax-m3`.
 
 The setup flow rejects `ollama-local`, including when it comes from
 `OLLAMA_API_KEY` or a saved profile. That placeholder only enables local Ollama;
@@ -48,7 +51,8 @@ it is not a hosted API key.
 - Base URL: `https://ollama.com`
 - Env var: `OLLAMA_API_KEY`
 - API style: Ollama native `/api/chat`
-- Onboarding default model: `ollama-cloud/minimax-m2.7`
+- Onboarding default model: the first recommended model Ollama Cloud serves,
+  otherwise `ollama-cloud/minimax-m3`
 
 ## When to choose Ollama Cloud
 

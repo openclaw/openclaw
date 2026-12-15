@@ -7,10 +7,18 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { createModel } from "./model.test-support.js";
 import type { OllamaTagModel } from "./src/provider-models.js";
+
+const { recommendedStarter } = vi.hoisted(() => ({
+  recommendedStarter: vi.fn<() => Promise<string | undefined>>(),
+}));
+vi.mock("openclaw/plugin-sdk/provider-catalog-live-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-catalog-live-runtime")>()),
+  resolveRecommendedStarterModel: recommendedStarter,
+}));
 
 const selected = "setup-tools:latest";
 const showInfo = {
@@ -228,6 +236,10 @@ function authContext(
 }
 
 describe("Ollama Cloud API key setup", () => {
+  beforeEach(() => {
+    recommendedStarter.mockReset().mockResolvedValue(undefined);
+  });
+
   it.each([
     ["flag", { opts: { ollamaCloudApiKey: "ollama-local" } }],
     ["prompt", {}],
@@ -251,7 +263,8 @@ describe("Ollama Cloud API key setup", () => {
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 
-  it("preserves a hosted key and the Cloud default model", async () => {
+  it("preserves a hosted key and defaults to the first recommended model the key serves", async () => {
+    recommendedStarter.mockResolvedValue("ollama-cloud/glm-5.4");
     const result = await cloudAuth.run(
       authContext({ opts: { ollamaCloudApiKey: "hosted-test-key" } }),
     );
@@ -262,7 +275,30 @@ describe("Ollama Cloud API key setup", () => {
           credential: { provider: "ollama-cloud", type: "api_key", key: "hosted-test-key" },
         },
       ],
-      defaultModel: "ollama-cloud/minimax-m2.7",
+      defaultModel: "ollama-cloud/glm-5.4",
     });
+    expect(recommendedStarter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "ollama-cloud",
+        endpoint: "https://ollama.com/v1/models",
+        apiKey: "hosted-test-key",
+      }),
+    );
+  });
+
+  it.each([
+    ["no recommendation is served", async () => undefined],
+    [
+      "the live lookup fails",
+      async () => {
+        throw new Error("offline");
+      },
+    ],
+  ])("falls back to a bundled model Ollama still serves when %s", async (_case, lookup) => {
+    recommendedStarter.mockImplementation(lookup);
+    const result = await cloudAuth.run(
+      authContext({ opts: { ollamaCloudApiKey: "hosted-test-key" } }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m3" });
   });
 });

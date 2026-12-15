@@ -145,7 +145,6 @@ describe("ollama provider models", () => {
   });
 
   it.each([
-    { id: "minimax-m2.7", contextWindow: 196_608, maxTokens: 131_072 },
     { id: "minimax-m3", contextWindow: 524_288, maxTokens: 131_072 },
     { id: "kimi-k3", contextWindow: 1_048_576, maxTokens: 1_048_576 },
     { id: "glm-5.2", contextWindow: 1_000_000, maxTokens: 131_072 },
