@@ -14514,6 +14514,14 @@ describe("shared test-source check execution", () => {
       ],
       graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
     },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-capacity.mts",
+        "scripts/lib/ci-node-test-groups-codec.mts",
+        "scripts/lib/ci-node-test-plan.mts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
   ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14557,6 +14565,8 @@ describe("shared test-source check execution", () => {
     ["scripts/lib/planner.d.mts"],
     ["scripts/lib/planner.mts", "tsconfig.json"],
     ["scripts/lib/planner.mjs"],
+    ["scripts/lib/planner.mts"],
+    ["scripts/generate-kysely-types.mts"],
     ["scripts/run-tsgo-core-test-shards.mts"],
     ["scripts/lib/tsgo-core-test-shards.mts"],
     ["scripts/ci-check-plan.mts"],
