@@ -79,6 +79,7 @@ export interface ProcessSession {
   notifySessionTarget?: SessionEventTarget;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsYield?: true;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;

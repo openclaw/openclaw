@@ -88,9 +88,19 @@ export function prepareExecExitNotification(
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
     retainRequesterOwner: true,
   }).then(
-    (target) => {
+    async (target) => {
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
+      } else if (sessionsYieldAvailable && session.sessionKey) {
+        // A visible child's exit wake starts a new turn, but only a run paused by
+        // sessions_yield continues the task the parent waits for. Ending this turn
+        // would report it to the parent as the final result.
+        const { getLatestLiveSubagentRunByChildSessionKey } =
+          await import("./subagents/registry/subagent-registry-read.js");
+        const run = getLatestLiveSubagentRunByChildSessionKey(session.sessionKey, undefined, owner);
+        if (run?.execution.status === "running" && run.expectsCompletionMessage === true) {
+          session.parentAwaitsYield = true;
+        }
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
