@@ -1161,8 +1161,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await messages(1);
     const second = makeConversation("agent:main:second", "second");
     const third = makeConversation("agent:main:third", "third");
+    const refused = makeConversation("agent:main:refused", "refused");
     const removed = makeConversation("agent:main:removed", "removed");
-    for (const other of [second, removed, third]) {
+    for (const other of [second, refused, removed, third]) {
       await seedConversation(other.scope, "Summarize");
     }
     await service.dispose();
@@ -1177,9 +1178,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const advance = async (minutes: number) => {
         for (let tick = 0; tick < minutes * 4; tick++) {
           await vi.advanceTimersByTimeAsync(15_000);
-          if (pair.some((signal) => signal.aborted)) {
-            break;
-          }
           for (const signal of pair) {
             notifyLlmRequestActivity(signal, true);
           }
@@ -1187,7 +1185,11 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       };
       await advance(60);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
-      const queuedAt = performance.now();
+      vi.mocked(utilityCompletion.hasAvailableUtilityCompletionAuth).mockResolvedValueOnce(false);
+      await ensureRecap(refused.target);
+      await advance(15);
+      expect(pair.every((signal) => !signal.aborted)).toBe(true);
+      await vi.waitFor(() => expect(view(refused.scope)?.state).toBe("unavailable"));
       await ensureRecap(removed.target);
       await ensureRecap(third.target);
       await advance(14);
@@ -1198,9 +1200,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         target: { canonicalKey: removed.target.key, storeKeys: [removed.target.key] },
       });
       await ensureRecap(third.target);
-      await advance(46);
-      expect(performance.now() - queuedAt).toBe(15 * 60_000);
-      expect(pair.map((signal) => signal.aborted)).toEqual([true, false]);
+      expect(pair.every((signal) => !signal.aborted)).toBe(true);
+      await advance(1);
+      await vi.waitFor(() => expect(pair.map((signal) => signal.aborted)).toEqual([true, false]));
       expect(complete).toHaveBeenCalledTimes(2);
       await awaitPublication(
         () => firstCall.completion.resolve(result("Late")),

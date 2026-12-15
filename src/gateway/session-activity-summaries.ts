@@ -319,7 +319,11 @@ export function createSessionActivitySummaries(deps: {
     }
     pump();
   };
-  const run = async (state: Tracked, route: ReturnType<typeof prepareRoute>) => {
+  const run = async (
+    state: Tracked,
+    route: ReturnType<typeof prepareRoute>,
+    occupied?: Promise<void>[],
+  ) => {
     state.inFlight = true;
     state.dirty = false;
     state.retryPending = false;
@@ -459,6 +463,14 @@ export function createSessionActivitySummaries(deps: {
               });
               return undefined;
             }
+            if (occupied && running.size > MAX_RUNNING) {
+              if (modelCalls.size === MAX_RUNNING) {
+                const oldest = modelCalls.values().next().value;
+                oldest?.abort(new ActivitySummaryCancelledError("unavailable"));
+              }
+              await racePromiseWithAbortSignal(Promise.race(occupied), controller.signal);
+              assertRequestCurrent();
+            }
             state.calls += 1;
             modelCalls.add(controller);
             if (modelCalls.size === MAX_RUNNING && queue.length) {
@@ -499,8 +511,9 @@ export function createSessionActivitySummaries(deps: {
             throw new Error("Activity recap returned no visible text");
           }
         } finally {
-          modelCalls.delete(controller);
-          blockedUntil = undefined;
+          if (modelCalls.delete(controller)) {
+            blockedUntil = undefined;
+          }
           unsubscribe();
           clearTimeout(timer);
         }
@@ -613,8 +626,8 @@ export function createSessionActivitySummaries(deps: {
       return;
     }
     while (queue.length) {
-      const full = running.size >= MAX_RUNNING;
-      if (full && modelCalls.size < MAX_RUNNING) {
+      const full = running.size === MAX_RUNNING;
+      if (running.size > MAX_RUNNING || (full && modelCalls.size < MAX_RUNNING)) {
         return;
       }
       let earliest = Infinity;
@@ -637,16 +650,11 @@ export function createSessionActivitySummaries(deps: {
       }
       if (full && next) {
         blockedUntil ??= now() + MAX_QUEUE_WAIT_MS;
-        if (blockedUntil <= now()) {
-          const oldest = modelCalls.values().next().value;
-          oldest?.abort(new ActivitySummaryCancelledError("unavailable"));
-          return;
-        }
         earliest = blockedUntil;
       } else {
         blockedUntil = undefined;
       }
-      if (full || !next || !route) {
+      if (!next || !route || earliest > now()) {
         if (Number.isFinite(earliest)) {
           pumpJob = runInDetachedAsyncContext(() =>
             deps.scheduler.schedule({
@@ -668,7 +676,10 @@ export function createSessionActivitySummaries(deps: {
       }
       const state = queue.splice(index, 1)[0]!;
       const selected = route;
-      const work = trackAsyncWork(() => inPublishedSessionUtilityScope(() => run(state, selected)))
+      const occupied = full ? [...running] : undefined;
+      const work = trackAsyncWork(() =>
+        inPublishedSessionUtilityScope(() => run(state, selected, occupied)),
+      )
         .catch((error: unknown) => {
           log.debug("Activity recap background work failed", { error: formatErrorMessage(error) });
         })
