@@ -1,6 +1,6 @@
 const ABBREVIATION = /(?:\b(?:e\.g|i\.e|etc|vs|cf|approx|incl|min|max|sec|no)|\.\w)\.$/i;
 const DEFAULT_NOTE = /\s*\((?:default|defaults to)\b[^()]*\)/gi;
-const ONE_LINE_CHARS = { beside: 50, full: 80 };
+const ONE_LINE_WIDTH = { beside: 50, full: 80 };
 const WIDE_CHAR =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303e\uff01-\uff60\uffe0-\uffe6]/u;
 
@@ -51,7 +51,7 @@ function firstSentenceEnd(text: string): number {
 
 export function summarizeConfigHelp(
   help: string | undefined,
-  width: keyof typeof ONE_LINE_CHARS = "full",
+  width: keyof typeof ONE_LINE_WIDTH = "full",
   label?: string,
 ): {
   summary: string;
@@ -70,6 +70,6 @@ export function summarizeConfigHelp(
   return {
     summary,
     clipped:
-      sentence !== text || summary !== sentence || displayWidth(summary) > ONE_LINE_CHARS[width],
+      sentence !== text || summary !== sentence || displayWidth(summary) > ONE_LINE_WIDTH[width],
   };
 }
