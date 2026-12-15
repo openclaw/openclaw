@@ -1705,6 +1705,7 @@ const nodeTestShards = targetNodeTestShards
         shard,
         [
           "test/e2e/qa-lab/runtime/agent-sandboxed-exec-behavior.e2e.test.ts",
+          "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts",
           "test/e2e/qa-lab/runtime/openclaw-sandbox-workspace-isolation.e2e.test.ts",
         ],
         (plan) => plan.configs?.includes("test/vitest/vitest.e2e.config.ts") ?? false,

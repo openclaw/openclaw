@@ -13656,6 +13656,33 @@ describe("ci workflow guards", () => {
     expect(matrix.include.map((row) => Boolean(row.requires_ripgrep))).toEqual([true, false]);
   });
 
+  it("prepares the sandbox image for targeted workspace recovery tests", () => {
+    const target = "test/e2e/qa-lab/runtime/managed-workspace-conflict-recovery.e2e.test.ts";
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      nodeTestShards: [
+        { targets: [target] },
+        { groups: [{ shard_name: "workspace", includePatterns: [target] }] },
+        { targets: ["src/agents/run-wait.test.ts"] },
+      ].map((selection, index) =>
+        Object.assign(
+          {
+            checkName: `workspace-${index}`,
+            configs: ["test/vitest/vitest.e2e.config.ts"],
+            requiresDist: false,
+            shardName: "changed",
+          },
+          selection,
+        ),
+      ),
+    });
+    expect(result.status, result.output).toBe(0);
+    const rows = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include;
+    expect(
+      rows.map((row: { requires_sandbox_image?: boolean }) => Boolean(row.requires_sandbox_image)),
+    ).toEqual([true, true, false]);
+  });
+
   it("provisions native OAuth binaries for selected Gateway proof rows", () => {
     const target = "test/e2e/qa-lab/runtime/codex-native-command-auth.e2e.test.ts";
     const result = runCiManifestFixture({
