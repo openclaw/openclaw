@@ -67,6 +67,11 @@ describe("shared local Template review", () => {
     const value = plan();
     value.reviewFiles = [
       { path: "SOUL.md", content: "Reviewed instructions", workspacePaths: ["SOUL.md"] },
+      {
+        path: "template-scripts/guide.md",
+        content: "Private notes",
+        workspacePaths: ["AGENTS.md"],
+      },
     ];
     value.skillReviews = [
       {
@@ -86,11 +91,13 @@ describe("shared local Template review", () => {
     expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy();
     expect(view.getByText("@example/briefing · v0.1.2")).toBeTruthy();
     expect(view.queryByText("Behavior and authority")).toBeNull();
+    expect(view.queryByText("Optional scripts")).toBeNull();
     expect(view.queryByText("Skill warning")).toBeNull();
     expect(view.container.querySelector(".template-creator__status")).toBeNull();
     expect(view.container.querySelector(".template-package-art svg")).not.toBeNull();
     view.getByRole("button", { name: /Workspace files/ }).click();
     flush();
+    expect(view.getByRole("button", { name: "AGENTS.md" })).toBeTruthy();
     view.getByRole("button", { name: "SOUL.md" }).click();
     flush();
     expect(view.container.textContent).toContain("Reviewed instructions");

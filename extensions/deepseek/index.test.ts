@@ -50,9 +50,12 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   const configured = applyDeepSeekConfig({ models: { mode: "replace" } });
   const standalone = buildDeepSeekProvider();
   expect(standalone.models).toBe(DEEPSEEK_MODEL_CATALOG);
-  expect(manifest.modelCatalog.providers.deepseek.models[0]?.compat).not.toHaveProperty(
-    "defaultThinkingLevel",
-  );
+  const flash = expectDefined(manifest.modelCatalog.providers.deepseek.models[0], "Flash row");
+  expect(flash).toMatchObject({
+    id: "deepseek-v4-flash",
+    compat: { defaultThinkingLevel: "high" },
+  });
+  expect(Object.getOwnPropertySymbols(flash.compat)).toEqual([]);
   expect(standalone.models.map((row) => row.id)).toEqual([
     "deepseek-v4-flash",
     "deepseek-v4-pro",
@@ -64,7 +67,8 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
       manifest.modelCatalog.providers.deepseek.models.find((entry) => entry.id === row.id),
       "DeepSeek manifest model",
     );
-    expect(row).toMatchObject({ ...raw, compat: { ...raw.compat, defaultThinkingLevel: "high" } });
+    expect(row).toMatchObject(raw);
+    expect(row.compat).toStrictEqual(raw.compat);
   }
 
   expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([
@@ -81,9 +85,18 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   );
 
   const ctx = catalogContext();
+  const captured = buildDeepSeekProvider(ctx.manifestModelDefaults);
+  expect(captured.models).toStrictEqual(
+    original.map((row) =>
+      row.id === "deepseek-v4-flash"
+        ? { ...row, compat: { ...row.compat, defaultThinkingLevel: "low" } }
+        : row,
+    ),
+  );
   const provider = await registerSingleProviderPlugin(deepseekPlugin);
   for (const hook of [provider.staticCatalog, discovery.staticCatalog]) {
     const result = await hook!.run(ctx);
+    expect(result && "provider" in result && result.provider).toStrictEqual(captured);
     expect(
       result && "provider" in result && result.provider.models[0]?.compat?.defaultThinkingLevel,
     ).toBe("low");

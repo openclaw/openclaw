@@ -659,9 +659,9 @@ test.for([
   },
   { sessionKey: "agent:main:subagent:worker", result: "stops the worker command", hidden: true },
 ])("$result after a requesterless plugin turn", async ({ sessionKey, hidden }, { signal }) => {
-  const release = path.join(state.workspaceDir, "release-plugin-command");
   await seedOrigin(sessionKey);
   const entry = expectDefined(loadSessionEntry({ agentId: "main", sessionKey }), "plugin session");
+  const release = path.join(state.workspaceDir, `release-plugin-${entry.sessionId}`);
   async function runTurn(runId: string, requesterSessionKey?: string) {
     vi.spyOn(gateway, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
     await registerPluginSubagentRunFromGateway({
@@ -675,7 +675,7 @@ test.for([
       requester: requesterSessionKey ? { sessionKey: requesterSessionKey, origin: {} } : undefined,
       assertCurrent: () => entry,
     });
-    const exec = backgroundExec(sessionKey, { agentId: "main", runId });
+    const exec = backgroundExec(sessionKey, { agentId: "main", sessionId: entry.sessionId, runId });
     const started = runningSession((await exec(runId, waitForRelease(release))).details);
     emitAgentEvent({
       runId,

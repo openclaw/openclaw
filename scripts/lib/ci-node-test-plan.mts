@@ -5107,10 +5107,6 @@ function createCompactNodeTestShardBundles(
         return false;
       }
       const combined = [...candidate, group];
-      const combinedSeconds = estimateBinSeconds(combined);
-      if (combinedSeconds > maximumInitialBinSeconds) {
-        return false;
-      }
       const sharesSerialCliBudget =
         options.runnerBackend === "hybrid" &&
         combined.every(
@@ -5141,10 +5137,12 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(combined, secondsCap, () => combinedSeconds, {
-        sharedFamily: sharesSerialCliBudget,
-        parallel,
-      });
+      return admitsCompactBin(
+        combined,
+        Math.min(secondsCap, maximumInitialBinSeconds),
+        estimateBinSeconds,
+        { sharedFamily: sharesSerialCliBudget, parallel },
+      );
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {
@@ -5588,13 +5586,13 @@ function createCompactNodeTestShardBundles(
       usesExpandedRunnerProfile(options.runnerBackend) &&
       hostedTimeScale < COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT
     ) {
-      const nextScale =
-        hostedTimeScale === 1
-          ? Math.min(
-              COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
-              Math.max(2, Math.ceil(measuredJobs.length / compactJobCap)),
-            )
-          : COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT;
+      const nextScale = Math.min(
+        COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT,
+        Math.max(
+          hostedTimeScale + 1,
+          Math.ceil((hostedTimeScale * measuredJobs.length) / compactJobCap),
+        ),
+      );
       return createCompactNodeTestShardBundles(
         sourceShards,
         { ...options, hostedTimeScale: nextScale },

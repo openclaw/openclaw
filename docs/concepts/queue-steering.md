@@ -34,14 +34,15 @@ checked before model dispatch, including after a failed Code Mode cell. It does 
 extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
-In the Control UI, a waiting steer has a small **Send now** link below its normal
-user bubble. A session writer can use it to interrupt the other supported running tools
-without aborting the run. Each interrupted tool records that the user interrupted
-it; the steer then reaches the next model decision after those results. Repeated
-clicks do not reinject the message or interrupt later work. When a running tool
-cannot safely stop, the runtime does not support tool-only interruption, or no
-tool is running because the model is still answering, the UI shows the steer as
-**Steering…** instead of offering the link, and its hover text explains the wait.
+In the Control UI, each waiting correction shows its status below the message.
+When the runtime reports a running tool, the status reads **Waiting for the
+current step to finish**. Otherwise, it reads "The agent will see this
+before its next reply." Some runtimes cannot report tool activity.
+
+Session writers see **Send now** instead on the newest message that can
+interrupt the running tools without stopping the run. Each interrupted tool
+records the interruption before the next model decision. Repeated clicks do
+not reinject the message or interrupt later work.
 
 Interrupting a local `exec` or a `process` poll only stops the wait: the command
 keeps running as a background process, its exit still wakes the session, and the

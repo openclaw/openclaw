@@ -178,6 +178,7 @@ final class NodeAppModel {
         fileprivate(set) var agentId: String?
         let expiresAtMs: Int64?
         fileprivate(set) var descriptionText: String?
+        fileprivate(set) var detailText: String?
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
@@ -8839,6 +8840,7 @@ extension NodeAppModel {
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description,
+                detailText: presentation.detail,
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue,

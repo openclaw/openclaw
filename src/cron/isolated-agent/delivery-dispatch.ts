@@ -196,7 +196,7 @@ export async function dispatchCronDelivery(
       });
       if (normalized.kind === "deliver") {
         const error = await commitExecutionResult(
-          labelCronDeliveryPayloads(normalized.payload, params.job),
+          labelCronDeliveryPayloads(normalized.payload, params.job, params.cfgWithAgentDefaults),
         );
         if (error) {
           return finish({ kind: "error", error });
@@ -467,7 +467,11 @@ export async function dispatchCronDelivery(
         jobId: params.job.id,
         runStartedAt: params.runStartedAt,
         conversation,
-        payloads: labelCronDeliveryPayloads(deliveryPayloads, params.job),
+        payloads: labelCronDeliveryPayloads(
+          deliveryPayloads,
+          params.job,
+          params.cfgWithAgentDefaults,
+        ),
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });
