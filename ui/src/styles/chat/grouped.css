@@ -1837,6 +1837,8 @@ button.chat-reply-attribution__target:disabled {
   }
 
   .chat-group.user.chat-group--peer {
+    --chat-persistent-footer-opacity: 1;
+
     .chat-group-footer-actions {
       flex-basis: auto;
       justify-content: flex-start;
@@ -1946,10 +1948,6 @@ button.chat-reply-attribution__target:disabled {
       .chat-assistant-attachments *
     ) {
     max-width: 90%;
-  }
-
-  .chat-group.user.chat-group--peer {
-    --chat-persistent-footer-opacity: 1;
   }
 }
 
