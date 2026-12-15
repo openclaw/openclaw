@@ -30,7 +30,7 @@ export function resolveInitialSessionDelivery({
   baseEntry: SessionEntry | undefined;
   entry: SessionEntry | undefined;
 }) {
-  const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
+  const originatingChannelRaw = ctx.OriginatingChannel;
 
   // Automated turns must not replace the conversation's external delivery route.
   const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
