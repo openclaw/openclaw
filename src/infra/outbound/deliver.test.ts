@@ -3015,8 +3015,15 @@ describe("deliverOutboundPayloads", () => {
     const sendMedia = vi
       .fn()
       .mockImplementationOnce(async (ctx: Parameters<OutboundMediaSender>[0]) => {
-        await ctx.onDeliveryResult?.({ channel: "matrix", messageId: "mx-answer" });
-        await ctx.onDeliveryResult?.({ channel: "matrix", messageId: "mx-notice" });
+        for (const messageId of ["mx-answer", "mx-notice"]) {
+          await ctx.onDeliveryResult?.({
+            channel: "matrix",
+            messageId,
+            receipt: createMessageReceiptFromOutboundResults({
+              results: [{ channel: "matrix", messageId }],
+            }),
+          });
+        }
         throw createChannelPartialDeliveryError(new Error("attachment was not delivered"), {
           visibleReplySent: true,
           continueDelivery: true,
@@ -3025,7 +3032,13 @@ describe("deliverOutboundPayloads", () => {
           content: "answer\nnotice",
         });
       })
-      .mockResolvedValueOnce({ channel: "matrix", messageId: "mx-pdf-2" });
+      .mockResolvedValueOnce({
+        channel: "matrix",
+        messageId: "mx-pdf-2",
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ channel: "matrix", messageId: "mx-pdf-2" }],
+        }),
+      });
     setTestOutbound({ sendText, sendMedia });
 
     const delivery = deliverMatrix({
@@ -3053,6 +3066,13 @@ describe("deliverOutboundPayloads", () => {
         "mx-answer",
         "mx-notice",
         "mx-pdf-2",
+      ]);
+      expect(
+        cause.deliveryResult.receipt?.parts.map((part) => [part.platformMessageId, part.index]),
+      ).toEqual([
+        ["mx-answer", 0],
+        ["mx-notice", 1],
+        ["mx-pdf-2", 2],
       ]);
     }
     expect((error as OutboundDeliveryError).results.map((result) => result.messageId)).toEqual([
