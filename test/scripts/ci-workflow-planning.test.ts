@@ -14465,7 +14465,11 @@ describe("ci workflow guards", () => {
 });
 
 describe("shared test-source check execution", () => {
-  const runManifest = (changedPaths: string[], ciTypeGraphNames?: string[]) => {
+  const runManifest = (
+    changedPaths: string[],
+    ciTypeGraphNames?: string[],
+    extensionLintFull = false,
+  ) => {
     const owner = pathToFileURL(path.resolve("scripts/lib/ci-extension-lint-plan.mts")).href;
     const lint = pathToFileURL(path.resolve("scripts/run-oxlint-shards.mts")).href;
     return runCiManifestFixture({
@@ -14475,6 +14479,7 @@ describe("shared test-source check execution", () => {
       runnerProfile: "hybrid",
       changedPaths,
       ciTypeGraphNames,
+      scopeEnv: { OPENCLAW_CI_EXTENSION_LINT_FULL: String(extensionLintFull) },
       changedPlannerSource: `
         import { mkdirSync, writeFileSync } from "node:fs";
         mkdirSync(new URL("../../test/tsconfig/", import.meta.url), { recursive: true });
@@ -14490,14 +14495,34 @@ describe("shared test-source check execution", () => {
   };
 
   it.each([
-    [
-      "extensions/codex/src/session-catalog-index.test.ts",
-      "extensions/codex/src/session-catalog-rollouts.test.ts",
-      "extensions/codex/src/session-catalog-index.test-support.ts",
-    ],
-    ["src/shared.test-support.ts", "src/runtime.ts"],
-  ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
-    const graphs = ["core", "extensions-test"];
+    {
+      changedPaths: [
+        "extensions/codex/src/session-catalog-index.test.ts",
+        "extensions/codex/src/session-catalog-rollouts.test.ts",
+        "extensions/codex/src/session-catalog-index.test-support.ts",
+      ],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: ["src/shared.test-support.ts", "src/runtime.ts"],
+      graphs: ["core", "extensions-test"],
+    },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-inventory.mts",
+        "test/scripts/ci-node-test-volume.test.ts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
+    {
+      changedPaths: [
+        "scripts/lib/ci-node-test-capacity.mts",
+        "scripts/lib/ci-node-test-groups-codec.mts",
+        "scripts/lib/ci-node-test-plan.mts",
+      ],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
+  ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
@@ -14537,6 +14562,18 @@ describe("shared test-source check execution", () => {
     ["test/helpers/shared.ts"],
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
+    ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/planner.mts", "tsconfig.json"],
+    ["scripts/lib/planner.mjs"],
+    ["scripts/lib/planner.mts"],
+    ["scripts/generate-kysely-types.mts"],
+    ["scripts/run-tsgo-core-test-shards.mts"],
+    ["scripts/lib/tsgo-core-test-shards.mts"],
+    ["scripts/ci-check-plan.mts"],
+    ["scripts/check-tsgo-core-boundary.mts"],
+    ["scripts/run-tsgo.mts"],
+    ["scripts/lib/local-check-runtime.mts"],
+    ["scripts/lib/tsgo-sparse-guard.mts"],
   ])("retains full execution for %j", (...changedPaths) => {
     const manifest = runManifest(changedPaths);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14550,6 +14587,26 @@ describe("shared test-source check execution", () => {
         expect.objectContaining({ task: "test-types" }),
       ]),
     );
+    expect(
+      rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
+    ).toBe(true);
+  });
+
+  it("preserves full checks when full extension lint is forced", () => {
+    const manifest = runManifest(
+      ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
+      undefined,
+      true,
+    );
+    expect(manifest.status, manifest.output).toBe(0);
+    const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
+    expect(input.preserveFullChecks).toBe(true);
+    expect(input.typeGraphBoundaryOwner).toBe("additional-checks");
+    expect(input.extensionLintMode).toBe("full");
+    expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix")).toEqual(
+      input.coreTypeMatrix,
+    );
+    const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
     expect(
       rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
     ).toBe(true);
