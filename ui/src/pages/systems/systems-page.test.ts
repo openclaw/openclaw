@@ -66,6 +66,12 @@ function harness(
     "environments.list": async () => ({ environments: await inventory() }),
     "system.info": () => systemInfo,
     "node.list": () => ({ nodes: nodes() }),
+    "systems.history": () => ({
+      sampledAtMs: Date.now(),
+      intervalMs: 60_000,
+      gateway: [],
+      nodes: [],
+    }),
     "desktop.observe": () => ({
       transport: "rfb",
       wsPath: "/desktop/proof",
@@ -89,6 +95,7 @@ function harness(
         "environments.list",
         "node.list",
         "system.info",
+        "systems.history",
         "desktop.observe",
         "config.get",
         "config.patch",
@@ -676,7 +683,8 @@ describe("Systems workspace", () => {
     });
     gateway.publishEvent("node.hostStats", { nodeId: "offline", hostStats: stats });
     await waitForSolid(() => expect(reading(page, "network")).toBe("2.0 KB/s"));
-    expect(reading(page, "load")).toBe("4.00");
+    // The newest report has no load: unknown now, while the line keeps the older readings.
+    expect(reading(page, "load")).toBe("—");
     expect(
       metricSeries(controller.telemetryHistory(node.id), "load", 0).map((point) => point.value),
     ).toEqual([2, 4, null]);
@@ -685,7 +693,7 @@ describe("Systems workspace", () => {
     await controller.refresh();
     flush();
     await waitForContent(page, ".systems-screen", "Its last reported information is shown.");
-    expect(reading(page, "load")).toBe("4.00");
+    expect(reading(page, "load")).toBe("—");
     expect(connect).not.toHaveBeenCalled();
   });
 

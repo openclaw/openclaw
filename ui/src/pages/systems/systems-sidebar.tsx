@@ -239,7 +239,7 @@ function SystemsInventory(props: { controller: Systems }) {
           </span>
         </span>
         <Show when={busy() !== undefined}>
-          <span class="systems-machine__busy">{busy()}%</span>
+          <span class="systems-machine__busy systems-num">{busy()}%</span>
         </Show>
       </button>
     );
@@ -260,21 +260,26 @@ function SystemsInventory(props: { controller: Systems }) {
   const offlineMachines = createMemo(() =>
     byName() ? [] : machines().filter((row) => row.environment.status !== "available"),
   );
+  // Only available device folders whose machine is listed fold into it; any other worker
+  // (transitional, failed, or with an unknown host) keeps its own row and status.
+  const foldedHost = (row: SystemsInventoryRow) => {
+    const hostId = workerHostId(row);
+    return hostId && row.environment.status === "available"
+      ? controller().state.rows.find((candidate) => candidate.environment.id === hostId)
+      : undefined;
+  };
   const workspaces = createMemo(() => {
-    const byHost = new Map<string, number>();
+    const byHost = new Map<SystemsInventoryRow, number>();
     for (const row of rows()) {
-      const host = workerHostId(row);
-      if (host && row.environment.status === "available") {
+      const host = foldedHost(row);
+      if (host) {
         byHost.set(host, (byHost.get(host) ?? 0) + 1);
       }
     }
-    return [...byHost].flatMap(([hostId, count]) => {
-      const host = controller().state.rows.find((row) => row.environment.id === hostId);
-      return host ? [{ host, count }] : [];
-    });
+    return [...byHost].map(([host, count]) => ({ host, count }));
   });
   const cloudWorkers = createMemo(() =>
-    rows().filter((row) => !isMachine(row) && workerHostId(row) === undefined),
+    rows().filter((row) => !isMachine(row) && foldedHost(row) === undefined),
   );
   const fleetSummary = createMemo(() => {
     const online = controller().state.rows.filter(
@@ -328,7 +333,7 @@ function SystemsInventory(props: { controller: Systems }) {
           placement="bottom-end"
           label={t("systems.filterSort")}
           triggerClass={[
-            "systems-filter__sort systems-small-icon sidebar-session-sort",
+            "systems-filter__sort systems-small-icon systems-focus sidebar-session-sort",
             { "sidebar-session-sort--filtered": controller().state.statusFilter !== "all" },
           ]}
           triggerAttributes={{ title: t("systems.filterSort") }}
@@ -347,7 +352,7 @@ function SystemsInventory(props: { controller: Systems }) {
         />
         <button
           type="button"
-          class="systems-filter__refresh systems-small-icon"
+          class="systems-filter__refresh systems-small-icon systems-focus"
           aria-label={t("systems.refresh")}
           disabled={inventoryRead.pending() || !controller().connected()}
           onClick={() => void controller().refresh("manual")}

@@ -163,8 +163,8 @@ suite.define(() => {
           expect(await order()).toEqual(["Gateway machine", ...neighbours, "Studio Mac"]);
           await gateway.setMethodResponse("environments.list", machines(false));
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {});
-          await expect.poll(() => neighbour.getAttribute("data-status")).toBe("unavailable");
-          expect(await order()).toEqual(["Gateway machine", "Studio Mac"]);
+          await expect.poll(order).toEqual(["Gateway machine", "Studio Mac"]);
+          expect(await neighbour.count()).toBe(0);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             await page.screenshot({
               path:

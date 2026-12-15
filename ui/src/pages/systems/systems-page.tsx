@@ -122,12 +122,19 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
 
 function RangeControl(props: { controller: Systems }) {
   return (
-    <div class="systems-range" role="group" aria-label={t("systems.range")}>
+    <div
+      class="settings-segmented settings-segmented--compact"
+      role="group"
+      aria-label={t("systems.range")}
+    >
       <For each={SYSTEMS_RANGES}>
         {(range) => (
           <button
             type="button"
-            class="systems-focus"
+            class={[
+              "settings-segmented__btn systems-num",
+              { "settings-segmented__btn--active": props.controller.state.range === range.id },
+            ]}
             aria-pressed={props.controller.state.range === range.id ? "true" : "false"}
             onClick={() => props.controller.setRange(range.id)}
           >
@@ -205,10 +212,10 @@ function SystemsWorkspace(props: {
         title={title()}
         subtitle={subtitle()}
         actions={
-          <Show when={controller().connected() && inventoryKnown() && (overview() || row())}>
+          <Show when={controller().connected() && (!inventoryKnown() || overview() || row())}>
             <div class="systems-actions">
               <RangeControl controller={controller()} />
-              <Show when={!overview() && row()?.environment.desktop}>
+              <Show when={!overview() && controller().canViewScreen(row())}>
                 <button
                   type="button"
                   class="btn btn--sm systems-focus"
@@ -236,6 +243,8 @@ function SystemsWorkspace(props: {
                   <div class="systems-callout systems-callout--error" role="alert">
                     {formatUiError(error())}
                     <button
+                      type="button"
+                      class="btn btn--sm"
                       onClick={() => void controller().refresh("manual")}
                       disabled={props.inventoryRead.pending()}
                     >

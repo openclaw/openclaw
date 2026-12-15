@@ -197,7 +197,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
         </For>
         <Show when={online().length < 2}>
           <div class="systems-card systems-card--add">
-            <Icon name="plus" />
+            <Icon name="plus" style={{ width: "18px", height: "18px" }} />
             <strong>{t("systems.addMachine")}</strong>
             <p>{t("systems.addMachineHint")}</p>
             <code>openclaw node run --pair …</code>
@@ -304,9 +304,12 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
           .join(" · ")}
       </p>
       <div class="systems-card__busy">
-        <span class="systems-card__percent systems-num">
-          {busy() === undefined ? "—" : `${busy()}%`}
-        </span>
+        <Show
+          when={busy() !== undefined}
+          fallback={<span class="systems-card__percent systems-num">—</span>}
+        >
+          <span class="systems-card__percent systems-num">{busy()}%</span>
+        </Show>
         <span class="systems-num muted">
           {t("systems.busyLoad", { load: formatLoad(stats()?.loadAverage?.[0]) })}
         </span>

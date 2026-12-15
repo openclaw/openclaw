@@ -67,12 +67,9 @@ export class HostStatsHistory {
     );
     const pick = (series: readonly SystemsHostSample[]) =>
       series.filter((sample) => sample.atMs >= after);
+    this.prune(nowMs);
     const nodes: SystemsHistoryResult["nodes"] = [];
     for (const [nodeId, series] of this.nodes) {
-      if ((series.at(-1)?.atMs ?? 0) < nowMs - SYSTEMS_HISTORY_MAX_WINDOW_MS) {
-        this.nodes.delete(nodeId);
-        continue;
-      }
       const samples = pick(series);
       if (samples.length > 0) {
         nodes.push({ nodeId, samples });
@@ -86,6 +83,15 @@ export class HostStatsHistory {
     };
   }
 
+  /** Drops nodes silent for the whole retention window, so departed machines do not accumulate. */
+  prune(nowMs: number): void {
+    for (const [nodeId, series] of this.nodes) {
+      if ((series.at(-1)?.atMs ?? 0) < nowMs - SYSTEMS_HISTORY_MAX_WINDOW_MS) {
+        this.nodes.delete(nodeId);
+      }
+    }
+  }
+
   /** Samples the Gateway machine on the node publishing cadence until the returned stop runs. */
   startGatewaySampling(sample: () => Promise<NodeHostStatsPayload>): () => void {
     let stopped = false;
@@ -94,7 +100,9 @@ export class HostStatsHistory {
       try {
         const stats = await sample();
         if (!stopped) {
-          this.recordGateway(stats, Date.now());
+          const nowMs = Date.now();
+          this.recordGateway(stats, nowMs);
+          this.prune(nowMs);
         }
       } catch (error) {
         if (!failureLogged) {

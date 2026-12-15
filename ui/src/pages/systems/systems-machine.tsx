@@ -13,6 +13,7 @@ import {
   latestValue,
   metricSeries,
   systemFacts,
+  systemIsStale,
   systemMeasurements,
   volumeSeries,
   type SeriesPoint,
@@ -50,6 +51,7 @@ export function HistoryError(props: { controller: Systems }) {
           <button
             type="button"
             class="btn btn--sm systems-focus"
+            aria-label={t("systems.retryHistory")}
             onClick={() => props.controller.retryHistory()}
           >
             {t("systems.retry")}
@@ -73,14 +75,12 @@ export function SystemsMachinePage(props: {
   const facts = createMemo(() => systemFacts(props.row));
   const stats = () => systemMeasurements(props.row);
   const history = () => controller().telemetryHistory(props.row.environment.id);
+  // Offline machines say so in the screen card; a connected one that stopped reporting says so here.
+  const stale = () =>
+    props.row.environment.status === "available" &&
+    systemIsStale(props.row, controller().sampledAtMs(), props.now);
   const from = () => props.now - rangeMs(controller());
-  const canView = () =>
-    Boolean(
-      props.row.environment.desktop &&
-      props.row.environment.status === "available" &&
-      controller().desktopAvailable() &&
-      props.presented,
-    );
+  const canView = () => controller().canViewScreen(props.row) && props.presented;
   const charts = createMemo((): ChartRow[] => {
     const samples = history();
     const start = from();
@@ -217,8 +217,21 @@ export function SystemsMachinePage(props: {
           <HistoryError controller={controller()} />
           <Show
             when={stats()}
-            fallback={<p class="systems-panel__empty">{t("systems.noTelemetry")}</p>}
+            fallback={
+              <p class="systems-panel__empty" role="status">
+                {t(
+                  controller().telemetryLoading(props.row)
+                    ? "systems.telemetryLoading"
+                    : "systems.noTelemetry",
+                )}
+              </p>
+            }
           >
+            <Show when={stale()}>
+              <p class="systems-charts__stale" role="status">
+                {t("systems.staleReadings")}
+              </p>
+            </Show>
             <For each={charts()} keyed={(chart) => chart.id}>
               {(chart) => {
                 const primary = () => chart().lines[0]!.points;

@@ -214,14 +214,9 @@ function readSeries(
   return points;
 }
 
+/** The newest reading; a newest sample without this metric is unknown, not the older value. */
 export function latestValue(points: readonly SeriesPoint[]): number | undefined {
-  for (let index = points.length - 1; index >= 0; index -= 1) {
-    const value = points[index]!.value;
-    if (value !== null) {
-      return value;
-    }
-  }
-  return undefined;
+  return points.at(-1)?.value ?? undefined;
 }
 
 /** Sums one metric across machines at each sample time, carrying each machine's last value. */
@@ -235,15 +230,20 @@ export function fleetSeries(
     (a, b) => a - b,
   );
   const cursors = series.map(() => 0);
-  const last = series.map((): number | undefined => undefined);
+  const last = series.map((): SeriesPoint | undefined => undefined);
+  // A machine's last value carries only until its reporting gap would break its own line;
+  // an instant with no fresh contribution is a gap, not zero.
   return times.map((at) => {
-    let total = 0;
+    let total: number | null = null;
     series.forEach((points, index) => {
       while (cursors[index]! < points.length && points[cursors[index]!]!.at <= at) {
-        last[index] = points[cursors[index]!]!.value ?? undefined;
+        last[index] = points[cursors[index]!];
         cursors[index]! += 1;
       }
-      total += last[index] ?? 0;
+      const point = last[index];
+      if (point && point.value !== null && at - point.at <= SYSTEMS_SAMPLE_GAP_MS) {
+        total = (total ?? 0) + point.value;
+      }
     });
     return { at, value: total };
   });

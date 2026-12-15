@@ -118,7 +118,7 @@ type RelatedEntry =
 export function RelatedSessions(props: { controller: Systems; row: SystemsInventoryRow }) {
   const entries = createMemo((): RelatedEntry[] => {
     const rows = props.controller.state.rows;
-    const sessions = machineSessions(props.row, rows);
+    const sessions = machineSessions(props.row, rows, { retained: true });
     // A cached roster can miss recently attached sessions, so only a live one resolves names.
     const liveRoster = !props.controller.context.sessions.state.resultCached;
     const workers = [
@@ -154,9 +154,9 @@ export function RelatedSessions(props: { controller: Systems; row: SystemsInvent
             entry.kind === "session" ? (
               <SessionLink controller={props.controller} relation={entry.relation} />
             ) : (
-              <span class="systems-session-link" title={entry.id}>
+              <span class="systems-session-link">
                 <span class="systems-session-link__title text-ellipsis systems-num">
-                  {shortIdentifier(entry.id)}
+                  {entry.id}
                 </span>
                 <span class="muted">{t("systems.attachedSession")}</span>
               </span>

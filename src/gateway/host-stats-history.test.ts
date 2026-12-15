@@ -70,3 +70,16 @@ it("bounds requested windows", () => {
   expect(validateSystemsHistoryParams({ windowMs: 7 * 60 * MINUTE })).toBe(false);
   expect(validateSystemsHistoryParams({ nodeId: "x" })).toBe(false);
 });
+
+it("forgets silent machines on the Gateway sampling tick, without any history read", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(7 * 60 * MINUTE);
+  const history = new HostStatsHistory();
+  history.recordNode("departed", stats(1), 0);
+  history.recordNode("present", stats(1), 7 * 60 * MINUTE);
+  const nodes = (history as unknown as { nodes: Map<string, unknown> }).nodes;
+  const stop = history.startGatewaySampling(async () => stats(5));
+  await vi.advanceTimersByTimeAsync(0);
+  stop();
+  expect([...nodes.keys()]).toEqual(["present"]);
+});

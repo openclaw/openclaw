@@ -136,6 +136,11 @@ export function createSystems(context: ApplicationContext) {
   const loading = () => inventoryRequest.pending;
 
   const desktopAvailable = () => current() && isDesktopPanelAvailable(context.gateway.snapshot);
+  // The one viewing decision shared by the header action and the machine page's viewer.
+  const canViewScreen = (row: SystemsInventoryRow | undefined) =>
+    Boolean(row?.environment.desktop && row.environment.status === "available") &&
+    connected() &&
+    desktopAvailable();
 
   const selected = () =>
     current() ? state.rows.find((row) => row.environment.id === state.selectedId) : undefined;
@@ -533,6 +538,7 @@ export function createSystems(context: ApplicationContext) {
       return inventoryRequest.read;
     },
     desktopAvailable,
+    canViewScreen,
     desktopAccessDenied: () =>
       !hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
     selected,

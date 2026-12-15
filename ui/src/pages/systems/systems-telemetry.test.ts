@@ -110,7 +110,8 @@ describe("metricSeries", () => {
         { at: 0, value: 5 },
         { at: 1, value: null },
       ]),
-    ).toBe(5);
+    ).toBeUndefined();
+    expect(latestValue([{ at: 0, value: 5 }])).toBe(5);
   });
 });
 
@@ -122,6 +123,23 @@ describe("fleetSeries", () => {
       { at: 0, value: 1 },
       { at: 1, value: 11 },
       { at: 2, value: 13 },
+    ]);
+  });
+
+  it("leaves unknown instants as gaps and stops carrying a silent machine", () => {
+    const quiet = [sample(0, { loadAverage: [2, 0, 0] })];
+    const busy = [
+      sample(0, { loadAverage: [1, 0, 0] }),
+      sample(10 * MINUTE, { loadAverage: [3, 0, 0] }),
+    ];
+    expect(fleetSeries([quiet, busy], "load", 0)).toEqual([
+      { at: 0, value: 3 },
+      { at: 10 * MINUTE - 1, value: null },
+      { at: 10 * MINUTE, value: 3 },
+    ]);
+    expect(fleetSeries([[sample(0)], [sample(MINUTE)]], "load", 0)).toEqual([
+      { at: 0, value: null },
+      { at: MINUTE, value: null },
     ]);
   });
 });
