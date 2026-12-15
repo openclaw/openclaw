@@ -1087,7 +1087,7 @@ it("preserves an expressly configured legacy custom bind", async () => {
   expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
-it("reopens its own legacy workspace with protected skill submounts", async () => {
+it("reopens its own legacy workspace with protected skills and unrelated support mounts", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   const layout = resolveSandboxWorkspaceLayoutPaths({
@@ -1103,6 +1103,12 @@ it("reopens its own legacy workspace with protected skill submounts", async () =
   });
   mounts = [
     { Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true },
+    {
+      Type: "bind",
+      Source: path.join(state.root, "tmp", "agent-git"),
+      Destination: "/openclaw/git-tools",
+      RW: false,
+    },
     ...["skills", ".agents/skills"].map((directory) => ({
       Type: "bind",
       Source: path.join(layout.workspaceDir, directory),

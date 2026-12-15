@@ -490,6 +490,14 @@ export async function assertLegacySharedWorkspaceRetired(
           readOnly: true,
         });
       }
+      const ownsRequestedWorkspace =
+        !namespaced &&
+        layoutOwner?.entry.sessionKey === params.scopeKey &&
+        layoutOwner.entry.workspaceDir !== undefined &&
+        layoutOwner.entry.workspaceDir.length > 0 &&
+        getSandboxHostPathPolicyKey(
+          resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
+        ) === getSandboxHostPathPolicyKey(requestedWorkspace);
       // Browser images keep their image workdir, so inspect all mounts
       // rather than infer the legacy workspace from Config.WorkingDir.
       if (
@@ -499,12 +507,7 @@ export async function assertLegacySharedWorkspaceRetired(
           }
           const sourceKey = runtimeSource(mount.source);
           if (
-            !namespaced &&
-            layoutOwner?.entry.sessionKey === params.scopeKey &&
-            layoutOwner.entry.workspaceDir &&
-            getSandboxHostPathPolicyKey(
-              resolveSandboxHostPathViaExistingAncestor(layoutOwner.entry.workspaceDir),
-            ) === getSandboxHostPathPolicyKey(requestedWorkspace) &&
+            ownsRequestedWorkspace &&
             sources.some((candidate) => isPathInside(candidate, sourceKey))
           ) {
             return false;
@@ -527,7 +530,10 @@ export async function assertLegacySharedWorkspaceRetired(
               `Cannot establish physical workspace separation for unregistered legacy sandbox ${id}. Preserve it and finish recovery through its original Gateway.`,
             );
           }
-          return mountOverlaps || Boolean(runtime && relevant(runtime, recorded));
+          return (
+            mountOverlaps ||
+            Boolean(!ownsRequestedWorkspace && runtime && relevant(runtime, recorded))
+          );
         })
       ) {
         continue;
