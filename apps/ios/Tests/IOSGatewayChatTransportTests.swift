@@ -1269,6 +1269,63 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test @MainActor
+    func `clearing an unapplied project offline queues the first message with its attachment`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "draft-project-offline")
+        let contract = "per-sender|main|system"
+        try await self.withSessionTransport(healthOK: true) { transport, recorder in
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:reviewer:sample",
+                transport: transport,
+                sessionRoutingContract: contract,
+                outbox: store)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            let key = model.sessionKey
+            let text = "Save this for later"
+            let data = Data("offline notes".utf8)
+            model.input = text
+            model.attachments = [OpenClawPendingAttachment(
+                url: nil, data: data, fileName: "notes.pdf", mimeType: "application/pdf", preview: nil)]
+            await model.persistComposerDraft()
+            model.selectNewChatDraftProject(
+                OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true),
+                for: key)
+            await transport.gateway.disconnect()
+            try #require(model.healthOK)
+            try self.expectOfflineWorkspaceAction(for: model)
+            model.selectNewChatDraftProject(nil, for: key, offline: true)
+            try #require(model.sessionKey == key)
+            #expect(model.newChatDraftProject == nil)
+            let send = try #require(model.send())
+            await send.value
+            let commands = await store.loadCommands()
+            try #require(commands.count == 1)
+            #expect(commands[0].status == .queued)
+            #expect(commands[0].deliverySessionKey == key)
+            #expect(commands[0].routingContract == contract)
+            #expect(commands[0].text == text)
+            #expect(commands[0].attachments.map(\.data) == [data])
+            #expect(await recorder.all().allSatisfy { $0.method != "sessions.create" && $0.method != "chat.send" })
+        }
+    }
+
+    @MainActor
+    private func expectOfflineWorkspaceAction(for model: OpenClawChatViewModel) throws {
+        let appModel = NodeAppModel()
+        try #require(!appModel.isOperatorGatewayConnected)
+        let picker = ChatDraftProjectPicker(viewModel: model, agentID: "reviewer")
+            .environment(appModel)
+        let host = UIHostingController(rootView: picker)
+        #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
+    }
+
     enum RestoredDestination: CaseIterable {
         case project, workspace, existingChat, boundWithoutHistory, missingWithoutHistory, unresolved
     }
@@ -1297,27 +1354,23 @@ struct IOSGatewayChatTransportTests {
             await model.bootstrapTask?.value
             await model.composerDraftSync.load?.value
             try #require(model.input == text)
-            if destination == .unresolved {
-                #expect(!model.canSend)
-                #expect(model.restoredDraftBindingUnknown)
-                model.keepRestoredDraftInChat(for: key)
-            }
-            if [.existingChat, .boundWithoutHistory, .unresolved].contains(destination) {
+            if [.existingChat, .boundWithoutHistory].contains(destination) {
                 #expect(!model.isNewChatDraft)
                 model.selectNewChatDraftProject(nil, for: key)
                 await model.composerDraftWrites?.value
                 #expect(model.sessionKey == key)
                 #expect(model.input == text)
             } else {
+                if destination == .unresolved {
+                    model.load()
+                    await model.bootstrapTask?.value
+                    #expect(model.sessionKey == key)
+                    #expect(model.input == text)
+                }
                 #expect(model.canSelectNewChatDraftProject)
-                #expect(!model.restoredDraftBindingUnknown)
+                #expect(model.restoredDraftBindingUnknown == (destination == .unresolved))
                 if destination == .workspace {
-                    let appModel = NodeAppModel()
-                    try #require(!appModel.isOperatorGatewayConnected)
-                    let picker = ChatDraftProjectPicker(viewModel: model, agentID: "reviewer")
-                        .environment(appModel)
-                    let host = UIHostingController(rootView: picker)
-                    #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
+                    try self.expectOfflineWorkspaceAction(for: model)
                 }
                 #expect(!model.canChangeNewChatDraftAgent)
                 try #require(!model.startNewChatDraft(agentID: "other"))

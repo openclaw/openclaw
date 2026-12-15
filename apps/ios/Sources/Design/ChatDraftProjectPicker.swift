@@ -11,7 +11,13 @@ struct ChatDraftProjectPicker: View {
     @State private var route: GatewayNodeSessionRoute?
     @State private var showsProjects = false
 
+    static func offersLocalDestination(for model: OpenClawChatViewModel, connected: Bool) -> Bool {
+        model.requiresNewChatDestination ||
+            (!connected && model.newChatDraftProject != nil && model.canSelectNewChatDraftProject)
+    }
+
     private var title: String {
+        if self.viewModel.restoredDraftBindingUnknown { return String(localized: "Choose new chat destination") }
         if self.viewModel.requiresNewChatDestination { return String(localized: "Choose destination") }
         return self.viewModel.newChatDraftProject?.name ?? String(localized: "Choose project")
     }
@@ -19,14 +25,12 @@ struct ChatDraftProjectPicker: View {
     var body: some View {
         VStack(spacing: 0) {
             if self.viewModel.restoredDraftBindingUnknown, !self.viewModel.isLoading {
-                let key = self.viewModel.sessionKey
-                Button {
-                    self.viewModel.keepRestoredDraftInChat(for: key)
-                } label: {
-                    Text("Keep in this chat").font(OpenClawType.subheadSemiBold)
-                        .frame(minHeight: 44)
-                }
-                .disabled(!self.viewModel.canSelectNewChatDraftProject)
+                Text("Couldn’t verify this chat. Retry when connected or start a new chat.")
+                    .font(OpenClawType.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
             }
             if self.route != nil, self.appModel.isOperatorGatewayConnected {
                 Button {
@@ -50,10 +54,16 @@ struct ChatDraftProjectPicker: View {
                 .accessibilityValue(self.viewModel.requiresNewChatDestination
                     ? self.title : self.viewModel.newChatDraftProject?.name ?? String(localized: "Agent workspace"))
                 .accessibilityIdentifier("chat-draft-project-picker")
-            } else if self.viewModel.requiresNewChatDestination {
+            } else if Self.offersLocalDestination(
+                for: self.viewModel,
+                connected: self.appModel.isOperatorGatewayConnected)
+            {
                 let key = self.viewModel.sessionKey
                 Button {
-                    self.viewModel.selectNewChatDraftProject(nil, for: key)
+                    self.viewModel.selectNewChatDraftProject(
+                        nil,
+                        for: key,
+                        offline: !self.appModel.isOperatorGatewayConnected)
                 } label: {
                     Label(
                         self.viewModel.restoredDraftBindingUnknown

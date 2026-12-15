@@ -1251,13 +1251,6 @@ extension OpenClawChatViewModel {
         self.requiresNewChatDestination && !self.hasLoadedLiveHistory && self.verifiedMissingDraftKey != self.sessionKey
     }
 
-    public func keepRestoredDraftInChat(for key: String) {
-        guard self.sessionKey == key, self.restoredDraftBindingUnknown, self.canSelectNewChatDraftProject else {
-            return
-        }
-        self.restoredLocalDraftKey = nil
-    }
-
     func resolveRestoredDraftBinding(for session: SessionSnapshot) async {
         guard self.restoredDraftBindingUnknown, let gateway = self.transport as? any OpenClawChatGatewayTransport,
               let key = self.composerDraftKey else { return }
@@ -1297,7 +1290,11 @@ extension OpenClawChatViewModel {
             (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
     }
 
-    public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
+    public func selectNewChatDraftProject(
+        _ project: OpenClawChatDraftProject?,
+        for key: String,
+        offline: Bool = false)
+    {
         guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
         let draft: NewChatDraft
         if self.requiresNewChatDestination {
@@ -1305,6 +1302,7 @@ extension OpenClawChatViewModel {
         } else {
             guard let current = self.newChatDraft, current.project != project else { return }
             guard current.projectCreationAttempted else {
+                if offline { self.applyTransportHealth(false) }
                 self.newChatDraft?.project = project
                 return
             }

@@ -492,7 +492,10 @@ struct ChatProTab: View {
     }
 
     private func composerAccessory(for viewModel: OpenClawChatViewModel) -> AnyView? {
-        if viewModel.requiresNewChatDestination {
+        if ChatDraftProjectPicker.offersLocalDestination(
+            for: viewModel,
+            connected: self.appModel.isOperatorGatewayConnected)
+        {
             return AnyView(self.draftProjectPicker(for: viewModel))
         }
         guard !viewModel.isNewChatDraft else { return nil }
@@ -544,7 +547,10 @@ struct ChatProTab: View {
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
             }
-            if !viewModel.requiresNewChatDestination {
+            if !ChatDraftProjectPicker.offersLocalDestination(
+                for: viewModel,
+                connected: self.appModel.isOperatorGatewayConnected)
+            {
                 self.draftProjectPicker(for: viewModel)
             }
         }
