@@ -46,13 +46,13 @@ struct DeepLinkAgentPromptAlert: ViewModifier {
                     Text("Cancel")
                         .font(OpenClawType.subheadSemiBold))
                 {
-                    self.appModel.declinePendingAgentDeepLinkPrompt()
+                    self.appModel.declinePendingAgentDeepLinkPrompt(id: prompt.id)
                 },
                 secondaryButton: .default(
                     Text("Run")
                         .font(OpenClawType.subheadSemiBold))
                 {
-                    Task { await self.appModel.approvePendingAgentDeepLinkPrompt() }
+                    Task { await self.appModel.approvePendingAgentDeepLinkPrompt(id: prompt.id) }
                 })
         }
     }

@@ -89,7 +89,6 @@ enum GatewaySessionPhase: Equatable {
     /// `reconnect` is false only for the first attempt after a stop or a new connect.
     case connecting(reconnect: Bool)
     case connected(GatewaySessionInfo)
-    /// Stops both reconnect loops until the user resumes, connects, or disconnects.
     case paused(GatewayConnectionProblem)
 
     var connectedInfo: GatewaySessionInfo? {
@@ -147,6 +146,13 @@ struct GatewayConnection: Equatable {
         self.node.pausedProblem ?? self.operator.pausedProblem
     }
 
+    func isPaused(for role: GatewaySessionRole) -> Bool {
+        let own = role == .node ? self.node : self.operator
+        let peer = role == .node ? self.operator : self.node
+        return own.pausedProblem != nil ||
+            peer.pausedProblem.map { !$0.needsPairingApproval } == true
+    }
+
     /// Automatic pairing retries may run only when every pause is a pairing-approval pause; a rate
     /// limit or rejected credential on either session waits for the user.
     var isPausedOnlyForPairing: Bool {
@@ -163,6 +169,7 @@ final class NodeAppModel {
         let messagePreview: String
         let urlPreview: String
         let request: AgentDeepLink
+        let nodeRoute: GatewayNodeSessionRoute?
     }
 
     struct ExecApprovalPrompt: Identifiable, Equatable, Codable {
@@ -502,10 +509,13 @@ final class NodeAppModel {
         self.reconnectDisposition != .explicitlyDisconnected
     }
 
-    /// Rate limits and rejected credentials are per device, so either session's pause stops both
-    /// reconnect loops and every automatic reconnect.
     var canAutoReconnect: Bool {
-        self.reconnectAllowed && !self.connection.isPaused &&
+        self.allowsAutomaticReconnect()
+    }
+
+    private func allowsAutomaticReconnect(owner: GatewaySessionRole? = nil) -> Bool {
+        let paused = owner.map { self.connection.isPaused(for: $0) } ?? self.connection.isPaused
+        return self.reconnectAllowed && !paused &&
             self.gatewayPreconnectProblem?.problem.pauseReconnect != true
     }
 
@@ -3897,6 +3907,7 @@ extension NodeAppModel {
         }
 
         self.gatewayRouteGeneration &+= 1
+        self.retireAgentDeepLinkPrompts()
         self.stopNodeHostStatsPublisher()
         self.activeGatewayConnectConfig = nextConfig
         // Each started loop is attempting from here. Without an operator loop (bootstrap pairing)
@@ -3979,6 +3990,7 @@ extension NodeAppModel {
         self.talkMode.updateGatewayConnected(false)
         self.voiceWake.discardCaptureForRouteChange()
         self.gatewayRouteGeneration &+= 1
+        self.retireAgentDeepLinkPrompts()
         self.stopNodeHostStatsPublisher()
         nodeGatewayTask?.cancel()
         self.nodeGatewayTask = nil
@@ -4236,20 +4248,17 @@ extension NodeAppModel {
         return true
     }
 
-    /// A pause owns retries. GatewayChannel's own watchdog judges some credential rejections
-    /// recoverable and would keep reconnecting a dropped session on its backoff, so stop every
-    /// session that is not connected. A connected session keeps its socket.
     private func stopReconnectingSessions() {
-        let stopNode = self.connection.node.connectedInfo == nil
-        let stopOperator = self.connection.operator.connectedInfo == nil
-        Task {
-            if stopNode { await self.nodeGateway.disconnect() }
-            if stopOperator { await self.operatorGateway.disconnect() }
+        Task { [generation = self.gatewayRouteGeneration] in
+            for role in [GatewaySessionRole.node, .operator] {
+                guard self.gatewayRouteGeneration == generation else { return }
+                guard self.connection.isPaused(for: role), !self.isGatewayConnected(role) else { continue }
+                let session = role == .node ? self.nodeGateway : self.operatorGateway
+                await session.disconnect()
+            }
         }
     }
 
-    /// Both reconnect loops wait while paused, so leaving the pause lets them attempt on their next poll.
-    /// Pass a role to leave only that session's pause.
     func resumeAfterUserAction(only role: GatewaySessionRole? = nil) {
         if role != .operator, self.connection.node.pausedProblem != nil { self.connection.node = .idle }
         if role != .node, self.connection.operator.pausedProblem != nil { self.connection.operator = .idle }
@@ -4620,7 +4629,7 @@ extension NodeAppModel {
     }
 
     private func gatewayReconnectWait(owner: GatewaySessionRole) -> GatewayReconnectWait? {
-        if self.canAutoReconnect {
+        if self.allowsAutomaticReconnect(owner: owner) {
             let source = owner == .node ? "node_loop" : "operator_loop"
             if self.shouldPauseReconnectLoopInBackground(source: source) {
                 return .backgroundSuppression
@@ -4638,7 +4647,7 @@ extension NodeAppModel {
         }
         let waiting = Observations {
             if wait == .operatorSignIn {
-                !self.isGatewayConnected(.operator) && !self.connection.isPaused &&
+                !self.isGatewayConnected(.operator) && !self.connection.isPaused(for: owner) &&
                     self.operatorGatewayProblem?.needsPairingApproval != true &&
                     self.operatorGatewayTask != nil
             } else if wait == .backgroundSuppression {
@@ -5274,14 +5283,15 @@ extension NodeAppModel {
                                        self.operatorGatewayTask != nil
                                     {
                                         await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
-                                        try Task.checkCancellation()
-                                        guard !self.connection.isPaused,
-                                              self.isGatewayConnected(.operator) ||
-                                              self.operatorGatewayProblem?.needsPairingApproval == true,
-                                              await ingressAuthorization.isCurrent()
+                                        guard self.isGatewayConnected(.operator) ||
+                                            self.operatorGatewayProblem?.needsPairingApproval == true
                                         else { throw CancellationError() }
                                     }
                                 }
+                                try Task.checkCancellation()
+                                guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+                                      self.allowsAutomaticReconnect(owner: .node), ingressAuthorization.isCurrent()
+                                else { throw CancellationError() }
                                 return headers
                             }
                             return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
@@ -10279,6 +10289,11 @@ extension NodeAppModel {
         return self.pendingGatewaySetupLink
     }
 
+    private func retireAgentDeepLinkPrompts() {
+        self.pendingAgentDeepLinkPrompt = nil
+        self.queuedAgentDeepLinkPrompt = nil
+    }
+
     private func handleAgentDeepLink(_ link: AgentDeepLink, originalURL: URL) async {
         let message = link.message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return }
@@ -10302,12 +10317,18 @@ extension NodeAppModel {
             return
         }
         let urlText = originalURL.absoluteString
+        let generation = self.gatewayRouteGeneration
+        let sessionKey = self.chatSessionKey
+        let nodeRoute = await self.nodeGateway.currentRoute()
         let personalNode = await self.nodeGateway.connectedAsPersonalNode()
+        guard generation == self.gatewayRouteGeneration else { return }
         let prompt = AgentDeepLinkPrompt(
             id: UUID().uuidString,
             messagePreview: message,
             urlPreview: urlText.count > 500 ? "\(urlText.prefix(500))…" : urlText,
-            request: self.effectiveAgentDeepLinkForPrompt(link, personalNode: personalNode))
+            request: self.effectiveAgentDeepLinkForPrompt(
+                link, personalNode: personalNode, defaultSessionKey: sessionKey),
+            nodeRoute: nodeRoute)
 
         let promptIntervalSeconds = 5.0
         let elapsed = Date().timeIntervalSince(self.lastAgentDeepLinkPromptAt)
@@ -10331,7 +10352,7 @@ extension NodeAppModel {
         self.deepLinkLogger.info("agent deep link requires local confirmation")
     }
 
-    private func sendAgentRequest(link: AgentDeepLink) async throws {
+    private func sendAgentRequest(link: AgentDeepLink, route: GatewayNodeSessionRoute?) async throws {
         #if DEBUG
         if let testAgentRequestHandler {
             try await testAgentRequestHandler(link)
@@ -10339,12 +10360,14 @@ extension NodeAppModel {
         }
         #endif
 
+        guard let route else { throw CancellationError() }
         let json = try Self.encodePayload(link)
         let requestJSON = try Self.encodePayload(NodeEventParams(event: "agent.request", payloadjson: json))
         _ = try await self.nodeGateway.request(
             method: "node.event",
             paramsJSON: requestJSON,
-            timeoutSeconds: Self.agentRequestNodeEventTimeoutSeconds)
+            timeoutSeconds: Self.agentRequestNodeEventTimeoutSeconds,
+            ifCurrentRoute: route)
     }
 
     func applyMainSessionKey(_ key: String?) {
@@ -10356,19 +10379,22 @@ extension NodeAppModel {
         self.synchronizeTalkSessionKey()
     }
 
-    func approvePendingAgentDeepLinkPrompt() async {
-        guard let prompt = pendingAgentDeepLinkPrompt else { return }
+    func approvePendingAgentDeepLinkPrompt(id: String? = nil) async {
+        guard let prompt = pendingAgentDeepLinkPrompt,
+              id == nil || id == prompt.id else { return }
         self.pendingAgentDeepLinkPrompt = nil
         guard self.gatewayConnected else {
             self.recordShareEvent("Failed: gateway not connected.")
             self.deepLinkLogger.error("agent deep link approval failed: gateway not connected")
             return
         }
-        await self.submitAgentDeepLink(prompt.request, messageCharCount: prompt.messagePreview.count)
+        await self.submitAgentDeepLink(
+            prompt.request, messageCharCount: prompt.messagePreview.count, route: prompt.nodeRoute)
     }
 
-    func declinePendingAgentDeepLinkPrompt() {
-        guard self.pendingAgentDeepLinkPrompt != nil else { return }
+    func declinePendingAgentDeepLinkPrompt(id: String? = nil) {
+        guard let prompt = self.pendingAgentDeepLinkPrompt,
+              id == nil || id == prompt.id else { return }
         self.pendingAgentDeepLinkPrompt = nil
         self.recordShareEvent("Cancelled: deep link confirmation declined.")
         self.deepLinkLogger.info("agent deep link cancelled by local user")
@@ -10428,9 +10454,11 @@ extension NodeAppModel {
         }
     }
 
-    private func submitAgentDeepLink(_ link: AgentDeepLink, messageCharCount: Int) async {
+    private func submitAgentDeepLink(
+        _ link: AgentDeepLink, messageCharCount: Int, route: GatewayNodeSessionRoute?) async
+    {
         do {
-            try await self.sendAgentRequest(link: link)
+            try await self.sendAgentRequest(link: link, route: route)
             self.recordShareEvent("Sent to gateway (\(messageCharCount) chars).")
             self.deepLinkLogger.info("agent deep link forwarded to gateway")
             self.openChatRequestID &+= 1
@@ -10440,12 +10468,14 @@ extension NodeAppModel {
         }
     }
 
-    private func effectiveAgentDeepLinkForPrompt(_ link: AgentDeepLink, personalNode: Bool) -> AgentDeepLink {
+    private func effectiveAgentDeepLinkForPrompt(
+        _ link: AgentDeepLink, personalNode: Bool, defaultSessionKey: String) -> AgentDeepLink
+    {
         // Links are untrusted until confirmed; strip delivery/routing knobs to reduce exfiltration risk.
         AgentDeepLink(
             message: link.message,
             sessionKey: personalNode && Self.trimmedOrNil(link.sessionKey) == nil
-                ? self.chatSessionKey : link.sessionKey,
+                ? defaultSessionKey : link.sessionKey,
             thinking: link.thinking,
             deliver: false,
             to: nil,

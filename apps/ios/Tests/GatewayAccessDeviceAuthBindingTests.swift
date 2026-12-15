@@ -274,38 +274,98 @@ struct GatewayAccessDeviceAuthBindingTests {
             fallbackAllowed: true))
     }
 
-    @Test func `shared node connects while ingress operator awaits manual approval`() async throws {
+    @Test(arguments: [GatewayConnectAuthDetailCode.pairingRequired, .authRateLimited])
+    func `shared node upgrade follows operator refusal`(_ rejection: GatewayConnectAuthDetailCode) async throws {
         let isolation = await GatewayRegistryTestIsolation()
         defer { isolation.restore() }
-        let state = try TemporaryOpenClawState(instanceID: "shared-node-pending-\(UUID().uuidString)")
-        defer { state.restore() }
-        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
-        defer { server.stop() }
-        server.connectFailuresByRole = ["operator": .pairingRequired]
         let gatewayID = "shared-node-pending-\(UUID().uuidString)"
+        let state = try TemporaryOpenClawState(instanceID: gatewayID)
+        defer { state.restore() }
+        let headerName = "x-shared-iphone-ingress"
+        let marker = UUID().uuidString
+        let headers = [headerName: marker]
+        let server = try await NativeGatewayWebSocketFixture.start(
+            issuedDeviceTokens: [], tls: true, requiredWebSocketHeaders: headers)
+        defer { server.stop() }
+        let pairing = rejection == .pairingRequired
+        let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+            message: pairing ? "pairing required" : "too many failed authentication attempts",
+            detailCode: rejection.rawValue, requestId: UUID().uuidString)
+        server.connectFailuresByRole = ["operator": failure]
+        let fingerprint = try #require(server.fingerprint)
         let tokens = try CloudflareAccessTestTokens()
-        let application = try CloudflareAccessTestTokens.application()
+        let application = try CloudflareAccessApplication(
+            origin: CloudflareAccessOrigin(server.url()),
+            issuer: #require(URL(string: "https://example.cloudflareaccess.com")),
+            audience: "shared-iphone")
         let principal = try self.principal(tokens: tokens, subject: "member", application: application)
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let bothProviders = AsyncTestGate()
+        var providerCalls = 0
+        var checkedPendingPairBeforeNodeUpgrade = false
         let authorization = GatewayIngressAuthorization(
             origin: application.origin, principal: principal, revision: 1, registrationID: UUID(),
-            headers: { _ in [:] }, isCurrent: { true }, dashboardCookie: { _ in nil },
-            checkResponse: { _ in }, load: { request, operation in try await operation(request) })
-        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
-        defer { model.disconnectGateway() }
-        model.setScenePhase(.active)
-        model.applyGatewayConnectConfig(GatewayConnectConfig(
+            headers: { @MainActor url in
+                #expect(url == server.url())
+                providerCalls += 1
+                if providerCalls == 2 {
+                    #expect(server.requests.isEmpty)
+                    #expect(model.connection.operator.pausedProblem == nil)
+                    bothProviders.open()
+                }
+                await bothProviders.wait()
+                try Task.checkCancellation()
+                return headers
+            },
+            isCurrent: {
+                if model.connection.operator.pausedProblem?.requestId == failure.requestId,
+                   server.roles == ["operator"], server.requests.filter(\.isWebSocket).count == 1
+                {
+                    checkedPendingPairBeforeNodeUpgrade = true
+                }
+                return true
+            },
+            dashboardCookie: { _ in nil }, checkResponse: { _ in },
+            load: { request, operation in try await operation(request) })
+        let config = GatewayConnectConfig(
             url: server.url(), stableID: gatewayID,
-            tls: GatewayTLSParams(required: false, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
+            tls: GatewayTLSParams(required: true, expectedFingerprint: fingerprint, allowTOFU: false, storeKey: nil),
             token: nil, bootstrapToken: nil, password: nil,
             nodeOptions: GatewayConnectOptions(
                 role: "node", scopes: [], caps: [], commands: [], permissions: [:],
                 clientId: "openclaw-ios", clientMode: "node", clientDisplayName: "Shared iPhone",
                 deviceAuthGatewayID: gatewayID),
-            ingressAuthorization: authorization))
-        try await TestWait.observed("shared node connected before operator approval") { model.gatewayConnected }
-        #expect(server.roles.contains("node"))
-        #expect(server.roles.contains("operator"))
-        #expect(!model.isOperatorGatewayConnected)
+            ingressAuthorization: authorization)
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            model.setScenePhase(.active)
+            model.applyGatewayConnectConfig(config)
+            func disconnect() async {
+                bothProviders.open()
+                model.disconnectGateway()
+                await model.waitForGatewaySessionResetIfNeeded()
+            }
+            do {
+                try await TestWait.observed("operator refusal from the pinned listener") {
+                    model.connection.operator.pausedProblem?.requestId == failure.requestId
+                }
+                try await TestWait.observed("first shared node attempt settled") {
+                    model.gatewayConnected || model.connection.node == .connecting(reconnect: true)
+                }
+                let expectedProblem: GatewayConnectionProblem.Kind = pairing ? .pairingRequired : .authRateLimited
+                #expect(model.connection.operator.pausedProblem?.kind == expectedProblem)
+                #expect(model.gatewayConnected == pairing)
+                if pairing { #expect(checkedPendingPairBeforeNodeUpgrade) }
+            } catch {
+                await disconnect()
+                throw error
+            }
+            await disconnect()
+            let roles = pairing ? ["operator", "node"] : ["operator"]
+            #expect(server.roles == roles)
+            let upgrades = server.requests.filter(\.isWebSocket)
+            #expect(upgrades.count == roles.count)
+            #expect(upgrades.allSatisfy { $0.headers[headerName] == marker })
+        }
     }
 
     @Test func `node reconnect withholds another principal's token and binds actual Gateway rotation`() async throws {

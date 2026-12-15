@@ -1,9 +1,8 @@
 import Foundation
-import OpenClawKit
 import Testing
 @testable import OpenClaw
+@testable import OpenClawKit
 
-/// Either session's pause stops both reconnect loops until the user resumes, connects, or disconnects.
 @Suite(.serialized, .testWaitLimit) struct GatewaySessionPauseTests {
     @Test @MainActor func `same config connect restarts a paused route`() async throws {
         try await Self.withFixtureGateway(connectFailures: [0: .pairingRequired]) { server, appModel in
@@ -52,6 +51,23 @@ import Testing
         #expect(!GatewayConnection(node: .paused(pairing), operator: .paused(rateLimit)).isPausedOnlyForPairing)
         #expect(!GatewayConnection(node: .paused(rateLimit), operator: .idle).isPausedOnlyForPairing)
         #expect(!GatewayConnection().isPausedOnlyForPairing)
+    }
+
+    @Test func `pairing pauses only its own role while credential pauses stop both`() throws {
+        let pairing = GatewayConnectionProblem(
+            kind: .pairingRequired, owner: .gateway, title: "Pairing required",
+            message: "Approve this device on the gateway.", requestId: "role-pairing",
+            retryable: false, pauseReconnect: true)
+        let operatorPairing = GatewayConnection(operator: .paused(pairing))
+        #expect(operatorPairing.isPaused)
+        #expect(operatorPairing.isPaused(for: .operator))
+        #expect(!operatorPairing.isPaused(for: .node))
+        let nodePairing = GatewayConnection(node: .paused(pairing))
+        #expect(nodePairing.isPaused(for: .node))
+        #expect(!nodePairing.isPaused(for: .operator))
+        let mixed = try GatewayConnection(node: .paused(Self.rateLimitProblem()), operator: .paused(pairing))
+        #expect(mixed.isPaused(for: .node))
+        #expect(mixed.isPaused(for: .operator))
     }
 
     @Test @MainActor func `a dropped node stays down while the operator is paused`() async throws {
@@ -127,6 +143,117 @@ import Testing
         }
     }
 
+    @Test @MainActor func `forced reset refuses held node headers before SDK node retirement`() async throws {
+        try await Self.withHeldNodeHeaders { server, model, headers in
+            let retiringOperator = AsyncTestGate()
+            let finishRetirement = AsyncTestGate()
+            defer { finishRetirement.open() }
+            let config = try #require(model.activeGatewayConnectConfig)
+            server.acceptedOperatorScopes = []
+            try await model.operatorSession.connect(
+                url: server.url(), credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: config.webSocketSessionBox(),
+                onConnected: {}, onDisconnected: { _ in }, onInvoke: { .init(id: $0.id, ok: true) },
+                onRouteInvalidated: {
+                    retiringOperator.open()
+                    await finishRetirement.wait()
+                })
+            try #require(server.roles == ["operator"])
+
+            let reset = Task { await model.resetGatewaySessionsForForcedReconnect() }
+            try await retiringOperator.wait("forced reset reached operator teardown")
+            headers.release.open()
+            try await TestWait.state("original node upgrade or next SDK attempt") {
+                headers.attempts > 1 || server.requests.filter(\.isWebSocket).count > 1
+            }
+            #expect(!headers.firstCancelled)
+            #expect(server.requests.filter(\.isWebSocket).count == 1)
+            #expect(server.roles == ["operator"])
+            finishRetirement.open()
+            await reset.value
+        }
+    }
+
+    @Test @MainActor func `resuming the node before pause cleanup preserves its original upgrade`() async throws {
+        try await Self.withHeldNodeHeaders { server, model, headers in
+            let operatorSession = model.operatorSession
+            let initial = await operatorSession._test_admissionGeneration()
+            let pairing = GatewayConnectionProblem(
+                kind: .pairingRequired, owner: .gateway, title: "Pairing required",
+                message: "Approve this device on the gateway.", requestId: "retire-operator",
+                retryable: false, pauseReconnect: true)
+            model.apply(.failed(pairing), to: .operator, route: nil)
+            try await TestWait.state("initial operator pause cleanup") {
+                await operatorSession._test_admissionGeneration() > initial
+            }
+
+            let paused = await operatorSession._test_admissionGeneration()
+            try model.apply(.failed(Self.rateLimitProblem()), to: .node, route: nil)
+            model.resumeAfterUserAction(only: .node)
+            try await TestWait.state("retained operator pause cleanup after node resume") {
+                await operatorSession._test_admissionGeneration() > paused
+            }
+            headers.release.open()
+            try await TestWait.state("original node attempt retired or admitted") {
+                headers.firstCancelled || headers.attempts > 1 || server.roles.contains("node")
+            }
+            #expect(!headers.firstCancelled)
+            #expect(server.roles.contains("node"))
+            #expect(server.requests.contains { $0.isWebSocket && $0.headers["cf-access-token"] != nil })
+        }
+    }
+
+    @MainActor private final class HeldNodeHeaders {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        private(set) var attempts = 0
+        private(set) var firstCancelled = false
+
+        func values(token: String) async throws -> [String: String] {
+            self.attempts += 1
+            guard self.attempts == 1 else { throw GatewayExternalAuthorizationError() }
+            self.entered.open()
+            await self.release.wait()
+            self.firstCancelled = Task.isCancelled
+            return ["Cf-Access-Token": token]
+        }
+    }
+
+    @MainActor private static func withHeldNodeHeaders(
+        _ body: (NativeGatewayWebSocketFixture, NodeAppModel, HeldNodeHeaders) async throws -> Void) async throws
+    {
+        let headers = HeldNodeHeaders()
+        try await self.withFixtureGateway(makeTLSConfig: { server, stableID in
+            let origin = try CloudflareAccessOrigin(server.url())
+            let issuer = try CloudflareAccessTestTokens.application()
+            let application = CloudflareAccessApplication(
+                origin: origin, issuer: issuer.issuer, audience: issuer.audience)
+            let session = try CloudflareAccessTestTokens().session(application: application)
+            let fingerprint = try #require(server.fingerprint)
+            return try GatewayConnectConfig(
+                url: server.url(), stableID: stableID,
+                tls: .init(required: true, expectedFingerprint: fingerprint, allowTOFU: false, storeKey: nil),
+                token: nil, bootstrapToken: "fixture-bootstrap", password: nil,
+                nodeOptions: self.nodeOptions(stableID: stableID),
+                ingressAuthorization: .init(
+                    origin: origin, principal: CloudflareAccessPrincipal.verified(from: session),
+                    revision: 1, registrationID: UUID(), headers: { url in
+                        let token = try #require(session.authorizationHeader(for: url))
+                        return try await headers.values(token: token)
+                    },
+                    isCurrent: { true }, dashboardCookie: { _ in nil }, checkResponse: { _ in },
+                    load: { request, operation in try await operation(request) }))
+        }) { server, model in
+            defer { headers.release.open() }
+            try await headers.entered.wait("initial signed node header request")
+            try await TestWait.state("bootstrap-only route released its unused operator") {
+                await model.operatorSession._test_admissionGeneration() > 0
+            }
+            try await body(server, model, headers)
+        }
+    }
+
     private static func rateLimitProblem() throws -> GatewayConnectionProblem {
         try #require(GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
             message: "too many failed authentication attempts",
@@ -138,6 +265,7 @@ import Testing
     @MainActor
     static func withFixtureGateway(
         connectFailures: [Int: NativeGatewayWebSocketFixture.ConnectFailure] = [:],
+        makeTLSConfig: (@MainActor (NativeGatewayWebSocketFixture, String) throws -> GatewayConnectConfig)? = nil,
         _ body: (NativeGatewayWebSocketFixture, NodeAppModel) async throws -> Void) async throws
     {
         let registryIsolation = await GatewayRegistryTestIsolation()
@@ -147,11 +275,14 @@ import Testing
         try await withUserDefaults(["gateway.autoconnect": false]) {
             let server = try await NativeGatewayWebSocketFixture.start(
                 issuedDeviceTokens: [],
-                connectFailures: connectFailures)
+                connectFailures: connectFailures,
+                tls: makeTLSConfig != nil)
             defer { server.stop() }
             let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
             appModel.setScenePhase(.active)
-            appModel.applyGatewayConnectConfig(Self.config(url: server.url(), stableID: "pause-\(UUID().uuidString)"))
+            let stableID = "pause-\(UUID().uuidString)"
+            let config = try makeTLSConfig?(server, stableID) ?? Self.config(url: server.url(), stableID: stableID)
+            appModel.applyGatewayConnectConfig(config)
             do {
                 try await body(server, appModel)
             } catch {

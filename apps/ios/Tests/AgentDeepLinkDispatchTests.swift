@@ -121,6 +121,69 @@ struct AgentDeepLinkDispatchTests {
         #expect(sharedPayload["sessionKey"] == nil)
     }
 
+    @Test func `pending confirmation cannot send on a replacement Gateway`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "link-route-\(UUID().uuidString)")
+        defer { state.restore() }
+        let recorderA = AgentRequestRecorder()
+        let serverA = try await Self.startServer(personal: true, recorder: recorderA)
+        defer { serverA.stop() }
+        let recorderB = AgentRequestRecorder()
+        let serverB = try await Self.startServer(personal: true, recorder: recorderB)
+        defer { serverB.stop() }
+        let model = NodeAppModel()
+        defer { model.disconnectGateway() }
+        try await Self.connect(model, to: serverA)
+        model.openChat(sessionKey: "agent:main:gateway-a")
+        await model.handleDeepLink(url: try Self.link(sessionKey: nil))
+        let oldPrompt = try #require(model.pendingAgentDeepLinkPrompt)
+        try await Self.connect(model, to: serverB)
+        #expect(model.pendingAgentDeepLinkPrompt == nil)
+        await model.approvePendingAgentDeepLinkPrompt(id: oldPrompt.id)
+        #expect(recorderA.recorded.isEmpty)
+        #expect(recorderB.recorded.isEmpty)
+
+        model.openChat(sessionKey: "agent:main:gateway-b")
+        await model.handleDeepLink(url: try Self.link(sessionKey: nil))
+        try await Self.wait { model.pendingAgentDeepLinkPrompt != nil }
+        let newPrompt = try #require(model.pendingAgentDeepLinkPrompt)
+        await model.approvePendingAgentDeepLinkPrompt(id: oldPrompt.id)
+        #expect(model.pendingAgentDeepLinkPrompt?.id == newPrompt.id)
+        #expect(recorderB.recorded.isEmpty)
+        await model.approvePendingAgentDeepLinkPrompt(id: newPrompt.id)
+        let sent = try await Self.firstPayload(recorderB)
+        #expect(sent["sessionKey"] as? String == "agent:main:gateway-b")
+    }
+
+    @Test func `queued confirmation retires when its Gateway changes`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "queued-link-route-\(UUID().uuidString)")
+        defer { state.restore() }
+        let recorderA = AgentRequestRecorder()
+        let serverA = try await Self.startServer(personal: true, recorder: recorderA)
+        defer { serverA.stop() }
+        let recorderB = AgentRequestRecorder()
+        let serverB = try await Self.startServer(personal: true, recorder: recorderB)
+        defer { serverB.stop() }
+        let model = NodeAppModel()
+        defer { model.disconnectGateway() }
+        try await Self.connect(model, to: serverA)
+        model.openChat(sessionKey: "agent:main:gateway-a")
+        await model.handleDeepLink(url: try Self.link(sessionKey: nil))
+        await model.approvePendingAgentDeepLinkPrompt()
+        _ = try await Self.firstPayload(recorderA)
+        await model.handleDeepLink(url: try Self.link(sessionKey: nil))
+        #expect(model.pendingAgentDeepLinkPrompt == nil)
+        #expect(ShareGatewayRelaySettings.loadLastEvent()?.contains("Queued local confirmation") == true)
+        try await Self.connect(model, to: serverB)
+        try await Task.sleep(for: .milliseconds(5100))
+        #expect(model.pendingAgentDeepLinkPrompt == nil)
+        #expect(recorderA.recorded.count == 1)
+        #expect(recorderB.recorded.isEmpty)
+    }
+
     private static func link(sessionKey: String?) throws -> URL {
         var components = URLComponents()
         components.scheme = "openclaw"
