@@ -488,6 +488,7 @@ it.each([
   "estimated inbound",
   "overlapping inbound",
   "unannounced inbound",
+  "late completion inbound",
   "incomplete inbound",
   "undelivered inbound",
   "playing inbound",
@@ -498,7 +499,8 @@ it.each([
   async (scenario) => {
     const continuous = scenario === "continuous inbound";
     const overlap = scenario === "overlapping inbound";
-    const unannounced = scenario === "unannounced inbound";
+    const late = scenario === "late completion inbound";
+    const unannounced = scenario === "unannounced inbound" || late;
     const delivered =
       scenario === "inbound" || scenario === "estimated inbound" || overlap || unannounced;
     const direction = scenario === "outbound" ? "outbound" : "inbound";
@@ -519,8 +521,11 @@ it.each([
         firstRequest.onAudio(overlap ? modelAudio(3_000).fill(0xff, 0, 1_600) : modelAudio(100));
         if (scenario === "incomplete inbound") {
           firstRequest.onResponseDone?.({ status: "incomplete", message: "Cut short" });
-        } else if (!continuous) {
+        } else if (!continuous && !late) {
           firstRequest.onResponseDone?.({ status: "completed" });
+        }
+        if (scenario === "unannounced inbound") {
+          firstRequest.onAudio(modelAudio(100));
         }
         if (overlap) {
           firstRequest.onEvent?.({ direction: "server", type: "response.created" });
@@ -529,6 +534,9 @@ it.each([
           await vi.advanceTimersByTimeAsync(3_200);
         } else {
           await vi.advanceTimersByTimeAsync(overlap ? 3_200 : 1_700);
+          if (late) {
+            firstRequest.onResponseDone?.({ status: "completed" });
+          }
           await first.acknowledgePlayback();
         }
       } else if (scenario === "playing inbound") {

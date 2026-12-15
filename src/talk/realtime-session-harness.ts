@@ -430,6 +430,9 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       });
       lastOutputAt = new Date().toISOString();
       const turnId = ensureTurn();
+      if (responseOwnerTurnId !== turnId && bridge?.bridge.announcesResponseStart === false) {
+        responseOwnerTurnId = turnId;
+      }
       talk.startOutputAudio({
         turnId,
         payload: params.talkPayloads.outputAudioStarted(),

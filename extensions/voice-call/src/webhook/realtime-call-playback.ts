@@ -210,7 +210,7 @@ export function createRealtimeCallPlayback(params: {
         if (pending.checkIn) {
           pending.checkIn.audible = true;
         }
-        if (!hasResponseTurns() || params.getSession()?.bridge.announcesResponseStart === false) {
+        if (!hasResponseTurns()) {
           const current = pending;
           if (current.playbackMark) {
             pendingMarkAcks.delete(current.playbackMark.name);
