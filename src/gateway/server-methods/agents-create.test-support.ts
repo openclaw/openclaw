@@ -4,6 +4,8 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import {
   agentConfig,
   expectRespondErrorContaining,
@@ -52,6 +54,118 @@ export function registerAgentCreateTests({
     });
 
     const create = (params: Record<string, unknown>) => call("agents.create", params);
+    it.each(["inherit-main", "restricted"])(
+      "rejects a synthetic caller selecting %s before writing",
+      async (accessPreset) => {
+        const respond = vi.fn();
+        await agentsHandlers["agents.create"]!({
+          params: { name: "Scout", accessPreset },
+          client: { internal: { syntheticClient: true } } as never,
+          context: createContext() as never,
+          req: { type: "req", id: "preset", method: "agents.create" },
+          respond,
+          isWebchatConnect: () => false,
+        });
+        expectRespondErrorContaining(respond, "direct operator");
+        expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
+        expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+      },
+    );
+    it.each(["admit", "missing", "unportable", "revoked", "policy changed", "stale"] as const)(
+      "checks direct operator inheritance: %s",
+      async (scenario) => {
+        let current = true;
+        const client = {
+          connId: "direct",
+          connect: { role: "operator", scopes: ["operator.admin"] },
+          internal: { authenticatedOperator: true },
+        };
+        const context = createContext() as never;
+        const guard = captureGatewayDeviceRevocation(context, {}, () => current);
+        const release = vi.fn();
+        if (scenario !== "missing") {
+          mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce({
+            authority: { scopes: ["operator.admin"] },
+            release,
+          });
+        }
+        const respond = vi.fn();
+        const source = {
+          profile: "full",
+          exec: { mode: scenario === "unportable" ? "full" : "ask" },
+        };
+        mocks.loadConfigReturn = { agents: { entries: { main: { tools: source } } } };
+        if (scenario === "revoked" || scenario === "policy changed") {
+          mocks.prepareAgentOnboarding.mockImplementationOnce(async () => {
+            current = scenario !== "revoked";
+            if (scenario === "policy changed") {
+              mocks.loadConfigReturn = {
+                agents: {
+                  entries: { main: { tools: { ...source, fs: { workspaceOnly: false } } } },
+                },
+              };
+            }
+
+            return {
+              expectedConfigHash: "test-hash",
+              assertCurrent: vi.fn(),
+              assertAuthorityCurrent: vi.fn(),
+            };
+          });
+        }
+        try {
+          await agentsHandlers["agents.create"]!({
+            params: {
+              name: "Scout",
+              accessPreset: "inherit-main",
+              onboarding: scenario !== "admit",
+            },
+            client: client as never,
+            context,
+            respond,
+            req: { type: "req", id: "preset", method: "agents.create" },
+            isWebchatConnect: () => false,
+            ...(scenario === "stale"
+              ? {
+                  sessionMutationCommitGuard: () => {
+                    throw sessionMutationForbiddenError("stale operator grant");
+                  },
+                }
+              : {}),
+            ...(scenario !== "missing" ? { hasCurrentClientAuthority: guard.isCurrent } : {}),
+          });
+          if (scenario === "admit") {
+            expectRespondOk(respond, { ok: true });
+            expect(mocks.loadConfigReturn).toMatchObject({
+              agents: { entries: { scout: { tools: source } } },
+            });
+          } else {
+            expectRespondErrorContaining(
+              respond,
+              scenario === "stale"
+                ? "stale operator grant"
+                : scenario === "unportable"
+                  ? "tools.exec.mode"
+                  : scenario === "policy changed"
+                    ? "tools.fs.workspaceOnly"
+                    : "direct operator",
+            );
+            expect(respond.mock.calls[0]?.[2]?.code).toBe(
+              scenario === "stale" ? "FORBIDDEN" : "INVALID_REQUEST",
+            );
+            expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+            if (scenario === "missing" || scenario === "unportable" || scenario === "stale") {
+              expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
+            }
+          }
+          if (scenario !== "missing") {
+            expect(release).toHaveBeenCalledOnce();
+          }
+        } finally {
+          guard.release();
+        }
+      },
+    );
     const previewRequest = { agentId: "bot-stable", name: "Preview Agent", onboarding: true };
     const completedOnboarding = { status: "completed", sessionKey: "agent:bot-stable:home" };
     const previewResult = {
@@ -147,6 +261,38 @@ export function registerAgentCreateTests({
       releaseOnboarding();
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
     });
+    it("preserves main's first-turn authority contract when no preset is supplied", async () => {
+      const context = createContext() as never;
+      const client = { connect: { role: "operator", scopes: ["operator.admin"] } } as never;
+      const hasCurrentClientAuthority = vi.fn(() => true);
+      const respond = vi.fn();
+      mocks.prepareAgentOnboarding.mockResolvedValueOnce(preparation());
+      mocks.completeAgentOnboarding.mockResolvedValueOnce(completedOnboarding);
+      mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce(undefined);
+      await agentsHandlers["agents.create"]!({
+        params: previewRequest,
+        client,
+        context,
+        respond,
+        hasCurrentClientAuthority,
+        req: { type: "req", id: "omitted", method: "agents.create" },
+        isWebchatConnect: () => false,
+      });
+      expect(mocks.prepareGatewayOperatorRunAuthority).toHaveBeenCalledExactlyOnceWith({
+        client,
+        context,
+        hasCurrentClientAuthority,
+      });
+      expectRespondOk(respond, {
+        ...previewResult,
+        onboarding: {
+          ...completedOnboarding,
+          status: "error",
+          error: "Could not retain operator authority for the agent's first turn.",
+        },
+      });
+      expect(mocks.startAgentOnboardingConversation).not.toHaveBeenCalled();
+    });
     it("captures operator authority before the create receipt and carries it into onboarding", async () => {
       const operatorAuthority = { assertCurrent: vi.fn(), retain: vi.fn(() => vi.fn()) };
       const releaseAuthority = vi.fn();
@@ -236,6 +382,9 @@ export function registerAgentCreateTests({
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");
+      const unknown = await create({ name: "Scout", accessPreset: "unknown" });
+      expectRespondErrorContaining(unknown, "invalid");
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
     });
   });
 }

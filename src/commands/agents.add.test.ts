@@ -13,6 +13,7 @@ import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { ChannelOnboardingPostWriteHook } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import * as localStateOwner from "../cli/local-state-owner.js";
 import { defaultRuntime } from "../runtime.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
@@ -456,10 +457,11 @@ describe("agents add command", () => {
         entries: { main: {}, ops: { agentDir: sourceAgentDir } },
       },
     });
-    useWizard(["work", workspaceDir], [true, false], ["ops"]);
+    useWizard(["work", workspaceDir], [true, false], ["", "ops"]);
 
     await add();
 
+    expect(createAgent).toHaveBeenCalledWith(expect.objectContaining({ accessPreset: undefined }));
     expect(loadPersistedAuthProfileStore(agentDir)?.profiles["openai:portable"]).toBeDefined();
   });
 
@@ -510,7 +512,11 @@ describe("agents add command", () => {
       },
       { openai: ["openai:api-key", "openai:portable"] },
     );
-    const wizard = useWizard(["work", workspaceDir], [true, true], ["openai", "openai-api-key"]);
+    const wizard = useWizard(
+      ["work", workspaceDir],
+      [true, true],
+      ["", "openai", "openai-api-key"],
+    );
     stageGuidedAuth([
       keyProfile("openai:api-key", "guided-wins"),
       keyProfile("openai:guided", "guided-retained"),
@@ -628,6 +634,24 @@ describe("agents add command", () => {
     },
   );
 
+  it("rejects an unsafe inherit choice before asking for workspace, auth or channels", async () => {
+    setConfigSnapshot({ agents: { entries: { main: { tools: { exec: { ask: "off" } } } } } });
+    const wizard = useWizard([], [], ["inherit-main"]);
+    await expect(add({ name: "work" })).rejects.toThrow("tools.exec.ask");
+    expectUnused(wizard.text, prepareAuth, setupChannels, createAgent, writeConfig);
+  });
+
+  it("leaves an existing agent's working access alone when main has a nonportable policy", async () => {
+    const access = { tools: { profile: "messaging" }, newSessionPermissionMode: "guarded" };
+    setConfigSnapshot({
+      agents: { entries: { main: { sandbox: { mode: "all" } }, work: access } },
+    });
+    useWizard(["/tmp/workspace-work"], [true, false]);
+    await add({ name: "work" });
+    expect(writeConfig.mock.lastCall?.[0]).toMatchObject({ agents: { entries: { work: access } } });
+    expect(createAgent).not.toHaveBeenCalled();
+  });
+
   it("does not commit an existing-agent update when workspace provisioning fails", async () => {
     existingAgentWizard();
     ensureWorkspace.mockRejectedValueOnce(new Error("controlled mkdir failure"));
@@ -638,6 +662,29 @@ describe("agents add command", () => {
 
     expectUnused(commitConfig, writeConfig);
   });
+
+  it.each([undefined, "restricted", "inherit-main"] as const)(
+    "sends the requested %s choice to the running Gateway",
+    async (accessPreset) => {
+      const call = vi.spyOn(localStateOwner, "runWithLocalStateOwner").mockResolvedValueOnce({
+        agentId: "work",
+        workspace: "/tmp/work",
+        agentDir: "/tmp/work-agent",
+      });
+      try {
+        await add({ name: "work", workspace: "/tmp/work", nonInteractive: true, accessPreset });
+        const request = call.mock.calls[0]?.[0];
+        expect(request?.method).toBe("agents.create");
+        if (!accessPreset) {
+          expect(request?.params).not.toHaveProperty("accessPreset");
+        } else {
+          expect(request?.params).toMatchObject({ accessPreset });
+        }
+      } finally {
+        call.mockRestore();
+      }
+    },
+  );
 
   it("creates without a terminal or binding conflicts", async () => {
     hasTerminal.mockReturnValue(false);

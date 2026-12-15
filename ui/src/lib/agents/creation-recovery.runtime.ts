@@ -61,6 +61,7 @@ async function executeAgentCreation(
         agentId: attempt.agentId,
         name: attempt.name,
         ...(attempt.avatar ? { avatar: attempt.avatar } : {}),
+        ...(attempt.accessPreset ? { accessPreset: attempt.accessPreset } : {}),
         onboarding: true,
         locale: i18n.getRequestedLocale(),
       });

@@ -10,6 +10,7 @@ import {
   validateAgentIdInput,
   type CreateAgentSuccess,
 } from "../agents/agent-create.js";
+import { creationAccess } from "../agents/agent-creation-access.js";
 import { loadAgentRole } from "../agents/agent-roles.js";
 import {
   resolveAgentDir,
@@ -64,6 +65,7 @@ type AgentsAddOptions = {
   name?: string;
   workspace?: string;
   role?: string;
+  accessPreset?: NonNullable<Parameters<typeof createAgent>[0]["accessPreset"]>;
   model?: string;
   agentDir?: string;
   bind?: string[];
@@ -154,6 +156,7 @@ export async function agentsAddCommand(
       method: "agents.create",
       params: {
         name: nameInput,
+        ...(opts.accessPreset ? { accessPreset: opts.accessPreset } : {}),
         workspace: workspaceFlag,
         ...(opts.model ? { model: opts.model } : {}),
       },
@@ -166,6 +169,7 @@ export async function agentsAddCommand(
         withPluginLifecycleLease({}, async () => {
           const result = await createAgent({
             name: nameInput,
+            accessPreset: opts.accessPreset,
             workspace: workspaceFlag,
             ...(opts.role ? { role: opts.role } : {}),
             ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
@@ -287,7 +291,11 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     const existingAgent = listAgentEntries(cfg).find(
       (agent) => normalizeAgentId(agent.id) === agentId,
     );
+    let accessPreset = opts.accessPreset;
     if (existingAgent) {
+      if (opts.accessPreset) {
+        throwExpectedCliError("Access presets apply only to new agents.");
+      }
       if (opts.role) {
         throwExpectedCliError(
           `Agent "${agentId}" already exists. Choose a new id to create an agent from a role.`,
@@ -306,6 +314,19 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       if (gateError) {
         await prompter.outro(terminalText`${gateError.message}`);
         return;
+      }
+      accessPreset ??=
+        (await prompter.select({
+          message: "Working access for this agent",
+          initialValue: "",
+          options: [
+            { value: "", label: "Use Gateway defaults" },
+            { value: "inherit-main", label: "Inherit main’s working access" },
+            { value: "restricted", label: "Start restricted" },
+          ] as const,
+        })) || undefined;
+      if (accessPreset === "inherit-main") {
+        creationAccess(cfg, accessPreset);
       }
     }
 
@@ -577,6 +598,7 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
       const created = await withPluginLifecycleLease({}, async () => {
         return await createAgent({
           entry: { ...stagedEntry, id: agentId },
+          accessPreset,
           ...(opts.role ? { role: opts.role } : {}),
           stagedConfig: { config: nextConfig, writeSnapshot },
           transformConfig: transformConfigWithPendingPluginInstalls,

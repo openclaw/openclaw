@@ -347,6 +347,21 @@ describe("agent creation", () => {
     expect(agents.state.pendingAgent).toBeUndefined();
   });
 
+  it("does not open the new chat when the Gateway rejects inheritance", async () => {
+    const request = vi
+      .fn<TestRequest>()
+      .mockResolvedValueOnce({ defaultId: "main", agents: [{ id: "main" }] })
+      .mockRejectedValueOnce(agentCreationRejection("main.tools.exec.ask is not portable"))
+      .mockResolvedValueOnce({ exists: true, valid: true, sourceConfig: {} });
+    const { agents } = agentFixture(request);
+    const opened = vi.fn();
+    await expect(agents.create("Scout", opened, { accessPreset: "inherit-main" })).rejects.toThrow(
+      "main.tools.exec.ask",
+    );
+    expect(opened).not.toHaveBeenCalled();
+    expect(agents.state.pendingAgent).toBeUndefined();
+  });
+
   it("shows a pending agent immediately and publishes the verified receipt without another roster read", async () => {
     const creation = deferred<unknown>();
     const roster = makeBootRoster({

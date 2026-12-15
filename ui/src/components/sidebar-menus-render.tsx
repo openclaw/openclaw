@@ -281,18 +281,29 @@ function renderSidebarMenus(
                   }
                 : undefined
             }
-            onCancel={() => projected.closeAgentCreateDialog()}
-            onCreate={(identity) => {
+            onCancel={() => {
               projected.closeAgentCreateDialog();
-              void retryControlUiImport(() => import("../app/create-agent.ts"))
-                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
-                .catch((error: unknown) =>
-                  showToast({
-                    severity: "error",
-                    message: t("agentChip.creationFailed", { error: formatUiError(error) }),
-                    durationMs: 12_000,
-                  }),
-                );
+              return view.updateComplete;
+            }}
+            onCreate={(identity) => {
+              const keepOpen = identity.accessPreset === "inherit-main";
+              if (!keepOpen) {
+                projected.closeAgentCreateDialog();
+              }
+              const creation = retryControlUiImport(() => import("../app/create-agent.ts")).then(
+                ({ createApplicationAgent }) => createApplicationAgent(context, identity),
+              );
+              if (keepOpen) {
+                return creation;
+              }
+              return creation.catch((error: unknown) => {
+                showToast({
+                  severity: "error",
+                  message: t("agentChip.creationFailed", { error: formatUiError(error) }),
+                  durationMs: 12_000,
+                });
+                return false;
+              });
             }}
           />
         </Loading>

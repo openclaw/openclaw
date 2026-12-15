@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { AgentsCreateParams } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
 import {
@@ -40,6 +41,7 @@ import {
   migrateRetainedAgentStores,
   selectedRecoveryPaths,
 } from "./agent-create-retained-stores.js";
+import { creationAccess, AgentCreationAccessError } from "./agent-creation-access.js";
 import { claimCompletedAgentDeletion } from "./agent-lifecycle-registry.js";
 import { listAgentRoles, loadAgentRole } from "./agent-roles.js";
 import { toAgentEntriesRecord } from "./agent-scope-config.js";
@@ -100,6 +102,7 @@ type ConfigCommitReceipt = {
 
 type CreateAgentParams = {
   name?: string;
+  accessPreset?: AgentsCreateParams["accessPreset"];
   role?: string;
   purpose?: string;
   entry?: CreateAgentEntry;
@@ -399,13 +402,19 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const hasAuthoredRoster =
             params.bootstrapFirstAgent === true &&
             hasResolvedRosterBeforeMigrations(context.snapshot);
-          if (params.bootstrapFirstAgent && hasAuthoredRoster) {
-            throw new DuplicateAgentError();
-          }
           const bootstrappingFirstAgent = params.bootstrapFirstAgent === true;
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
+          const notNew =
+            existingEntry || automaticBootstrap || restoringRetained || params.restorePaths;
+          const authored = params.entry?.tools || params.entry?.newSessionPermissionMode;
+          if (params.accessPreset && (notNew || authored)) {
+            throw new AgentCreationAccessError("Access presets apply only to new agents.");
+          }
+          if (params.bootstrapFirstAgent && hasAuthoredRoster) {
+            throw new DuplicateAgentError();
+          }
           if (existingIndex >= 0 && restoringRetained) {
             await migrateRetainedAgentStores({
               agentId,
@@ -479,7 +488,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             model,
             identity,
           });
-          if (params.entry || template) {
+          const access = creationAccess(currentConfig, params.accessPreset);
+          if (params.entry || template || access) {
             const list = listAgentEntries(nextConfig);
             const index = findAgentEntryIndex(list, agentId);
             list[index] = {
@@ -496,6 +506,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
                   }
                 : {}),
               ...params.entry,
+              ...access,
               id: agentId,
               name,
               workspace: workspaceDir,

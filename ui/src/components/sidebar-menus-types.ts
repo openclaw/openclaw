@@ -35,6 +35,7 @@ export interface SidebarRouteView {
 }
 
 export interface SidebarMenusOwner extends SidebarRouteView {
+  readonly updateComplete: Promise<boolean>;
   prepareSessionNavigation(
     sessionKey: string,
     pathname: string,

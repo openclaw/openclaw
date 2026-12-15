@@ -3,7 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
+import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
+import * as toast from "../lib/toast.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -80,32 +82,111 @@ function mountDialog() {
   return { view, name, onCancel, onCreate };
 }
 
-it("requires a display name and submits the selected Blobster identity", () => {
-  const { view, name, onCancel, onCreate } = mountDialog();
-  const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
-  expect(name.placeholder).toBe("Name your agent");
-  expect(
-    view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
-  ).not.toBeNull();
-  expect(create.disabled).toBe(true);
-  name.value = "  Scout  ";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  expect(create.disabled).toBe(false);
-  picker.select!(selectedAvatar);
-  flush();
-  expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
-  expect(
-    view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
-  ).not.toBeNull();
-  create.click();
+it.each(["", "restricted", "inherit-main"] as const)(
+  "submits Scout with working access %s",
+  (preset) => {
+    const { view, name, onCancel, onCreate } = mountDialog();
+    const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
+    expect(name.placeholder).toBe("Name your agent");
+    expect(
+      view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
+    ).not.toBeNull();
+    expect(create.disabled).toBe(true);
+    name.value = "  Scout  ";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    expect(create.disabled).toBe(false);
+    picker.select!(selectedAvatar);
+    flush();
+    expect(view.container.querySelector(".agent-create-dialog__ghost")).toBeNull();
+    expect(
+      view.container.querySelector(".agent-create-dialog__preview .identity-avatar--agent"),
+    ).not.toBeNull();
+    const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+    expect(access.value).toBe("");
+    if (preset) {
+      access.value = preset;
+    }
+    create.click();
 
-  expect(onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Scout", avatar: selectedAvatar });
+    const identity = { name: "Scout", avatar: selectedAvatar };
+    const expected = preset ? { ...identity, accessPreset: preset } : identity;
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(onCancel).not.toHaveBeenCalled();
+    view.dispose();
+  },
+);
+
+it("keeps the entered name and permits a restricted retry after rejected inheritance", async () => {
+  const { view, name, onCreate, onCancel } = mountDialog();
+  const pending = createDeferred<boolean>();
+  onCreate.mockImplementationOnce(() => pending.promise);
+  name.value = "Scout";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
+  const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  access.value = "inherit-main";
+  flush();
+  submit.click();
+  pending.reject(new Error("main.tools.exec.ask is not portable"));
+  await waitForSolid(() => expect(submit.disabled).toBe(false));
   expect(onCancel).not.toHaveBeenCalled();
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "main.tools.exec.ask",
+  );
+  expect(name.value).toBe("Scout");
+  access.value = "restricted";
+  submit.click();
+  expect(onCreate.mock.lastCall?.[0]).toMatchObject({ accessPreset: "restricted" });
   view.dispose();
 });
 
+it.each(["dismissed", "uncertain"] as const)(
+  "toasts a %s failure and disables duplicate submit",
+  async (kind) => {
+    const notification = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const { view, name, onCreate, onCancel } = mountDialog();
+    onCancel.mockImplementation(() => view.dispose());
+    const pending = createDeferred<boolean>();
+    onCreate.mockReturnValue(pending.promise);
+    try {
+      name.value = "Scout";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      const form = view.container.querySelector("form")!;
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      form.querySelector<HTMLSelectElement>('[name="accessPreset"]')!.value = "inherit-main";
+      flush();
+      submit.click();
+      flush();
+      expect(submit.disabled).toBe(true);
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      expect(onCreate).toHaveBeenCalledOnce();
+      if (kind === "dismissed") {
+        view.dispose();
+      }
+      const error =
+        kind === "uncertain"
+          ? new AgentCreationUncertainError()
+          : new Error("Refused working access");
+      pending.reject(error);
+      await waitForSolid(() =>
+        expect(notification).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: error.message }),
+        ),
+      );
+      expect(onCancel).toHaveBeenCalledTimes(kind === "uncertain" ? 1 : 0);
+      expect(form.isConnected).toBe(false);
+      expect(onCreate).toHaveBeenCalledOnce();
+      expect(form.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      notification.mockRestore();
+      if (view.container.isConnected) {
+        view.dispose();
+      }
+    }
+  },
+);
 it("cancels without creating an agent", () => {
   const { view, onCancel, onCreate } = mountDialog();
   view.container.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();

@@ -1,12 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  createUniqueId,
-  Errored,
-  Show,
-} from "solid-js";
+import { action, createMemo, createOptimistic, createSignal, createUniqueId, Show } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -16,10 +8,13 @@ import { LOBSTER_PALETTE_WEIGHTS } from "../components/lobster-pet-palettes.ts";
 import { Icon } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
+import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
+import type { AgentCreationIdentity } from "../lib/agents/creation-recovery.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { showToast } from "../lib/toast.ts";
 import { fileToAvatarDataUrl, type AvatarDataUrlResult } from "../pages/agents/avatar-image.ts";
 import {
   AvatarPicker,
@@ -38,16 +33,23 @@ registerAgentCreationEnglish();
 export function AgentCreateDialog(props: {
   context: ApplicationContext;
   onBrowseTemplates?: () => void;
-  onCancel: () => void;
-  onCreate: (identity: { name: string; avatar: string | null }) => void;
+  onCancel: () => void | Promise<unknown>;
+  onCreate: (identity: AgentCreationIdentity) => void | Promise<boolean>;
 }) {
+  const [creationError, setCreationError] = createSignal("");
+  const [submitting, setSubmitting] = createSignal(false);
   const [name, setName] = createSignal("");
   const [avatar, setAvatar] = createSignal<string | null>(null);
   const [uploadBusy, setUploadBusy] = createOptimistic(false);
-  const [uploadAttempt, setUploadAttempt] = createSignal<{ result: Promise<void> }>();
-  const uploadOutcome = createMemo(() => uploadAttempt()?.result.then(() => null), {
-    loadingValue: undefined,
-  });
+  let latestUpload: Promise<void> | undefined;
+  const clearError = () => {
+    latestUpload = undefined;
+    setCreationError("");
+  };
+  const selectAvatar = (value: string | null) => {
+    setAvatar(value);
+    clearError();
+  };
   const initialPickerFooter: AvatarPickerFooterState = {
     mode: "bot",
     canGenerate: false,
@@ -69,6 +71,7 @@ export function AgentCreateDialog(props: {
   const needsGeneration = () => pickerFooter().mode === "generate" && !pickerFooter().generated;
   const primaryDisabled = createMemo(
     () =>
+      submitting() ||
       pickerBusy() ||
       uploadBusy() ||
       (needsGeneration() ? !pickerFooter().canGenerate : !name().trim()),
@@ -104,20 +107,48 @@ export function AgentCreateDialog(props: {
   });
 
   let nameInput: HTMLInputElement | null = null;
-  let submitted = false;
-  function submit() {
+  let closing = false;
+  async function onError(error: unknown) {
+    const message = formatUiError(error);
+    if (nameInput?.isConnected && !(error instanceof AgentCreationUncertainError)) {
+      setCreationError(message);
+      return;
+    }
+    closing = true;
+    if (nameInput?.isConnected) {
+      await props.onCancel();
+    }
+    showToast({ severity: "error", message, durationMs: 12_000 });
+  }
+  async function submit(form: HTMLFormElement) {
+    if (primaryDisabled()) {
+      return;
+    }
     if (needsGeneration()) {
-      if (!pickerBusy() && !uploadBusy() && pickerFooter().canGenerate) {
-        void pickerActions()?.generate();
-      }
+      void pickerActions()?.generate();
       return;
     }
     const submittedName = name().trim();
-    if (submitted || !submittedName || pickerBusy() || uploadBusy()) {
-      return;
+    clearError();
+    setSubmitting(true);
+    const preset = new FormData(form).get("accessPreset");
+    try {
+      const created = await props.onCreate({
+        name: submittedName,
+        avatar: avatar(),
+        ...(preset === "inherit-main" || preset === "restricted" ? { accessPreset: preset } : {}),
+      });
+      if (created && preset === "inherit-main" && form.isConnected) {
+        closing = true;
+        await props.onCancel();
+      }
+    } catch (error) {
+      await onError(error);
+    } finally {
+      if (!closing) {
+        setSubmitting(false);
+      }
     }
-    submitted = true;
-    props.onCreate({ name: submittedName, avatar: avatar() });
   }
 
   return (
@@ -125,13 +156,13 @@ export function AgentCreateDialog(props: {
       class="agent-create-modal"
       label={dialogTitle()}
       initialFocus={() => nameInput}
-      onModal-cancel={() => props.onCancel()}
+      onModal-cancel={() => void props.onCancel()}
     >
       <form
         class="oc-dialog agent-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          void submit(event.currentTarget);
         }}
       >
         <DialogHeader
@@ -148,7 +179,7 @@ export function AgentCreateDialog(props: {
               </a>
             )
           }
-          onClose={() => props.onCancel()}
+          onClose={() => void props.onCancel()}
         />
         <div class="oc-dialog__body agent-create-dialog__body">
           <div class="agent-create-dialog__preview">
@@ -180,38 +211,40 @@ export function AgentCreateDialog(props: {
               autofocus
             />
           </label>
+          <label class="field">
+            <span>{t("agentChip.creationAccess")}</span>
+            <select name="accessPreset">
+              <option value="">{t("agentChip.creationAccessDefault")}</option>
+              <option value="restricted">{t("agentChip.creationAccessRestricted")}</option>
+              <option value="inherit-main">{t("agentChip.creationAccessMain")}</option>
+            </select>
+          </label>
+          <Show when={!uploadBusy() && creationError()}>
+            {(message) => (
+              <InlineAlert tone="danger" role="alert">
+                {message()}
+              </InlineAlert>
+            )}
+          </Show>
           <AvatarPicker
             agentId={draftAgentId}
             avatar={avatar()}
             disabled={uploadBusy()}
-            onSelect={(nextAvatar) => {
-              setAvatar(nextAvatar);
-              setUploadAttempt(undefined);
-            }}
+            onSelect={selectAvatar}
             onUpload={(file) => {
-              const result = uploadAvatar(file);
-              void result.catch(() => undefined);
-              setUploadAttempt({ result });
+              clearError();
+              const result = (latestUpload = uploadAvatar(file));
+              void result.catch((error: unknown) => {
+                if (latestUpload === result) {
+                  setCreationError(formatUiError(error));
+                }
+              });
             }}
             onGenerate={generateAvatar}
             footerGeneration
             onActionsReady={setPickerActions}
-            onReset={() => {
-              setAvatar(null);
-              setUploadAttempt(undefined);
-            }}
+            onReset={() => selectAvatar(null)}
           />
-          <Show when={!uploadBusy()}>
-            <Errored
-              fallback={(error) => (
-                <InlineAlert tone="danger" role="alert">
-                  {formatUiError(error())}
-                </InlineAlert>
-              )}
-            >
-              {uploadOutcome()}
-            </Errored>
-          </Show>
         </div>
         <openclaw-modal-actions class="oc-dialog__footer agent-create-dialog__actions">
           <button
@@ -224,7 +257,7 @@ export function AgentCreateDialog(props: {
               if (pickerFooter().mode === "generate" && pickerFooter().generated) {
                 pickerActions()?.reset();
               } else {
-                props.onCancel();
+                void props.onCancel();
               }
             }}
           >
