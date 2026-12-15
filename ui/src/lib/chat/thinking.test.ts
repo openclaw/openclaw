@@ -192,7 +192,8 @@ it.each([true, false])(
       catalog: [entry],
       sessionsResult: roster(session, { ...sessionFor(defaults), ...profile }),
     });
-    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max", "ultra"]);
+    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max"]);
+    expect(state.modes.map((mode) => mode.value)).toEqual(conflict ? [] : ["ultra"]);
     expect(state.inherited.value).toBe(conflict ? "" : "ultra");
   },
 );
