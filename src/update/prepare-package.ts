@@ -6,6 +6,7 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
+import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
 import {
@@ -220,7 +221,12 @@ export async function preparePackage(params: {
         prefix,
       );
       const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
-      await fs.rename(path.join(globalRoot, "openclaw"), releaseRoot);
+      await renameStagedNpmPackageRoot(
+        path.join(globalRoot, "openclaw"),
+        releaseRoot,
+        process.platform,
+        deadline,
+      );
       await fs.rm(prefix, { recursive: true });
       await fs.rm(archivePath);
     }

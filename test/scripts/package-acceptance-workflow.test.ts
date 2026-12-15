@@ -9336,6 +9336,24 @@ test "$package_manager" = "pnpm@12.1.0"
     },
   );
 
+  it("checks generated release files before downloading the package or installing verifier dependencies", () => {
+    const job = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_contents_npm");
+    const steps = job.steps ?? [];
+    const check = workflowStep(job, "Check generated release files");
+    expect(steps.filter((step) => step.run?.includes("pnpm release:generated:check"))).toEqual([
+      check,
+    ]);
+    expect(check.if).toBeUndefined();
+    const position = steps.indexOf(check);
+    expect(position).toBeGreaterThan(steps.indexOf(workflowStep(job, "Setup Node environment")));
+    expect(position).toBeLessThan(
+      steps.indexOf(workflowStep(job, "Acquire exact prepared npm package")),
+    );
+    expect(position).toBeLessThan(
+      steps.indexOf(workflowStep(job, "Install trusted qualification dependencies")),
+    );
+  });
+
   it("requires successful request validation before every npm preflight consumer", () => {
     const control = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "validate_npm_request");
     expect(control["runs-on"]).toBe("ubuntu-24.04");

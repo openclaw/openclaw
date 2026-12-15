@@ -59,8 +59,6 @@ jobs:
       - name: Provision nightly runner
         id: nightly
         uses: ./.github/actions/boat-release-runner
-        env:
-          BOAT_NIGHTLY_SMALL: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'runner-canary' }}
         with:
           operation: provision
           role: nightly

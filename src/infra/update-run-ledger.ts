@@ -30,7 +30,10 @@ import {
   toUpdateRunDriver,
   type UpdateRunDriver,
 } from "./update-run-driver.js";
-import type { UpdateRunPatch as RunPatch } from "./update-run-mutation.types.js";
+import type {
+  UpdateRunPatch as RunPatch,
+  UpdateRunStepInput,
+} from "./update-run-mutation.types.js";
 import {
   selectUpdateOwedSteps,
   UPDATE_OWED_STEP_HISTORY,
@@ -325,7 +328,7 @@ export function recordUpdateRunPhase(
 
 export function recordUpdateRunStep(
   runId: string,
-  step: UpdateRunStep & { reason?: string },
+  step: UpdateRunStepInput,
   options: LedgerOptions = {},
 ): UpdateRunRecord | undefined {
   const required = isRequiredUpdateRunStep(step);

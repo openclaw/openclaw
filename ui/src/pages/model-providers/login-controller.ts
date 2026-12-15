@@ -35,6 +35,7 @@ export function createModelProviderLogin(options: {
     context: ApplicationContext;
     agentId: string | null;
     connectionEpoch: number;
+    firstRun: boolean;
     authStatus?: ModelAuthStatusResult | null;
   };
   canStart: () => boolean;

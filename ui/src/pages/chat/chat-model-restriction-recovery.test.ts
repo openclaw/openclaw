@@ -299,6 +299,30 @@ it.each([
   },
 );
 
+it.each([
+  ["permission-mode", "OpenCode can’t enforce this session’s current permissions."],
+  ["sandbox", "OpenCode runs on the computer running OpenClaw, outside this session’s sandbox."],
+  [
+    "tool-policy",
+    "OpenCode can’t enforce this session’s restrictions on the tools it runs itself.",
+  ],
+  ["workspace-only", "OpenCode can’t limit its own file access to this session’s workspace."],
+] as const)(
+  "explains the %s refusal before and after canceling confirmation",
+  async (reason, text) => {
+    const { host, selection, modal } = await selecting({ details: { reason } });
+    expect(modal.textContent).toContain(text);
+    expect(modal.textContent).toContain("OpenClaw-managed tools keep their own policy checks.");
+    click(modal, "Cancel");
+    await expect(selection).resolves.toBe(false);
+    expect(host.chatError).toBe(
+      `${text} Choose another model to keep this session’s current execution restrictions.`,
+    );
+    expect(host.chatMessage).toBe("Keep this draft; never replay it");
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.patch": 0, "chat.send": 0 });
+  },
+);
+
 it("explains remote execution configuration without offering native permission recovery", async () => {
   const { host, select } = fixture({
     details: { reason: "remote-execution", recovery: undefined },

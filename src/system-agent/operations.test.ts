@@ -518,9 +518,14 @@ describe("system agent operations", () => {
     });
     expect(runPluginUninstallCommand).not.toHaveBeenCalled();
 
-    const result = await run(operation, { approved: true });
+    const beforePersistentApply = vi.fn();
+    const result = await run(operation, { approved: true, beforePersistentApply });
     expect(result.applied).toBe(true);
-    expect(vi.mocked(runPluginUninstallCommand).mock.calls[0]?.[0]).toEqual(["openclaw-demo"]);
+    expect(runPluginUninstallCommand).toHaveBeenCalledWith(
+      ["openclaw-demo"],
+      { approvedPluginId: "openclaw-demo", beforePersistentApply },
+      expect.anything(),
+    );
     expect(loggedOutput()).toContain("[openclaw] done: plugin.uninstall");
     expect(loggedOutput()).toContain("Restart the Gateway to apply plugin changes.");
   });

@@ -192,6 +192,7 @@ export type ChatQueueItem = {
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;
@@ -270,6 +271,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;
       icon?: IconName;

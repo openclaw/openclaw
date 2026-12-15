@@ -17,6 +17,7 @@ import {
   compactionUserRole,
   computeFileLists,
   extractCompactionMessageText,
+  formatFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import {
   iterateSessionContextEntries,
@@ -30,6 +31,12 @@ import {
   projectRecordedModelPrompt,
 } from "../../../sessions/user-turn-transcript.message.js";
 import { retireUserRowPromptUpdates } from "../../embedded-agent-runner/session-prompt-update.js";
+import {
+  hasNonzeroUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  type UsageLike,
+} from "../../usage.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -51,6 +58,7 @@ export const CHECKPOINT_SECTIONS = [
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
+const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 const INDEX_PREVIEW_CHARS = 100;
@@ -75,6 +83,7 @@ export type CheckpointSource = {
 };
 
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+  usage?: UsageLike;
   historyDropped?: boolean;
 };
 export type CheckpointRequest = (
@@ -130,9 +139,11 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     }
   }
   if (recentStart >= 0) {
+    const contentStart = recentStart + RECENT_MESSAGES_HEADING.length + 2;
+    const filesStart = summary.indexOf("\n" + FILE_OPERATIONS_HEADING + "\n", contentStart);
     let recent: CheckpointMessage | undefined;
     for (const line of summary
-      .slice(recentStart + RECENT_MESSAGES_HEADING.length + 2)
+      .slice(contentStart, filesStart < 0 ? undefined : filesStart)
       .split("\n")) {
       const start = RECENT_START.exec(line);
       if (start) {
@@ -323,15 +334,14 @@ function renderCheckpointSummary(params: {
   messages: ReadonlyMap<number, CheckpointMessage>;
   index: readonly CheckpointMessage[];
   historyTools: boolean;
-  summaryTokenBudget?: number;
+  fileOperations: string;
+  summaryContentBudget?: number;
 }): string {
   const { historyTools } = params;
   const room =
-    params.summaryTokenBudget === undefined
+    params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryTokenBudget -
-        estimateTokens(params.checkpoint) -
-        renderOverheadTokens(historyTools);
+      : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   let omitted = 0;
   const quoted = new Set<number>();
@@ -378,6 +388,9 @@ function renderCheckpointSummary(params: {
     lines.join("\n"),
     `${RECENT_MESSAGES_HEADING}\n${recent.length > 0 ? recent.join("\n\n") : "(none)"}`,
   ];
+  if (params.fileOperations) {
+    sections.push(params.fileOperations);
+  }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
@@ -523,9 +536,18 @@ export function createColdCheckpointRequest(params: {
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+
+  constructor(
+    message: string,
+    readonly hasRequestFailure: boolean,
+  ) {
+    super(message);
+  }
 }
 
-type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+type Attempt =
+  | { text: string; historyDropped: boolean }
+  | { failure: string; requestFailed: boolean };
 
 async function ask(
   request: CheckpointRequest,
@@ -537,18 +559,19 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error) };
+    return { failure: formatErrorMessage(error), requestFailed: true };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
     return {
       failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
+      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty" };
+    : { failure: "the reply was empty", requestFailed: false };
 }
 
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
@@ -567,6 +590,7 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
   const previous =
@@ -596,16 +620,21 @@ export async function runCheckpointCompaction(params: {
   const refs = new Set([...messages.keys(), ...previousCited]);
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  const budgetTokens =
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
+  const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const contentRoom =
     preparation.summaryTokenBudget === undefined
+      ? undefined
+      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+  const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
+  const summaryContentBudget =
+    contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
+  const budgetTokens =
+    summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
-      : Math.min(
-          CHECKPOINT_BUDGET_TOKENS,
-          Math.floor(
-            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
-              CHECKPOINT_TOLERANCE,
-          ),
-        );
+      : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,
@@ -615,14 +644,14 @@ export async function runCheckpointCompaction(params: {
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
-    const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
         index,
         historyTools,
-        summaryTokenBudget: preparation.summaryTokenBudget,
+        fileOperations: includeFiles ? fileSection : "",
+        summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
@@ -637,6 +666,7 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
+  let hasRequestFailure = false;
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -646,12 +676,21 @@ export async function runCheckpointCompaction(params: {
         ["cold", params.cold],
         ["second cold", params.cold],
       ] as const);
-  for (const [variant, request] of attempts) {
-    if (!request) {
+  for (const [variant, summarize] of attempts) {
+    if (!summarize) {
       continue;
     }
+    const request: CheckpointRequest = async (...args) => {
+      const reply = await summarize(...args);
+      const { usage } = reply;
+      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+        params.recordUsage?.(usage);
+      }
+      return reply;
+    };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -665,6 +704,7 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -676,5 +716,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    hasRequestFailure,
   );
 }

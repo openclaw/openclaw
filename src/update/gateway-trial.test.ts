@@ -29,6 +29,7 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -364,10 +365,13 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
-it.each(["recovers", "still draining", "uncertain"] as const)(
+it.each(["recovers", "still draining", "uncertain", "partial"] as const)(
   "settles plugin activation without reinstalling (%s)",
   async (outcome) => {
     await useState("openclaw-boot-plugin-retry-");
+    const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+    await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     await writes.finishUpdateRunAsync(run.runId, {
       status: "succeeded",
@@ -393,7 +397,11 @@ it.each(["recovers", "still draining", "uncertain"] as const)(
       retainGatewayResponsePayload(refusal, undefined);
     }
     const reload = vi
-      .fn(async () => ({ operationId: "reload", generation: 2, pluginIds: ["example"] }))
+      .fn(async () => ({
+        operationId: "reload",
+        generation: 2,
+        pluginIds: outcome === "partial" ? ["other"] : ["example"],
+      }))
       .mockRejectedValueOnce(refusal);
     if (outcome === "still draining") {
       reload.mockRejectedValueOnce(refusal);
@@ -409,10 +417,20 @@ it.each(["recovers", "still draining", "uncertain"] as const)(
       steps: expect.arrayContaining([
         expect.objectContaining({
           step: "plugins",
-          status: outcome === "recovers" ? "completed" : "failed",
+          status: outcome === "recovers" || outcome === "partial" ? "completed" : "failed",
         }),
       ]),
     });
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual(
+      outcome === "recovers"
+        ? []
+        : [
+            expect.objectContaining({
+              id: "plugin-convergence",
+              runId: outcome === "partial" ? prior.runId : run.runId,
+            }),
+          ],
+    );
     expect(runCommandWithTimeout).toHaveBeenCalledOnce();
     expect(reload.mock.calls).toEqual(
       outcome === "uncertain" ? [[targets]] : [[targets], [targets]],

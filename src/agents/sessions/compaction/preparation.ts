@@ -11,6 +11,7 @@ import type {
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
 import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { retireUserRowPromptUpdates } from "../../embedded-agent-runner/session-prompt-update.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
 import {
   estimateCompactionInputTokens,
@@ -61,10 +62,25 @@ type WorkSource<E, P> = {
 };
 
 export function prepareAgentCompactionWork(
-  pathEntries: SessionEntry[],
+  entries: SessionEntry[],
   options: AgentCompactionPreparationOptions,
   onMessageProjection?: CompactionMessageProjection,
 ): AgentCompactionWorkPreparation {
+  // Price the cut and the final replacement from the same replay as the foreground.
+  // A stored rebuild retires projections without removing any message rows.
+  const messages = entries.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const replay = retireUserRowPromptUpdates(messages, entries, false);
+  let index = 0;
+  const pathEntries =
+    replay === messages
+      ? entries
+      : entries.map((entry) => {
+          if (entry.type !== "message") {
+            return entry;
+          }
+          const message = replay[index++]!;
+          return message === entry.message ? entry : { ...entry, message };
+        });
   let contextMessages: AgentMessage[] = [];
   const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
   const work = prepareAgentCompactionSource(

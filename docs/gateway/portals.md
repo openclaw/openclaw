@@ -11,6 +11,13 @@ read_when:
 
 Portals expose a development server running on the Gateway host or a node-backed cloud worker to the operator's browser. They proxy HTTP and WebSockets for live reload and appear in **Control UI → Portals**.
 
+Opening an arbitrary Gateway-host port requires admin authority and a configured
+tool policy that allows `portal`. A conversation preview uses that conversation's
+access, tool policy, and attached worker. An `environmentId` alone doesn't grant
+access. API callers use `portal.session.open` with the conversation's `sessionKey`
+and `environmentId`; a refused worker target never falls back to the Gateway host.
+Explicit permanent portals still open from Gateway configuration.
+
 ## Quick start
 
 Ask the agent to open a portal:
@@ -330,6 +337,9 @@ Streaming HTTP responses, including server-sent events, forward response headers
 
 The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above, and `gateway.portals.permanent` declares [permanent portals](#permanent-portals); neither grants tool access.
 
+Sessionless `portal.open` requests use the Gateway-wide tool policy. Agent tool
+requests also retain their conversation's effective tool policy.
+
 Out of the box:
 
 - `portal` belongs to `group:ui` and the `coding` profile, so coding agents have it while `messaging` and `minimal` agents do not.
@@ -338,13 +348,17 @@ Out of the box:
 - Non-owners can receive a restricted tool for a dedicated secondary worker attached to their conversation. The provider must explicitly attest that the current lease is not a shared host. Unknown classification, a shared machine, or a missing attachment hides this mode. After a Gateway restart, fresh provider inspection must qualify the lease again.
 - Primary cloud-worker placements receive it only when their enrolled node advertises portal-stream support. Older node bundles without that capability do not receive the tool in that placement mode.
 
-To turn portals off everywhere, deny the tool in the global policy:
+To deny agent tools and arbitrary-port RPC opens, deny the tool in the global policy:
 
 ```json5
 {
   tools: { deny: ["portal"] },
 }
 ```
+
+Explicitly configured permanent portals still open at startup, and operators with
+`operator.write` can reopen those configured host ports. Remove their
+`gateway.portals.permanent` entries to disable them.
 
 To turn them off for a single agent, leaving the others unchanged:
 

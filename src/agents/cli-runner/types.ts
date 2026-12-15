@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
@@ -216,6 +217,8 @@ export type PreparedCliRunContext = {
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   promptForHooks?: string;
+  /** The switch view this run's reseed was served; its reply records it. */
+  contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
   modelId: string;
   normalizedModel: string;
   providerThinkingLevel?: import("../../plugins/cli-backend.types.js").CliBackendThinkingLevel;

@@ -93,13 +93,12 @@ if (args.includes("deletion")) {
 }
 
 linuxRunnerTest.each([
-  ["nightly", "true", "small", "small"],
-  ["nightly", "false", "standard", "default"],
-  ["decision", "true", "standard", "default"],
-  ["drain", "true", "standard", "default"],
-])("selects the Boat profile for %s with nightly-small=%s", (role, small, size, type) => {
+  ["nightly", "small", "small"],
+  ["decision", "standard", "default"],
+  ["drain", "standard", "default"],
+])("selects the Boat profile for %s", (role, size, type) => {
   const f = fixture("", role);
-  expect(f.run("provision", { BOAT_NIGHTLY_SMALL: small }).status).toBe(0);
+  expect(f.run("provision").status).toBe(0);
   const args = expectDefined(
     f.calls().find(([command]) => command === "warmup"),
     "Missing Boat warmup command",
