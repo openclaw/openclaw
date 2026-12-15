@@ -242,15 +242,22 @@ describe("Bedrock Claude chat cache profile", () => {
                 {
                   apiVersion: "agentprofiles.io/v2",
                   kind: "AgentProfile",
+                  metadata: { namespace: "fixture", name: "base" },
+                  spec: {},
+                },
+                {
+                  apiVersion: "agentprofiles.io/v2",
+                  kind: "AgentProfile",
                   metadata: { namespace: "fixture", name: "alternate-cache" },
+                  extends: "fixture/base",
                   spec: {
                     common: { behavior: { chat: { defaults: { cache: { retention } } } } },
                   },
                 },
               ],
-              bindings: [],
+              bindings: [{ profileId: alternateId, selector: { classId } }],
             },
-            { fallbackProfileId: alternateId },
+            { fallbackProfileId: "fixture/base" },
           );
           const modelProfile = resolve({
             providerId: provider,
@@ -258,7 +265,13 @@ describe("Bedrock Claude chat cache profile", () => {
             wireModelId,
             runtime: "embedded",
             task: "chat",
+            classes: [classId],
           });
+          expect(modelProfile.resolved.selection.source).toBe("class");
+          expect(modelProfile.resolved.ancestry.map((entry) => entry.profileId)).toEqual([
+            "fixture/base",
+            alternateId,
+          ]);
           const { plan, model, cachePreference } = prepare({
             modelId,
             wireModelId,
