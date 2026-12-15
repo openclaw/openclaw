@@ -5,6 +5,7 @@ import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.types.js";
 import { logWarn } from "../logger.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../process/gateway-work-admission.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
 import {
   createAssistantTextStream,
   resolveAssistantResultText,
@@ -88,13 +89,7 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
   ) => void;
 }): Promise<true> {
   const fail: NonNullable<typeof params.fail> =
-    params.fail ??
-    ((error) => {
-      if (error.status === 503) {
-        params.res.setHeader("Retry-After", "1");
-      }
-      sendJson(params.res, error.status, { error: error.error });
-    });
+    params.fail ?? ((error) => sendJson(params.res, error.status, { error: error.error }));
   try {
     const result = await params.run();
     if (params.signal.aborted) {
@@ -124,6 +119,9 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
   } catch (error) {
     if (!params.signal.aborted) {
       logWarn(`${params.failureLabel}: ${String(error)}`);
+      if (isAgentDatabaseInspectionPendingError(error)) {
+        params.res.setHeader("Retry-After", "1");
+      }
       fail(resolveOpenAiCompatibleAgentError(error));
     }
   }

@@ -21,12 +21,16 @@ beforeAll(async () => {
       auth: { mode: "none" },
       controlUiEnabled: false,
       openAiChatCompletionsEnabled: true,
+      openResponsesEnabled: true,
     },
   });
 });
 afterAll(async () => started?.server.close({ reason: "agent database startup proof complete" }));
 
-it("answers a chat completion with a retryable 503 while the agent database is starting", async () => {
+it.each([
+  ["/v1/chat/completions", { messages: [{ role: "user", content: "hi" }] }],
+  ["/v1/responses", { input: "hi" }],
+])("answers %s with a retryable 503 while the agent database is starting", async (path, body) => {
   agentCommandMock.mockRejectedValueOnce(
     new AgentDatabaseAdmissionError(
       createAgentDatabaseInspectionRefusal({
@@ -38,16 +42,13 @@ it("answers a chat completion with a retryable 503 while the agent database is s
     ),
   );
 
-  const response = await fetch(`http://127.0.0.1:${started.port}/v1/chat/completions`, {
+  const response = await fetch(`http://127.0.0.1:${started.port}${path}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-openclaw-scopes": "operator.write" },
-    body: JSON.stringify({ model: "openclaw", messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model: "openclaw", ...body }),
   });
 
   expect(response.status).toBe(503);
   expect(response.headers.get("retry-after")).toBe("1");
-  expect((await response.json()).error).toMatchObject({
-    type: "service_unavailable",
-    code: "agent_database_starting",
-  });
+  expect(await response.text()).toContain('"agent_database_starting"');
 });

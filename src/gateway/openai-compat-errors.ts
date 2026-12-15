@@ -11,7 +11,8 @@ import {
   type SessionWorkStartChangedError,
 } from "../config/sessions/work-start-error.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
+import { AGENT_DATABASE_STARTING_MESSAGE } from "./http-common.js";
 
 export type OpenAiCompatError = {
   status: number;
@@ -55,16 +56,11 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (err instanceof ToolAuthorizationError) {
     return { status: 403, error: { message: err.message, type: "permission_error" } };
   }
-  const startingDatabase = collectNestedErrorCandidates(err).some(
-    (error) =>
-      error instanceof AgentDatabaseAdmissionError &&
-      error.refusal.code === "agent-database-inspection-pending",
-  );
-  if (startingDatabase) {
+  if (isAgentDatabaseInspectionPendingError(err)) {
     return {
       status: 503,
       error: {
-        message: "Agent database is starting. Please retry.",
+        message: AGENT_DATABASE_STARTING_MESSAGE,
         type: "service_unavailable",
         code: "agent_database_starting",
       },
