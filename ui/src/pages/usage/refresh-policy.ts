@@ -12,6 +12,11 @@ type UsageRefreshPolicyOptions = {
     manual?: boolean;
   }) => void | Promise<void>;
   onIncompleteUsageExhausted?: () => void;
+  /**
+   * Whether the page already shows usable usage data. Until it does, a
+   * committed publication may fetch while visible but unfocused.
+   */
+  hasUsableReport?: () => boolean;
 };
 
 export class UsageRefreshPolicy {
@@ -120,11 +125,12 @@ export class UsageRefreshPolicy {
   }
 
   async flushPending(): Promise<void> {
-    if (
-      this.options.isSessionLoading() ||
-      document.visibilityState !== "visible" ||
-      !document.hasFocus()
-    ) {
+    if (this.options.isSessionLoading() || document.visibilityState !== "visible") {
+      return;
+    }
+    const awaitingFirstReport =
+      this.publicationPending && this.options.hasUsableReport?.() === false;
+    if (!document.hasFocus() && !awaitingFirstReport) {
       return;
     }
     const now = Date.now();
