@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
@@ -22,6 +23,7 @@ import {
   sessionChanges,
 } from "../../sessions/session-row-changes.js";
 import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import {
@@ -33,7 +35,12 @@ import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
-import { mergeUsageCacheStatus, runUsageAgentTasks } from "./usage-session-loading.js";
+import {
+  mergeUsageCacheStatus,
+  runUsageAgentTasks,
+  runWithUsageRequestBudget,
+  type UsageRequestBudget,
+} from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
 
 const costUsageCache = new Map<string, UsageCacheEntry<CostUsageSummary>>();
@@ -50,6 +57,7 @@ export type SessionsUsageSnapshot = Pick<
 type SessionsUsageCacheValue = SessionsUsageSnapshot & {
   changeRevision: number;
   accessRevision: number;
+  readRevision: string;
 };
 const USAGE_CHANGE_LOG_MAX = 4096;
 const usageSessionChanges = resolveGlobalSingleton(
@@ -71,6 +79,90 @@ const usageSessionChanges = resolveGlobalSingleton(
   "close-and-restart",
 );
 const sessionsUsageCache = usageSessionChanges.snapshots;
+
+type SharedUsageRead<T> = {
+  configRef: object;
+  access: string;
+  controller: AbortController;
+  promise: Promise<T>;
+  waiters: number;
+  settled: boolean;
+};
+const sharedSessionsUsageReads = new Map<string, SharedUsageRead<SessionsUsageCacheValue>>();
+
+async function joinSharedUsageRead<T>(params: {
+  reads: Map<string, SharedUsageRead<T>>;
+  key: string;
+  configRef: object;
+  access: string;
+  load: (signal: AbortSignal) => Promise<T>;
+}): Promise<T> {
+  const { reads, key } = params;
+  const signal = getAsyncWorkSignal();
+  signal?.throwIfAborted();
+  const current = reads.get(key);
+  const read =
+    current &&
+    current.configRef === params.configRef &&
+    current.access === params.access &&
+    !current.controller.signal.aborted
+      ? current
+      : startSharedUsageRead(params);
+  read.waiters += 1;
+  let joined = true;
+  const leave = () => {
+    if (!joined) {
+      return;
+    }
+    joined = false;
+    read.waiters -= 1;
+    if (read.waiters === 0 && !read.settled) {
+      if (reads.get(key) === read) {
+        reads.delete(key);
+      }
+      read.controller.abort(signal?.reason);
+    }
+  };
+  signal?.addEventListener("abort", leave, { once: true });
+  try {
+    return signal
+      ? await racePromiseWithAbortSignal(
+          () => read.promise,
+          signal,
+          (aborted) => aborted.reason,
+        )
+      : await read.promise;
+  } finally {
+    signal?.removeEventListener("abort", leave);
+    leave();
+  }
+}
+
+function startSharedUsageRead<T>(params: {
+  reads: Map<string, SharedUsageRead<T>>;
+  key: string;
+  configRef: object;
+  access: string;
+  load: (signal: AbortSignal) => Promise<T>;
+}): SharedUsageRead<T> {
+  const controller = new AbortController();
+  const read: SharedUsageRead<T> = {
+    configRef: params.configRef,
+    access: params.access,
+    controller,
+    waiters: 0,
+    settled: false,
+    promise: params.load(controller.signal).finally(() => {
+      read.settled = true;
+      if (params.reads.get(params.key) === read) {
+        params.reads.delete(params.key);
+      }
+    }),
+  };
+  read.promise.catch(() => undefined);
+  params.reads.set(params.key, read);
+  return read;
+}
 
 function trackUsageSessionChanges(): number {
   usageSessionChanges.stop ??= sessionChanges.subscribeFacts((change) => {
@@ -132,6 +224,7 @@ type SessionsUsageCacheKeyParams = {
   projection: "overview" | "detail";
   includeAllContext: boolean;
   summedPage?: string;
+  page?: { offset: number; limit: number };
 };
 
 function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
@@ -148,35 +241,62 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.projection,
     params.includeAllContext,
     params.summedPage,
+    params.page?.offset,
+    params.page?.limit,
     ...(params.visibilityIdentity ? [params.visibilityIdentity] : []),
   ]);
 }
 
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
-    load: () => Promise<SessionsUsageSnapshot>;
+    shareRead: boolean;
+    load: (budget?: UsageRequestBudget) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
-  const restricted = params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : "";
+  const readRevision = () =>
+    `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
+  const revision = readRevision();
+  const cacheKey = sessionsUsageCacheKey(params);
+  const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
+    const changeRevision = trackUsageSessionChanges();
+    const accessRevision = readGatewayAccessRevision();
+    const startRevision = readRevision();
+    return {
+      ...(await params.load(budget)),
+      changeRevision,
+      accessRevision,
+      readRevision: startRevision,
+    };
+  };
   return await loadUsageResultCached({
     cache: sessionsUsageCache,
     maxEntries: 8,
     shareInFlight: false,
-    cacheKey: sessionsUsageCacheKey(params),
+    cacheKey,
     configRef: params.configRef,
-    revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${restricted}`,
+    revision,
     revisionOnly: true,
-    load: async () => {
-      const changeRevision = trackUsageSessionChanges();
-      const accessRevision = readGatewayAccessRevision();
-      return { ...(await params.load()), changeRevision, accessRevision };
-    },
+    load: async () =>
+      !params.shareRead
+        ? await loadOnce()
+        : await joinSharedUsageRead({
+            reads: sharedSessionsUsageReads,
+            key: cacheKey,
+            configRef: params.configRef,
+            access: params.visibilityIdentity
+              ? `${readUserProfileAliasRevision()}:${readGatewayAccessRevision()}`
+              : "",
+            load: (signal) => runWithUsageRequestBudget(signal, loadOnce),
+          }),
     canReuse: (result) =>
+      result.readRevision === revision &&
       !sessionsChangedSince(result.changeRevision, result.changeKeys) &&
       (result.summed !== undefined ||
         !params.visibilityIdentity ||
         result.accessRevision === readGatewayAccessRevision()),
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: (result) =>
+      result.readRevision === revision &&
+      (!result.cacheStatus || result.cacheStatus.status === "fresh"),
   });
 }
 
