@@ -29,6 +29,13 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
         const summary = decision.messageSummary;
         const [expanded, setExpanded] = createSignal(!summary);
         const [page, setPage] = createSignal(0);
+        let focusPage = false;
+        function navigate(next: number) {
+          if (next !== page()) {
+            focusPage = true;
+            setPage(next);
+          }
+        }
         return (
           <div
             class="mcp-app-confirm"
@@ -89,7 +96,7 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
                     <button
                       type="button"
                       disabled={page() === 0}
-                      onClick={() => setPage(Math.max(0, page() - 1))}
+                      onClick={() => navigate(Math.max(0, page() - 1))}
                     >
                       {t("mcpApp.previousPage")}
                     </button>
@@ -102,18 +109,34 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
                     <button
                       type="button"
                       disabled={page() === pages.count - 1}
-                      onClick={() => setPage(Math.min(pages.count - 1, page() + 1))}
+                      onClick={() => navigate(Math.min(pages.count - 1, page() + 1))}
                     >
                       {t("mcpApp.nextPage")}
                     </button>
                   </div>
                 </Show>
                 <Show when={page() + 1} keyed>
-                  {(number) => (
-                    <div class="mcp-app-confirm__preview" tabindex="0" dir="ltr">
-                      {pages.read(number - 1)}
-                    </div>
-                  )}
+                  {(number) => {
+                    let preview: HTMLDivElement | undefined;
+                    if (focusPage) {
+                      focusPage = false;
+                      onSettled(() => {
+                        if (preview?.isConnected && props.confirmation.read() === decision) {
+                          preview.focus();
+                        }
+                      });
+                    }
+                    return (
+                      <div
+                        ref={(element) => (preview = element)}
+                        class="mcp-app-confirm__preview"
+                        tabindex="0"
+                        dir="ltr"
+                      >
+                        {pages.read(number - 1)}
+                      </div>
+                    );
+                  }}
                 </Show>
               </Show>
             </div>

@@ -82,13 +82,26 @@ it("allows inspection of the last page and return to the first before approval",
   review.click();
   await waitForSolid(() => expect(dialog.textContent).toContain("Page 1 of 2"));
   expect(dialog.textContent).not.toContain("END");
-  mounted.getByRole("button", { name: "Next page" }).click();
+  const next = mounted.getByRole("button", { name: "Next page" });
+  next.focus();
+  next.click();
+  await waitForSolid(() =>
+    expect(document.activeElement).toBe(dialog.querySelector(".mcp-app-confirm__preview")),
+  );
   await waitForSolid(() => expect(dialog.textContent).toContain("END"));
   expect(dialog.textContent).toContain("Page 2 of 2");
-  mounted.getByRole("button", { name: "Previous page" }).click();
+  const previous = mounted.getByRole("button", { name: "Previous page" });
+  previous.focus();
+  previous.click();
+  await waitForSolid(() =>
+    expect(document.activeElement).toBe(dialog.querySelector(".mcp-app-confirm__preview")),
+  );
   await waitForSolid(() => expect(dialog.textContent).toContain("Page 1 of 2"));
   expect(dialog.querySelector(".mcp-app-confirm__preview")?.textContent).toContain("START");
   expect(dialog.textContent).not.toContain("END");
-  mounted.getByRole("button", { name: "Cancel" }).click();
+  document.activeElement?.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+  );
   await expect(decision).resolves.toBe(false);
+  expect(document.activeElement).toBe(frame);
 });
