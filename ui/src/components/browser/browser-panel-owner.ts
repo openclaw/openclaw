@@ -330,8 +330,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
-        panel.reportError(error);
-        errorFromAction = !passive;
+        if (!passive || !panel.tabCheckFailed) {
+          panel.reportError(error);
+          errorFromAction = !passive;
+        }
         if (!operations.hasPendingCapture) {
           panel.setState("loading", false);
         }

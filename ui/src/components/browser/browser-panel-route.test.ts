@@ -355,9 +355,12 @@ it("follows each session result once on presentation and clears session/gateway 
 
 it("retries only the tab list from the warning above a live preview", async () => {
   let reads = 0;
-  const gateway = browserGateway(({ method, path }) => {
+  const gateway = browserGateway(({ method, path, body }) => {
     if (method === "DELETE") {
       throw new Error("Close not acknowledged");
+    }
+    if (body?.kind === "resize") {
+      throw new Error("Resize unavailable");
     }
     if (path === "/tabs") {
       reads += 1;
@@ -376,6 +379,11 @@ it("retries only the tab list from the warning above a live preview", async () =
   const closing = panel.closeHostedTab("t2");
   await vi.advanceTimersByTimeAsync(2_000);
   await closing;
+  observed.get(panel.querySelector(".bp-viewport")!)!(640, 480);
+  await vi.advanceTimersByTimeAsync(300);
+  expectRequest(gateway, {
+    body: { kind: "resize", targetId: "t1", width: 640, height: 480 },
+  });
   vi.useRealTimers();
   const ui = getQueriesForElement(panel);
   const retry = () => ui.getByRole("button", { name: "Retry" });
