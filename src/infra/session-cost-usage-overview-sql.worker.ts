@@ -921,7 +921,7 @@ miss AS MATERIALIZED (
 ),
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
-    AND coalesce(s.session_id IN (SELECT w.session_id FROM session_windows w WHERE ${internal}), 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
     AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
