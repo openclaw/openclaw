@@ -303,11 +303,15 @@ function sameImportPassage(
     return false;
   }
   const lines = passage.excerpt.split(/\r?\n/u);
-  if (verifiedValidity) {
-    const sentence = importSentenceText(text);
-    return memoryImportSentences(lines).filter((entry) => entry === sentence).length === 1;
-  }
   const previous = matchingImportEntries(lines, text);
+  if (verifiedValidity || (!date && current.length < 2 && previous.length < 2)) {
+    const sentence = importSentenceText(text);
+    const unique = (entries: readonly string[]) =>
+      memoryImportSentences(entries).filter((entry) => entry === sentence).length === 1;
+    if (verifiedValidity || unique(source.lines)) {
+      return unique(lines);
+    }
+  }
   if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
     return false;
   }

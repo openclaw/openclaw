@@ -328,6 +328,7 @@ const shared = labeled + " Keep the receipt.";
 const repeated = datedOpening + "\n" + opening + " It rained.";
 it.each([
   ["undated", shared + "\nOld", shared + "\nNew", false],
+  ["wrapped", "The gallery\nopened.\n\nOld", "The gallery\nopened.\n\nNew", false],
   ["identical quote", april, april, false],
   ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
   ["explicit date", datedOpening + "\nOld", "New\n" + datedOpening, false],
@@ -354,7 +355,7 @@ it.each([
   "compares the retained Memory passage on re-import (%s)",
   async (scenario, source, excerpt, different) => {
     const { f, file, workspace } = await openImport(source);
-    const occurred = scenario === "undated" ? undefined : "2025-04-01";
+    const occurred = scenario === "undated" || scenario === "wrapped" ? undefined : "2025-04-01";
     const text = scenario === "undated" ? labeled : opening;
     const item = { kind: "event", text, ...(occurred && { occurred_at: occurred }) };
     const bindings = f.context.toolBindings;
