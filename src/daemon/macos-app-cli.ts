@@ -48,11 +48,7 @@ fi
   };
 }
 
-export function macosAppCliDispatch(
-  root: string,
-  env: NodeJS.ProcessEnv,
-  dirs: readonly string[],
-) {
+export function macosAppCliDispatch(root: string, env: NodeJS.ProcessEnv, dirs: readonly string[]) {
   const state = resolveGatewayStateDir(env);
   const sibling = path.join(path.dirname(process.execPath), "openclaw");
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
