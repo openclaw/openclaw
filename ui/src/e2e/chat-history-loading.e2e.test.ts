@@ -153,7 +153,12 @@ suite.define(() => {
             "Field trip",
             now,
             activePlacement(now, {
-              diskSpace: { status: "warning", availableBytes: 10, totalBytes: 100, observedAtMs: now },
+              diskSpace: {
+                status: "warning",
+                availableBytes: 10,
+                totalBytes: 100,
+                observedAtMs: now,
+              },
             }),
           );
           const gateway = await installMockGateway(page, {
@@ -198,7 +203,7 @@ suite.define(() => {
           await notice.getByRole("button", { name: "Dismiss error" }).tap();
           await notice.waitFor({ state: "detached" });
           if (block) {
-            expect(await notices.innerText()).toBe("Cloud session disk space is low");
+            expect(await notices.textContent()).toBe("Cloud session disk space is low");
           }
           await input.press("ArrowUp");
           await retry.waitFor();
