@@ -919,6 +919,7 @@ describe("preparing the selected Git release", () => {
     "serving",
     "updater",
     "checkout",
+    "nested alias",
     "nested retry",
     "nested receipt",
     "nested unknown version",
@@ -958,11 +959,7 @@ describe("preparing the selected Git release", () => {
       const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
       const update = {
         runningRoot:
-          invoker === "serving"
-            ? fixture.serving
-            : invoker === "checkout"
-              ? fixture.checkout
-              : fixture.updater,
+          invoker === "checkout" || invoker === "serving" ? fixture[invoker] : fixture.updater,
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
@@ -977,6 +974,9 @@ describe("preparing the selected Git release", () => {
       };
       const legacySlot = path.join(fixture.prefix, "lib", "node_modules", "openclaw");
       const canonicalSlot = path.join(fixture.prefix, "openclaw");
+      if (invoker === "nested alias") {
+        await switchLink(fixture.serving, fixture.prefix);
+      }
       let previousOnRetry: string | undefined;
       const receiptSync = vi.fn();
       const writeFile = fs.writeFile;

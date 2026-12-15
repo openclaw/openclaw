@@ -51,23 +51,23 @@ export async function readReleaseSchemas(root: string) {
 
 export async function readNestedGitSlot(prefix: string, restart = false) {
   const slot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  const canonical = gitReleaseSlot(prefix);
-  const entry = await fs.lstat(canonical).catch(ignoreMissingPath);
-  const selected = readPackageReleaseSlotSync(entry ? canonical : slot);
-  if (!selected) {
+  const nested = readPackageReleaseSlotSync(slot);
+  if (!nested) {
     return undefined;
   }
-  if (entry) {
-    const nested = readPackageReleaseSlotSync(slot);
-    const sha = nested && (await readBuiltRuntimeCommit(nested.releaseRoot));
-    if (!sha || sha !== (await readBuiltRuntimeCommit(selected.releaseRoot))) {
+  const canonical = gitReleaseSlot(prefix);
+  const selected = readPackageReleaseSlotSync(canonical);
+  const root = selected?.releaseRoot ?? (await fs.realpath(canonical).catch(ignoreMissingPath));
+  if (root && root !== nested.releaseRoot) {
+    const sha = selected && (await readBuiltRuntimeCommit(nested.releaseRoot));
+    if (!sha || sha !== (await readBuiltRuntimeCommit(root))) {
       return undefined;
     }
   }
   const exists = (file: string) =>
-    fs.lstat(path.join(selected.releaseRoot, file)).catch(ignoreMissingPath);
+    fs.lstat(path.join(root ?? nested.releaseRoot, file)).catch(ignoreMissingPath);
   return (await exists(".git")) && !(restart && (await exists("src/update/check-release.ts")))
-    ? { nested: entry ? undefined : slot }
+    ? { nested: selected ? undefined : slot }
     : undefined;
 }
 
