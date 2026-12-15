@@ -847,5 +847,190 @@ it("invalidates the retained maintenance age when a worker commits a backdate", 
   });
 });
 
+it("defers a busy session and its linked transcript cleanup without aborting later batches", async () => {
+  await withMaintenanceFixture(async ({ storePath, seed, databaseOptions, plan }) => {
+    const active = seed("agent:main:defer-active", "defer-active");
+    const busySessionId = "defer-busy";
+    const busy = seed("agent:main:cron:223360-busy", busySessionId, 1);
+    const siblingSessionId = "defer-idle-sibling";
+    const sibling = seed("agent:main:subagent:223360-idle-sibling", siblingSessionId, 1);
+    replaceTranscriptEventsSync({ ...busy, sessionId: busySessionId }, [
+      { type: "session", id: busySessionId, content: "busy transcript" },
+    ]);
+    replaceTranscriptEventsSync({ ...sibling, sessionId: siblingSessionId }, [
+      { type: "session", id: siblingSessionId, content: "sibling transcript" },
+    ]);
+    const fillerIds = Array.from(
+      { length: 64 },
+      (_, index) => `defer-filler-${String(index).padStart(2, "0")}`,
+    );
+    const fillers = fillerIds.map((sessionId) =>
+      seed(`agent:main:subagent:${sessionId}`, sessionId, 1),
+    );
+    const planned = await reclamationRun.runSqliteSessionReclamation({
+      plan: plan(active.sessionKey, maintenancePolicy("1s", { maxEntries: 100 })),
+    });
+    expect(planned.kind).toBe("maintenance-plan");
+    if (planned.kind !== "maintenance-plan") {
+      throw new Error("Expected a maintenance plan");
+    }
+    const maintenancePlan = planned.value;
+    expect(maintenancePlan.entryRemovals).toHaveLength(66);
+    expect(maintenancePlan.entryRemovals[0]?.sessionKey).toBe(busy.sessionKey);
+    expect(
+      maintenancePlan.stateDeletePlans.some((deletePlan) => deletePlan.sessionId === busySessionId),
+    ).toBe(true);
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const info = vi.spyOn(logger, "info");
+    const warn = vi.spyOn(logger, "warn");
+    const deletions = vi.spyOn(deletion, "withSqliteSessionDeletions");
+    const busyEffect = await beginSessionEffect({
+      producer: "cron-session",
+      scope: storePath,
+      identities: [busy.sessionKey, busySessionId],
+    });
+    try {
+      await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+        { ...databaseOptions, path: database.path },
+        [maintenancePlan],
+      );
+    } finally {
+      busyEffect.release();
+    }
+    const transcriptCount = (sessionId: string) =>
+      database.db
+        .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?")
+        .get(sessionId);
+    expect(loadSessionEntry(busy)).toMatchObject({ sessionId: busySessionId });
+    expect(transcriptCount(busySessionId)).toEqual({ count: 1 });
+    expect(loadSessionEntry(sibling)).toBeUndefined();
+    expect(transcriptCount(siblingSessionId)).toEqual({ count: 0 });
+    for (const filler of fillers) {
+      expect(loadSessionEntry(filler)).toBeUndefined();
+    }
+    const deferredLogs = info.mock.calls.filter(
+      ([message]) => message === "SQLite session maintenance deferred busy entries",
+    );
+    expect(deferredLogs).toHaveLength(1);
+    expect(deferredLogs[0]?.[1]).toMatchObject({
+      sessionKeys: [busy.sessionKey],
+      sessionIds: expect.arrayContaining([busySessionId]),
+      count: expect.any(Number),
+    });
+    expect(
+      warn.mock.calls.filter(
+        ([message]) => message === "SQLite session maintenance cleanup failed",
+      ),
+    ).toEqual([]);
+    expect(deletions).toHaveBeenCalledTimes(3);
+  });
+}, 60_000);
+
+it("defers a busy session when competing work starts at the deletion commit recheck", async () => {
+  await withMaintenanceFixture(async ({ storePath, seed, databaseOptions, plan }) => {
+    const active = seed("agent:main:recheck-active", "recheck-active");
+    const busySessionId = "recheck-busy";
+    const busy = seed("agent:main:cron:223360-recheck-busy", busySessionId, 1);
+    const siblingSessionId = "recheck-sibling";
+    const sibling = seed("agent:main:subagent:223360-recheck-sibling", siblingSessionId, 1);
+    replaceTranscriptEventsSync({ ...busy, sessionId: busySessionId }, [
+      { type: "session", id: busySessionId, content: "busy transcript" },
+    ]);
+    const planned = await reclamationRun.runSqliteSessionReclamation({
+      plan: plan(active.sessionKey, maintenancePolicy("1s", { maxEntries: 100 })),
+    });
+    expect(planned.kind).toBe("maintenance-plan");
+    if (planned.kind !== "maintenance-plan") {
+      throw new Error("Expected a maintenance plan");
+    }
+    const maintenancePlan = planned.value;
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const info = vi.spyOn(logger, "info");
+    const warn = vi.spyOn(logger, "warn");
+    const originalReclamation = reclamationRun.runSqliteSessionReclamation;
+    let busyEffect: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
+    vi.spyOn(reclamationRun, "runSqliteSessionReclamation").mockImplementation(async (params) => {
+      if (params.plan.kind === "maintenance-finalize" && !busyEffect) {
+        busyEffect = await beginSessionEffect({
+          producer: "cron-session",
+          scope: storePath,
+          identities: [busy.sessionKey, busySessionId],
+        });
+      }
+      return originalReclamation(params);
+    });
+    try {
+      await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+        { ...databaseOptions, path: database.path },
+        [maintenancePlan],
+      );
+    } finally {
+      busyEffect?.release();
+    }
+    expect(loadSessionEntry(busy)).toMatchObject({ sessionId: busySessionId });
+    expect(loadSessionEntry(sibling)).toBeUndefined();
+    expect(
+      info.mock.calls.filter(
+        ([message]) => message === "SQLite session maintenance deferred busy entries",
+      ),
+    ).toHaveLength(1);
+    expect(
+      warn.mock.calls.filter(
+        ([message]) => message === "SQLite session maintenance cleanup failed",
+      ),
+    ).toEqual([]);
+  });
+}, 60_000);
+
+it("keeps genuine deletion failures fatal and stops following maintenance batches", async () => {
+  await withMaintenanceFixture(async ({ seed, databaseOptions, plan }) => {
+    const active = seed("agent:main:failure-active", "failure-active");
+    const victims = Array.from({ length: 66 }, (_, index) => {
+      const sessionId = `failure-victim-${String(index).padStart(2, "0")}`;
+      return seed(`agent:main:subagent:${sessionId}`, sessionId, 1);
+    });
+    const planned = await reclamationRun.runSqliteSessionReclamation({
+      plan: plan(active.sessionKey, maintenancePolicy("1s", { maxEntries: 100 })),
+    });
+    expect(planned.kind).toBe("maintenance-plan");
+    if (planned.kind !== "maintenance-plan") {
+      throw new Error("Expected a maintenance plan");
+    }
+    const maintenancePlan = planned.value;
+    expect(maintenancePlan.entryRemovals).toHaveLength(66);
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const info = vi.spyOn(logger, "info");
+    const warn = vi.spyOn(logger, "warn");
+    const failure = new Error("synthetic maintenance deletion failure");
+    const deletions = vi
+      .spyOn(deletion, "withSqliteSessionDeletions")
+      .mockRejectedValueOnce(failure);
+    await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+      { ...databaseOptions, path: database.path },
+      [maintenancePlan],
+    );
+    const failureLogs = warn.mock.calls.filter(
+      ([message]) => message === "SQLite session maintenance cleanup failed",
+    );
+    expect(failureLogs).toHaveLength(1);
+    expect(failureLogs[0]?.[1]).toMatchObject({ error: failure });
+    expect(deletions).toHaveBeenCalledTimes(1);
+    expect(
+      info.mock.calls.filter(
+        ([message]) => message === "SQLite session maintenance deferred busy entries",
+      ),
+    ).toEqual([]);
+    for (const victim of victims) {
+      expect(loadSessionEntry(victim)).toBeDefined();
+    }
+  });
+}, 60_000);
+
 registerSessionMaintenanceProtectionTests();
 registerSessionMaintenancePreparationTests();
