@@ -46,7 +46,7 @@ export function createServiceGatewayKey(params: {
   return {
     load,
     tryLoad,
-    forBinding(pub: PublicKey) {
+    forBinding(this: void, pub: PublicKey) {
       const stateDir = params.getStateDir();
       return active?.pub === pub && active.stateDir === stateDir ? active.key : read(stateDir, pub);
     },
