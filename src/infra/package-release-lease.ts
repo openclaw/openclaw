@@ -43,10 +43,12 @@ export function readPackageReleaseLeases(
   return { live, stale };
 }
 
+const NO_LEASE = () => {};
+
 export function acquirePackageReleaseLease(runningRoot: string): () => void {
   const releasePrefix = packageReleasePrefixOfRoot(fsSync.realpathSync.native(runningRoot));
   if (!releasePrefix || !resolvePackageReleaseSlotForRootSync(runningRoot)) {
-    return () => {};
+    return NO_LEASE;
   }
   const releasesDir = path.dirname(releasePrefix);
   const dir = packageReleaseLeaseDir(releasesDir, path.basename(releasePrefix));
@@ -63,6 +65,9 @@ export function acquirePackageReleaseLease(runningRoot: string): () => void {
 export function holdPackageReleaseLease(runningRoot: string): void {
   try {
     const release = acquirePackageReleaseLease(runningRoot);
+    if (release === NO_LEASE) {
+      return;
+    }
     process.once("exit", () => {
       try {
         release();
