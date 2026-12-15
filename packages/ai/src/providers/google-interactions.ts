@@ -73,16 +73,24 @@ function joinTextParts(value: unknown): string {
     : "";
 }
 
-function readInteractionModelObservation(value: unknown) {
-  const interaction = asOptionalRecord(value);
-  const id = interaction?.id;
-  if (!interaction || (id !== undefined && typeof id !== "string")) {
+function readInteractionModelObservation(wireEvent: string) {
+  let interaction: Record<string, unknown> | undefined;
+  try {
+    interaction = asOptionalRecord(asOptionalRecord(JSON.parse(wireEvent))?.interaction);
+  } catch {
     return undefined;
   }
-  return {
-    id: id?.trim() ? id : undefined,
-    model: readStringField(interaction, "model")?.trim() || undefined,
-  };
+  if (!interaction) {
+    return undefined;
+  }
+  const { id, model } = interaction;
+  if (
+    (id !== undefined && typeof id !== "string") ||
+    (model !== undefined && typeof model !== "string")
+  ) {
+    return undefined;
+  }
+  return { id: id?.trim() ? id : undefined, model: model?.trim() || undefined };
 }
 
 function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInteractionsRequestBody {
@@ -566,7 +574,7 @@ export const streamGoogleInteractions: StreamFunction<
         } else if (eventType === "interaction.created") {
           ambiguousInteraction ||= sawCreation || sawCompletion;
           sawCreation = true;
-          creationModel = readInteractionModelObservation(event.interaction);
+          creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
           const delta = asOptionalRecord(event.delta);
           const deltaType = delta?.type;
@@ -657,7 +665,7 @@ export const streamGoogleInteractions: StreamFunction<
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
           ambiguousInteraction ||= sawCompletion;
           sawCompletion = true;
-          completionModel = readInteractionModelObservation(event.interaction);
+          completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
           const usage = interactionUsage ?? latestUsage ?? {};

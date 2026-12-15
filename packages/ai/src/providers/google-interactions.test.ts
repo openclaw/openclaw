@@ -234,6 +234,68 @@ describe("google-interactions provider", () => {
     },
   );
 
+  it.each([
+    {
+      name: "non-string completion model is not an omission",
+      created: '{"id":"int_1","model":"gemini-3-flash-preview"}',
+      completed: '{"id":"int_1","status":"completed","model":42}',
+    },
+    {
+      name: "non-string creation model invalidates confirmation",
+      created: '{"id":"int_1","model":null}',
+      completed: '{"id":"int_1","status":"completed","model":"gemini-3-flash-preview"}',
+    },
+    {
+      name: "unquoted unsafe integer IDs do not become identities",
+      created: '{"id":9007199254740993,"model":"gemini-3-flash-preview"}',
+      completed: '{"id":9007199254740993,"status":"completed"}',
+    },
+    {
+      name: "matching unsafe integer models do not become model names",
+      created: '{"model":9007199254740993}',
+      completed: '{"status":"completed","model":9007199254740993}',
+    },
+    {
+      name: "quoted numeric-looking IDs are legitimate strings",
+      created: '{"id":"9007199254740993","model":"gemini-3-flash-preview"}',
+      completed: '{"id":"9007199254740993","status":"completed"}',
+      expected: "gemini-3-flash-preview",
+    },
+  ])("validates model confirmation wire types: $name", async ({ created, completed, expected }) => {
+    const frame = (type: string, interaction: string) =>
+      'data: {"event_type":' + JSON.stringify(type) + ',"interaction":' + interaction + "}\n\n";
+    mockSse(
+      frame("interaction.created", created) +
+        'data: {"event_type":"step.delta","delta":{"type":"text","text":"reply"}}\n\n' +
+        frame("interaction.completed", completed),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "fixture-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("stop");
+    if (expected) {
+      expect(result.responseModel).toBe(expected);
+    } else {
+      expect(result).not.toHaveProperty("responseModel");
+    }
+  });
+
+  it("still preserves unsafe integers in tool arguments", async () => {
+    mockSse(
+      'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_1","name":"lookup","arguments":{"id":9007199254740993}}}\n\n' +
+        completedSse(),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "fixture-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("toolUse");
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ type: "toolCall", arguments: { id: "9007199254740993" } }),
+    );
+  });
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
