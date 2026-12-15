@@ -22,6 +22,7 @@ import {
   createGatewayWsTestSocket,
 } from "../server/ws-connection.test-helpers.js";
 import type { GatewayWsMessageHandlerParams } from "../server/ws-connection/message-handler-types.js";
+import { hashWorkerCredential } from "./credential.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import * as nodeSupport from "./node-worker-tunnel.test-support.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
@@ -71,6 +72,14 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
   const store = await createWorkerEnvironmentStore({ database: worker.database });
   const environment = store.get(worker.ENVIRONMENT_ID);
   assert(environment?.bootstrapReceipt);
+  await store.renewCredential({
+    environmentId: worker.ENVIRONMENT_ID,
+    expectedOwnerEpoch: environment.ownerEpoch,
+    credentialHash: hashWorkerCredential("finalization-reconnect-owner"),
+    sessionId: worker.SESSION_ID,
+    rpcSetVersion: 1,
+    expiresAtMs: Date.now() + 3_600_000,
+  });
   const {
     nodeRegistry,
     nodeWorkerSupervisorTransport: transport,

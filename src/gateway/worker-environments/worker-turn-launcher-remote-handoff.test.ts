@@ -134,7 +134,7 @@ describe("worker turn launcher remote handoff", () => {
       resolveWorkspace,
       reconcileActivePlacement: async () => {},
     });
-    const onAgentEvent = vi.fn(() => {
+    const onAgentEvent = vi.fn(async () => {
       throw new Error("supplemental event failed");
     });
 
