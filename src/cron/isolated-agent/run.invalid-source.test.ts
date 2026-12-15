@@ -140,6 +140,8 @@ describe("undecodable scheduled authority", () => {
     expect(failure).toBe(controller.signal.reason);
   });
 
+  const signInEndedGuidance =
+    "The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
   it.each(["undecodable", ...memberSourceCases, "membership revoked while parked"] as const)(
     "records the first recurring authority failure without executing: %s",
     async (name) => {
@@ -298,7 +300,9 @@ describe("undecodable scheduled authority", () => {
               channel: "telegram",
               to: "fixture-recipient",
               payload: {
-                text: 'Automation "Test Job" failed\nCheck automation history for details.',
+                text: String(result?.error).endsWith(signInEndedGuidance)
+                  ? `Automation "Test Job" failed\nCause: sign-in-ended\n${signInEndedGuidance}`
+                  : 'Automation "Test Job" failed\nCheck automation history for details.',
               },
             }),
           );

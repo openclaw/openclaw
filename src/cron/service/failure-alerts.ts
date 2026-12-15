@@ -340,7 +340,7 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal && !params.failureNotificationDetail
+        : refusal
           ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
           : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const nextRunAtMs = params.job.state.nextRunAtMs;
@@ -474,6 +474,28 @@ function failureIncident(params: {
   };
 }
 
+function recordErrorStreak(
+  incident: FailureAlertIncident,
+  job: CronJob,
+  result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
+): number {
+  const count = job.state.consecutiveErrors ?? 0;
+  const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
+  const [streakCause, streakStart] = streak.split("@");
+  const cause = sha256Hex(
+    JSON.stringify(
+      job.state.lastErrorReason ??
+        readOperatorRefusalCause(result.error) ??
+        result.failureNotificationDetail ??
+        null,
+    ),
+  );
+  const kept = Number(streakStart);
+  const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
+  incident.signature = `${notified}~${cause}@${base}`;
+  return count - base;
+}
+
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
@@ -485,6 +507,7 @@ function maybeEmitFailureAlert(
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
+    streakCount?: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     previousAlertNotDelivered?: boolean;
@@ -501,28 +524,8 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  const tracked = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
-  const [notified = "", streak = ""] = (tracked.signature ?? "").split("~");
-  const [streakCause, streakStart] = streak.split("@");
-  const cause = sha256Hex(
-    JSON.stringify([
-      params.status,
-      params.errorReason ??
-        readOperatorRefusalCause(params.error) ??
-        params.failureNotificationDetail ??
-        null,
-    ]),
-  );
-  const kept = Number(streakStart);
-  const streakBase = !streakCause
-    ? 0
-    : streakCause !== cause
-      ? params.consecutiveCount - 1
-      : kept < params.consecutiveCount
-        ? kept
-        : 0;
-  tracked.signature = `${notified}~${cause}@${streakBase}`;
-  const consecutiveCount = params.consecutiveCount - streakBase;
+  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+  const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
@@ -585,7 +588,8 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending = notified === REPAIR_SIGNATURE;
+  const repairPending =
+    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
@@ -693,7 +697,11 @@ export function finalizeCronFailureNotifications(
   if (params.result.errorClassification?.kind === "aborted") {
     return;
   }
-  recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const streakCount =
+    params.result.status === "error"
+      ? recordErrorStreak(incident, params.job, params.result)
+      : undefined;
   if (params.replay) {
     return;
   }
@@ -714,6 +722,7 @@ export function finalizeCronFailureNotifications(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+      streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,
       deferredNotifications: params.deferredNotifications,
