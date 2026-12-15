@@ -145,7 +145,11 @@ export async function previewUpdateCommand(params: {
     const env = opts.run?.env ?? process.env;
     const serving = preflight.gitPin ? await readGitPinInstallation(target.root, env) : null;
     let currentRelease = Boolean(target.previewFrontend && target.packageAlreadyCurrent);
-    if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+    if (
+      !preflight.gitUpstream &&
+      !target.packageAlreadyCurrent &&
+      (await hasReleaseUpdateOwner(env))
+    ) {
       const prefix = resolvePrefix(env);
       if (
         preflight.gitRelease?.sha &&
@@ -189,6 +193,10 @@ export async function previewUpdateCommand(params: {
     } else if (target.switchToPackage) {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
+      );
+    } else if (preflight.gitUpstream) {
+      actions.push(
+        `Ask the Gateway to update to Git commit ${preflight.gitPin} from ${preflight.gitUpstream}`,
       );
     } else if (currentRelease) {
       actions.push(
@@ -390,6 +398,7 @@ export async function preflightUpdateCommandSchemas(params: {
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
       gitPin?: string;
+      gitUpstream?: string;
       gitRelease?: GitReleasePreview;
       service?: PreManagedServiceStop;
     }
@@ -410,15 +419,18 @@ export async function preflightUpdateCommandSchemas(params: {
     refuseUpdate,
   } = params;
   let releaseTag: string | undefined;
-  let sha: string | undefined;
+  let pin: { sha: string; upstream?: string | null } | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
-    const { resolveGitReleaseTag, resolveLocalGitPin } = await import("../../update/target.js");
+    const { resolveGitReleaseTag, resolveGitPin } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = await resolveLocalGitPin(
+    pin = await resolveGitPin(
       { restart: shouldRestart, channel: params.requestedChannel, sha: opts.sha },
+      root,
+      updateStepTimeoutMs,
       opts.run?.env,
     );
   }
+  const sha = pin?.sha;
   const gitPin = releaseTag ?? sha;
   let gitRelease: GitReleasePreview | undefined;
   const run = opts.run;
@@ -478,7 +490,7 @@ export async function preflightUpdateCommandSchemas(params: {
         }
       }
       const target =
-        updateInstallKind === "git"
+        updateInstallKind === "git" && !pin?.upstream
           ? await inspectGitDryRunTargetSchemaVersions({
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
@@ -511,7 +523,11 @@ export async function preflightUpdateCommandSchemas(params: {
         installedContexts,
       );
       if (opts.dryRun && updateInstallKind === "git") {
-        if ("nodeEngine" in target && target.nodeEngine) {
+        if (pin?.upstream) {
+          preflightNotes.push(
+            "The commit is unavailable locally. The Gateway must fetch it before checking compatibility.",
+          );
+        } else if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
           const runtime = await prepareGitCandidateNodeRuntime(
             root,
@@ -630,6 +646,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightFailures,
     service,
     gitPin,
+    gitUpstream: pin?.upstream ?? undefined,
     gitRelease,
   };
 }

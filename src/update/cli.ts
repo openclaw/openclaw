@@ -50,7 +50,7 @@ import {
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveLocalGitPin, resolveTarget, resolveTargetKind } from "./target.js";
+import { resolveGitPin, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
@@ -316,13 +316,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
+  const { channel, runningRoot, sha } = opts;
   const switchingToPackage =
-    opts.channel !== undefined &&
-    resolveTargetKind("git", opts.channel) === "package" &&
-    (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const pin = opts.gitTag ?? (switchingToPackage ? undefined : await resolveLocalGitPin(opts));
+    resolveTargetKind("git", channel) === "package" &&
+    (await detectUpdateInstall(runningRoot)).kind === "git";
+  const gitPin = switchingToPackage
+    ? undefined
+    : await resolveGitPin(opts, runningRoot, remainingUpdateBudget(deadline));
+  const pin = opts.gitTag ?? gitPin?.sha;
   const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
-  const viaGateway = opts.restart && !prepareLocally;
+  const viaGateway = opts.restart && (!prepareLocally || Boolean(gitPin?.upstream));
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -330,7 +333,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       throw error;
     }
   }
-  const { channel } = opts;
   let discovery: ReturnType<typeof resolveStartupInstallStatus> | undefined;
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
@@ -371,17 +373,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const needsUpstream = opts.sha && !pin;
-  const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
-  if (needsUpstream && !upstreamRef) {
+  const upstreamRef =
+    gitPin?.upstream ?? (sha && !pin && (await installStatus()).status.git?.upstream);
+  if (sha && !pin && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
   }
   const target =
-    opts.sha && upstreamRef
-      ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
-      : undefined;
+    sha && upstreamRef ? { kind: "git" as const, upstreamRef, upstreamSha: sha } : undefined;
   requireUpdateBudget(deadline);
   const channelChanged = Boolean(channel && channel !== opts.storedChannel);
   let channelWritten = false;
@@ -391,7 +391,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !pin) {
+  if (!opts.firstDevSwitch && (!pin || viaGateway)) {
     await saveChannel();
   }
   let request = viaGateway
@@ -410,7 +410,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           }
           await saveChannel();
         });
-    const restartLocally = prepareLocally && opts.restart && !pendingSyncFailure(record);
+    const restartLocally =
+      !request && prepareLocally && opts.restart && !pendingSyncFailure(record);
     if (restartLocally && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;

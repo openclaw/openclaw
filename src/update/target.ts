@@ -3,7 +3,7 @@ import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
-import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
+import { executeGitCommand, gitCommandArgv } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
@@ -15,6 +15,7 @@ import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
 } from "../infra/update-global.js";
+import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runStep } from "../infra/update-runner-command.js";
@@ -49,8 +50,10 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export async function resolveLocalGitPin(
+export async function resolveGitPin(
   { sha, restart, channel }: { sha?: string; restart: boolean; channel?: UpdateChannel | null },
+  root: string,
+  timeoutMs: number,
   env = process.env,
 ) {
   if (!sha || !isFullGitObjectId(sha)) {
@@ -58,7 +61,19 @@ export async function resolveLocalGitPin(
   }
   const prefix = resolvePrefix(env);
   const nested = !(await readTrial(prefix)) && (await readNestedGitSlot(prefix, restart));
-  return nested || (!restart && !channel) ? sha : undefined;
+  if (!restart || !nested || sha.length !== 40) {
+    return nested || (!restart && !channel) ? { sha } : undefined;
+  }
+
+  const probe = await executeGitCommand(root, ["cat-file", "--batch-check"], {
+    input: `${sha}\n`,
+    timeoutMs: Math.min(timeoutMs, 10_000),
+  });
+  if (probe.code === 0 && probe.stdout.trim() === `${sha} missing`) {
+    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+    return { sha, upstream: status.git?.upstream };
+  }
+  return { sha };
 }
 
 export function resolveGitReleaseTag({ tag, sha }: { tag?: string; sha?: string }) {
@@ -106,25 +121,16 @@ export async function gitTargetIsCurrent(
   if (!loaded || !/^[0-9a-f]{7,64}$/iu.test(loaded)) {
     return false;
   }
-  if (gitCommitPrefixesMatch(target.sha, loaded)) {
-    return true;
-  }
-  if (!target.replayedRoot) {
-    return false;
+  const matches = gitCommitPrefixesMatch(target.sha, loaded);
+  if (matches || !target.replayedRoot) {
+    return matches;
   }
   const built = `${loaded}^{commit}`;
   const args = ["rev-parse", built, `${built}^{tree}`, `${target.sha}^{tree}`];
-  const result = await runCommandWithTimeout(gitCommandArgv(target.checkout, args), {
-    env: gitReadOnlyEnvironment(args),
-    timeoutMs,
-  });
+  const result = await executeGitCommand(target.checkout, args, { timeoutMs });
   const [commit, builtTree, targetTree] = result.stdout.trim().split(/\r?\n/u);
-  return (
-    result.code === 0 &&
-    commit?.startsWith(loaded.toLowerCase()) === true &&
-    Boolean(builtTree) &&
-    builtTree === targetTree
-  );
+  const resolved = result.code === 0 && commit?.startsWith(loaded.toLowerCase());
+  return Boolean(resolved && builtTree && builtTree === targetTree);
 }
 
 export async function addGitCandidateWorktree(

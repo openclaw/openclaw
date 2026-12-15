@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
+import { git, gitIdentity } from "../agents/worktrees/git-fixture.test-support.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
@@ -233,29 +234,34 @@ async function selectNestedGitRelease() {
 
 it("does not prepare a symbolic revision as a local nested pin", async () => {
   await selectNestedGitRelease();
-  const { resolveLocalGitPin } = await import("./target.js");
-  await expect(resolveLocalGitPin({ sha: "HEAD~1", restart: true })).resolves.toBeUndefined();
+  const { resolveGitPin } = await import("./target.js");
+  await expect(
+    resolveGitPin({ sha: "HEAD~1", restart: true }, root, 5000),
+  ).resolves.toBeUndefined();
 });
 
-it.each(["canonical", "nested"])(
+async function localCommit() {
+  await git(root, ...gitIdentity, "commit", "--allow-empty", "-qm", "local release");
+  return git(root, "rev-parse", "HEAD");
+}
+
+it.each(["canonical", "nested", "upstream-only"])(
   "keeps the %s Gateway in charge of nonlocal SHA requests and their timeout",
   async (layout) => {
-    const sha = "a".repeat(40);
-    if (layout === "nested") {
+    const sha = layout === "upstream-only" ? "a".repeat(40) : await localCommit();
+    if (layout !== "canonical") {
       const selected = await selectNestedGitRelease();
-      await fs.mkdir(path.join(selected, "src", "update"), { recursive: true });
-      await fs.writeFile(path.join(selected, "src", "update", "check-release.ts"), "");
+      if (layout === "nested") {
+        await fs.mkdir(path.join(selected, "src/update"), { recursive: true });
+        await fs.writeFile(path.join(selected, "src/update/check-release.ts"), "");
+      }
     }
     const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
     const request = { json: true, restart: true, runningRoot: root, sha, timeoutMs: 5_000 };
     await expect(runReleaseUpdateCli(request)).rejects.toThrow("refused for the test");
     expect(discovery).toHaveBeenCalledOnce();
-    expect(sent).toEqual([
-      {
-        target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
-        timeoutMs: expect.any(Number),
-      },
-    ]);
+    const target = { kind: "git", upstreamRef: "origin/main", upstreamSha: sha };
+    expect(sent).toEqual([{ target, timeoutMs: expect.any(Number) }]);
     const { timeoutMs } = sent[0] as { timeoutMs: number };
     expect(timeoutMs).toBeGreaterThan(0);
     expect(timeoutMs).toBeLessThanOrEqual(5_000);
@@ -417,6 +423,7 @@ it.each(["status", "restart"] as const)(
 it.each(["tag", "sha"] as const)(
   "distinguishes completed plugin maintenance from an unconfirmed restart at expiry (%s)",
   async (pin) => {
+    const target = pin === "tag" ? { tag: VERSION } : { sha: await localCommit() };
     if (pin === "sha") {
       await selectNestedGitRelease();
     }
@@ -427,16 +434,8 @@ it.each(["tag", "sha"] as const)(
       vi.setSystemTime(deadline);
       return { status: "current", version: VERSION, pluginsChanged: true };
     });
-    await expect(
-      runReleaseUpdateCli({
-        json: true,
-        restart: true,
-        runningRoot: root,
-        yes: true,
-        ...(pin === "tag" ? { tag: VERSION } : { sha: "a".repeat(40) }),
-        timeoutMs: 5_000,
-      }),
-    ).rejects.toThrow(
+    const opts = { json: true, restart: true, runningRoot: root, yes: true, timeoutMs: 5_000 };
+    await expect(runReleaseUpdateCli({ ...opts, ...target })).rejects.toThrow(
       "Plugin maintenance completed, but the Gateway restart could not be confirmed",
     );
     expect(sent).toEqual([]);

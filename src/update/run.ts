@@ -622,6 +622,15 @@ export async function prepareUpdate(params: {
           }
         }
       }
+      const downgrade = servingVersion && (compareSemverStrings(servingVersion, version) ?? 0) > 0;
+      const schemas = downgrade && (await readReleaseSchemas(releaseRoot));
+      const servingSchemas = knownBuild && serving.schemas;
+      const maintainBeforeTrial =
+        downgrade &&
+        (!schemas ||
+          (servingSchemas &&
+            schemas.state <= servingSchemas.state &&
+            schemas.agent <= servingSchemas.agent));
       if (rollbackRoot) {
         await verifyServingRelease(serving, env);
         await switchLink(rollbackRoot, prefix, serving.root);
@@ -643,17 +652,8 @@ export async function prepareUpdate(params: {
       const warning = warnings.join("\n");
       await (warning &&
         recordStep({ step: "service-definition", status: "completed", detail: warning }));
-      if (servingVersion && (compareSemverStrings(servingVersion, version) ?? 0) > 0) {
-        const schemas = await readReleaseSchemas(releaseRoot);
-        if (
-          !schemas ||
-          (knownBuild &&
-            serving.schemas &&
-            schemas.state <= serving.schemas.state &&
-            schemas.agent <= serving.schemas.agent)
-        ) {
-          await maintainPlugins(releaseRoot);
-        }
+      if (maintainBeforeTrial) {
+        await maintainPlugins(releaseRoot);
       }
       if (frontend) {
         await markForwarding(frontend.root, launcher, prefix).catch((error: unknown) => {
