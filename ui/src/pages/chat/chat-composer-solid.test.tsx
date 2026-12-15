@@ -89,7 +89,7 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
       .dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
-  return { owner, state, view, input, enter };
+  return { owner, pane, state, view, input, enter };
 }
 
 it("rebinds the native composer when its pane presentation changes", () => {
@@ -692,43 +692,45 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it.each(["edit", "settle"])(
-  "blocks Enter and Send only while the requested message is pending: %s",
+it.each(["edit", "settle", "restore"])(
+  "blocks sending only while the selected message is pending: %s",
   async (action) => {
-    const recall = createDeferred<boolean>();
+    const response = createDeferred<{ ok: boolean; message: unknown }>();
     const onSend = vi.fn();
-    const { view, input, enter } = mountOwnedComposer({
-      onSend,
-      onHistoryKeydown: () => recall.promise,
+    const { pane, state, view, input, enter } = mountOwnedComposer({ onSend });
+    state.client = createTestGatewayClient(() => response.promise);
+    state.chatMessages = [
+      { role: "user", content: "Notes", __openclaw: { id: "notes", truncated: true } },
+    ];
+    const chat = pane.render().layout!.primary.chat;
+    view.update({
+      onHistoryKeydown: state.handleChatInputHistoryKey,
+      isRecallPending: chat.isRecallPending,
     });
     input("Previous short prompt");
     flush();
-    expect(findPrimaryButton(view.container).disabled).toBe(false);
     const textarea = view.textarea();
     textarea.setSelectionRange(0, 0);
     textarea.dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
     );
-    enter();
+    expect(enter()).toBe(false);
     findPrimaryButton(view.container).click();
     expect(onSend).not.toHaveBeenCalled();
     flush();
     expect(findPrimaryButton(view.container).disabled).toBe(true);
     if (action === "edit") {
       input("New draft");
+    } else if (action === "restore") {
+      state.chatMessage = "Restored draft";
+      state.composerDraftChanged?.();
+    }
+    if (action !== "settle") {
       flush();
       expect(findPrimaryButton(view.container).disabled).toBe(false);
     }
-    recall.resolve(action === "settle");
-    await recall.promise;
-    flush();
-    expect(findPrimaryButton(view.container).disabled).toBe(false);
-    if (action === "settle") {
-      view.update({ isRecallPending: () => true });
-      expect(enter()).toBe(false);
-      expect(onSend).not.toHaveBeenCalled();
-      view.update({ isRecallPending: () => false });
-    }
+    response.resolve({ ok: true, message: { role: "user", content: "Full notes" } });
+    await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
     enter();
     expect(onSend).toHaveBeenCalledOnce();
   },

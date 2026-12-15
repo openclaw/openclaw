@@ -49,7 +49,6 @@ import {
   composerDraftKey,
   consumeComposerInputIntent,
   getChatComposerState,
-  isComposerRecallPending,
   markComposerInputIntent,
   suppressStaleSubmittedDraftReplay,
 } from "./chat-composer-state.ts";
@@ -238,7 +237,7 @@ export function createChatComposerContext(
     questionPanelProps.model.collapsed;
 
   const canSubmitDraft = (draft: string) =>
-    !isComposerRecallPending(state, props) &&
+    !props.isRecallPending?.() &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&

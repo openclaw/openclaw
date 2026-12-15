@@ -264,7 +264,6 @@ export type ChatComposerState = {
   goalPending: Signal<ChatGoalDraftMode | null>;
   composerComposing: boolean;
   editRevision: number;
-  pendingRecallRevision: number | null;
   mentionMenu: HumanMentionMenu;
   emojiMenu: ComposerEmojiMenu;
   mentionInput?: HumanMentionInput;

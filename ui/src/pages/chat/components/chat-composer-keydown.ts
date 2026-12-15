@@ -2,15 +2,12 @@ import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.t
 import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
 import { steerableQueuedMessage } from "../chat-queue.ts";
+import { restoreHistoryCaret } from "./chat-composer-dom.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
 import type { HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import type { SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
-import {
-  commitComposerDraft,
-  isComposerRecallPending,
-  trackComposerRecall,
-} from "./chat-composer-state.ts";
+import { commitComposerDraft } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
 type ComposerKeyDownDeps = {
@@ -158,8 +155,19 @@ export function createComposerKeyDownHandler({
         selectionEnd: target.selectionEnd,
       });
       if (handled) {
+        state.editRevision += 1;
         event.preventDefault();
-        trackComposerRecall(state, event.key, handled, target);
+        const revision = state.editRevision;
+        const key = event.key;
+        if (handled instanceof Promise) {
+          void handled.then((recalled) => {
+            if (recalled && state.editRevision === revision) {
+              restoreHistoryCaret(target, key);
+            }
+          });
+        } else {
+          restoreHistoryCaret(target, key);
+        }
         return;
       }
     }
@@ -171,7 +179,7 @@ export function createComposerKeyDownHandler({
 
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
-      if (event.repeat || isComposerRecallPending(state, props)) {
+      if (event.repeat || props.isRecallPending?.()) {
         event.preventDefault();
         return;
       }

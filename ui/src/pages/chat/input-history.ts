@@ -3,6 +3,7 @@ import type { ChatInputDraft, HumanMention } from "../../lib/chat/chat-types.ts"
 import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { readHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { projectChatFields } from "./chat-field-projection.ts";
 
 const CHAT_INPUT_HISTORY_LIMIT = 100;
 
@@ -93,6 +94,15 @@ export function handleChatDraftChange(
   resetChatInputHistoryNavigation(state);
 }
 
+export function isCappedUserMessage(message: unknown): boolean {
+  const entry = asOptionalRecord(message);
+  return (
+    typeof entry?.role === "string" &&
+    entry.role.toLowerCase() === "user" &&
+    asOptionalRecord(entry["__openclaw"])?.truncated === true
+  );
+}
+
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
   const messages = state.chatMessages;
   const localEntries = state.chatLocalInputHistoryBySession[state.sessionKey] ?? [];
@@ -113,8 +123,7 @@ function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall[
     if (!text || !text.trim()) {
       continue;
     }
-    const truncated =
-      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.truncated === true;
+    const truncated = isCappedUserMessage(message);
     candidates.push({
       input: truncated ? { messageId: nativeHistoryMessageSourceId(message) } : text,
       ts: typeof entry.timestamp === "number" ? entry.timestamp : 0,
@@ -163,13 +172,19 @@ export function handleChatInputHistoryKey(
     }
     return true;
   }
-  const round: ChatInputRecall = recall ?? {
-    sessionKey: state.sessionKey,
-    sessionId: state.currentSessionId,
-    items: collectChatInputHistory(state),
-    index: -1,
-    draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
-  };
+  const round =
+    recall ??
+    projectChatFields<ChatInputRecall>(
+      {
+        sessionKey: state.sessionKey,
+        sessionId: state.currentSessionId,
+        items: collectChatInputHistory(state),
+        index: -1,
+        draft: captureChatInputDraft(state.chatMessage, state.chatMentions),
+        pending: undefined,
+      },
+      ["pending"],
+    );
   let index = round.index + (up ? 1 : -1);
   while (!state.connected && typeof round.items[index] === "object") {
     index += up ? 1 : -1;

@@ -152,6 +152,7 @@ export function createPageState(
     assistantAgentId,
     sessionKey: initialSessionKey,
     currentSessionId: undefined,
+    chatInputRecall: undefined,
     chatLoading: false,
     chatHistoryPagination: { hasMore: false },
     chatSending: false,

@@ -63,7 +63,6 @@ import {
 } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { HumanMentionAccess } from "./components/chat-composer-mention-menu-state.ts";
-import { getChatComposerState, trackComposerRecall } from "./components/chat-composer-state.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
@@ -313,11 +312,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     return () => {
       if (current()) {
-        trackComposerRecall(
-          getChatComposerState(this.presentationId),
-          pending.input.key,
-          state.handleChatInputHistoryKey(pending.input),
-        );
+        void state.handleChatInputHistoryKey(pending.input);
       }
     };
   }

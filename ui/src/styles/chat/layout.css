@@ -458,9 +458,13 @@ openclaw-pending-session-create {
   padding-top: 38px;
 }
 
+.chat-topbar-notices:empty {
+  display: none;
+}
+
 @scope (.chat-main__conversation-column) {
-  .chat-topbar-notices:has(> .callout, .chat-error__retry),
-  .chat-gutter-stack:has(.chat-topbar-notices > .callout, .chat-error__retry) {
+  .chat-topbar-notices--recall,
+  .chat-gutter-stack:has(.chat-topbar-notices--recall) {
     position: static;
     order: -1;
     align-self: center;
@@ -468,9 +472,26 @@ openclaw-pending-session-create {
     transform: none;
   }
 
-  .chat-topbar-notices > .chat-error:has(.chat-error__retry),
+  .chat-topbar-notices.chat-topbar-notices--recall {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 5rem;
+    gap: 0;
+    width: min(34rem, 100%);
+    max-height: 40cqh;
+    overflow-y: auto;
+    align-items: center;
+  }
+
+  .chat-topbar-notices--recall > :is(.chat-error, .chat-request-error) {
+    grid-row: 3;
+    justify-self: center;
+    width: fit-content;
+    max-height: 100%;
+    overflow: auto;
+  }
+
   .chat-topbar-notices > .callout {
-    margin-block: 8px;
     overflow-wrap: anywhere;
   }
 
@@ -482,10 +503,6 @@ openclaw-pending-session-create {
     max-height: min(16rem, 32cqh);
     overflow: auto;
   }
-}
-
-.chat-topbar-notices:empty {
-  display: none;
 }
 
 .chat-topbar-notices > * {

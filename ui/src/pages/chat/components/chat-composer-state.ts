@@ -3,11 +3,9 @@ import type { ChatGoalDraftMode, HumanMention } from "../../../lib/chat/chat-typ
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
 import { loadComposerTasksRuntime } from "../../../lib/chat/composer-tasks.ts";
 import { withoutMemberInvitations } from "../../../lib/chat/human-mentions.ts";
-import { projectChatFields } from "../chat-field-projection.ts";
 import {
   adjustTextareaHeight,
   disconnectComposerPopoverAnchorObserver,
-  restoreHistoryCaret,
 } from "./chat-composer-dom.ts";
 import { createComposerEmojiMenu } from "./chat-composer-emoji-state.ts";
 import { createHumanMentionMenu } from "./chat-composer-mention-menu-state.ts";
@@ -32,7 +30,6 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
-    pendingRecallRevision: null,
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,
@@ -62,7 +59,7 @@ function createChatComposerState(): ChatComposerState {
       }),
     taskPresenters: 0,
   };
-  return projectChatFields(state, ["pendingRecallRevision"]);
+  return state;
 }
 
 export function presentComposerTasks(state: ChatComposerState) {
@@ -90,32 +87,6 @@ export function composerDraftKey(
   props: Pick<ChatComposerProps, "currentAgentId" | "sessionKey">,
 ): string {
   return `${props.currentAgentId}\u0000${props.sessionKey}`;
-}
-
-export function isComposerRecallPending(state: ChatComposerState, props: ChatComposerProps) {
-  return state.pendingRecallRevision === state.editRevision || props.isRecallPending?.();
-}
-
-export function trackComposerRecall(
-  state: ChatComposerState,
-  key: "ArrowUp" | "ArrowDown",
-  handled: boolean | Promise<boolean>,
-  target = state.composerTextarea,
-) {
-  const revision = ++state.editRevision;
-  state.pendingRecallRevision = handled instanceof Promise ? revision : null;
-  if (handled instanceof Promise) {
-    void handled.then((recalled) => {
-      if (state.pendingRecallRevision === revision) {
-        state.pendingRecallRevision = null;
-      }
-      if (recalled && target && state.editRevision === revision) {
-        restoreHistoryCaret(target, key);
-      }
-    });
-  } else if (handled && target) {
-    restoreHistoryCaret(target, key);
-  }
 }
 
 export function commitComposerDraft(

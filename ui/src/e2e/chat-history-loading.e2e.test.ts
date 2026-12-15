@@ -153,6 +153,13 @@ suite.define(() => {
             "Field trip",
             now,
             activePlacement(now, {
+              workerRuntimeInstall: {
+                phase: "installing",
+                transferredBytes: 100,
+                totalBytes: 100,
+                startedAtMs: now - 100,
+                updatedAtMs: now,
+              },
               diskSpace: {
                 status: "warning",
                 availableBytes: 10,
@@ -184,9 +191,17 @@ suite.define(() => {
           const bubble = page.locator(".chat-group.user .chat-bubble").first();
           await bubble.waitFor();
           const input = page.locator(".agent-chat__composer-combobox textarea:visible").first();
+          const notices = page.locator(".chat-topbar-notices");
+          const reload = notices.getByRole("button", { name: "Reload", exact: true });
+          if (block) {
+            await notices.getByText("Cloud session disk space is low").waitFor();
+            expect(await reload.count()).toBe(1);
+            await notices.getByText("Preparing this device…").waitFor();
+          }
+          const viewport = page.locator(".chat-thread-viewport").first();
+          const before = await viewport.boundingBox();
           await input.press("ArrowUp");
           await gateway.waitForRequest("chat.message.get");
-          const notices = page.locator(".chat-topbar-notices");
           const notice = notices.getByRole("alert");
           await notice.getByRole("button", { name: "Dismiss error" }).waitFor();
           expect(await notice.textContent()).toContain(
@@ -198,13 +213,17 @@ suite.define(() => {
             exact: true,
           });
           expect(await retry.count()).toBe(1);
+          expect(await viewport.boundingBox()).toEqual(before);
+          if (block) {
+            expect(await reload.count()).toBe(1);
+            expect(await notices.textContent()).toContain("Preparing this device…");
+            expect(await notices.textContent()).toContain("Cloud session disk space is low");
+          }
           const box = await notice.boundingBox();
           expect(box!.y + box!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
           await notice.getByRole("button", { name: "Dismiss error" }).tap();
           await notice.waitFor({ state: "detached" });
-          if (block) {
-            expect(await notices.textContent()).toBe("Cloud session disk space is low");
-          }
+          expect(await viewport.boundingBox()).toEqual(before);
           await input.press("ArrowUp");
           await retry.waitFor();
           await gateway.setMethodResponse("chat.message.get", {
@@ -215,6 +234,12 @@ suite.define(() => {
           await expect.poll(() => input.inputValue()).toBe("Field notes in full");
           await notice.waitFor({ state: "detached" });
           expect(await gateway.getRequests("chat.message.get")).toHaveLength(3);
+          if (block) {
+            await page.unroute("**/chat-notices-runtime-*.js*");
+            await reload.tap();
+            await page.locator(".chat-cloud-disk-space-notice").waitFor();
+            await page.locator(".chat-worker-runtime-install-notice").waitFor();
+          }
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         },
       );

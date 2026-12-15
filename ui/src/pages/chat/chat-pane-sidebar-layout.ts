@@ -4,7 +4,6 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { uiConversationMatches } from "../../lib/sessions/session-key.ts";
-import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type { ChatMobileHost } from "./chat-mobile-host.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
@@ -23,7 +22,6 @@ import {
 } from "./sidebar-layout.ts";
 
 const DETAIL_FULL_MESSAGE_MAX_CHARS = 500_000;
-
 export function renderSidebarRegion(params: SidebarRegionParams) {
   const panelIdPrefix = `chat-panel-${encodeURIComponent(params.presentationId)}`;
   return Object.assign(params, {
@@ -76,35 +74,51 @@ export function presentMobileSidebarLayout(
   };
 }
 
-type FullMessageCache = {
-  key: string;
+type FullMessageScope = ReturnType<typeof readSidebarFullMessageScope>;
+
+function readSidebarFullMessageScope(state: ChatPageHost, gateway: ApplicationGateway) {
+  const auth = gateway.snapshot.hello?.auth;
+  const session = selectedChatSessionRow(state);
+  return {
+    owner: gatewayPresentationScope(gateway),
+    sessionKey: state.sessionKey,
+    agentId: resolveChatAgentId(state),
+    sessionId: session?.sessionId,
+    displayedSessionId: state.currentSessionId ?? undefined,
+    lifecycleRevision: session?.lifecycleRevision,
+    authorizationKey: JSON.stringify([
+      state.mediaPolicyEpoch ?? 0,
+      auth?.role,
+      (auth?.scopes ?? []).toSorted(),
+    ]),
+  };
+}
+
+type FullMessageCache = FullMessageScope & {
   load?: SidebarFullMessageLoader;
   messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>;
 };
-const fullMessageCaches = new WeakMap<ChatPageHost, FullMessageCache>();
+const fullMessageCaches = new WeakMap<object, FullMessageCache>();
 
 function currentFullMessageCache(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): FullMessageCache {
-  const auth = gateway.snapshot.hello?.auth;
-  const session = selectedChatSessionRow(state);
-  const key = JSON.stringify([
-    gatewayPresentationScope(gateway).key,
-    state.sessionKey,
-    resolveChatAgentId(state),
-    session?.sessionId,
-    state.currentSessionId,
-    session?.lifecycleRevision,
-    state.mediaPolicyEpoch ?? 0,
-    auth?.role,
-    (auth?.scopes ?? []).toSorted(),
-  ]);
+  const scope = readSidebarFullMessageScope(state, gateway);
   const cache = fullMessageCaches.get(state);
-  if (cache?.key === key) {
+  if (
+    cache &&
+    cache.owner === scope.owner &&
+    cache.sessionKey === scope.sessionKey &&
+    cache.agentId === scope.agentId &&
+    cache.sessionId === scope.sessionId &&
+    cache.displayedSessionId === scope.displayedSessionId &&
+    cache.lifecycleRevision === scope.lifecycleRevision &&
+    cache.authorizationKey === scope.authorizationKey
+  ) {
     return cache;
   }
-  const next: FullMessageCache = { key, messages: new Map() };
+  const next: FullMessageCache = { ...scope, messages: new Map() };
   fullMessageCaches.set(state, next);
   return next;
 }
@@ -117,39 +131,39 @@ export function createSidebarFullMessageLoader(
     return null;
   }
   const cache = currentFullMessageCache(state, gateway);
-  cache.load ??= async (request) => {
-    const client = state.client;
-    if (!client || !state.connected) {
+  if (cache.load) {
+    return cache.load;
+  }
+  cache.load = async (request) => {
+    if (!state.client || !state.connected) {
       return null;
     }
-    const connected = captureChatConnectionOwner(state);
+    const client = state.client;
+    const generation = state.connectionEpoch;
     const scope = currentFullMessageCache(state, gateway);
-    const { messages } = scope;
-    const session = selectedChatSessionRow(state);
-    const displayedSessionId = state.currentSessionId ?? undefined;
     const maxChars = request.maxChars ?? DETAIL_FULL_MESSAGE_MAX_CHARS;
     const pendingInput = request.messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX);
     const sameConversation = uiConversationMatches(
       state,
-      state.sessionKey,
+      scope.sessionKey,
       request.sessionKey,
       request.agentId,
-      resolveChatAgentId(state),
+      scope.agentId,
     );
     const sessionId =
       request.sessionId ??
-      (sameConversation && !pendingInput && displayedSessionId !== session?.sessionId
-        ? displayedSessionId
+      (sameConversation && !pendingInput && scope.displayedSessionId !== scope.sessionId
+        ? scope.displayedSessionId
         : undefined);
     const cacheable =
       !pendingInput &&
       sameConversation &&
-      session?.sessionId !== undefined &&
-      session.sessionId === displayedSessionId &&
-      (sessionId === undefined || sessionId === session.sessionId) &&
-      session.lifecycleRevision !== undefined;
-    const key = JSON.stringify([request.messageId, maxChars]);
-    const cached = cacheable ? messages.get(key) : undefined;
+      scope.sessionId !== undefined &&
+      scope.sessionId === scope.displayedSessionId &&
+      (sessionId === undefined || sessionId === scope.sessionId) &&
+      scope.lifecycleRevision !== undefined;
+    const key = JSON.stringify([scope.sessionKey, scope.agentId, request.messageId, maxChars]);
+    const cached = cacheable ? scope.messages.get(key) : undefined;
     if (cached) {
       return cached;
     }
@@ -163,23 +177,27 @@ export function createSidebarFullMessageLoader(
         maxChars,
       },
     );
-    if (!connected() || currentFullMessageCache(state, gateway) !== scope) {
+    if (
+      !state.connected ||
+      state.client !== client ||
+      state.connectionEpoch !== generation ||
+      currentFullMessageCache(state, gateway) !== scope
+    ) {
       return null;
     }
     const message = asOptionalRecord(result?.message);
-    const metadata = asOptionalRecord(message?.["__openclaw"]);
     if (
       cacheable &&
       result?.ok &&
       message &&
-      !metadata?.importedFrom &&
-      !(message.role === "user" && metadata?.truncated === true) &&
+      !asOptionalRecord(message["__openclaw"])?.importedFrom &&
+      !(message.role === "user" && asOptionalRecord(message["__openclaw"])?.truncated === true) &&
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
-      if (messages.size >= 16) {
-        messages.delete(messages.keys().next().value!);
+      if (scope.messages.size >= 16) {
+        scope.messages.delete(scope.messages.keys().next().value!);
       }
-      messages.set(key, result);
+      scope.messages.set(key, result);
     }
     return result;
   };

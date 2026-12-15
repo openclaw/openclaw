@@ -381,7 +381,7 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "edited", "other error", "other owner", "retry", "restored"])(
+  it.each(["failed", "interrupted", "edited", "other error", "other owner", "retry"])(
     "resumes only the requested full message after reconnect: %s",
     async (action) => {
       const preview = {
@@ -409,13 +409,6 @@ describe("chat pane connection lifecycle", () => {
       const lookup = press("ArrowUp");
       expect(load).toHaveBeenCalledTimes(1);
       expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(true);
-      if (action === "restored") {
-        state.chatMessage = "Restored input";
-        first.resolve({ ok: false });
-        expect(await lookup).toBe(false);
-        expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(false);
-        return;
-      }
       const interrupted = action === "interrupted" || action === "other error";
       if (!interrupted) {
         first.resolve({ ok: false });
