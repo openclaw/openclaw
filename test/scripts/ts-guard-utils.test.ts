@@ -94,3 +94,42 @@ it.skipIf(process.platform === "win32").each([false, true])(
     }
   },
 );
+
+it.each([
+  { syscall: "scandir", entry: false, ignored: true },
+  { syscall: "lstat", entry: true, ignored: false },
+  { syscall: "scandir", entry: true, ignored: false },
+])(
+  "only ignores a missing scanned directory ($syscall, entry=$entry)",
+  async ({ syscall, entry, ignored }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "openclaw-source-errors-"));
+    const child = path.join(root, "child");
+    mkdirSync(child);
+    const sibling = path.join(root, "sibling.ts");
+    writeFileSync(sibling, "");
+    writeFileSync(path.join(child, "source.ts"), "");
+    const error = Object.assign(new Error("File disappeared during discovery"), {
+      code: "ENOENT",
+      syscall,
+      path: entry ? path.join(child, "entry.ts") : child,
+    });
+    const read = fs.readdir.bind(fs);
+    const reader = vi.spyOn(fs, "readdir").mockImplementation((...args) => {
+      if (args[0] === child) {
+        return Promise.reject(error);
+      }
+      return read(...args);
+    });
+    try {
+      const files = collectTypeScriptFilesFromRoots([root]);
+      if (ignored) {
+        await expect(files).resolves.toEqual([sibling]);
+      } else {
+        await expect(files).rejects.toBe(error);
+      }
+    } finally {
+      reader.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

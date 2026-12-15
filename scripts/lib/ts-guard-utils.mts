@@ -92,7 +92,11 @@ async function collectTypeScriptFiles(
       error &&
       typeof error === "object" &&
       "code" in error &&
-      error.code === "ENOENT"
+      error.code === "ENOENT" &&
+      "syscall" in error &&
+      error.syscall === "scandir" &&
+      "path" in error &&
+      error.path === targetPath
     ) {
       return [];
     }
