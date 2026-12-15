@@ -98,9 +98,14 @@ type Fixture = ReturnType<typeof fixture>;
 async function sendFile(
   lane: string,
   f: Fixture,
-  options: { siteId?: string; accountId?: string; assertDirectAdapterHandoff?: () => void } = {},
+  options: {
+    siteId?: string;
+    folder?: string;
+    accountId?: string;
+    assertDirectAdapterHandoff?: () => void;
+  } = {},
 ) {
-  const { siteId, accountId = "default", assertDirectAdapterHandoff } = options;
+  const { siteId, folder, accountId = "default", assertDirectAdapterHandoff } = options;
   if (lane === "proactive") {
     state.context.mockResolvedValue({
       app: f.app,
@@ -110,6 +115,7 @@ async function sendFile(
       conversationType: "channel",
       tokenProvider: f.tokenProvider,
       sharePointSiteId: siteId,
+      sharePointFolder: folder,
       replyStyle: "top-level",
       sdkCloudOptions: { cloud: "Public" },
     });
@@ -128,6 +134,7 @@ async function sendFile(
     replyStyle: "top-level",
     tokenProvider: f.tokenProvider,
     sharePointSiteId: siteId,
+    sharePointFolder: folder,
     messages: [{ mediaUrl: "/synthetic/report.txt" }],
     assertDirectAdapterHandoff,
   });
@@ -202,6 +209,15 @@ describe.each(["proactive", "reply"])("%s channel file sends", (lane) => {
     f.requests.length = 0;
     await sendFile(lane, f, { siteId: " configured-site " });
     expect(f.requests.every((url) => url.includes("/sites/configured-site/"))).toBe(true);
+    expect(f.activities).toHaveLength(1);
+  });
+
+  it("uploads into the configured folder", async () => {
+    const f = fixture();
+    await sendFile(lane, f, { siteId: "configured-site", folder: "BotUploads" });
+    expect(f.requests).toContain(
+      "https://graph.microsoft.com/v1.0/sites/configured-site/drive/root:/BotUploads/report.txt:/content?@microsoft.graph.conflictBehavior=rename",
+    );
     expect(f.activities).toHaveLength(1);
   });
 });

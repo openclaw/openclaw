@@ -197,6 +197,18 @@ export async function getDriveItemProperties(
   };
 }
 
+const DEFAULT_SHAREPOINT_FOLDER = "OpenClawShared";
+
+function resolveMSTeamsSharePointFolder(folder?: string): string {
+  const trimmed = folder?.trim() || DEFAULT_SHAREPOINT_FOLDER;
+  if (trimmed === "." || trimmed === ".." || /[\\/]/.test(trimmed)) {
+    throw new Error(
+      "channels.msteams.sharePointFolder must be a single folder name without path separators",
+    );
+  }
+  return trimmed;
+}
+
 export async function uploadAndShareSharePoint(
   params: {
     buffer: Buffer;
@@ -206,9 +218,11 @@ export async function uploadAndShareSharePoint(
     siteId: string;
     chatId?: string;
     usePerUserSharing?: boolean;
+    folderName?: string;
   } & MSTeamsSendHandoff,
 ) {
-  const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
+  const folder = encodeURIComponent(resolveMSTeamsSharePointFolder(params.folderName));
+  const uploadPath = `/${folder}/${encodeURIComponent(params.filename)}`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
     path: `/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,

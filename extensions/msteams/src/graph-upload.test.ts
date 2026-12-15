@@ -291,6 +291,56 @@ describe("graph upload helpers", () => {
     },
   );
 
+  it("uploads to a custom folder when folderName is specified", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", { id: "item-custom" }),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    const result = await runGraphUpload(fetchFn, { folderName: " BotUploads " });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toBe(
+      "https://graph.microsoft.com/v1.0/sites/site-123/drive/root:/BotUploads/a.txt:/content?@microsoft.graph.conflictBehavior=rename",
+    );
+    expect(result.itemId).toBe("item-custom");
+  });
+
+  it("falls back to the default folder when folderName is blank", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", DEFAULT_UPLOAD_RESULT),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    await runGraphUpload(fetchFn, { folderName: "   " });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toContain("/drive/root:/OpenClawShared/a.txt:/content");
+  });
+
+  it("encodes reserved folder characters in the upload path", async () => {
+    const fetchFn = createGraphFetch(
+      fixedGraphRoute("/content", { id: "item-hash" }),
+      fixedGraphRoute("/createLink", { link: { webUrl: "https://example.com/share" } }),
+    );
+
+    await runGraphUpload(fetchFn, { folderName: "Reports#2026" });
+
+    const [url] = requireFetchCall(fetchFn);
+    expect(url).toContain("/drive/root:/Reports%232026/a.txt:/content");
+  });
+
+  it.each(["../secrets", "a/b", "a\\b", ".", ".."])(
+    "rejects folder name %s before any Graph request",
+    async (folderName) => {
+      const fetchFn = createGraphFetch();
+      await expect(runGraphUpload(fetchFn, { folderName })).rejects.toThrow(
+        "channels.msteams.sharePointFolder must be a single folder name without path separators",
+      );
+      expect(fetchFn).not.toHaveBeenCalled();
+    },
+  );
+
   it("uploads with conflictBehavior=rename and resolves the assigned file name by id", async () => {
     const fetchFn = vi.fn(async (url: string) =>
       Response.json(
