@@ -18,9 +18,10 @@ vi.mock("./update-command-config.js", () => ({
   readUpdateChannelConfig: deps.readUpdateChannelConfig,
 }));
 
-import { packageUpdateUsesInPlaceRoute } from "./update-command-in-place-route.js";
+import { resolveUpdateReleaseRoute } from "./update-command-release-route.js";
 
 const base = {
+  installKind: "package" as const,
   root: "/fixture/root",
   storedChannel: "beta" as const,
   env: { OPENCLAW_STATE_DIR: "/fixture/state" },
@@ -35,61 +36,84 @@ beforeEach(() => {
 
 it("keeps a managed release on the prepared-release route", async () => {
   deps.hasReleaseUpdateOwner.mockResolvedValue(true);
-  await expect(packageUpdateUsesInPlaceRoute({ ...base, tag: "2026.12.15-beta.1" })).resolves.toBe(
-    false,
-  );
+  await expect(
+    resolveUpdateReleaseRoute({ ...base, tag: "2026.12.15-beta.1" }),
+  ).resolves.toMatchObject({ kind: "prepared-release" });
 });
 
 it.each([
   [
     "node-only installation",
+    base,
     "2026.12.15-beta.1",
     { owned: false, nodeOnly: true, pending: undefined },
-    true,
+    "in-place",
   ],
   [
     "node-only pending trial",
+    base,
     "2026.12.15-beta.1",
     { owned: true, nodeOnly: false, pending: { runId: "trial" } },
-    true,
+    "in-place",
   ],
   [
     "managed release with no pending trial",
+    base,
     "2026.12.15-beta.1",
     { owned: true, nodeOnly: true, pending: undefined },
-    false,
+    "prepared-release",
   ],
   [
     "main target without a resident launcher",
+    base,
     "main",
     { owned: false, nodeOnly: false, pending: undefined },
-    true,
+    "in-place",
   ],
-] as const)("routes %s", async (_name, tag, setup, expected) => {
+  [
+    "Git checkout selecting a package channel",
+    { ...base, installKind: "git" as const, requestedChannel: "stable" as const },
+    undefined,
+    { owned: false, nodeOnly: true, pending: undefined },
+    "prepared-release",
+  ],
+] as const)("routes %s", async (_name, routeBase, tag, setup, expected) => {
   deps.hasReleaseUpdateOwner.mockResolvedValue(setup.owned);
   deps.isNodeOnlyUpdateInstallation.mockResolvedValue(setup.nodeOnly);
   deps.readNodeOnlyPendingTrial.mockResolvedValue(setup.pending);
-  await expect(packageUpdateUsesInPlaceRoute({ ...base, tag })).resolves.toBe(expected);
+  await expect(resolveUpdateReleaseRoute({ ...routeBase, tag })).resolves.toMatchObject({
+    kind: expected,
+  });
 });
 
 it("skips the in-place path when a resident launcher handles main", async () => {
   deps.hasReleaseUpdateOwner.mockResolvedValue(true);
-  await expect(packageUpdateUsesInPlaceRoute({ ...base, tag: "main" })).resolves.toBe(false);
+  await expect(resolveUpdateReleaseRoute({ ...base, tag: "main" })).resolves.toMatchObject({
+    kind: "resident-launcher",
+  });
 });
 
 it("does not route switching dev on an owned installation through the in-place path", async () => {
   deps.hasReleaseUpdateOwner.mockResolvedValue(true);
   deps.readNodeOnlyPendingTrial.mockResolvedValue({ runId: "trial" });
-  await expect(packageUpdateUsesInPlaceRoute({ ...base, requestedChannel: "dev" })).resolves.toBe(
-    false,
-  );
+  await expect(
+    resolveUpdateReleaseRoute({ ...base, requestedChannel: "dev" }),
+  ).resolves.toMatchObject({ kind: "prepared-release" });
+});
+
+it("skips node-only routing for a historical Git resume", async () => {
+  deps.isNodeOnlyUpdateInstallation.mockResolvedValue(true);
+  await expect(
+    resolveUpdateReleaseRoute({ ...base, resumeHistoricalDev: true }),
+  ).resolves.toMatchObject({ kind: "prepared-release" });
+  expect(deps.isNodeOnlyUpdateInstallation).not.toHaveBeenCalled();
 });
 
 it("uses the stored channel when no tag is selected", async () => {
   deps.readUpdateChannelConfig.mockResolvedValue({ storedChannel: "dev" });
   deps.hasReleaseUpdateOwner.mockResolvedValue(true);
-  await expect(packageUpdateUsesInPlaceRoute({ ...base, storedChannel: undefined })).resolves.toBe(
-    false,
-  );
+  await expect(
+    resolveUpdateReleaseRoute({ ...base, storedChannel: undefined }),
+  ).resolves.toMatchObject({ kind: "prepared-release", switching: true });
   expect(deps.readUpdateChannelConfig).toHaveBeenCalledWith(false);
 });

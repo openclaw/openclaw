@@ -8,7 +8,6 @@ import {
 } from "../../infra/update-control-plane-sentinel.js";
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
-  isMainPackageTarget,
   resolveGlobalInstallSpec,
   verifyPackageUpdateRecovery,
 } from "../../infra/update-global.js";
@@ -22,11 +21,7 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import {
-  isNodeOnlyUpdateInstallation,
-  readNodeOnlyPendingTrial,
-} from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
+import type { Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -40,6 +35,7 @@ import {
 } from "./shared.js";
 import { resolveUpdateOwnershipFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
+import { resolveUpdateReleaseRoute } from "./update-command-release-route.js";
 import {
   createPreMutationUpdateResult,
   createUpdateCommandFailureResult,
@@ -121,13 +117,17 @@ export async function tryRunReleaseUpdateCommand(
     }
     const channelConfig = await readUpdateChannelConfig(false);
     const tagOverride = normalizeTag(opts.tag);
-    const switching =
-      prepared.installKind === "package" &&
-      (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
-    const releaseRoute =
-      (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
-      (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
-    const owned = await hasReleaseUpdateOwner(env);
+    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
+    const releaseDecision = await resolveUpdateReleaseRoute({
+      installKind: prepared.installKind,
+      root: prepared.discoveredRoot,
+      requestedChannel: prepared.requestedChannel,
+      storedChannel: channelConfig.storedChannel,
+      tag: opts.tag,
+      env,
+      resumeHistoricalDev: Boolean(resume),
+    });
+    const { switching, owned } = releaseDecision;
     const legacyRoute = (resident: boolean) => {
       if (resident) {
         const channel = switching ? "dev" : opts.channel;
@@ -138,18 +138,14 @@ export async function tryRunReleaseUpdateCommand(
       }
       return false;
     };
-    if (!releaseRoute) {
+    if (!releaseDecision.releaseRoute) {
       return legacyRoute(owned);
     }
-    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
     if (!resume && prepared.installKind === "package") {
-      prepared.nodeOnlyTrial =
-        owned && !switching
-          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
-          : undefined;
-      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
-        return false;
-      }
+      prepared.nodeOnlyTrial = releaseDecision.nodeOnlyTrial;
+    }
+    if (releaseDecision.kind === "in-place") {
+      return false;
     }
     const helper =
       switching &&

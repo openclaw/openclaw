@@ -42,7 +42,7 @@ import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
-import { quoteCliArg } from "../quote-cli-arg.js";
+import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { printResult } from "./progress.js";
 import {
   assertReadableGitMetadata,
@@ -58,7 +58,7 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
-import { packageUpdateUsesInPlaceRoute } from "./update-command-in-place-route.js";
+import { resolveUpdateReleaseRoute } from "./update-command-release-route.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -81,6 +81,7 @@ export async function previewUpdateCommand(params: {
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
+    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -98,6 +99,8 @@ export async function previewUpdateCommand(params: {
     params.preflight ??
     (await preflightUpdateCommandSchemas({
       ...target,
+      discoveredRoot: prepared.discoveredRoot,
+      resumeHistoricalDev: Boolean(prepared.controlPlaneUpdateSentinelMeta?.historicalDev),
       shouldRestart: prepared.shouldRestart,
       updateStepTimeoutMs: params.updateStepTimeoutMs,
       invocationCwd: params.invocationCwd,
@@ -335,8 +338,10 @@ export async function previewUpdateCommand(params: {
 
 export async function preflightUpdateCommandSchemas(params: {
   root: string;
+  discoveredRoot?: string;
   updateInstallKind: "git" | "package" | "unknown";
   switchToGit: boolean;
+  switchToPackage?: boolean;
   shouldRestart: boolean;
   updateStepTimeoutMs: number;
   invocationCwd?: string;
@@ -357,9 +362,24 @@ export async function preflightUpdateCommandSchemas(params: {
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
   storedChannel?: UpdateChannel | null;
+  resumeHistoricalDev?: boolean;
   opts: Pick<
     UpdateCommandOptions,
-    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha" | "channel" | "restart" | "yes"
+    | "dryRun"
+    | "json"
+    | "run"
+    | "runtimeRecoveryEnv"
+    | "tag"
+    | "sha"
+    | "channel"
+    | "restart"
+    | "yes"
+    | "admission"
+    | "fullIntegrityCheck"
+    | "reapplyLocalOverrides"
+    | "acceptCapabilities"
+    | "timeout"
+    | "drainTimeout"
   >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
@@ -377,6 +397,7 @@ export async function preflightUpdateCommandSchemas(params: {
     root,
     updateInstallKind,
     switchToGit,
+    switchToPackage,
     shouldRestart,
     updateStepTimeoutMs,
     invocationCwd,
@@ -495,22 +516,30 @@ export async function preflightUpdateCommandSchemas(params: {
         !hasSchemaRefusal(packageSchemaPreflight)
       ) {
         const context = admission.contexts.at(-1);
-        const previewsInPlaceRoute =
-          !opts.dryRun ||
-          (context !== undefined &&
-            (await packageUpdateUsesInPlaceRoute({
-              root,
-              requestedChannel: params.requestedChannel,
-              storedChannel: params.storedChannel,
-              tag: opts.tag,
+        if (context) {
+          const route =
+            opts.dryRun === true
+              ? await resolveUpdateReleaseRoute({
+                  installKind: switchToPackage
+                    ? "git"
+                    : switchToGit
+                      ? "package"
+                      : updateInstallKind,
+                  root: params.discoveredRoot ?? root,
+                  requestedChannel: params.requestedChannel,
+                  storedChannel: params.storedChannel,
+                  tag: opts.tag,
+                  env: context.env,
+                  resumeHistoricalDev: params.resumeHistoricalDev,
+                })
+              : undefined;
+          if (!opts.dryRun || route?.kind === "in-place") {
+            await assertNodeServiceReleasesUpdateState({
               env: context.env,
-            })));
-        if (context && previewsInPlaceRoute) {
-          await assertNodeServiceReleasesUpdateState({
-            env: context.env,
-            timeoutMs: updateStepTimeoutMs,
-            opts,
-          });
+              timeoutMs: updateStepTimeoutMs,
+              opts,
+            });
+          }
         }
       }
       if (opts.dryRun && updateInstallKind === "git") {
@@ -724,10 +753,26 @@ export async function assertPendingMigrationsAdmitted(params: {
   );
 }
 
+type UpdateRetryOptions = Pick<
+  UpdateCommandOptions,
+  | "tag"
+  | "channel"
+  | "sha"
+  | "restart"
+  | "yes"
+  | "admission"
+  | "fullIntegrityCheck"
+  | "reapplyLocalOverrides"
+  | "acceptCapabilities"
+  | "timeout"
+  | "drainTimeout"
+  | "json"
+>;
+
 export async function assertNodeServiceReleasesUpdateState(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
-  opts: Pick<UpdateCommandOptions, "tag" | "channel" | "sha" | "restart" | "yes">;
+  opts: UpdateRetryOptions;
 }): Promise<void> {
   const service = resolveNodeService();
   const options = { timeoutMs: params.timeoutMs };
@@ -755,25 +800,44 @@ export async function assertNodeServiceReleasesUpdateState(params: {
   );
 }
 
-function formatUpdateRetryCommand(
-  opts: Pick<UpdateCommandOptions, "tag" | "channel" | "sha" | "restart" | "yes">,
-  env: NodeJS.ProcessEnv,
-): string {
+function formatUpdateRetryCommand(opts: UpdateRetryOptions, env: NodeJS.ProcessEnv): string {
+  const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
   const args = ["openclaw", "update"];
-  if (opts.tag) {
-    args.push("--tag", quoteCliArg(opts.tag));
-  }
   if (opts.channel) {
-    args.push("--channel", quoteCliArg(opts.channel));
+    args.push("--channel", quote(opts.channel));
+  }
+  if (opts.tag) {
+    args.push("--tag", quote(opts.tag));
   }
   if (opts.sha) {
-    args.push("--sha", quoteCliArg(opts.sha));
+    args.push("--sha", quote(opts.sha));
+  }
+  if (opts.timeout !== undefined) {
+    args.push("--timeout", quote(String(opts.timeout)));
+  }
+  if (opts.drainTimeout !== undefined) {
+    args.push("--drain-timeout", quote(String(opts.drainTimeout)));
   }
   if (opts.restart === false) {
     args.push("--no-restart");
   }
   if (opts.yes) {
     args.push("--yes");
+  }
+  if (opts.admission === "installed") {
+    args.push("--admission", "installed");
+  }
+  if (opts.fullIntegrityCheck) {
+    args.push("--full-integrity-check");
+  }
+  if (opts.reapplyLocalOverrides) {
+    args.push("--reapply-local-overrides");
+  }
+  if (opts.acceptCapabilities) {
+    args.push("--accept-capabilities");
+  }
+  if (opts.json) {
+    args.push("--json");
   }
   return formatCliCommand(args.join(" "), env);
 }

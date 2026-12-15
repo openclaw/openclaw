@@ -443,6 +443,10 @@ export async function initializeAndRunUpdate(
                   Object.assign(target, config);
                   return await preflightUpdateCommandSchemas({
                     ...target,
+                    discoveredRoot: prepared.discoveredRoot,
+                    resumeHistoricalDev: Boolean(
+                      prepared.controlPlaneUpdateSentinelMeta?.historicalDev,
+                    ),
                     callerLegacyConfigPlan,
                     shouldRestart: prepared.shouldRestart,
                     updateStepTimeoutMs: timeoutMs,

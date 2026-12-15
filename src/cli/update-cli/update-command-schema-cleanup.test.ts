@@ -13,7 +13,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { preflightOpenClawDatabaseSchemas } from "../../state/openclaw-database-preflight.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { inspectUpdateDatabaseContexts } from "./update-command-database-context.js";
-import { packageUpdateUsesInPlaceRoute } from "./update-command-in-place-route.js";
+import { resolveUpdateReleaseRoute } from "./update-command-release-route.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
 
 const nodeRuntime = vi.hoisted(() => vi.fn());
@@ -32,8 +32,8 @@ vi.mock("./update-command-git.js", async (original) => ({
   ...(await original<typeof import("./update-command-git.js")>()),
   inspectGitDryRunTargetSchemaVersions: vi.fn(),
 }));
-vi.mock("./update-command-in-place-route.js", () => ({
-  packageUpdateUsesInPlaceRoute: vi.fn().mockResolvedValue(true),
+vi.mock("./update-command-release-route.js", () => ({
+  resolveUpdateReleaseRoute: vi.fn(),
 }));
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -56,7 +56,12 @@ let releaseReader: (() => void) | undefined;
 beforeEach(() => {
   nodeRuntime.mockClear();
   nodeRuntime.mockResolvedValue({ status: "stopped" });
-  vi.mocked(packageUpdateUsesInPlaceRoute).mockResolvedValue(true);
+  vi.mocked(resolveUpdateReleaseRoute).mockResolvedValue({
+    kind: "in-place",
+    releaseRoute: true,
+    switching: false,
+    owned: false,
+  });
   root = fs.realpathSync(dirs.make("update-schema-cleanup-"));
   const handoff = path.join(root, "handoff");
   fs.mkdirSync(handoff);
@@ -121,7 +126,12 @@ it("previews a live node refusal before package preparation in dry run", async (
 
 it("does not preview an in-place node refusal on the prepared-release route", async () => {
   nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
-  vi.mocked(packageUpdateUsesInPlaceRoute).mockResolvedValue(false);
+  vi.mocked(resolveUpdateReleaseRoute).mockResolvedValue({
+    kind: "prepared-release",
+    releaseRoute: true,
+    switching: false,
+    owned: false,
+  });
   const refuse = vi.fn();
   const preview = await runUpdate(false, true, refuse, {
     tag: "2026.12.15-beta.1",
@@ -130,6 +140,38 @@ it("does not preview an in-place node refusal on the prepared-release route", as
   expect(refuse).not.toHaveBeenCalled();
   expect(preview?.preflightFailures).toEqual([]);
   expect(preview?.preflightNotes.join(" ")).not.toMatch(/Would refuse update/u);
+});
+
+it("uses the Git source when previewing a switch to a package target", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  vi.mocked(resolveUpdateReleaseRoute).mockResolvedValue({
+    kind: "prepared-release",
+    releaseRoute: true,
+    switching: false,
+    owned: false,
+  });
+  const refuse = vi.fn();
+  const preview = await preflightUpdateCommandSchemas({
+    root,
+    discoveredRoot: root,
+    updateInstallKind: "package",
+    switchToGit: false,
+    switchToPackage: true,
+    shouldRestart: false,
+    updateStepTimeoutMs: 1_000,
+    managedServiceRootRedirect: null,
+    channel: "stable",
+    requestedChannel: "stable",
+    packageTargetSchemaVersions: versions,
+    opts: { dryRun: true },
+    refuseUpdate: refuse,
+  });
+  expect(resolveUpdateReleaseRoute).toHaveBeenCalledWith(
+    expect.objectContaining({ installKind: "git", requestedChannel: "stable", root }),
+  );
+  expect(nodeRuntime).not.toHaveBeenCalled();
+  expect(refuse).not.toHaveBeenCalled();
+  expect(preview?.preflightFailures).toEqual([]);
 });
 
 it("refuses a live node before package preparation and retains recovery", async () => {
@@ -142,18 +184,44 @@ it("refuses a live node before package preparation and retains recovery", async 
   ]);
 });
 
-it("preserves the original update selection and restart choice in retry guidance", async () => {
+it("preserves the original update options in retry guidance", async () => {
   nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
   const refuse = vi.fn();
   await expect(
     runUpdate(false, false, refuse, {
+      channel: "beta",
       tag: "2026.12.15-beta.1",
+      sha: "abc123",
+      timeout: "120",
+      drainTimeout: "30",
       restart: false,
+      yes: true,
+      admission: "installed",
+      fullIntegrityCheck: true,
+      reapplyLocalOverrides: true,
+      acceptCapabilities: true,
+      json: true,
     }),
   ).resolves.toBeUndefined();
   const instruction = refuse.mock.calls[0][3][0].instruction;
-  expect(instruction).toContain("openclaw update --tag 2026.12.15-beta.1 --no-restart");
+  expect(instruction).toContain(
+    "openclaw update --channel beta --tag 2026.12.15-beta.1 --sha abc123 --timeout 120 --drain-timeout 30 --no-restart --yes --admission installed --full-integrity-check --reapply-local-overrides --accept-capabilities --json",
+  );
   expect(instruction).toMatch(/same options/u);
+});
+
+it("quotes retry values that need shell escaping", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  const refuse = vi.fn();
+  await expect(
+    runUpdate(false, false, refuse, {
+      tag: "openclaw@1.0.0 beta",
+      sha: "abc;rm",
+    }),
+  ).resolves.toBeUndefined();
+  const instruction = refuse.mock.calls[0][3][0].instruction;
+  expect(instruction).toContain("--tag 'openclaw@1.0.0 beta'");
+  expect(instruction).toContain("--sha 'abc;rm'");
 });
 
 it("skips node checks for an already current package", async () => {
