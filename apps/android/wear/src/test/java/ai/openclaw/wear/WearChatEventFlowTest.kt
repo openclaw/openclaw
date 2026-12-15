@@ -1077,16 +1077,28 @@ class WearChatEventFlowTest {
           finishReply()
           assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
         }
-        val failure = manager.activeNotifications.singleOrNull()?.notification
-        assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
-        checkNotNull(failure)
-          .actions
-          .single { it.title.toString() == "Send again" }
-          .actionIntent
-          .send()
-        finishReply()
-        assertEquals(listOf("My reply", "My reply"), flow.sentMessages)
-        assertEquals(listOf(session, session), flow.sentSessionKeys)
+
+        fun retryNotification() {
+          val failure = manager.activeNotifications.singleOrNull()?.notification
+          assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
+          checkNotNull(failure)
+            .actions
+            .single { it.title.toString() == "Send again" }
+            .actionIntent
+            .send()
+          finishReply()
+        }
+
+        if (missedAck) {
+          flow.historyGate = CompletableDeferred()
+          retryNotification()
+          assertEquals(listOf(original, original), flow.sentRunIds)
+          flow.sendErrorCode = "chat-input-failed"
+        }
+        retryNotification()
+        val expectedSends = if (missedAck) 4 else 2
+        assertEquals(List(expectedSends) { "My reply" }, flow.sentMessages)
+        assertEquals(List(expectedSends) { session }, flow.sentSessionKeys)
         assertEquals("gateway-a", flow.sentGatewayRoute)
         assertEquals("A retry must start new work after the original run failed (missedAck=$missedAck)", 2, flow.sentRunIds.distinct().size)
         assertTrue("Accepted retry must dismiss its failure notification", manager.activeNotifications.isEmpty())

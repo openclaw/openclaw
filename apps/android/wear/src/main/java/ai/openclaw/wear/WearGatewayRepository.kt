@@ -293,6 +293,9 @@ internal val WearProxyException.definitelyRejectedSend: Boolean
 internal val WearProxyException.cancelledInput: Boolean
   get() = code == "chat-input-cancelled"
 
+internal val WearProxyException.failedInput: Boolean
+  get() = code == "chat-input-failed"
+
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
 ) {
@@ -489,10 +492,9 @@ internal class WearGatewayRepository(
     sessionKey: String,
     expectedNodeId: String,
     gatewayRoute: String? = null,
-    requirePreferredNode: Boolean = false,
   ): WearTranscript {
     val response =
-      request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = requirePreferredNode) {
+      request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
         gatewayRoute?.let { put("gatewayRoute", it) }
         put("sessionKey", sessionKey)
         put("limit", 20)

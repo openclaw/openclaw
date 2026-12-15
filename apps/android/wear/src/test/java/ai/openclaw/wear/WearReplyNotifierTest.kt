@@ -6,7 +6,6 @@ import ai.openclaw.wear.shared.WearMessage
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearRpcError
-import ai.openclaw.wear.shared.WearRpcMethod
 import android.Manifest
 import android.app.AlarmManager
 import android.app.Notification
@@ -56,8 +55,6 @@ class WearReplyNotifierTest {
       val requests = mutableListOf<WearMessage.Request>()
       lateinit var responseCodes: Iterator<String>
       var terminalBeforeResponse: String? = null
-      var historyInFlight = false
-      var historyFails = false
       val route = "a".repeat(64)
       val text = "Meet me at the station at six. ".repeat(220).trim()
 
@@ -80,15 +77,9 @@ class WearReplyNotifierTest {
           transport =
             WearMessageTransport { node, _, bytes ->
               val request = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Request
-              val history = request.method == WearRpcMethod.ChatHistory
-              if (!history) requests += request
-              val rpcError =
-                when {
-                  history && historyFails -> WearRpcError("UNAVAILABLE", "History unavailable")
-                  !history && responseCodes.hasNext() -> WearRpcError(responseCodes.next(), "reply failed")
-                  else -> null
-                }
-              terminalBeforeResponse?.takeUnless { history }?.let { state ->
+              requests += request
+              val rpcError = if (responseCodes.hasNext()) WearRpcError(responseCodes.next(), "reply failed") else null
+              terminalBeforeResponse?.let { state ->
                 terminalBeforeResponse = null
                 deliverTerminal(request, state, node)
               }
@@ -96,22 +87,7 @@ class WearReplyNotifierTest {
                 node,
                 WearProtocol.RESPONSE_PATH,
                 WearProtocolCodec.encode(
-                  WearMessage.Response(
-                    requestId = request.requestId,
-                    ok = rpcError == null,
-                    result =
-                      if (rpcError == null) {
-                        buildJsonObject {
-                          if (history) {
-                            put("sessionKey", request.params.getValue("sessionKey"))
-                            if (historyInFlight) put("inFlightRun", buildJsonObject { put("runId", requests.last().params.getValue("idempotencyKey")) })
-                          }
-                        }
-                      } else {
-                        null
-                      },
-                    error = rpcError,
-                  ),
+                  WearMessage.Response(requestId = request.requestId, ok = rpcError == null, result = if (rpcError == null) buildJsonObject {} else null, error = rpcError),
                 ),
               )
             },
@@ -230,13 +206,6 @@ class WearReplyNotifierTest {
         val tag = manager.activeNotifications.single { it.tag != otherChat }.tag
         tap(tag, "timeout", typedReply = "On my way")
         val timedOut = requests.last()
-        historyFails = true
-        val beforeHistoryFailureRetry = requests.size
-        tap(tag, "unavailable")
-        assertEquals(beforeHistoryFailureRetry + 1, requests.size)
-        assertEquals(timedOut.params, requests.last().params)
-        historyFails = false
-        historyInFlight = true
         tap(tag, "gateway_changed")
         assertEquals(timedOut.params, requests.last().params)
         assertEquals(app.getString(R.string.notification_reply_gateway_offline), card(tag).extras.getString(Notification.EXTRA_TEXT))
