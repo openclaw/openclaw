@@ -368,6 +368,21 @@ it.each(["timestamps", "gitCommit"] as const)(
   },
 );
 
+async function bootWithoutPluginChanges() {
+  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+    stdout: JSON.stringify(
+      createPostCorePluginUpdateResult({ status: "ok", changed: false, reloadTargets: [] }),
+    ),
+    stderr: "",
+    code: 0,
+    signal: null,
+    killed: false,
+    termination: "exit",
+  });
+  await bootReady();
+  await Promise.all(backgroundWork);
+}
+
 it.each([
   { outcome: "loaded", loaded: true },
   { outcome: "changed again", loaded: false },
@@ -448,18 +463,7 @@ it.each([
       const completed = core?.steps.find(({ step }) => step === "plugins");
       expect(completed?.status).toBe("completed");
       registry.plugins[0] = createPluginRecord({ id: "example", status: "loaded" });
-      vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
-        stdout: JSON.stringify(
-          createPostCorePluginUpdateResult({ status: "ok", changed: false, reloadTargets: [] }),
-        ),
-        stderr: "",
-        code: 0,
-        signal: null,
-        killed: false,
-        termination: "exit",
-      });
-      await bootReady();
-      await Promise.all(backgroundWork);
+      await bootWithoutPluginChanges();
       const runs = await listUpdateRunsAsync({ limit: 3 });
       expect(selectUpdateOwedSteps(runs)).toEqual([]);
       expect(runs[0]?.steps.find(({ step }) => step === "plugins")).toEqual(completed);
@@ -474,6 +478,59 @@ it.each([
     expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
       loaded ? "completed" : "pending",
     );
+  },
+);
+
+it.each([
+  { previous: "pending", ids: ["example"], expected: ["example", "other"] },
+  { previous: "pending", ids: [], expected: [] },
+  { previous: "failed", ids: ["example"], expected: ["example", "other"] },
+] as const)(
+  "retains $previous activation targets on failed reload ($ids)",
+  async ({ previous, ids, expected }) => {
+    await useState("openclaw-boot-failed-reload-");
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: "example", status: "error" }));
+    vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "skipped",
+      reason: "already-current",
+      after: { version: VERSION },
+    });
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "plugins",
+      status: previous,
+      pluginActivationIds: [...ids],
+    });
+    vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(async () => {
+      throw new Error("reload refused");
+    });
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "ok",
+          changed: true,
+          reloadTargets: [{ pluginId: "other", installHash: "1".repeat(64) }],
+        }),
+      ),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const failed = await getUpdateRunAsync(run.runId);
+    expect(failed?.steps.find(({ step }) => step === "plugins")).toMatchObject({
+      status: "failed",
+      pluginActivationIds: expected,
+    });
+    await bootWithoutPluginChanges();
+    expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 1 }))).toMatchObject([
+      { id: "plugin-convergence" },
+    ]);
   },
 );
 
@@ -564,6 +621,19 @@ it.each(["recovers", "other", "downgrade", "draining", "uncertain", "partial"] a
     expect(reload.mock.calls).toEqual(
       outcome === "uncertain" ? [[targets]] : [[targets], [targets]],
     );
+    if (outcome === "draining") {
+      const registry = createEmptyPluginRegistry();
+      registry.plugins.push(createPluginRecord({ id: "example", status: "loaded" }));
+      vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
+      await bootWithoutPluginChanges();
+      const runs = await listUpdateRunsAsync({ limit: 2 });
+      expect(runs[0]?.runId).toBe(run.runId);
+      expect(selectUpdateOwedSteps(runs)).toEqual([]);
+      const recoveredStep = runs[0]?.steps.find(({ step }) => step === "plugins");
+      expect(recoveredStep?.status).toBe("completed");
+      expect(recoveredStep?.failureFacts).toBeUndefined();
+      expect(recoveredStep?.detail).toBeUndefined();
+    }
     expect(notices).toEqual([]);
   },
 );

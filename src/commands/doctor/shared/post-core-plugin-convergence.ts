@@ -279,7 +279,6 @@ async function runPostCorePluginConvergenceWithLease(
     notices,
     warnings,
     outcomes: repair.outcomes,
-    // Peer repairs report counts, not identities. An empty list requires a boot-wide check.
     ...(peerLinkChanges.length
       ? { bootActivationIds: [] }
       : staleManagedNpmBundledPluginRepair
