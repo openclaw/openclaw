@@ -286,7 +286,7 @@ export async function classifyWindowsRecoveryTask(
 
 function isOpenClawWindowsShim(file: string): boolean {
   const { base, root } = path.win32.parse(file);
-  return /^openclaw\.(?:cmd|ps1)$/iu.test(base) && !/[":]/u.test(file.slice(root.length));
+  return /^openclaw(?:\.(?:cmd|ps1))?$/iu.test(base) && !/[":]/u.test(file.slice(root.length));
 }
 
 export function detectWindowsServiceExecutionMarker(
@@ -364,7 +364,7 @@ export function detectLauncherGatewayMarker(
     if (/^(?:#|;|'|rem\s)/.test(command) || (npmCommands && /^(?:::|echo\s)/.test(command))) {
       continue;
     }
-    if (npmCommands && (command.includes("node") || command.includes("openclaw."))) {
+    if (npmCommands && (command.includes("node") || command.includes("openclaw"))) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
       const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands, text);
       if (marker) {

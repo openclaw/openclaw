@@ -713,6 +713,7 @@ describe("inventory projections", () => {
     '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
     'call "C:/npm/openclaw.cmd" status',
     'call "%APPDATA%/npm/openclaw.cmd" status',
+    "@call openclaw status",
     'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
   ])("checks a Startup command without managing its batch file: %s", async (command) => {
     const env = environment();
@@ -779,6 +780,9 @@ describe("inventory projections", () => {
     task("CMD command string", "cmd.exe", String.raw`/d /s /c "C:\npm\openclaw.cmd status"`),
     task("CMD PATH lookup", [
       { ...action("cmd.exe", "/d /c openclaw.cmd status"), workingDirectory: "C:/tools" },
+    ]),
+    task("CMD extension lookup", [
+      { ...action("cmd.exe", "/d /c openclaw status"), workingDirectory: "C:/npm" },
     ]),
     task("CMD relative call", [
       { ...action("cmd.exe", '/d /c "call .\\npm\\openclaw.cmd"'), workingDirectory: "C:/" },
