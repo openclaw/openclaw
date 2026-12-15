@@ -201,7 +201,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["read", "sessions_spawn"])(
+it.each(["read", "sessions_spawn", "message"])(
   "does not recommend an ambiguous deferred %s by name",
   async (name) => {
     const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
@@ -210,10 +210,13 @@ it.each(["read", "sessions_spawn"])(
     const surface = runtime.compactTools([createStubTool(name), foreign]);
     capabilityToolNames.add(name);
     expect(surface.tools.some((tool) => tool.name === name)).toBe(false);
+    const routed = (await prepared.prepareToolPrompt!(surface.tools))(prepared.systemPromptText);
+    expect(routed).toContain(`use \`dispatch_action\` with \`id\` "openclaw:core:${name}"`);
+    expect(prepared.promptCapabilities?.has(name)).toBe(true);
     const refresh = await prepared.prepareToolPrompt!(
       surface.tools.filter((tool) => tool.name !== "dispatch_action"),
     );
-    refresh(prepared.systemPromptText);
+    expect(refresh(routed)).not.toContain(`openclaw:core:${name}`);
     expect(prepared.promptCapabilities?.has(name)).toBe(false);
   },
 );

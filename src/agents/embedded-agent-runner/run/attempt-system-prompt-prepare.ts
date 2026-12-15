@@ -326,16 +326,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }
       }
     }
-    const skillDispatchIds: Partial<Record<"skills_read" | "skills_search", string>> = {};
+    const exactDispatchIds = new Map<string, string>();
     if (!params.codeModeActive && catalogEntries && catalogReachable) {
       for (const name of exactIdOnlyPromptNames(catalogEntries)) {
         if (!capabilities.has(name) || directNative.has(name)) {
           continue;
         }
-        if (
-          (name === "skills_read" || name === "skills_search") &&
-          directNative.has(TOOL_CALL_RAW_TOOL_NAME)
-        ) {
+        if (directNative.has(TOOL_CALL_RAW_TOOL_NAME)) {
           const native = catalogEntries.filter(
             (entry) =>
               entry.name === name &&
@@ -343,7 +340,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
               isAgentToolExecutionAvailable(entry.tool),
           );
           if (native.length === 1 && native[0]) {
-            skillDispatchIds[name] = native[0].id;
+            exactDispatchIds.set(name, native[0].id);
             continue;
           }
         }
@@ -367,7 +364,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       capabilities: [...capabilities].toSorted(),
       catalogEntries,
       catalogReachable,
-      skillDispatchIds,
+      exactDispatchIds,
     };
   };
   const initialInputs = selectPromptTools(params.effectiveTools);
@@ -502,7 +499,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       capabilityToolNames: initialCapabilities,
-      skillDispatchIds: initialInputs.skillDispatchIds,
+      exactDispatchIds: initialInputs.exactDispatchIds,
       tools: initialPromptTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
@@ -635,7 +632,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           tools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,
-          skillDispatchIds: inputs.skillDispatchIds,
+          exactDispatchIds: inputs.exactDispatchIds,
           toolSchemaDirectoryPrompt: refreshedToolSchemaDirectoryPrompt,
           sandboxInfo: refreshedSandboxInfo,
           ...refreshedToolContext,

@@ -88,7 +88,8 @@ async function fixture(
   const tools = (toolSurface.names ?? ["inspect_file", "message", "decision_evaluate"]).map(
     createStubTool,
   );
-  const controls = mode === "search" ? ["tool_search"] : mode === "code" ? ["exec"] : [];
+  const controls =
+    mode === "search" ? ["tool_search", "dispatch_action"] : mode === "code" ? ["exec"] : [];
   const controlTools = controls.map((name) => ({ ...tools[0]!, name }));
   const { session, sessionManager } = await createTestSession({
     customTools: [...tools, ...controlTools],

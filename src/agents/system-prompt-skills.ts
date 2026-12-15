@@ -20,7 +20,7 @@ export function compactCatalogForSkillRead(skillsPrompt: string, withDescription
 
 export function buildSkillsSection(params: {
   skillsPrompt?: string;
-  skillDispatchIds?: Partial<Record<"skills_read" | "skills_search", string>>;
+  exactDispatchIds?: ReadonlyMap<string, string>;
   readToolName?: string;
   codeModeActive?: boolean;
   availableTools: ReadonlySet<string>;
@@ -48,14 +48,14 @@ export function buildSkillsSection(params: {
   const dispatchDeferredSkill = (name: "skills_read" | "skills_search") =>
     visibleTools.has(TOOL_CALL_RAW_TOOL_NAME) &&
     !visibleTools.has(name) &&
-    (!params.deferredToolsDirectlyCallable || params.skillDispatchIds?.[name]);
+    (!params.deferredToolsDirectlyCallable || params.exactDispatchIds?.has(name));
   const readCall = dispatchDeferredSkill("skills_read")
-    ? `calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.skillDispatchIds?.skills_read ?? "skills_read")},"args":{"name":"<name>"}}\``
+    ? `calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.exactDispatchIds?.get("skills_read") ?? "skills_read")},"args":{"name":"<name>"}}\``
     : "using `skills_read` with its exact name";
   const searchCall = params.codeModeActive
     ? "with `skills.search(query)` inside `exec`"
     : dispatchDeferredSkill("skills_search")
-      ? `by calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.skillDispatchIds?.skills_search ?? "skills_search")},"args":{"query":"<query>"}}\``
+      ? `by calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(params.exactDispatchIds?.get("skills_search") ?? "skills_search")},"args":{"query":"<query>"}}\``
       : "with `skills_search`";
   return {
     skillsPrompt: renderedSkillsPrompt,

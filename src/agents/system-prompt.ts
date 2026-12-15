@@ -170,7 +170,7 @@ export type AgentSystemPromptParams = {
   bootstrapCompleted?: boolean;
   bootstrapTruncationNotice?: string;
   skillsPrompt?: string;
-  skillDispatchIds?: Parameters<typeof buildSkillsSection>[0]["skillDispatchIds"];
+  exactDispatchIds?: Parameters<typeof buildSkillsSection>[0]["exactDispatchIds"];
   onRenderedSkillsPrompt?: (skillsPrompt: string) => void;
   codeModeActive?: boolean;
   docsPath?: string;
@@ -382,7 +382,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   );
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
-    skillDispatchIds: params.skillDispatchIds,
+    exactDispatchIds: params.exactDispatchIds,
     readToolName,
     codeModeActive: params.codeModeActive,
     visibleTools,
@@ -474,6 +474,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       }),
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
     tool_workflow: () => [
+      params.exactDispatchIds &&
+        [...params.exactDispatchIds].map(
+          ([name, id]) =>
+            `For OpenClaw ${JSON.stringify(name)} calls, use \`dispatch_action\` with \`id\` ${JSON.stringify(id)} and the operation parameters in \`args\`; never use the bare name.`,
+        ),
       renderOpenClawToolWorkflowHints && [
         !visibleTools.has("exec") &&
           waitHints.length > 0 &&
