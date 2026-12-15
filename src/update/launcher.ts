@@ -142,6 +142,11 @@ function startRule(trial) {
 }
 
 if (!gatewayRun) {
+  const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+  if (historicalHold) {
+    console.error(historicalHold);
+    process.exit(1);
+  }
   finishSwitch();
   process.argv[1] = path.join(slot, "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
@@ -196,6 +201,11 @@ if (!gatewayRun) {
   }
 
   async function start() {
+    const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+    if (historicalHold) {
+      console.error(historicalHold);
+      process.exit(1);
+    }
     try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
     catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();

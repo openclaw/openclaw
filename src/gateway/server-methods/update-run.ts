@@ -40,6 +40,19 @@ import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
+  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
+    path.resolve(resolveStateDir(process.env)),
+  );
+  if (historicalHold) {
+    respond(true, {
+      runId: null,
+      ok: false,
+      code: "historical-upgrade-plan-hold",
+      message: historicalHold,
+      result: { status: "failed", reason: "historical-upgrade-plan-hold" },
+    });
+    return;
+  }
   const installed = await readInstallStatus();
   const params = await admitGatewayUpdateRequest(request, installed.root ?? installed.status.root);
   if (!params) {
@@ -96,19 +109,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       });
       return;
     }
-  }
-  const historicalHold = inspectPendingHistoricalUpgradePlanHold(
-    path.resolve(resolveStateDir(process.env)),
-  );
-  if (historicalHold) {
-    respond(true, {
-      runId: null,
-      ok: false,
-      code: "historical-upgrade-plan-hold",
-      message: historicalHold,
-      result: { status: "failed", reason: "historical-upgrade-plan-hold" },
-    });
-    return;
   }
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,

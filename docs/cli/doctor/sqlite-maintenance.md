@@ -273,13 +273,6 @@ folder.
 
 If you upgrade again, run `inspect` and `dry-run` before importing.
 
-## Related
-
-- [`openclaw doctor`](/cli/doctor)
-- [Legacy state migration](/cli/doctor/state-migrations)
-- [Database schemas](/reference/database-schemas)
-- [Update cleanup](/cli/update#update-cleanup)
-
 ## Historical upgrade plan recovery
 
 Older OpenClaw releases used a copy-and-swap work tree under
@@ -351,3 +344,10 @@ Follow this offline procedure when that hold triggers:
    `HOLD:` message, `.upgrade-*` directory listing, and read-only `plan.json`
    metadata). Do not post raw state contents, session transcripts, credentials,
    or deployment-identifying paths in a public issue.
+
+## Related
+
+- [`openclaw doctor`](/cli/doctor)
+- [Legacy state migration](/cli/doctor/state-migrations)
+- [Database schemas](/reference/database-schemas)
+- [Update cleanup](/cli/update#update-cleanup)

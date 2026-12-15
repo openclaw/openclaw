@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateAdmitCommand } from "../cli/update-cli/update-command-admit.js";
 import { updateMigrateCommand } from "../cli/update-cli/update-command-migrate.js";
+import { updateRunHandler } from "../gateway/server-methods/update-run.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { UpdateCampaignController } from "../infra/update-campaign.js";
@@ -460,4 +461,56 @@ it("refuses runReleaseUpdateCli before saveChannel and runCampaignUpdate before 
   expect(await fs.readFile(configPath)).toEqual(configBefore);
   expect(await fs.readFile(stateDb)).toEqual(stateBefore);
   expect(await fs.readFile(planPath)).toEqual(planBefore);
+});
+
+it("refuses native update.run RPC with HOLD before readInstallStatus creates or recovers the shared DB", async () => {
+  const workDir = path.join(root, `${UPGRADE_WORK_PREFIX}2026.11.10-rpc`);
+  await fs.mkdir(workDir, { recursive: true });
+  const planPath = path.join(workDir, "plan.json");
+  await fs.writeFile(planPath, JSON.stringify({ appVersion: "2026.11.10", ops: [] }));
+
+  const stateDb = path.join(root, "state", "openclaw.sqlite");
+  await expect(fs.stat(stateDb)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const prevStateDir = process.env.OPENCLAW_STATE_DIR;
+  const prevConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+  process.env.OPENCLAW_STATE_DIR = root;
+  process.env.OPENCLAW_CONFIG_PATH = configPath;
+  try {
+    const respond = vi.fn();
+    await updateRunHandler({
+      req: { type: "req", id: "c5-hold", method: "update.run", params: {} },
+      params: {},
+      client: null,
+      isWebchatConnect: () => false,
+      respond,
+      context: {
+        getRuntimeConfig: () => ({}),
+      } as unknown as Parameters<typeof updateRunHandler>[0]["context"],
+    });
+    expect(respond).toHaveBeenCalledOnce();
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({
+      runId: null,
+      ok: false,
+      code: "historical-upgrade-plan-hold",
+      message: expect.stringMatching(/HOLD:.*2026\.11\.10/u),
+    });
+  } finally {
+    if (prevStateDir === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = prevStateDir;
+    }
+    if (prevConfigPath === undefined) {
+      delete process.env.OPENCLAW_CONFIG_PATH;
+    } else {
+      process.env.OPENCLAW_CONFIG_PATH = prevConfigPath;
+    }
+  }
+
+  // Must remain strictly read-only: no shared DB, WAL, or SHM created.
+  await expect(fs.stat(stateDb)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.stat(`${stateDb}-wal`)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.stat(`${stateDb}-shm`)).rejects.toMatchObject({ code: "ENOENT" });
 });

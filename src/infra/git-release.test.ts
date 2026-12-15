@@ -423,6 +423,31 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       expect(await fs.readFile(added, "utf8")).toBe("keep-me");
     });
 
+    it("refuses with HOLD before pending-trial switch or candidate execution when a historical plan exists", async () => {
+      const { stateDir, prefix } = await setup();
+      const good = await release(prefix, "1.0.0", 'console.log("old");\n');
+      await publishGitRelease({ prefix, releaseRoot: good, trial: true });
+      const next = await release(prefix, "2.0.0", 'console.log("candidate-ran");\n');
+      await publishGitRelease({ prefix, releaseRoot: next, trial: true, pending: true });
+
+      const planDir = path.join(stateDir, ".upgrade-2.0.0-pending");
+      await fs.mkdir(planDir, { recursive: true });
+      await fs.writeFile(
+        path.join(planDir, "plan.json"),
+        JSON.stringify({ appVersion: "2.0.0", ops: [] }),
+      );
+      const trialPath = path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+      const trialBefore = await fs.readFile(trialPath, "utf8");
+      const slotBefore = await fs.realpath(gitReleaseSlot(prefix));
+
+      const res = startGateway(prefix);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toMatch(/HOLD:.*2\.0\.0/u);
+      expect(res.stdout).not.toContain("candidate-ran");
+      expect(await fs.realpath(gitReleaseSlot(prefix))).toBe(slotBefore);
+      expect(await fs.readFile(trialPath, "utf8")).toBe(trialBefore);
+    });
+
     it("resumes an interrupted rollback before the link moves", async () => {
       const { stateDir, prefix } = await setup();
       await publishFailingTrial(prefix, true);

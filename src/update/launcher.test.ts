@@ -392,6 +392,26 @@ describe("resident update launcher", () => {
     expect(await fs.readFile(later, "utf8")).toBe("later user data");
   });
 
+  it("refuses with HOLD before pending-trial switch, trial mutation, or candidate execution", async () => {
+    const { state, prefix, launcher } = await fixture("console.log('CANDIDATE_RAN'); ready();");
+    const work = path.join(state, ".upgrade-new-build-pending");
+    await fs.mkdir(work);
+    await fs.writeFile(
+      path.join(work, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const trialBefore = await pending(prefix);
+    const slotBefore = await fs.realpath(path.join(prefix, "openclaw"));
+
+    const run = start(launcher);
+    const [code] = await once(run.child, "close");
+    expect(code).not.toBe(0);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("CANDIDATE_RAN");
+    expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(slotBefore);
+    expect(await readTrial(prefix)).toEqual(trialBefore);
+  });
+
   it("replays a manifest restore after an image rename was already completed", async () => {
     const { state, prefix, launcher } = await fixture("process.exit(78);");
     const first = path.join(state, "first");

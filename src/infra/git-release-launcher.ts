@@ -89,6 +89,12 @@ function linked(target) {
   return path.resolve(path.dirname(slot), target);
 }
 
+const startupHistoricalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+if (startupHistoricalHold) {
+  console.error(startupHistoricalHold);
+  process.exit(1);
+}
+
 finishSwitch();
 
 let trial;
