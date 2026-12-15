@@ -88,7 +88,13 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
   ) => void;
 }): Promise<true> {
   const fail: NonNullable<typeof params.fail> =
-    params.fail ?? ((error) => sendJson(params.res, error.status, { error: error.error }));
+    params.fail ??
+    ((error) => {
+      if (error.status === 503) {
+        params.res.setHeader("Retry-After", "1");
+      }
+      sendJson(params.res, error.status, { error: error.error });
+    });
   try {
     const result = await params.run();
     if (params.signal.aborted) {
