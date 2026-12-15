@@ -114,6 +114,7 @@ type ChatHistoryPaneRequests = {
     Extract<ChatHistoryLoadState, { phase: "failed" }>,
     "message" | "outcome"
   >;
+  failedInitialHistorySessionKey?: string;
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;

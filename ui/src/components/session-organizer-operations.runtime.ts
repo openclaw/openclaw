@@ -10,7 +10,10 @@ import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
 import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
-import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import {
+  isRedundantAcpSessionOwner,
+  resolveUiSessionRowAgentId,
+} from "../lib/sessions/session-key.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
@@ -47,6 +50,14 @@ import {
 registerSessionOrganizationEnglish();
 
 registerNewSessionSetupEnglish();
+
+function sessionDeleteOwnerParams(
+  session: Pick<SidebarRecentSession, "key" | "agentId">,
+  fallbackAgentId: string,
+): { agentId?: string } {
+  const agentId = resolveUiSessionRowAgentId(session, fallbackAgentId);
+  return isRedundantAcpSessionOwner(session.key, agentId) ? {} : { agentId };
+}
 
 export type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 export {
@@ -132,7 +143,7 @@ export async function deleteSessionsBatch(
   }
   const requests = rows.map((row) => ({
     key: row.key,
-    agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
+    ...sessionDeleteOwnerParams(row, scope.selectedAgentId),
     deleteTranscript: true,
     ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
     ...(row.archived === true ? { archivedOnly: true } : {}),
@@ -589,7 +600,7 @@ export async function deleteSession(
   }
   const agentId = resolveUiSessionRowAgentId(session, scope.selectedAgentId);
   const deleteParams = {
-    agentId,
+    ...sessionDeleteOwnerParams(session, scope.selectedAgentId),
     deleteTranscript: true,
     ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
     ...(session.archived === true ? { archivedOnly: true } : {}),

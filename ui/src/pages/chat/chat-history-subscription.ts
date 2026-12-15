@@ -15,6 +15,7 @@ import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   isUiSelectedGlobalSessionKey,
+  parseAgentSessionKey,
   resolveUiSelectedSessionAgentId,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
@@ -68,6 +69,11 @@ type SelectedSubscriptionScope = {
   includeLiveToolOutput: boolean;
   openingDispatch?: Promise<boolean>;
 };
+
+const missingAcpHistoryRecoveries = new WeakMap<
+  object,
+  { sessionKey: string; connectionEpoch: number; promise: Promise<void> }
+>();
 
 function warnSubscriptionRelease(error: unknown) {
   console.warn("[chat] Failed to release message subscription:", formatUiError(error));
@@ -194,6 +200,13 @@ async function synchronizeSelectedSessionMessageSubscription(
   }
   const sessions = state.sessions;
   const retryDeadline = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
+  const parsedSession = parseAgentSessionKey(nextKey);
+  const acpOwnerMissingFromLoadedRoster =
+    parsedSession?.rest.startsWith("acp:") &&
+    state.agentsList?.agents != null &&
+    !state.agentsList.agents.some((agent) => agent.id === parsedSession.agentId);
+  const isAcpSession = parsedSession?.rest.startsWith("acp:") === true;
+  const initialHistoryEnabled = opts?.initialHistory === true && !acpOwnerMissingFromLoadedRoster;
   const previousRequestedKey = normalizeNullableString(
     state.chatSessionMessageSubscriptionRequestedKey,
   );
@@ -226,6 +239,57 @@ async function synchronizeSelectedSessionMessageSubscription(
     !signal.aborted &&
     state.sessions === sessions &&
     isCurrentSelectedSessionMessageSubscriptionSync(state, scope, generation);
+  const loadMissingAcpHistory = (initialHistoryFailed = false) => {
+    if (
+      (!acpOwnerMissingFromLoadedRoster &&
+        !initialHistoryFailed &&
+        paneRequests.failedInitialHistorySessionKey !== nextKey) ||
+      !isAcpSession ||
+      !isCurrent() ||
+      !state.connected
+    ) {
+      return;
+    }
+    const connectionEpoch = state.connectionEpoch;
+    const previousRecovery = missingAcpHistoryRecoveries.get(state);
+    if (
+      previousRecovery?.sessionKey === nextKey &&
+      previousRecovery.connectionEpoch === connectionEpoch
+    ) {
+      return;
+    }
+    paneRequests.failedInitialHistorySessionKey = undefined;
+    const historyLoad = getChatHistoryLoadState(state);
+    const waitForExistingLoad =
+      historyLoad.phase === "in-flight" && historyLoad.sessionKey === nextKey
+        ? historyLoad.promise.catch(() => undefined)
+        : Promise.resolve();
+    const promise = waitForExistingLoad
+      .then(() => {
+        if (
+          !isCurrent() ||
+          state.connectionEpoch !== connectionEpoch ||
+          state.sessionKey !== nextKey
+        ) {
+          return;
+        }
+        const currentLoad = getChatHistoryLoadState(state);
+        if (
+          currentLoad.phase === "committed" &&
+          currentLoad.sessionKey === nextKey &&
+          state.chatMessages.length > 0
+        ) {
+          return;
+        }
+        return loadChatHistory(state, {
+          deferBranches: true,
+          fresh: true,
+          supersedeInFlight: true,
+        }).then(() => undefined);
+      })
+      .catch(() => undefined);
+    missingAcpHistoryRecoveries.set(state, { sessionKey: nextKey, connectionEpoch, promise });
+  };
   const clearRecoveredError = () => {
     const recovered = paneRequests.subscriptionError;
     if (!recovered) {
@@ -266,7 +330,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         let run: ReturnType<typeof captureChatHistoryRun>;
         let observation: InitialChatHistoryReceipt["observation"] | undefined;
         const admit = () => {
-          if (state.connected && opts?.initialHistory && !observation) {
+          if (state.connected && initialHistoryEnabled && !observation) {
             observation = { owner: sessions, reconcile: sessions.captureReconcile() };
             run = captureChatHistoryRun(state, isCurrent);
           }
@@ -277,11 +341,11 @@ async function synchronizeSelectedSessionMessageSubscription(
             return null;
           }
         }
-        const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
+        const cursor = initialHistoryEnabled ? readChatHistoryCursor(state) : undefined;
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
           ? resolveUiSelectedSessionAgentId(state)
           : undefined;
-        const params = opts?.initialHistory
+        const params = initialHistoryEnabled
           ? chatHistoryRequestParams(
               "chat.startup",
               nextKey,
@@ -314,6 +378,9 @@ async function synchronizeSelectedSessionMessageSubscription(
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
+        if (params && isAcpSession && subscribed.initialHistory?.ok === false) {
+          paneRequests.failedInitialHistorySessionKey = nextKey;
+        }
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
             paramsKey: JSON.stringify(params),
@@ -358,6 +425,7 @@ async function synchronizeSelectedSessionMessageSubscription(
     ) {
       clearRecoveredError();
     }
+    loadMissingAcpHistory();
     return isCurrent() && previousSubscription !== null;
   }
   const approvalReplayOwner: NonNullable<typeof paneRequests.pendingApprovalReplay> = {
@@ -414,6 +482,7 @@ async function synchronizeSelectedSessionMessageSubscription(
       }
     };
     adoptSubscription(subscribed);
+    loadMissingAcpHistory(initialHistoryReceipt?.result.ok === false);
     if (!releaseBeforeAdmission && (retainPreviousUntilAdmitted || outputInterestChanged)) {
       releasePrevious();
     }
