@@ -199,9 +199,7 @@ export async function recordUltrafastFallbackNotice(
         },
         (entry) => {
           const previous = entry.ultrafastFallbackNotice;
-          changed =
-            entry.sessionId === identity.sessionId &&
-            (previous?.model !== notice?.model || previous?.speed !== notice?.speed);
+          changed = previous?.model !== notice?.model || previous?.speed !== notice?.speed;
           if (!changed) {
             return null;
           }
