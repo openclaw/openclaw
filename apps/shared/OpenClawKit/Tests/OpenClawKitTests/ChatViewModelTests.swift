@@ -2958,6 +2958,7 @@ struct ChatViewModelTests {
         #expect(viewModel.questionExpiryTasks[model.id] == nil)
         #expect(viewModel.questionExpiryDeadlines[model.id] == nil)
         #expect(future.status() == .pending)
+        #expect(viewModel.liveTurn.questionID == future.id)
         #expect(future.selectedOptions["choice"] == ["Two"])
         #expect(viewModel.pendingQuestionAttentionRequests.map(\.id) == [future.id])
         await refresh.value
@@ -3142,10 +3143,16 @@ struct ChatViewModelTests {
             })
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.upsertQuestion(chatQuestionRecord(id: "ask_missing"))
+        #expect(viewModel.liveTurn.questionID == "ask_missing")
 
         await viewModel.refreshQuestions()
 
         #expect(viewModel.questionCards[0].status() == .unavailable)
+        let turn = viewModel.liveTurn
+        #expect(turn.question == nil)
+        #expect(turn.questionID == nil)
+        #expect(turn.questionOptions.isEmpty)
+        #expect(await viewModel.answerLiveQuestion(id: "ask_missing", optionNumber: 1) == false)
         #expect(viewModel.questionCards[0].terminalSummaryText(
             for: viewModel.questionCards[0].record.questions[0]) == "Unavailable")
 

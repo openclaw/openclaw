@@ -116,7 +116,7 @@ extension OpenClawChatViewModel {
             }
             return OpenClawChatLiveTurn.PlanStep(text: text, status: status)
         }
-        let card = self.questionCards.first { $0.record.status == .pending }
+        let card = self.questionCards.first { $0.status() == .pending }
         let question = card.flatMap { card in
             ChatPayloadDecoding.trimmedNonEmptyString(card.record.questions.first?.question) ??
                 ChatPayloadDecoding.trimmedNonEmptyString(card.record.message)
@@ -178,7 +178,7 @@ extension OpenClawChatViewModel {
     /// Returns false when the question is gone or already answered.
     @discardableResult
     public func answerLiveQuestion(id: String, optionNumber: Int) async -> Bool {
-        guard let card = self.questionCards.first(where: { $0.id == id && $0.record.status == .pending }),
+        guard let card = self.questionCards.first(where: { $0.id == id && $0.status() == .pending }),
               (1...2).contains(optionNumber), Self.liveTurnOptions(card.record).count == 2,
               let question = card.record.questions.first
         else { return false }
