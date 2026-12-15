@@ -394,7 +394,14 @@ export async function captureCronCreatorSession(
     );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
-    if (!inheritedAuthority && (independent || caller.captureNativeStreamSource)) {
+    // Validate direct command creation against the current role without changing
+    // which automations retain an independent execution source on this branch.
+    const validateCommandCreator =
+      directOperator && job.payload.kind === "command" && Boolean(caller.onOperatorAuthority);
+    if (
+      !inheritedAuthority &&
+      (independent || caller.captureNativeStreamSource || validateCommandCreator)
+    ) {
       if (!caller.hasCurrentClientAuthority) {
         throw new TypeError(
           "Current authenticated requester authority is required to reauthorize this automation.",
