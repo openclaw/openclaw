@@ -13,6 +13,7 @@ import {
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { boundedJsonUtf8Bytes, jsonStringByteLengthUpToLimit } from "../infra/json-utf8-bytes.js";
 import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
+import { isCompletedModelFallback } from "../shared/model-fallback-notice.js";
 
 const STARTUP_PHASES = new Set<string>(ChatRunStartupPhaseSchema.anyOf.map((phase) => phase.const));
 const CHAT_RUN_PROGRESS_MAX_EVENTS = 50;
@@ -50,10 +51,6 @@ function stringifyProgressEvent(event: AgentEventPayload): string {
     );
   };
 
-  // Native traversal owns getters and toJSON. Only already-observed primitives
-  // are measured separately, so producer callbacks execute exactly once.
-  // Boxed primitives use native coercion and the final size check; ordinary
-  // tool payloads retain early budget rejection without per-value type probes.
   return JSON.stringify(event, function (this: object, key: string, value: unknown) {
     const parent = containers.get(this);
     const omitted = value === undefined || typeof value === "function" || typeof value === "symbol";
@@ -81,8 +78,6 @@ function stringifyProgressEvent(event: AgentEventPayload): string {
         charge(Buffer.byteLength(value.rawJSON, "utf8"));
       } else {
         charge(2);
-        // Capture the kind before getters can revoke a proxy, and reset counts
-        // each time native JSON revisits a shared, non-cyclic container.
         containers.set(value, { array: Array.isArray(value), count: 0 });
       }
     } else if (typeof value !== "bigint") {
@@ -137,8 +132,6 @@ function captureProgressEvent(
   mode: "scalars" | "output" | undefined,
 ): CapturedProgressEvent | undefined {
   try {
-    // The owner built this envelope; scalar fields and canonical frozen output
-    // already have their JSON representation. Other producer values need capture.
     const plainEnvelope = mode !== undefined && !("toJSON" in event) && !("toJSON" in event.data);
     if (
       plainEnvelope &&
@@ -159,8 +152,6 @@ function captureProgressEvent(
           (mode === "output" && isCanonicalImmutableOutput(value)),
       )
     ) {
-      // Canonical immutable facts need no JSON copy. Keep the existing byte
-      // budget and generic native capture for mutable/custom producer values.
       const size = boundedJsonUtf8Bytes(event, CHAT_RUN_PROGRESS_MAX_EVENT_BYTES);
       if (!size.complete) {
         return undefined;
@@ -174,8 +165,6 @@ function captureProgressEvent(
       return undefined;
     }
     if (mode === "output" && plainEnvelope) {
-      // Capture producer getters/toJSON now, but decode only the retained receipt
-      // when recovery reads it. Output bodies are not used by owner predicates.
       const { partialResult: _partialResult, ...data } = event.data;
       return {
         kind: "output",
@@ -184,7 +173,6 @@ function captureProgressEvent(
         json,
       };
     }
-    // Generic progress predicates consume the captured native JSON facts.
     const captured: AgentEventPayload = JSON.parse(json);
     freezeTrustedJsonSnapshot(captured);
     if (!asNullableRecord(captured.data)) {
@@ -202,7 +190,6 @@ export type ChatRunProgressSnapshot = {
   lastSeq: number;
 };
 
-/** Materialize frozen replay events from the owner's immutable captured receipts. */
 export function readChatRunProgressEvents(
   snapshot: ChatRunProgressSnapshot | undefined,
   toolTextAfterSeq?: number,
@@ -255,7 +242,25 @@ export function updateChatRunProgressSnapshot(
     event.stream === "lifecycle" &&
     Boolean(approvalId) &&
     (phase === "waiting-approval" || phase === "approval-resolved");
-  const isFallbackStatus = event.stream === "lifecycle" && phase === "fallback_step";
+  const isFallbackResult = event.stream === "lifecycle" && isCompletedModelFallback(data);
+  const isFallbackCall =
+    event.stream === "lifecycle" &&
+    phase === "fallback" &&
+    !isFallbackResult &&
+    typeof data.selectedModel === "string" &&
+    Boolean(data.selectedModel.trim()) &&
+    typeof data.activeModel === "string" &&
+    Boolean(data.activeModel.trim());
+  const endsFallbackCall =
+    event.stream === "lifecycle" &&
+    (phase === "fallback_cleared" || isFallbackResult) &&
+    snapshot?.entries.some(
+      ({ facts }) => facts.stream === "lifecycle" && facts.data.phase === "fallback",
+    );
+  const isFallbackStatus =
+    isFallbackCall ||
+    endsFallbackCall ||
+    (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
@@ -265,7 +270,9 @@ export function updateChatRunProgressSnapshot(
         ({ facts: candidate }) =>
           candidate.stream === "run_status" ||
           (candidate.stream === "lifecycle" &&
-            (candidate.data.phase === "fallback_step" || candidate.data.phase === "finishing")),
+            (candidate.data.phase === "fallback" ||
+              candidate.data.phase === "fallback_step" ||
+              candidate.data.phase === "finishing")),
       ),
     );
   const preambleItemId =
@@ -330,8 +337,6 @@ export function updateChatRunProgressSnapshot(
   }
 
   const next = snapshot ?? { entries: [], byteLength: 0, lastSeq: 0 };
-  // Agent events are run-sequenced. Reject delayed duplicates so reconnect
-  // state cannot resurrect a tool that a newer result already completed.
   if (event.seq <= next.lastSeq) {
     return next;
   }
@@ -396,7 +401,6 @@ export function updateChatRunProgressSnapshot(
     }
   }
   if (isUsage) {
-    // Context-only updates must retain the run total already reported by completed responses.
     removeWhere((candidate) => candidate.stream === "usage");
   } else if (
     isStartupStatus ||
@@ -409,8 +413,10 @@ export function updateChatRunProgressSnapshot(
     isTool ||
     isItem
   ) {
-    // Progress clears transient statuses; retry waits may begin after tools completed.
     removeWhere((candidate) => {
+      if (candidate.stream === "lifecycle" && candidate.data.phase === "fallback") {
+        return !isModelWait;
+      }
       if (
         candidate.stream === "run_status" ||
         candidate.stream === "assistant" ||
@@ -438,11 +444,12 @@ export function updateChatRunProgressSnapshot(
       if (phase !== "review" || candidate.data?.phase !== "review") {
         return candidate.data?.phase === phase;
       }
-      // One command can own parallel reviews; replace only the matching
-      // review ID so reconnect restores every still-relevant decision.
       return asNullableRecord(candidate.data.review)?.id === reviewId;
     });
-    if (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim())) {
+    if (
+      endsFallbackCall ||
+      (isPreamble && !(typeof data.progressText === "string" && data.progressText.trim()))
+    ) {
       return next;
     }
   } else if ((isStandaloneGuardian || resolvesStrictReview) && typeof data.reviewId === "string") {
@@ -462,14 +469,13 @@ export function updateChatRunProgressSnapshot(
           phase,
           name: typeof data.name === "string" ? data.name : undefined,
           toolCallId,
-          // Replay needs the wire coordinate at this call, not text generated after it.
           ...(phase === "start" && typeof data.textLengthBeforeTool === "number"
             ? { textLengthBeforeTool: data.textLengthBeforeTool }
             : {}),
           ...(phase === "update" && data.outputOnly === true ? { outputOnly: true } : {}),
         }
       : isAssistant
-        ? {} // Reconnect needs the progress sequence, not another copy of buffered assistant text.
+        ? {}
         : isPreamble
           ? {
               kind: "preamble",
@@ -479,7 +485,17 @@ export function updateChatRunProgressSnapshot(
               itemId: preambleItemId || undefined,
               progressText: data.progressText,
             }
-          : { ...previousUsage?.data, ...data };
+          : isFallbackCall
+            ? {
+                phase,
+                selectedProvider:
+                  typeof data.selectedProvider === "string" ? data.selectedProvider : undefined,
+                selectedModel: data.selectedModel,
+                activeProvider:
+                  typeof data.activeProvider === "string" ? data.activeProvider : undefined,
+                activeModel: data.activeModel,
+              }
+            : { ...previousUsage?.data, ...data };
   if (isTool && mode === "full") {
     for (const field of toolFields) {
       storedData[field] = data[field];
@@ -494,7 +510,6 @@ export function updateChatRunProgressSnapshot(
     runId: event.runId,
     seq: event.seq,
     stream: event.stream,
-    // Keep first-seen time so reload cannot move updated commentary across a later steer.
     ts: previousPreamble?.ts ?? event.ts,
     data: storedData,
     ...(event.sessionKey ? { sessionKey: event.sessionKey } : {}),
@@ -506,7 +521,6 @@ export function updateChatRunProgressSnapshot(
         ? "output"
         : undefined
       : "scalars";
-  // Summary reconnects and oversized native payloads must not turn a saved slot pending again.
   const retainCreationFacts = () => {
     if (!isTool || typeof data.name !== "string" || !isAutomationsToolName(data.name)) {
       return;
@@ -561,7 +575,6 @@ export function updateChatRunProgressSnapshot(
     next.entries.length > CHAT_RUN_PROGRESS_MAX_EVENTS ||
     next.byteLength > CHAT_RUN_PROGRESS_MAX_BYTES
   ) {
-    // The single usage snapshot is current run state, not evictable activity history.
     const oldest = next.entries.find(({ facts: candidate }) => candidate.stream !== "usage")?.facts;
     if (!oldest) {
       break;
@@ -571,7 +584,6 @@ export function updateChatRunProgressSnapshot(
       typeof oldest.data?.toolCallId === "string"
         ? oldest.data.toolCallId
         : "";
-    // Review/update events depend on their start. Evict the complete owner group.
     removeWhere((candidate) =>
       oldestToolCallId
         ? (candidate.stream === "tool" || candidate.stream === "item") &&

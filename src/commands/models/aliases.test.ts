@@ -39,7 +39,6 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   },
 }));
 
-// Real provider activation is covered by model-selection.runtime.test.ts.
 vi.mock("./model-selection.runtime.js", () => ({
   withModelCommandProviderRuntime: (_params: unknown, run: () => unknown) => run(),
 }));

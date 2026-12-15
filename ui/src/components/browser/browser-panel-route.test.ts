@@ -276,7 +276,6 @@ it("owns resize observation and wheel interception with the rendered viewport", 
   const reopenedViewport = panel.querySelector<HTMLElement>(".bp-viewport")!;
   expect(reopenedViewport).not.toBe(viewport);
   expect(observed.has(reopenedViewport)).toBe(true);
-  // A retained detached node must not send input to the reopened browser.
   expectWheel(viewport, false);
   expectWheel(reopenedViewport, true);
 
@@ -310,7 +309,6 @@ it("follows each session result once on presentation and clears session/gateway 
 
   panel.preferredTab = { tab: hostTab, revision: "second" };
   await waitForTitle(panel, "managed");
-  // Session results choose the panel route without moving the user's browser focus.
   expect(focusCount()).toBe(0);
   panel.selectHostedTab("t2");
   await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());

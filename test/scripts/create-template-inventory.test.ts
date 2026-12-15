@@ -69,7 +69,6 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
     })),
     "cron list": { jobs: [] },
-    "config get": {},
   };
   writeFileSync(join(workspace, "fixture.json"), JSON.stringify(cliResults));
   writeFileSync(

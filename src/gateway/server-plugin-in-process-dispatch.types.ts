@@ -23,7 +23,6 @@ import type {
 import type { TrustedSessionCreation } from "./session-creation-provenance.js";
 
 export type PrepareInProcessAgentExecutionOptions = {
-  /** Captured by the host from an authorized existing fork source; never a wire field. */
   sessionRun?: PreparedSessionRun;
   agentId: string;
   pluginRuntimeOwnerId: string;
@@ -31,12 +30,9 @@ export type PrepareInProcessAgentExecutionOptions = {
 };
 
 export type DispatchGatewayMethodInProcessOptions = {
-  /** Explicit completion custody for this dispatch only; never inherited or sent on the wire. */
   sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
-  /** Exact host-owned source reference for an in-process agent continuation. */
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
-  /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
@@ -47,7 +43,6 @@ export type DispatchGatewayMethodInProcessOptions = {
   disableSyntheticClient?: boolean;
   expectFinal?: boolean;
   forceSyntheticClient?: boolean;
-  /** Host-only, request-scoped bridge for a plugin approval prompt. */
   allowHostPluginApprovalRequest?: boolean;
   nodeInvokeStream?: GatewayNodeInvokeStream;
   nodeInvokeApprovalSessionKey?: string;
@@ -65,7 +60,6 @@ export type DispatchGatewayMethodInProcessOptions = {
   sessionCreation?: TrustedSessionCreation;
   requireScopedClient?: boolean;
   syntheticScopes?: string[];
-  /** Built-in adapters distinguish method minima from explicit or retained scope ceilings. */
   syntheticScopeMode?: "minimum" | "exact";
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -73,14 +67,11 @@ export type DispatchGatewayMethodInProcessOptions = {
   resolveGatewayContext?: GatewayContextResolver;
   prepareDispatchCurrent?: () => Promise<void>;
   sessionMutationCommitGuard?: () => void;
-  /** Captured physical target; refusal must never redirect this mutation to another store. */
   expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
 };
 
 export type ResolvedInProcessGatewayDispatch = {
-  /** Gateway instance lifetime; accepted execution checks its own retained principal. */
   assertGatewayCurrent: () => void;
-  /** Original source grant and Gateway lifetime, rechecked during turn admission. */
   assertSourceCurrent: () => void;
   assertContextCurrent: () => void;
   assertCreatedInputSourceCurrent?: () => void;
@@ -103,11 +94,9 @@ export type OperatorToolGatewayAuthority = {
   operatorRunAuthority?: AdmittedRunOperatorAuthority;
   signal: AbortSignal;
   assertCurrent?: () => void;
-  /** Pure input policy; applies at effects, never settled results or cleanup. */
   assertInputCommitAllowed?: () => void;
 };
 
-/** Private continuation constraints captured by the accepting host owner. */
 export type OperatorContinuationOptions = {
   retainRequester?: true;
 };

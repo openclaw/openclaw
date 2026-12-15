@@ -62,7 +62,6 @@ it.each(["replaced", "cleanup", "claim", "move"] as const)(
     const owner = placementTransition(active);
     if (scenario === "claim") {
       await store.claimTurn(placementClaim(active, "previous"));
-      // Older failed rows can retain a local claim without weakening today's drain contract.
       runOpenClawStateWriteTransaction(
         ({ db }) => {
           db.prepare(`UPDATE worker_session_placements SET state = 'failed',
@@ -95,7 +94,6 @@ it.each(["replaced", "cleanup", "claim", "move"] as const)(
         recoveryError: "worker stopped",
       });
     }
-    // The legacy-row fixture bypasses owner receipts, so reload its committed SQL state.
     const { placement: failed } = await store.getWithMoveAsync(SESSION.sessionId);
     if (failed?.state !== "failed") {
       throw new Error("expected failed worker placement");

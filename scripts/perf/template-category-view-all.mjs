@@ -1,6 +1,3 @@
-// BENCH_URL=<isolated Control UI> node scripts/perf/template-category-view-all.mjs
-// BENCH_CONTROL_URL adds an interleaved comparison against an isolated unchanged UI.
-// No keys, saved browser profile, or production Gateway are needed.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -19,8 +16,6 @@ const browser = await chromium.launch();
 const viewport = { width: 1440, height: 1000 };
 const section = (slug) => `[data-catalog-section="${slug}"]`;
 
-// A chip makes an independent canonical category read, outside the measured run. Validate
-// the first rendered cards (including order), even when View all sends no category RPC.
 async function readReferences() {
   const page = await browser.newPage({ viewport });
   const cdp = await page.context().newCDPSession(page);

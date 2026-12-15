@@ -29,7 +29,14 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
     if (!channelConfig || channelConfig.enabled === false) {
       continue;
     }
-    const mode = getDoctorChannelCapabilities(channelName).dmAllowFromMode;
+    const {
+      dmAllowFromMode: mode,
+      dmSupportsPairing,
+      dmAllowFromKey,
+    } = getDoctorChannelCapabilities(channelName);
+    if (dmSupportsPairing === false || dmAllowFromKey) {
+      continue;
+    }
     const recoverAllowFromForAccount = async (params: {
       account: Record<string, unknown>;
       parent?: Record<string, unknown>;

@@ -38,7 +38,6 @@ type CookieJar = {
 type UploadCallback = (data: { fileId: string; fileUrl: string }) => unknown;
 
 const require = createRequire(import.meta.url);
-// The plugin's ambient declaration omits these existing SDK fixture constructors.
 const sdk = require("zca-js") as {
   Zalo: { new (options?: SdkOptions): SdkZalo; prototype: SdkZalo };
   API: new (
@@ -205,13 +204,11 @@ export class SendHarness {
     const store = new MemoryCookieStore();
     const cookie = new CookieJar(store);
     cookie.setCookieSync("zpsid=synthetic; Domain=zalo.test; Path=/", serviceUrl);
-    // API construction binds unrelated endpoint families too; every service uses synthetic responses.
     const services = new Proxy<Record<string, string[]>>({}, { get: () => [serviceUrl] });
     const uploads = new Map<string, UploadCallback>();
     const setUpload = uploads.set.bind(uploads);
     uploads.set = (fileId, callback) => {
       setUpload(fileId, callback);
-      // Model a socket completion outside the sending caller without opening a socket or expiry timer.
       void this.track(
         this.uploadEvents.runInAsyncScope(async () => {
           if (this.uploadWait) {

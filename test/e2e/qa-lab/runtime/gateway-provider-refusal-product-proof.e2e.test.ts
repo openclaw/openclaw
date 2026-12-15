@@ -13,7 +13,6 @@ import { listenLoopback, sendChat } from "./gateway-recovery.test-support.js";
 const REFUSAL_EXPLANATION = "Service unavailable. Try again.";
 const REFUSAL_TEXT =
   "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
-// Canonical refusal guidance is public; raw provider explanations stay private.
 const REFUSAL_NOTICE = `Your request couldn't be completed: ${REFUSAL_TEXT}`;
 
 type GatewayHistory = {
@@ -160,7 +159,7 @@ it("keeps a structured Anthropic refusal terminal across retry and fallback", as
           details: {
             runId: started.runId,
             error: REFUSAL_TEXT,
-            cause: { provider: "anthropic" },
+            cause: { provider: "anthropic", model: "claude-opus-4-8" },
           },
         }),
       ]);

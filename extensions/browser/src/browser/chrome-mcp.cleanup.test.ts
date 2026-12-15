@@ -56,7 +56,7 @@ async function heldStdioPeer({
     socketClosures.push(closed.promise);
     socket.once("close", () => closed.resolve());
     socket.once("close", () => sockets.delete(socket));
-    socket.on("error", () => {}); // The owned peer may exit while teardown sends its release.
+    socket.on("error", () => {});
     if (disposing) {
       socket.end("release\n");
     }
@@ -74,11 +74,7 @@ async function heldStdioPeer({
   const dispose = () =>
     (disposing ??= (async () => {
       releaseCapture?.();
-      // This independent fixture channel releases only these exact peers, including
-      // an untracked descendant when testing a deliberately failed process census.
       for (const socket of sockets) {
-        // Tests may already have released a peer whose socket has not closed yet; readline
-        // would rethrow a second end() as an uncaught write-after-end.
         if (!socket.writableEnded && !socket.destroyed) {
           socket.end("release\n");
         }
@@ -87,7 +83,6 @@ async function heldStdioPeer({
       await (session && owner.close(session).catch(() => {}));
       await childClosed;
       await Promise.all(socketClosures);
-      // Discard uncertain state only after the independent channel closed every peer.
       if (session) {
         session.processCleanup = { status: "closed" };
         await owner.close(session);
@@ -189,7 +184,6 @@ function forbidReplacement() {
   return factory;
 }
 
-// POSIX keeps the exact SDK child alive at EOF; Windows deliberately taskkills the tree first.
 describe.skipIf(process.platform === "win32")("Chrome MCP SDK-initiated cleanup", () => {
   it("joins failed initialization and fences an ephemeral replacement", async () => {
     const fixture = await heldStdioPeer();

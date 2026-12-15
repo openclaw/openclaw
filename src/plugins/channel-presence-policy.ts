@@ -30,13 +30,11 @@ import {
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "./plugin-registry-contributions.js";
 
-/** Source classes that can make a channel appear configured for read-only scopes. */
 type ConfiguredChannelPresenceSource =
   | "explicit-config"
   | Exclude<ChannelPresenceSignalSource, "config">
   | "manifest-env";
 
-/** Reasons a configured channel signal is not effective. */
 type ConfiguredChannelBlockedReason =
   | "plugins-disabled"
   | "blocked-by-denylist"
@@ -48,7 +46,6 @@ type ConfiguredChannelBlockedReason =
   | "no-channel-owner"
   | "not-activated";
 
-/** Policy evaluation row for one configured channel signal. */
 export type ConfiguredChannelPresencePolicyEntry = {
   channelId: string;
   sources: ConfiguredChannelPresenceSource[];
@@ -74,7 +71,6 @@ function normalizeChannelIds(channelIds: Iterable<string>): string[] {
   );
 }
 
-/** True when config contains meaningful enabled channel settings. */
 export function hasExplicitChannelConfig(params: {
   config: OpenClawConfig;
   channelId: string;
@@ -94,7 +90,6 @@ export function hasExplicitChannelConfig(params: {
   return enabled === true || hasMeaningfulChannelConfig(entry, params.channelId);
 }
 
-/** Lists explicitly configured channel ids, excluding global channel config keys. */
 export function listExplicitConfiguredChannelIdsForConfig(config: OpenClawConfig): string[] {
   const channels = config.channels;
   if (!channels || typeof channels !== "object" || Array.isArray(channels)) {
@@ -152,7 +147,6 @@ function resolveChannelPluginOwnerPolicy(params: {
   explicitBundledChannelConfig: boolean;
   blockedReason: ConfiguredChannelBlockedReason | null;
 } {
-  // Explicit config can activate bundled channel owners even under restrictive allowlists.
   const explicitBundledChannelConfig =
     params.channelId !== undefined &&
     isBundledManifestOwner(params.plugin) &&
@@ -222,7 +216,6 @@ function loadInstalledChannelManifestRecords(params: {
   }).plugins;
 }
 
-/** Resolves effective configured-channel policy rows from config, auth state, env, and manifests. */
 type ConfiguredChannelPresencePolicyParams = {
   config: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -265,7 +258,6 @@ async function resolveConfiguredChannelPresencePolicyAsync(
   const rootConfig = params.activationSourceConfig ?? params.config;
   const normalizedConfig = normalizePluginsConfig(rootConfig.plugins);
   const disabledChannels = new Set(listExplicitlyDisabledChannelIdsForConfig(params.config));
-  // Read-only callers need effective channels, not saved-auth evidence for blocked owners.
   const persistedAuthChannelIds = new Set(
     manifestRecords.flatMap((plugin) =>
       normalizeChannelIds(plugin.channels).filter(
@@ -353,8 +345,6 @@ function resolveChannelPresencePolicyFromSignals(
       }
     }
   }
-  // Runtime auto-enable can synthesize channel blocks; only the authored source
-  // establishes explicit consent when startup or reload supplies both snapshots.
   for (const channelId of listExplicitConfiguredChannelIdsForConfig(
     params.activationSourceConfig ?? params.config,
   )) {
@@ -446,17 +436,12 @@ export function listGatewayActivatedChannelIds(
     "includePersistedAuthState"
   >,
 ): string[] {
-  // Persisted credentials are migration evidence, not activation consent.
   return resolveConfiguredChannelPresencePolicy({
     ...params,
     includePersistedAuthState: false,
   })
     .filter(
-      (entry) =>
-        entry.effective ||
-        // A bundled disabled-by-default owner remains eligible even when an
-        // untrusted sibling manifest for the same channel is also blocked.
-        entry.blockedReasons.includes("bundled-disabled-by-default"),
+      (entry) => entry.effective || entry.blockedReasons.includes("bundled-disabled-by-default"),
     )
     .map((entry) => entry.channelId);
 }
@@ -515,7 +500,6 @@ function resolveOwnershipMigrationChannelIds(
           }),
       ),
     );
-  // Migration preserves trusted persisted state even when activation is disabled.
   return normalizeChannelIds([
     ...resolveChannelPresencePolicyFromSignals(params, signals)
       .filter(
@@ -526,7 +510,6 @@ function resolveOwnershipMigrationChannelIds(
   ]);
 }
 
-/** Lists channels that suppression removes because their only presence is ambient env. */
 export function listAmbientOnlyConfiguredChannelIds(
   params: Omit<Parameters<typeof resolveConfiguredChannelPresencePolicy>[0], "ambientEnvTriggers">,
 ): string[] {
@@ -542,7 +525,6 @@ export function listAmbientOnlyConfiguredChannelIds(
     .map((entry) => entry.channelId);
 }
 
-/** Lists effective channel ids available to read-only scoped discovery. */
 export function listConfiguredChannelIdsForReadOnlyScope(
   params: Parameters<typeof resolveConfiguredChannelPresencePolicy>[0],
 ): string[] {
@@ -559,7 +541,6 @@ export async function listConfiguredChannelIdsForReadOnlyScopeAsync(
     .map((entry) => entry.channelId);
 }
 
-/** True when read-only scoped discovery has any effective configured channel. */
 export async function hasConfiguredChannelsForReadOnlyScopeAsync(
   params: ConfiguredChannelPresencePolicyParams,
 ): Promise<boolean> {
@@ -568,7 +549,6 @@ export async function hasConfiguredChannelsForReadOnlyScopeAsync(
   );
 }
 
-/** Lists channel ids that should be announced as configured for operators. */
 export function listConfiguredAnnounceChannelIdsForConfig(params: {
   config: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -607,7 +587,6 @@ export function listConfiguredAnnounceChannelIdsForConfig(params: {
   );
 }
 
-/** Resolves plugin ids discoverable for scoped channel activation. */
 export function resolveDiscoverableScopedChannelPluginIds(params: {
   config: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -661,7 +640,6 @@ export function resolveDiscoverableScopedChannelPluginIds(params: {
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Resolves plugin ids that own currently configured channels. */
 export function resolveConfiguredChannelPluginIds(params: {
   config: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -670,7 +648,6 @@ export function resolveConfiguredChannelPluginIds(params: {
   manifestRecords?: readonly PluginManifestRecord[];
   discovery?: PluginDiscoveryResult;
 }): string[] {
-  // This ID-only query cannot admit disabled owners; presence reports still collect blocked rows.
   if (!normalizePluginsConfig((params.activationSourceConfig ?? params.config).plugins).enabled) {
     return [];
   }

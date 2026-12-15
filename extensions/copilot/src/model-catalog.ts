@@ -42,7 +42,6 @@ function toCatalogEntries(result: ModelList, runtime: string): ModelCatalogEntry
     }
     entries.push(entry);
   }
-  // Keep tier selection with the request's execution configuration.
   const fusionAvailable = result.auto?.tiers.some(
     (tier) =>
       tier.status.enabled &&
@@ -104,7 +103,6 @@ export async function loadCopilotModelCatalog(
     }
     const client = handle.client;
     await racePromiseWithAbortSignal(() => client.start(), timeout.signal);
-    // listModels() drops the account's Auto/Fusion descriptors.
     const result = await racePromiseWithAbortSignal(
       () => client.rpc.models.list({}),
       timeout.signal,
@@ -122,7 +120,6 @@ export async function loadCopilotModelCatalog(
       ],
     };
   } catch {
-    // This inventory belongs to GitHub Copilot even when the runtime also serves BYOK models.
     return { entries: [], outcomes: [{ provider: "github-copilot", status: "unavailable" }] };
   } finally {
     timeout.cleanup();

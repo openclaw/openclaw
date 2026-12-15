@@ -38,11 +38,9 @@ export function mergePluginRuntimeMockOverrides(
     ...overrides,
     channel: {
       ...channel,
-      // Canonical defined overrides win; undefined keeps the legacy override.
       inbound: mergeDeep(channel?.turn ?? {}, channel?.inbound ?? {}),
     },
   });
-  // Deep merging makes new objects, so rebind the alias to the final target.
   runtime.channel.turn = runtime.channel.inbound;
   return runtime;
 }

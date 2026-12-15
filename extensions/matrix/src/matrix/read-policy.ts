@@ -197,8 +197,6 @@ export async function withAuthorizedMatrixReadTarget<T>(params: {
         : currentChatType === "group" || currentChatType === "channel"
           ? ({ kind: "group" } as const)
           : null;
-    // Ingress treats an explicitly configured room or alias as a group before
-    // Matrix DM heuristics. Otherwise preserve its trusted type for the current room.
     const classification =
       room.matchSource === "direct"
         ? ({ kind: "group" } as const)

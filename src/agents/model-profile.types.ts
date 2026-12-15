@@ -1,4 +1,16 @@
-import type { AgentProfileV2Origin, AgentProfileV2Resolved } from "agentprofiles";
+import type {
+  AgentProfileV2Context,
+  AgentProfileV2Origin,
+  AgentProfileV2Resolved,
+  AgentProfileV2Task,
+  ResolvedAgentProfileV2Common,
+} from "agentprofiles";
+
+export type ModelProfileContext<Task extends AgentProfileV2Task = AgentProfileV2Task> =
+  AgentProfileV2Context & Readonly<{ runtime: string; task: Task }>;
+
+export type NonChatOrMixedContext<Task extends AgentProfileV2Task> = ModelProfileContext<Task> &
+  ([Task] extends ["chat"] ? never : unknown);
 
 export type ModelProfileToolSearchDefaults = {
   enabled: boolean;
@@ -17,18 +29,26 @@ export type PreparedModelProfile = Readonly<{
   toolSearch?: ToolSearchProjection;
 }>;
 
-/** Pure provider facts used before the host selects one model profile. */
+type ResolvedBehaviors = NonNullable<ResolvedAgentProfileV2Common["behavior"]>;
+type TaskBehaviors = ResolvedBehaviors & { "speech-synthesis": ResolvedBehaviors["synthesis"] };
+
+export type PreparedTaskModelProfile<Task extends AgentProfileV2Task> = Task extends "chat"
+  ? PreparedModelProfile
+  : Pick<
+      AgentProfileV2Resolved,
+      "profileId" | "context" | "selection" | "ancestry" | "origins" | "diagnostics"
+    > &
+      Readonly<{ task: Task; behavior: TaskBehaviors[Task] }>;
+
 export type ProviderModelProfileClassesContext = Readonly<{
   provider: string;
   modelId: string;
-  /** Backing identity declared on the selected catalog row, when present. */
   catalogCanonicalModelId?: string;
   runtime: string;
   task: "chat";
   classes: readonly string[];
 }>;
 
-/** Validated portable defaults; the provider owns their request-field spelling. */
 export type ProviderModelProfileExtraParamsContext = Readonly<{
   defaults?: Readonly<{
     generation?: Readonly<{ verbosity?: "low" | "medium" | "high" }>;
@@ -38,18 +58,22 @@ export type ProviderModelProfileExtraParamsContext = Readonly<{
 }>;
 
 export type ProviderModelProfilePolicy = {
-  /** Pure selection facts, shared with the provider's lightweight policy artifact. */
   resolveModelProfileClasses?: (
     ctx: ProviderModelProfileClassesContext,
   ) => readonly string[] | undefined;
-  /** Pure portable-default lowering before per-call overrides; never performs I/O. */
   prepareModelProfileExtraParams?: (
     ctx: ProviderModelProfileExtraParamsContext,
   ) => Record<string, unknown>;
 };
 
+export type ModelProfileSelection = Readonly<{
+  agent?: string;
+  defaults?: string;
+}>;
+
 export type PreparedCandidateModelProfile = Readonly<{
   modelProfile: PreparedModelProfile;
+  selection?: ModelProfileSelection;
   catalogCanonicalModelId?: string;
   policy: ProviderModelProfilePolicy | undefined;
 }>;

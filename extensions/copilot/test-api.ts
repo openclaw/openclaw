@@ -1,4 +1,3 @@
-/** Test-only Copilot boundary for host/plugin integration suites. */
 import {
   CopilotClient,
   CopilotRequestHandler,
@@ -12,6 +11,7 @@ import {
 import { createCopilotAgentHarness, type CopilotSessionBinding } from "./harness.js";
 import { createCopilotClientPool, type CopilotClientPool } from "./src/runtime.js";
 
+export { createCopilotAgentHarness };
 export { makeUserTurnRecorder } from "./src/attempt.test-support.js";
 
 export type CopilotSessionBindingForTest = CopilotSessionBinding;
@@ -70,11 +70,6 @@ function createProbeSession(params: {
   return session;
 }
 
-/**
- * Creates the real Copilot harness and tool bridge around an in-memory SDK transport probe.
- * The probe executes an exposed `write` handler so host integration tests can observe the
- * final filesystem boundary without requiring a provider account.
- */
 export function createCopilotToolPolicyHarnessFixtureForTest(outputPath: string) {
   const createConfigs: CopilotSessionConfigProbe[] = [];
   const resumeConfigs: CopilotSessionConfigProbe[] = [];
@@ -278,7 +273,6 @@ function createNativePolicyPool(requests: NativeModelRequestProbe[]): CopilotCli
   };
 }
 
-/** Runs the real Copilot CLI and SDK against a deterministic model-layer request handler. */
 export function createNativeCopilotPolicyHarnessFixtureForTest(sessionStore: {
   delete(key: string): Promise<boolean>;
   lookup(key: string): Promise<CopilotSessionBinding | undefined>;

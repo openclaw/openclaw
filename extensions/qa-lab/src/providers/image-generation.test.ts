@@ -1,4 +1,3 @@
-// Qa Lab tests cover image generation plugin behavior.
 import { describe, expect, it } from "vitest";
 import { buildQaImageGenerationConfigPatch } from "./image-generation.js";
 

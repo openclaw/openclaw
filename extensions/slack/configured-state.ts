@@ -2,7 +2,6 @@ import { DEFAULT_ACCOUNT_ID, mergeAccountConfig } from "openclaw/plugin-sdk/acco
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { hasSlackAccountCredentialsFromConfig } from "./src/account-configured.js";
 
-/** Resolve Slack activation through its account owner's real transport credential contract. */
 export function hasConfiguredSlackChannelState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -28,7 +27,6 @@ export function hasConfiguredSlackChannelState(params: {
     if (accountId === DEFAULT_ACCOUNT_ID || account.enabled === false) {
       return false;
     }
-    // Ambient credentials belong only to the default account, never a named tenant.
     return hasSlackAccountCredentialsFromConfig(
       mergeAccountConfig({
         channelConfig: channel,

@@ -497,8 +497,6 @@ describe("conversation completion through the real delivery queue", () => {
         if (cleanupStarted) {
           await writer.release();
         }
-        // Gateway has created the operation and captured its target; every real
-        // action/send adapter below must retain those facts through its awaits.
         vi.stubEnv("OPENCLAW_STATE_DIR", replacementRoot);
         return await runMessageAction(input);
       });
@@ -523,7 +521,6 @@ describe("conversation completion through the real delivery queue", () => {
       );
       const { queueId } = custody;
       await custody.writer.entered;
-      // Join the real committed enqueue before checking custody behind the held writer.
       await Promise.race([enqueueCommitted, outcome]);
       await vi.waitFor(() =>
         expect(

@@ -67,7 +67,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 test.each(["physical store", "canonical key", "lifecycle revision", "lifecycle owner"] as const)(
   "does not publish inline payloads from a different %s",
   async (mismatch) => {
-    // Reserved sentinels keep their physical owners across multiple stores.
     const requestedKey = mismatch === "physical store" ? "global" : sessionKey;
     const root = tempDirs.make("openclaw-history-source-");
     const storePath = path.join(root, "bound", "sessions.json");
@@ -115,7 +114,6 @@ test.each(["physical store", "canonical key", "lifecycle revision", "lifecycle o
           },
         });
         expect(reset.nextEntry.sessionId).toBe(sessionId);
-        // The old stream must close on the committed replacement, before its 15-second heartbeat.
         deadline = setTimeout(
           () => abort.abort(new Error("old history stream waited for its heartbeat")),
           5_000,
@@ -159,7 +157,6 @@ test.each(["physical store", "canonical key", "lifecycle revision", "lifecycle o
       }
       const visibleText = "bound message after unrelated update";
       await appendMessage(storePath, visibleText, requestedKey);
-      // The committed bound append is an ordering barrier, so no quiet-period timer is needed.
       let published = "";
       do {
         published = JSON.stringify((await readSseEvent(reader, stream.streamState)).data);

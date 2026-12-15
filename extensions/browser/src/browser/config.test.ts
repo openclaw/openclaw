@@ -331,7 +331,6 @@ describe("browser config", () => {
     expect(resolveBrowserConfig({ executablePath: input }).executablePath).toBe(expected);
   });
 
-  // POSIX path.resolve treats backslashes literally.
   (process.platform === "win32" ? it : it.skip)(
     "expands a Windows-style ~\\ executablePath to the OS home directory",
     () => {
@@ -562,7 +561,6 @@ describe("browser config", () => {
         { cdpUrl: "http://devbox.local:9000" },
       ),
       profileName: "chrome-local",
-      // The profile WS URL owns the host even when a global cdpUrl is configured.
       expected: {
         cdpUrl: "http://10.0.0.42:9222",
         cdpHost: "10.0.0.42",

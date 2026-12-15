@@ -624,7 +624,6 @@ describe("Telegram registered plugin delivery", () => {
     expect(handler).toHaveBeenCalledOnce();
     expect(harness.replySpy).toHaveBeenCalledOnce();
     const [ctx, opts] = harness.replySpy.mock.calls[0]!;
-    // The reply pipeline gets the dispatch that already ran and applies its result there.
     expect(ctx).toMatchObject({ CommandSource: "native", BodyForAgent: "/plug now" });
     expect((opts as Record<PropertyKey, unknown>)[PLUGIN_COMMAND_DISPATCH]).toMatchObject({
       kind: "plugin",

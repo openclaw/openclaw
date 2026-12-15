@@ -1,4 +1,3 @@
-// Control UI tests cover the cursor policy's source-level shape.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +18,6 @@ function collectStyleSources(directory: string): string[] {
   });
 }
 
-/** Walks back from a declaration line to the selector list that owns it. */
 function selectorFor(lines: readonly string[], declarationIndex: number): string {
   const parts: string[] = [];
   for (let index = declarationIndex - 1; index >= 0; index -= 1) {
@@ -78,8 +76,6 @@ describe("Control UI cursor policy", () => {
         (hit) => !ANCHOR_SELECTOR.test(hit.selector) && !NEW_TAB_ACTION_SELECTOR.test(hit.selector),
       );
 
-    // Composer suggestions explicitly use a pointer; other state controls
-    // continue to consume var(--cursor-action).
     expect(actionPointers).toEqual([
       { file: "chat/composer.css", selector: '.slash-menu-item[role="option"]' },
     ]);

@@ -1,4 +1,3 @@
-// Dev Tooling Safety script supports OpenClaw repository automation.
 import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { redactSensitiveText } from "../../src/logging/redact.js";

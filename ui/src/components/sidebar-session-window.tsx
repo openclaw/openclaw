@@ -9,8 +9,6 @@ import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 type WindowItem = { row: SidebarRecentSession; index: number; top: number; height: number };
 type GeometrySignature = [boolean] | [boolean, GeometrySignature[], string[]];
 
-/** Bounded sidebar pages need only a prefix-height pass. The transcript's
- * general virtualizer stays out of the eager sidebar/New Session graph. */
 export function createSidebarSessionWindow(
   rows: () => readonly SidebarRecentSession[],
   host: () => SessionListHost,
@@ -77,7 +75,6 @@ export function createSidebarSessionWindow(
       rowRef: (_key: () => string) => (_element: HTMLDivElement) => {},
     };
   }
-  // A keyed move keeps the control but the browser can blur it during insertion.
   createPendingFocus(
     () => {
       rows();
@@ -105,7 +102,6 @@ export function createSidebarSessionWindow(
   let margin = 0;
   let layout = "";
   let restored = false;
-  // Initial list sizing can clamp scrollTop before its logical anchor is restored.
   const restoreAnchor = scroll.readAnchor();
   const anchorAt = (top: number) =>
     top < 0 || top >= totalHeight ? undefined : positions.findLast((item) => item.top <= top);
@@ -114,10 +110,8 @@ export function createSidebarSessionWindow(
     const first = positions.findIndex((item) => item.top + item.height > top);
     const beyond = positions.findIndex((item) => item.top >= top + viewportHeight);
     const start = first < 0 ? positions.length : Math.max(0, first - 2);
-    // A section below the viewport has no visible rows to overscan.
     const end =
       beyond < 0 ? positions.length : beyond === 0 ? 0 : Math.min(positions.length, beyond + 2);
-    // Scroll can precede geometry's retention update after selection or focus.
     return positions.filter(
       (item, index) =>
         (index >= start && index < end) ||
@@ -172,7 +166,6 @@ export function createSidebarSessionWindow(
         return undefined;
       }
       const style = getComputedStyle(scroller);
-      // Unstyled hosts retain the estimate until CSS supplies the row minimum.
       const nextRowFloor =
         Number.parseFloat(style.getPropertyValue("--sidebar-session-row-floor")) || 32;
       const nextLayout = [
@@ -186,17 +179,13 @@ export function createSidebarSessionWindow(
         list.getBoundingClientRect().top -
         scroller.getBoundingClientRect().top +
         scroller.scrollTop;
-      // All layout reads precede the publication/scroll writes.
       return () => {
         scroll.captureRowFloor(nextRowFloor);
-        // This request still contains estimates for the previous CSS minimum.
         if (request.rowFloor !== nextRowFloor) {
           setRowFloor(nextRowFloor);
           return;
         }
         if (layout !== nextLayout) {
-          // Mounted rows remain observed. Dropping their measurements can lose
-          // a resize already delivered, or wait forever for an unchanged size.
           for (const key of measured.keys()) {
             if (!mounted.has(key)) {
               measured.delete(key);
@@ -240,7 +229,6 @@ export function createSidebarSessionWindow(
     },
     (entries) => {
       let changed = false;
-      // Resize delivery supplies geometry; never force a layout for each row.
       for (const entry of entries) {
         const key = entry.target.getAttribute("data-session-window-key");
         const input = current.find((item) => item.row.key === key);
@@ -255,7 +243,6 @@ export function createSidebarSessionWindow(
         }
       }
       if (changed) {
-        // Publish parent geometry outside the row's ResizeObserver delivery.
         scheduleMeasurement();
       }
     },
@@ -275,7 +262,6 @@ export function createSidebarSessionWindow(
     }),
   );
   onSettled(() =>
-    // Snapshot capture samples the measured zero-offset range without layout reads.
     scroll.registerWindow(() => {
       const source = inputs();
       if (source.length === 0) {
@@ -286,7 +272,6 @@ export function createSidebarSessionWindow(
   );
   const items = createMemo(() => {
     const ready = view();
-    // A zero-height measurement still belongs to the previous empty row set.
     if (ready && (ready.height > 0 || inputs().length === 0)) {
       return new Map(ready.items.map((item) => [item.row.key, item]));
     }
@@ -300,8 +285,6 @@ export function createSidebarSessionWindow(
       }),
     );
   });
-  // Let mounted siblings use their real block sizes. Estimates reserve only the
-  // rows omitted by windowing, including gaps around a retained focused row.
   const spacing = createMemo(() => {
     const visible = items();
     const before = new Map<string, number>();

@@ -29,22 +29,16 @@ export const TEMPLATE_OUTPUT_STABILITY = "experimental" as const;
 
 export type TemplateAddPlanContext = {
   config?: OpenClawConfig;
-  /** Validated zone from the adding device; otherwise keep each declared zone. */
   deviceTimeZone?: string;
   agentId?: string;
   workspace?: string;
   existingAgentIds?: Iterable<string>;
   existingWorkspacePaths?: Iterable<string>;
-  /** Workspace owned by the caller's exact pending ordinary creation receipt. */
   admittedWorkspace?: string;
   existingMcpServerNames?: Iterable<string>;
   existingMcpServers?: Record<string, Record<string, unknown>>;
   packagePreflight?: TemplatePackagePreflight;
   sourceReferenceRoot?: string;
-  /**
-   * Maps the Template's preferred model to a model this host offers, or undefined.
-   * Absent resolver means the preference cannot be verified and is not applied.
-   */
   resolvePreferredModel?: (
     requested: string,
     agentId: string,
@@ -81,7 +75,6 @@ export type TemplatePackagePreflightResult = {
   snapshot?: import("./dependency-directory.js").TemplateDirectorySnapshot;
   code?: string;
   message?: string;
-  /** Runtime plugin id to add to plugins.allow when only the allowlist blocks the plugin. */
   allowlistPluginId?: string;
   requirements?: TemplateLocalPrerequisite[];
   detectedFormat?: TemplateExtensionFormat;
@@ -142,7 +135,6 @@ export type TemplateAddPlanAction = {
   action: "create" | "write" | "install" | "reuse" | "configure" | "schedule";
   target: string;
   source?: string;
-  /** Bytes other than a declared workspace source: the CLAW.md body, or the whole manifest file. */
   sourceKind?: "templateMarkdownBody" | "templateManifest";
   digest?: string;
   details?: Record<string, unknown>;

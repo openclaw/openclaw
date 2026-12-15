@@ -69,10 +69,10 @@ async function prepare(
   config: OpenClawConfig,
   runParams: Partial<Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["runParams"]> = {},
   resolveModel: (cfg?: OpenClawConfig) => Model = () => initialModel,
+  native?: AgentHarness,
 ) {
   let model = initialModel;
-  let harness: AgentHarnessImplementation = openClawHarness;
-  // Mock discovery only; store loading and auth preparation retain their real owners.
+  let harness: AgentHarnessImplementation = native ?? openClawHarness;
   vi.spyOn(modelRuntime, "resolveModelAsync").mockImplementation(
     async (provider, id, _dir, cfg) => ({
       ...stores,
@@ -99,7 +99,7 @@ async function prepare(
         model,
         agentDir,
         workspaceDir: state.workspaceDir,
-        nativeModelOwned: false,
+        nativeModelOwned: native !== undefined,
         ...stores,
         getAgentHarness: () => harness,
         setAgentHarness: (next) => {
@@ -110,7 +110,7 @@ async function prepare(
         applyResolvedRuntimeModel: (next) => {
           model = next;
         },
-        selectHarnessForPreparedAttempts: () => openClawHarness,
+        selectHarnessForPreparedAttempts: () => native ?? openClawHarness,
       }),
   );
   return { prepared, model };
@@ -228,5 +228,52 @@ it.each([true, false])(
     expect(prepared.attemptAuthProfileStore.profiles["openai:default"]).toBeUndefined();
     expect(readCodexCliCredentialsCachedMock).not.toHaveBeenCalled();
     expect(model).toEqual(platformModel);
+  },
+);
+
+it.each([
+  [undefined, "implicit", undefined],
+  ["user", "profile", "mistral:selected"],
+] as const)(
+  "uses a shared native login only without a user-pinned profile (source=%s)",
+  async (authProfileIdSource, kind, profileId) => {
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          "mistral:selected": { type: "api_key", provider: "mistral", key: "mistral-key" },
+        },
+      },
+      agentDir,
+    );
+    const model: Model = {
+      ...platformModel,
+      provider: "mistral",
+      id: "mistral-medium-3-5",
+      name: "Mistral Medium",
+      api: "openai-completions",
+      baseUrl: "https://api.mistral.ai/v1",
+    };
+    const vibe: AgentHarness = {
+      id: "acp-vibe",
+      label: "Vibe fixture",
+      authBootstrap: "harness",
+      modelCatalogProviderIds: ["acp-vibe", "mistral"],
+      autoSelection: { providerIds: ["acp-vibe"] },
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("Auth preparation must not execute a model turn");
+      },
+    };
+    const { prepared } = await prepare(
+      model,
+      modelConfig(model),
+      { authProfileId: "mistral:selected", authProfileIdSource },
+      () => model,
+      vibe,
+    );
+    expect(prepared.preparedAuthAttempts[0]).toMatchObject(
+      profileId ? { kind, profileId } : { kind },
+    );
   },
 );

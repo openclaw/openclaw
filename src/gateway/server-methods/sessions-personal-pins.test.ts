@@ -7,6 +7,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { sessionToolListPages } from "../../shared/session-tool-list-page.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -77,11 +78,19 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
       { sessionId: snoozed, updatedAt: 0, snoozedUntil: wakeAt },
     );
     await initializeSessionReadContext(context);
-    async function rpc(client: GatewayClient, method: string, params: Record<string, unknown>) {
+    async function rpc(
+      client: GatewayClient,
+      method: string,
+      params: Record<string, unknown>,
+      toolPage = false,
+    ) {
       const respond = vi.fn<RespondFn>();
+      if (toolPage) {
+        sessionToolListPages.add(params);
+      }
       const options: GatewayRequestHandlerOptions = {
         req: { type: "req", id: "pins", method, params },
-        acceptsSerializedJson: true,
+        acceptsSerializedJson: !toolPage,
         client,
         context,
         params,
@@ -110,8 +119,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
       rpc(client, "sessions.list", { agentId: "main", ...params });
     await rpc(alice, "users.prefs.set", { entries: { [PREF]: [`session:${snoozed}`] } });
     {
-      // The first post-wake read has no future deadline. Rewinding the clock must still
-      // evict both the pinned filter and the independently warmed first ordinary page.
       using clock = vi.spyOn(Date, "now");
       for (const [now, awake] of [
         [wakeAt + 1, true],
@@ -131,8 +138,21 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     }
     await rpc(alice, "users.prefs.set", { entries: { [PREF]: shortcuts } });
     await rpc(bob, "users.prefs.set", { entries: { [PREF]: [`session:${a}`] } });
-    // A restricted browser owns its layout locally. Select ordinary recency before
-    // each cutoff, not a profile-ranked page that the renderer can no longer repair.
+    for (const offset of [0, 1, 3]) {
+      const query = { agentId: "main", search: "agent:main:", limit: 2, offset };
+      const standard = await rpc(alice, "sessions.list", query);
+      const toolPage = await rpc(alice, "sessions.list", query, true);
+      expect(toolPage.nextOffset).toBe(standard.nextOffset);
+      expect(toolPage).toMatchObject({
+        hasMore: standard.hasMore,
+        sessions: standard.sessions.map(
+          ({ key: sessionKey, pinned }: { key: string; pinned?: boolean }) => ({
+            key: sessionKey,
+            pinned,
+          }),
+        ),
+      });
+    }
     const reader = { ...alice, connect: { ...alice.connect, scopes: ["operator.read"] } };
     for (const rowMode of ["compact", "sidebar"]) {
       const page = { rowMode, limit: 2 };
@@ -189,7 +209,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     await expect(
       rpc(integration, "sessions.patch", { key: c, label: "Legacy", pinned: true }),
     ).resolves.toMatchObject({ entry: { label: "Legacy", pinnedAt: expect.any(Number) } });
-    // C has the newer shared pin, but the shipped owner-first prefix still puts Alice's A first.
     const prefixed = await list(integration, { pinned: true, ownerFirst: true, limit: 1 });
     expect(prefixed).toMatchObject({ totalCount: 2, nextOffset: 1 });
     await expect(list(integration, { pinned: true, limit: 1 })).resolves.toMatchObject({
@@ -199,7 +218,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     await expect(
       rpc(integration, "sessions.patch", { key: c, pinned: false }),
     ).resolves.toMatchObject({ key: c });
-    // Legacy operator RPC admission does not require a durable preference profile.
     const ephemeral: GatewayClient = { connect: integration.connect };
     await expect(list(ephemeral, { pinned: true })).resolves.toMatchObject({
       sessions: [{ key: a, pinned: true }],
@@ -292,7 +310,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     await expect(searchPins({ connect: alice.connect }, true)).rejects.toThrow(
       /profile|requester/i,
     );
-    // The actual preference writer must not evict someone else's warm menu on a theme change.
     await rpc(bob, "users.prefs.set", { entries: { "ui.theme": "dark" } });
     const preferenceReads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
     try {
@@ -340,7 +357,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
     await expect(rpc(alice, "sessions.patch", { key: a, pinned: true })).resolves.toMatchObject({
       entry: { sessionId: a, pinned: true },
     });
-    // An earlier sidebar drag cannot overwrite a subsequently committed tool pin.
     await expect(
       rpc(alice, "users.prefs.set", {
         entries: { [PREF]: shortcuts.toReversed() },
@@ -414,7 +430,6 @@ it("shares ordered sidebar pins with session RPCs, not rail-only shortcuts, lega
       pinnedAt: 100,
     });
     expect(loadSessionEntry({ agentId: "main", sessionKey: a })?.pinnedAt).toBe(100);
-    // With global session scope, main is a real root stored in the sidebar's session:global slot.
     cfg = { ...cfg, session: { scope: "global" } };
     setRuntimeConfigSnapshot(cfg);
     replaceSessionEntrySync(

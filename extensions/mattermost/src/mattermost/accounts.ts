@@ -183,10 +183,6 @@ export function isMattermostConfigured(account: ResolvedMattermostAccount): bool
   return tokenConfigured && Boolean(account.baseUrl);
 }
 
-/**
- * Resolve the effective replyToMode for a given chat type.
- * Direct messages stay flat unless explicitly opted into a per-chat-type mode.
- */
 export function resolveMattermostReplyToMode(
   account: ResolvedMattermostAccount,
   kind: MattermostChatTypeKey,

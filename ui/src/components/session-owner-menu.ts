@@ -10,7 +10,6 @@ import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { sessionSelfOwner, type SessionOwnerOption } from "../lib/session-owner.ts";
 
-/** Assignment uses the Gateway directory, independently of session filters and presence. */
 export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   const context = useOptionalApplication();
   const agents = context ? projectAgents(context.agents) : undefined;
@@ -31,7 +30,6 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   };
   const readSnapshot = () => {
     const self = sessionSelfOwner(connection.snapshot?.selfUser);
-    // Keep a same-connection directory during refresh, never a previous Gateway's result.
     const directory = profiles?.read();
     const owners: SessionOwnerOption[] = (directory?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto && profile.id !== self?.id)
@@ -82,7 +80,6 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
     const directory = profiles?.read();
     const retry = Boolean(directory?.error);
     load();
-    // Keep the root row in its original slot until the next open, even if the choices change.
     setShowAssignmentRow(
       rows.owners.length > 1 || retry || Boolean(directory?.loading && !directory.result),
     );

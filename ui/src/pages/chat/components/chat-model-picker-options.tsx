@@ -56,7 +56,6 @@ export function ChatModelCooldown(props: { until: number }) {
   const label = createMemo(() => {
     const remaining =
       props.until - (search?.open() !== false ? readVisibleTime(30_000) : Date.now());
-    // The Gateway still owns availability after the deadline; only retire the countdown.
     return remaining > 0
       ? t("chat.modelControls.cooldown", {
           time: formatDurationHuman(Math.ceil(remaining / 60_000) * 60_000),
@@ -120,7 +119,6 @@ function optionPresentation(options: ModelPresentationProps) {
   const chatOnlyHelp =
     options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "";
   const detail = [routeDetail, chatOnlyHelp].filter(Boolean).join(" ");
-  // A missing default may still reset a recorded pin; auth and cooldown blocks stay inert.
   const resetsPin = options.entry.isDefault && options.sessionModelPinned;
   const blocked = optionBlocksSelection(options.entry);
   const coolingDown = blocked && options.entry.unavailableReason === "cooldown";
@@ -211,8 +209,6 @@ function modelOptionSearchRow(
     formatModelRuntimeLabel(options.entry.provider, options.entry.agentRuntimeId)?.label ?? "";
   const resetsPin = options.entry.isDefault && options.sessionModelPinned;
   const ref = options.entry.value;
-  // A date alone does not make a model obsolete. Only defer a pinned build
-  // when the same provider also offers its undated ID.
   const alias = ref.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/u, "");
   return {
     key: modelRowKey(options.entry, provider),
@@ -265,7 +261,6 @@ function ModelOptionButton(
   const modelName = createMemo(() =>
     formatModelLabel(props.entry.label, props.groupLabel).toLocaleLowerCase(),
   );
-  // Query changes should reach only rows whose displayed search facts changed.
   const rank = createMemo(() => search?.row(key())?.rank);
   const hidden = createMemo(() => search?.row(key())?.hidden ?? false);
   const highlighted = createMemo(() => search?.isHighlighted(key()));
@@ -284,7 +279,6 @@ function ModelOptionButton(
         data-chat-model-favorite={props.entry.value}
         data-popped={popped() ? "" : undefined}
         aria-pressed={props.favorite?.selected ? "true" : "false"}
-        // Unavailable models still allow favorites; override the row's disabled state.
         aria-disabled={props.favorite?.disabled ? "true" : "false"}
         aria-label={t(
           props.favorite?.selected ? "chat.modelFavorites.remove" : "chat.modelFavorites.add",
@@ -296,7 +290,6 @@ function ModelOptionButton(
         )}
         disabled={props.favorite?.disabled}
         onKeyDown={(event) => {
-          // The star is independent of model selection and picker shortcuts.
           if (event.key !== "Escape" && event.key !== "Tab" && event.key !== "/") {
             event.stopPropagation();
           }

@@ -84,7 +84,6 @@ suite.define(() => {
         sessionInfo: finished,
         messages: [...messages, chatMessage("assistant", answer)],
       });
-      // The roster reports completion, but this pane hasn't received the message body.
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: source,
         agentId: "main",
@@ -145,7 +144,6 @@ suite.define(() => {
       const expectRoute = (key: string) =>
         expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       await page.goto(new URL(controlUiSessionPath(sessionKeys[0]), suite.server.baseUrl).href);
-      // A route URL can settle before its lazy pane mounts and becomes retainable.
       await expect.poll(() => page.locator("openclaw-chat-pane").count()).toBe(1);
       for (const [index, key] of sessionKeys.slice(1).entries()) {
         if (key === sessionKeys[2]) {
@@ -155,7 +153,6 @@ suite.define(() => {
         await expectRoute(key);
         await expect.poll(() => page.locator("openclaw-chat-pane").count()).toBe(index + 2);
       }
-      // Initial after-paint hydration belongs outside the reconnect measurement.
       const startupScope = { match: { sessionKey: sessionKeys[2] } };
       await gateway.waitForRequest("chat.startup", startupScope);
       await gateway.resolveDeferred("chat.startup", undefined, startupScope);
@@ -165,7 +162,6 @@ suite.define(() => {
       const connectBefore = await count("connect");
       await gateway.closeLatest(1012, "retained pane reconnect proof");
       const reconnect = await gateway.waitForRequest("connect", { after: connectBefore });
-      // Late discovery on the old socket is not part of the new connection.
       const before = (await gateway.getRequests()).findIndex(({ id }) => id === reconnect.id) + 1;
       expect(before).toBeGreaterThan(0);
       await expect
@@ -180,7 +176,6 @@ suite.define(() => {
         },
       ];
       const workspaceMethods = new Set(["artifacts.list", "sessions.diff", "sessions.files.list"]);
-      // One of each discovery read on the new connection; no full catalog, patch or hidden-pane reads.
       const workspaceReads = async () =>
         (await gateway.getRequests())
           .slice(before)

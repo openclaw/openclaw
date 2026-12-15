@@ -232,7 +232,6 @@ suite.define(() => {
       expect(await tableBodyContrast(page)).toBeGreaterThanOrEqual(9.5);
 
       async function reject(dialog: Locator, text = "Enter a value.") {
-        // Complete the modal's opening transition before submitting its form.
         await dialog.locator('dialog[data-phase="open"]').waitFor();
         await button(dialog, "Save").click();
         await dialog.getByRole("alert").getByText(text).waitFor();

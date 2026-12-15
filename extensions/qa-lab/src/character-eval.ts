@@ -284,8 +284,6 @@ export async function runQaCharacterEval(params: QaCharacterEvalParams) {
         });
         const transcript = extractTranscript(result);
         const stats = collectTranscriptStats(transcript);
-        // Character capture tolerates missed turns, so a passing scenario alone
-        // cannot prove this candidate ever delivered an assistant reply.
         const transcriptFailure =
           detectTranscriptFailure(transcript) ??
           (stats.assistantTurns === 0

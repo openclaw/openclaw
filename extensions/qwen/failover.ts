@@ -3,7 +3,6 @@ import type {
   ProviderPlugin,
 } from "openclaw/plugin-sdk/plugin-entry";
 
-/** DashScope uses the same quota code for temporary limits and exhausted free credits. */
 export const classifyQwenFailoverReason: NonNullable<ProviderPlugin["classifyFailoverReason"]> = (
   context: ProviderFailoverErrorContext,
 ) => {
@@ -19,8 +18,6 @@ export const classifyQwenFailoverReason: NonNullable<ProviderPlugin["classifyFai
   ) {
     return undefined;
   }
-  // The code alone is ambiguous. Keep expired/free-only allocation out of
-  // transient retry, and refine only the documented TPS/TPM messages.
   if (/\bfree allocated quota exceeded\b/i.test(context.errorMessage)) {
     return "billing";
   }

@@ -112,9 +112,6 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
     props.publishedOnly || props.branchDismissed ? undefined : props.branch;
   const workRow = () => !props.publishedOnly && showWorkRow(props);
   const visible = createMemo(() => chatPullRequestRows(props));
-  // Preserve each PR's identity and check counts: aggregate buckets can stay unchanged while
-  // PRs exchange states or checks make progress. Stable URL order keeps row reordering and
-  // identical polling snapshots from changing the announced text.
   const ciNotice = createMemo(() => {
     const parts = visible()
       .toSorted((left, right) => left.url.localeCompare(right.url))
@@ -233,8 +230,7 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
 
   return (
     <Show when={hasChatPullRequests(props)}>
-      {/* Keep interactive rows outside live regions. The count and per-PR CI snapshots have
-          separate regions, and identical polling snapshots leave their text unchanged. */}
+      {}
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {visible().length > 0
           ? t(
@@ -243,7 +239,7 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
             )
           : undefined}
       </span>
-      {/* A genuine CI transition still deserves one announcement; identical polls do not. */}
+      {}
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {ciNotice()}
       </span>
@@ -440,7 +436,6 @@ function PublicationRecovery(props: {
       </Show>
     </div>
   );
-  // A session receipt has no proven relationship to any listed PR.
   return (
     <Show when={failed()} fallback={content()}>
       <details class="chat-pr__publication-history">

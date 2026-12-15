@@ -26,7 +26,6 @@ describePosix("materialized PR anchor retirement", () => {
     expect(existsSync(join(anchor, "src"))).toBe(false);
     const childStarted = join(root, "child-started");
     writeFileSync(join(anchor, "scripts/pr"), `#!/bin/sh\ntouch '${childStarted}'\n`);
-    // Fail after the snapshot is created but before spawning the operation.
     rmSync(join(anchor, "scripts/pr-lib/github.sh"));
     const result = spawnSync(
       "/bin/bash",

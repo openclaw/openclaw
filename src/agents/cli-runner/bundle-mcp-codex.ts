@@ -1,19 +1,17 @@
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { SessionToolOverrides } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
-import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundle-mcp.types.js";
-import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
+import type { BundleMcpConfig } from "../../plugins/bundle-mcp.types.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
 import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { isRecord } from "../bundle-mcp-adapter.js";
 import { loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
 import {
   applyCodexSessionMcpToolDenials,
   buildCodexMcpServersConfig,
+  codexMcpServerAllowsAgent,
   normalizeCodexMcpServerConfig,
 } from "../codex-mcp-config.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
@@ -29,11 +27,6 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { serializeTomlInlineValue } from "./toml-inline.js";
 
-// Mutable JSON shape structurally compatible with the bundled Codex
-// app-server thread-config JsonObject (see the protocol module in the codex
-// plugin). Defined locally so this projection result stays assignable to
-// mergeCodexThreadConfigs without pulling plugin-local types across the
-// extensions boundary.
 type CodexThreadConfigValue =
   | string
   | number
@@ -45,6 +38,7 @@ type CodexThreadConfigObject = { [key: string]: CodexThreadConfigValue };
 
 type CodexUserMcpServersProjectionOptions = {
   preparationOnly?: true;
+  signal?: AbortSignal;
   agentId?: string;
   agentDir?: string;
   allowLiteralOAuthProjection?: boolean;
@@ -53,34 +47,12 @@ type CodexUserMcpServersProjectionOptions = {
   preparedNativeMcpPolicy?: PreparedNativeMcpPolicy;
 };
 
-function isCodexMcpServerAllowedForAgent(
-  server: BundleMcpServerConfig,
-  options: CodexUserMcpServersProjectionOptions | undefined,
-): boolean {
-  const codex = isRecord(server.codex) ? server.codex : {};
-  if (!Object.hasOwn(codex, "agents")) {
-    return true;
-  }
-  if (!options?.agentId) {
-    return false;
-  }
-  const agentId = normalizeAgentId(options.agentId);
-  return filterStringEntries(codex.agents).some((entry) => {
-    const candidate = entry.trim();
-    return isValidAgentId(candidate) && normalizeAgentId(candidate) === agentId;
-  });
-}
-
-/**
- * Applies Codex-only agent scoping before OpenClaw resolves credentials or opens transports.
- * Session overrides may narrow this result, but cannot widen `codex.agents`.
- */
 export function resolveCodexMcpToolOverridesForAgent(
   cfg: OpenClawConfig | undefined,
   options: Pick<CodexUserMcpServersProjectionOptions, "agentId" | "toolOverrides">,
 ): Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny"> | undefined {
   const deniedServerNames = Object.entries(cfg?.mcp?.servers ?? {})
-    .filter(([, server]) => !isCodexMcpServerAllowedForAgent(server, options))
+    .filter(([, server]) => !codexMcpServerAllowsAgent(server, options?.agentId))
     .map(([name]) => name);
   if (deniedServerNames.length === 0) {
     return options.toolOverrides;
@@ -105,7 +77,6 @@ function selectCodexProjectableMcpServers(
   options: CodexUserMcpServersProjectionOptions | undefined,
 ): BundleMcpConfig["mcpServers"] {
   const userServers = cfg?.mcp?.servers ?? {};
-  // Fail-closed: requester-scoped servers never enter harness-native MCP config.
   const { staticServers } = partitionMcpServersByConnectionScope(userServers);
   return Object.fromEntries(
     Object.entries(staticServers).filter(([serverName, server]) => {
@@ -113,12 +84,10 @@ function selectCodexProjectableMcpServers(
       const allowed =
         serverOverride !== false &&
         (serverOverride === true || server.enabled !== false) &&
-        isCodexMcpServerAllowedForAgent(server, options);
+        codexMcpServerAllowsAgent(server, options?.agentId);
       if (!allowed) {
         return false;
       }
-      // Remote app servers cannot receive OpenClaw-managed bearer credentials.
-      // Omit these servers before catalog discovery can use that credential.
       if (options?.allowLiteralOAuthProjection === false && requiresMcpBearerProjection(server)) {
         options.onServerUnavailable?.(
           serverName,
@@ -133,7 +102,6 @@ function selectCodexProjectableMcpServers(
   );
 }
 
-/** Returns Codex CLI args with TOML MCP server overrides injected. */
 export function injectCodexMcpConfigArgs(
   args: string[] | undefined,
   config: BundleMcpConfig,
@@ -142,7 +110,6 @@ export function injectCodexMcpConfigArgs(
   return [...(args ?? []), "-c", `mcp_servers=${overrides}`];
 }
 
-/** Async runtime projection that resolves OpenClaw-managed MCP bearer tokens. */
 export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   cfg: OpenClawConfig | undefined,
   options?: CodexUserMcpServersProjectionOptions,
@@ -170,6 +137,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
     tokenProjection: "literal",
     omitUnavailableOAuthServers: true,
     onServerUnavailable: options?.onServerUnavailable,
+    signal: options?.signal,
   });
   const mcp_servers: CodexThreadConfigObject = Object.fromEntries(
     Object.entries(resolvedConfig.config.mcpServers).map(([name, server]) => [
@@ -184,7 +152,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   return Object.keys(mcp_servers).length === 0 ? undefined : { mcp_servers };
 }
 
-/** Prepares canonical native MCP policy and projects it into Codex before thread creation. */
 export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   run:
     | import("../harness/types.js").AgentHarnessAttemptParams
@@ -235,7 +202,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     onServerUnavailable: params.onServerUnavailable,
     toolOverrides: scopedToolOverrides,
   });
-  // Bundle servers pass the same policy as configured ones; configured wins a name collision.
   const projectableMcpServers = {
     ...Object.fromEntries(
       Object.entries(
@@ -251,7 +217,6 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   const mcpNamespaces = [...assignSafeServerNames(Object.keys(projectableMcpServers)).values()].map(
     (safeName) => safeName + TOOL_NAME_SEPARATOR,
   );
-  // Do not start servers when no allowlist layer can name an MCP tool; the prepared policy decides the rest.
   const policyAllowlists = buildConversationToolPolicyPipelineSteps({
     capabilityProfile,
     policies: resolveConversationToolPolicies({ capabilityProfile }),
@@ -302,14 +267,13 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       {
         agentId,
         agentDir: run.agentDir,
+        signal: run.abortSignal,
         allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
         onServerUnavailable: params.onServerUnavailable,
         toolOverrides: scopedToolOverrides,
         preparedNativeMcpPolicy,
       },
     );
-    // Only configured servers stay connected for the session; Codex owns bundle server
-    // connections, so a single-client bundle server is free again before Codex starts.
     retainedServerNames = new Set(
       Object.keys(prepared?.mcp_servers ?? {}).filter((name) =>
         Object.hasOwn(configuredMcpServers, name),

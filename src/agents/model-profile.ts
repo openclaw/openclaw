@@ -1,15 +1,21 @@
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
-  type AgentProfileV2Context,
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
+  type AgentProfileV2Task,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
+import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type {
+  ModelProfileContext,
+  ModelProfileSelection,
   ModelProfileToolSearchDefaults,
+  NonChatOrMixedContext,
   PreparedModelProfile,
+  PreparedTaskModelProfile,
   ToolSearchProjection,
 } from "./model-profile.types.js";
 
@@ -36,12 +42,10 @@ const ownerSettingsSchema = z.strictObject({
   }),
 });
 
-type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
-type ProfileSelection = {
-  agent?: string;
-  defaults?: string;
+type ProfileSelection = ModelProfileSelection & {
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
+
 function resolveExplicitProfile(
   agent: string | undefined,
   defaults: string | undefined,
@@ -86,31 +90,19 @@ export function prepareOpenClawModelProfiles(
     }
   }
 
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext & { runtime: "embedded" },
-    selection?: ProfileSelection,
-  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile;
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile {
+  function resolveTask(context: ModelProfileContext, selection?: ProfileSelection) {
     const resolved = resolveAgentProfileV2(prepared, context, {
       fallbackProfileId,
       baseProfileIds,
       explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
     });
-
+    const { task } = context;
+    const embeddedChat = task === "chat" && context.runtime === "embedded";
     for (const owner of resolved.requiredOwners) {
-      // Optional embedded settings can travel with a portable profile. Requiring
-      // that owner still requires a consumer that implements its settings.
       if (
         owner.namespace !== PROFILE_OWNER_NAMESPACE ||
         owner.schemaVersion !== 1 ||
-        context.runtime !== "embedded"
+        !embeddedChat
       ) {
         throw new Error(
           "Model profile " +
@@ -124,8 +116,9 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    // Only the selected route can attest to portable task requirements.
-    const requirements = resolved.common?.behavior?.chat?.requirements;
+    const behaviorKey = task === "speech-synthesis" ? "synthesis" : task;
+    const behavior = resolved.common?.behavior?.[behaviorKey];
+    const requirements = behavior?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
       throw new Error(
         "The selected route does not satisfy model profile " +
@@ -134,7 +127,23 @@ export function prepareOpenClawModelProfiles(
       );
     }
 
-    if (context.runtime !== "embedded") {
+    if (task !== "chat") {
+      const prefix = `/behavior/${behaviorKey}/`;
+      const origins = Object.fromEntries(
+        Object.entries(resolved.origins).filter(([path]) => path.startsWith(prefix)),
+      );
+      return Object.freeze({
+        task,
+        behavior,
+        profileId: resolved.profileId,
+        context: resolved.context,
+        selection: resolved.selection,
+        ancestry: resolved.ancestry,
+        origins: Object.freeze(origins),
+        diagnostics: resolved.diagnostics,
+      });
+    }
+    if (!embeddedChat) {
       return Object.freeze({ resolved });
     }
 
@@ -160,6 +169,28 @@ export function prepareOpenClawModelProfiles(
       origins: Object.freeze(origins),
     };
     return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
+  }
+
+  function resolveOpenClawModelProfile<Task extends AgentProfileV2Task>(
+    context: NonChatOrMixedContext<Task>,
+    selection?: ProfileSelection,
+  ): PreparedTaskModelProfile<Task>;
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat"> & { runtime: "embedded" },
+    selection?: ProfileSelection,
+  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat">,
+    selection?: ProfileSelection,
+  ): PreparedModelProfile;
+  function resolveOpenClawModelProfile(context: ModelProfileContext, selection?: ProfileSelection) {
+    try {
+      return resolveTask(context, selection);
+    } catch (cause) {
+      const error = toErrorObject(cause, "Model profile resolution failed.");
+      recordModelFallbackStop(error);
+      throw error;
+    }
   }
 
   return resolveOpenClawModelProfile;

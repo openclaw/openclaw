@@ -1,4 +1,3 @@
-// Snapshots script supports OpenClaw repository automation.
 import { die, run } from "./host-command.ts";
 import type { Mode, SnapshotInfo } from "./types.ts";
 
@@ -80,8 +79,6 @@ export function resolveSnapshot(vmName: string, hint: string): SnapshotInfo {
       score += 0.5;
     }
     const date = (meta.date ?? "").trim();
-    // Parallels lists snapshots oldest-first. Prefer the newest reusable baseline when fuzzy
-    // names tie, while preserving the original order when date metadata is unavailable.
     if (score > bestScore || (score === bestScore && bestDate && date && date > bestDate)) {
       bestScore = score;
       bestDate = date;

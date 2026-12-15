@@ -42,7 +42,6 @@ vi.mock("../agents/cli-runner/execute-plugin-watchdog.js", async (importOriginal
           onOverallTimeout: () => clock.native(() => params.onOverallTimeout()),
         }),
       );
-      // Only synchronous watchdog work uses manual time; the live Gateway stays on native timers.
       return {
         reset: () => clock.run(watchdog.reset),
         noteOutput: () => clock.run(watchdog.noteOutput),
@@ -180,7 +179,6 @@ async function runWatchdogCase(
           clock.jump(60_000);
         }
         yield event;
-        // The consumer has called noteOutput before requesting the next event.
         if (assistant) {
           outputs++;
           const observed = outputChanged;
@@ -303,7 +301,6 @@ async function runWatchdogCase(
       } else if (behavior === "ordered") {
         clock.advance(0);
       } else {
-        // This synthetic CLI spawns no children. Stop its published PID, not an unrelated tree.
         stoppedPid = ready.pid;
         process.kill(stoppedPid, "SIGSTOP");
         for (;;) {
@@ -347,7 +344,6 @@ async function runWatchdogCase(
         });
       }
       if (!["complete", "cancel"].includes(behavior)) {
-        // The overdue one-second tick is active time; only its lateness is credited.
         const remaining = behavior === "quiet" ? 20_000 : behavior === "overall" ? 39_000 : 40_000;
         for (let elapsed = 0; elapsed < remaining - 1;) {
           const step = Math.min(5_000, remaining - 1 - elapsed);
@@ -380,7 +376,6 @@ async function runWatchdogCase(
       }
     },
     resumeCli,
-    // agent.wait can observe a terminal attempt while detached chat work settles.
     () => gateway.client.request("chat.abort", { sessionKey }),
     async () => {
       const results = await Promise.allSettled(

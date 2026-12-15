@@ -23,7 +23,6 @@ function requestsConfigRecovery(argv: string[]): boolean {
   );
 }
 
-/** Recovery may repair file bytes; an unresolved target must never reach stateful Doctor. */
 export async function prepareDoctorEngineSelection(params: {
   argv: string[];
   snapshot: ConfigFileSnapshot;
@@ -60,14 +59,12 @@ export async function prepareDoctorEngineSelection(params: {
   });
 }
 
-/** Report uninspected storage truthfully, without entering bootstrap, maintenance or plugins. */
 export function reportDoctorUnresolvedEngine(
   snapshot: ConfigFileSnapshot,
   argv: string[],
   error?: unknown,
 ): void {
   const unparseable = snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
-  // Completed recovery for --fix, --repair and --yes left it unparseable; suggesting it would loop.
   const recoveryFailed = unparseable && !error && requestsConfigRecovery(argv);
   const message = recoveryFailed
     ? "unknown: config could not be parsed or repaired; fix config, then rerun"

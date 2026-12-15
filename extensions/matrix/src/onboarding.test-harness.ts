@@ -1,4 +1,3 @@
-// Matrix setup module handles plugin onboarding behavior.
 import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach } from "vitest";
 import type { WizardPrompter } from "../runtime-api.js";
@@ -23,7 +22,6 @@ export const matrixConfig = (matrix: MatrixConfig): CoreConfig => ({ channels: {
 
 export function installMatrixOnboardingEnvRestoreHooks() {
   afterEach(() => {
-    // Restore only the fixed Matrix allowlist; never replay arbitrary keys into host env.
     for (const key of MATRIX_ENV_KEYS) {
       const value = previousMatrixEnv[key];
       if (value === undefined) {

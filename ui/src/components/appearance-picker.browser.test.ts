@@ -34,7 +34,6 @@ it("applies custom emoji with Enter without submitting the enclosing board form"
   const { picker, input, onChange, onSubmit } = await appearanceForm();
   await input.fill("🦉");
   await picker.updateComplete;
-  // An IME confirmation must not apply the unfinished composition.
   for (const composition of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const event = new KeyboardEvent("keydown", {
       key: "Enter",

@@ -373,6 +373,8 @@ when initialization must finish before the child runs.
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
     Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
+    For equivalent forms of a native identity, `commands.resolveOwnerComparisonKey` can return an additional, namespaced equality key for a configured command owner or sender. Return no key unless the input’s identity type is known. This key is not used to format config, resolve destinations, or grant ownership from the channel allowlist.
+
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a
     different, lightweight account shape for these read-only accessors, provide
@@ -502,6 +504,19 @@ when initialization must finish before the child runs.
       turn runs as a queued followup; collected turns notify every source's terminal
       observer. Human-facing channels should continue to
       deliver useful host notices.
+
+      A source-owned `onQueuedFollowupReplyBatch` callback can retain the result across
+      subagent yields by declaring `ownsCompletion(channel)` and the optional `onYielded(runId)`.
+      For a direct or queued turn, the host calls `onYielded(runId)` synchronously once,
+      when the original run transfers its reply to the retained batch. The physical
+      terminal observer runs afterward. From handoff onward, only the retained batch
+      settles the task, even if the original run fails. The same task stays open when
+      a successor yields again to wait for another group of registered subagents.
+      For collected inputs, the primary source opts in for the group and each source
+      receives one terminal batch. The turn's admitted send policy governs its answer.
+      A waiting acknowledgment stays out of the result. Forward the source service's
+      abort signal through `turnAdoptionLifecycle.abortSignal` to release outstanding custody,
+      including queued turns. A plain `abortSignal` detaches when a user turn queues.
 
       `replyOptions.onFollowupQueueDisposition` reports terminal queue-cap rejection
       (`queue-cap` or `queue-cap-new`) and eviction (`queue-cap-old`) for the original

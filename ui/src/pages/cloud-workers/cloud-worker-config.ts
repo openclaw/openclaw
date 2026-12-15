@@ -25,7 +25,6 @@ export type CloudWorkerDraftError =
   | "suspendAfter";
 
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-// Matches Crabbox's Go-duration grammar and requires at least one non-zero digit.
 const GO_DURATION_PATTERN = /^(?=.*[1-9])\+?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$/u;
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[\\/]/u;
 
@@ -157,7 +156,6 @@ export function validateCloudWorkerDraft(
   }
   const suspendAfter = draft.suspendAfter.trim();
   if (suspendAfter) {
-    // Keep the config schema's parser and minimum; TTL uses a different provider grammar.
     try {
       if (!/(?:ms|s|m|h|d)$/i.test(suspendAfter) || parseDurationMs(suspendAfter) < 60_000) {
         return "suspendAfter";
@@ -186,7 +184,6 @@ export function buildCloudWorkerUpsertPatch(
   const id = editingId ?? draft.id;
   const existing = isRecord(profiles[id]) ? profiles[id] : {};
   const existingSettings = profileSettings(existing);
-  // Recheck the authoritative snapshot: a stale rich draft must not overwrite an Advanced profile.
   if (
     editingId &&
     (normalizeOptionalString(existing.provider) !== "crabbox" ||
@@ -196,7 +193,6 @@ export function buildCloudWorkerUpsertPatch(
   }
   const setup = draft.setup.trim();
   const setupEnv = parseSetupEnv(draft.setupEnv);
-  // Omitted settings merge in place; resending opaque nulls would delete them.
   const settings = {
     provider: draft.backend.trim(),
     target: draft.target || null,

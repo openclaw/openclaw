@@ -153,7 +153,6 @@ type AutomaticReplyContext = {
   deliver: (payload: ReplyPayload, kind: "final" | "block") => ReturnType<NativeReplyDelivery>;
 };
 
-// Capture assistant output; outbound planning, scoped media loading and HTTP remain real.
 async function withNativeAutomaticReply(
   run: (context: AutomaticReplyContext) => Promise<void>,
   options: {
@@ -488,7 +487,6 @@ describe("nextcloud-talk inbound behavior", () => {
       vi.fn(async () => []),
       issueChallenge,
     );
-    // The identity the native send records before it publishes its own share.
     recordOutboundMessageIdentity({
       channel: "nextcloud-talk",
       accountId: "default",

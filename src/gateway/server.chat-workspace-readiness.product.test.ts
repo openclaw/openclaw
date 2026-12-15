@@ -1,4 +1,3 @@
-// Load the deferred Gateway and model runtime during collection, outside the authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -217,7 +216,6 @@ it(
           throw error;
         }
       });
-    // The spy calls this captured method with its original service instance below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const create = ManagedWorktreeService.prototype.createWithOutcome;
     const creationObserver = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
@@ -470,7 +468,6 @@ it(
               ? "Write a workspace canary."
               : "Send the workspace marker attachment.",
           );
-          // Checkout rollback must not erase evidence of an unauthorized effect.
           const canary = state.path(`effects/${name}.txt`);
           nextCall = createDeferred<ProviderCall>();
           request.response.writeHead(200, { "content-type": "text/event-stream" });

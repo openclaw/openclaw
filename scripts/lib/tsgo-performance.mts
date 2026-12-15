@@ -1,4 +1,3 @@
-// Opt-in evidence for the existing compiler process, never another compiler pass.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -32,9 +31,7 @@ function digest(bytes: Buffer | null) {
   return bytes === null ? null : createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Linux stat accounts for all threads; status VmHWM is the process RSS high-water mark. */
 export function parseTsgoProcessSample(stat: string, status: string, ticksPerSecond: number) {
-  // comm can contain spaces and parentheses. Fields after its final ')' start at field 3.
   const fields = stat
     .slice(stat.lastIndexOf(")") + 2)
     .trim()
@@ -100,9 +97,7 @@ export function createTsgoResourceSampler({
         if (sample.peakRssBytes !== null) {
           peakRssBytes = Math.max(peakRssBytes ?? 0, sample.peakRssBytes);
         }
-      } catch {
-        // Short-lived children, restricted procfs, and exit races leave missing samples.
-      }
+      } catch {}
     },
     result() {
       return {
@@ -125,7 +120,6 @@ export function createTsgoResourceSampler({
   };
 }
 
-/** Counts only metadata written by this invocation; unchanged input is not fresh graph evidence. */
 export function summarizeTsgoBuildInfo(before: Buffer | null, after: Buffer | null) {
   const missing = (reason: string) => ({
     totalFiles: null,
@@ -197,9 +191,7 @@ function provenance(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]
     const manifest = `${NATIVE_COMPILER_PACKAGES.get(resolveTypeCheckTool(process.platform, process.arch, env, args))}/package.json`;
     compilerVersion =
       JSON.parse(fs.readFileSync(require.resolve(manifest), "utf8")).version ?? null;
-  } catch {
-    /* A missing package manifest is not a compiler failure. */
-  }
+  } catch {}
   return {
     revision: revision.status === 0 ? revision.stdout.trim() : null,
     trackedDirty: dirty.status === 0 ? false : dirty.status === 1 ? true : null,
@@ -218,7 +210,6 @@ function provenance(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]
   };
 }
 
-/** Keep the managed child as the sole signal/deadline/cleanup owner. Metrics never replace its result. */
 export async function runMeasuredTsgoCommand(command: Command, directory: string) {
   const cwd = command.cwd ?? process.cwd();
   const args = command.args ?? [];

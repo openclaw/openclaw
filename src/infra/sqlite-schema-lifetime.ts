@@ -12,7 +12,6 @@ export function observeSchemaLifetime(
   snapshot: object | undefined,
 ): boolean {
   if (owner.snapshot && owner.snapshot !== snapshot) {
-    // Ending an inner pin does not release the outer transaction's native catalog.
     if (!database.isTransaction || !owner.transactionCatalogBound) {
       invalidate(owner);
     }
@@ -28,7 +27,6 @@ export function observeSchemaLifetime(
     ((database.isTransaction && owner.transactionCatalogBound) ||
       (owner.facts && snapshot && owner.qualifiedSnapshot === snapshot))
   ) {
-    // The native transaction stays historical even when local invalidation clears its facts.
     owner.transactionalFacts ||= database.isTransaction;
     owner.snapshot = snapshot;
     return false;

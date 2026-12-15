@@ -55,18 +55,12 @@ import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
   resetTranscriptTestDom,
+  requireElement as required,
   threadProps,
+  transcriptMessage as msg,
 } from "./chat-transcript.test-support.ts";
 
-const msg = <Content>(role: string, content: Content, timestamp = 1_000, extra = {}) => ({
-  role,
-  content,
-  timestamp,
-  ...extra,
-});
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
-const required = (root: ParentNode, selector: string) =>
-  expectDefined(find(root, selector), selector);
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const pending = (id: string, runId: string, content: unknown) => ({
   id,
@@ -451,8 +445,9 @@ describe("chat transcript invalidation", () => {
     try {
       rerender();
       transcript.start();
-      await flushDeferredRowPrune();
-      const finalBubble = required(container, '[data-entry-id="settled-final"]');
+      const finalBubble = await waitForSolid(() =>
+        required(container, '[data-entry-id="settled-final"]'),
+      );
       const workToggle = expectDefined(
         finalBubble.closest(".chat-group")?.querySelector(".chat-work-group button"),
         "completed work disclosure",

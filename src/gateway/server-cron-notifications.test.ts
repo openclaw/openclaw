@@ -336,7 +336,6 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   });
 
   it("sends a failure alert that starts after its run's async scope closed", async () => {
-    // The owner-repair fallback starts once the failed run's scope is closing.
     mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
     const runScope = new AsyncWorkScope();
     runScope.beginClose();
@@ -551,16 +550,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );

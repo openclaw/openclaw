@@ -1,5 +1,3 @@
-// SQLite persistence for plugin-owned byte blobs and JSON metadata.
-
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import type { InferResult, Insertable } from "kysely";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -180,7 +178,6 @@ function readStoredUsage(
   params: { pluginId: string; namespace: string },
   key?: string,
 ) {
-  // Expired rows retain cleanup metadata, so physical accounting includes them.
   const database = kysely(db);
   const query =
     key === undefined
@@ -260,8 +257,6 @@ function deleteKeys(
   db: EngineConnection,
   params: { pluginId: string; namespace: string; keys: readonly string[] },
 ): void {
-  // Stay below conservative SQLite bind-variable limits while avoiding one
-  // DELETE and one array rebuild per evicted row inside the write transaction.
   const batchSize = 500;
   for (let offset = 0; offset < params.keys.length; offset += batchSize) {
     const keys = params.keys.slice(offset, offset + batchSize);
@@ -329,8 +324,6 @@ function deleteOldestUntilWithinLimits(params: {
   if (withinLimits()) {
     return;
   }
-  // Only this namespace's live rows may be evicted. Expired rows still own
-  // external cleanup, and sibling namespaces never pay for this write.
   const candidates = selectEvictionCandidates(params.db, {
     pluginId: params.write.pluginId,
     namespace: params.write.namespace,
@@ -425,7 +418,6 @@ function writeBlob(
   const now = Date.now();
   const usage = ifAbsent ? readStoredUsage(db, params, params.key) : undefined;
   if (usage?.occupied) {
-    // Expired rows retain the metadata their owner needs for external cleanup.
     return undefined;
   }
   if (params.overflowPolicy === "reject-new") {
@@ -535,7 +527,6 @@ export function pluginBlobDeleteExpiredKeyInDatabase<TMetadata>(
   if (!row) {
     return undefined;
   }
-  // Decode before deletion so corrupt metadata cannot orphan external artifacts.
   const entry = decodeBlobInfo<TMetadata>(row, "sweep", params.env);
   deleteKey(db, params);
   return entry;
@@ -554,7 +545,6 @@ export function pluginBlobDeleteExpiredInDatabase<TMetadata>(
       .orderBy("created_at", "asc")
       .orderBy("entry_key", "asc"),
   ).rows;
-  // Decode every row before committing the cleanup claim.
   const entries = rows.map((row) => decodeBlobInfo<TMetadata>(row, "sweep", params.env));
   executeSqliteQuerySync(
     db,

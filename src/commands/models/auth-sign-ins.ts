@@ -15,13 +15,11 @@ type SavedSignIn = {
   };
 };
 
-/** Automatic selection reads configured profiles before stored-only ones (auth-profiles/order.ts). */
 function isShadowedByConfiguredProfiles(config: OpenClawConfig, signIn: SavedSignIn): boolean {
   const configured = config.auth?.profiles ?? {};
   if (configured[signIn.profileId]) {
     return false;
   }
-  // Match providers the way selection does, through auth aliases.
   const authProvider = (provider: string) =>
     resolveProviderIdForAuth(provider, { config, storedCredential: true });
   const provider = authProvider(signIn.credential.provider);
@@ -32,10 +30,6 @@ export function hasShadowedSignIn(config: OpenClawConfig, signIns: readonly Save
   return signIns.some((signIn) => isShadowedByConfiguredProfiles(config, signIn));
 }
 
-/**
- * Lists each saved sign-in that configured profiles would shadow, so it stays selectable.
- * Only `auth.profiles` changes: the auth order stays the user's.
- */
 export function listShadowedSignIns(
   config: OpenClawConfig,
   signIns: readonly SavedSignIn[],
@@ -57,7 +51,6 @@ export function listShadowedSignIns(
   );
 }
 
-/** A credential import saves only the credential; list it the same way as a sign-in. */
 export async function listImportedSignIn(
   config: OpenClawConfig,
   imported: {

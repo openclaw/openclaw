@@ -3,13 +3,11 @@ import { Show } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 import { IconButton } from "./icon-button.tsx";
 
-/** The shared top of an `.oc-dialog`: title, close and a muted description. */
 export function DialogHeader(props: {
   title: JSX.Element;
   description?: JSX.Element;
   actions?: JSX.Element;
   closeDisabled?: boolean;
-  /** Left out when the dialog must not be dismissed, such as an unacknowledged secret. */
   onClose?: () => void;
 }) {
   const close = () => (

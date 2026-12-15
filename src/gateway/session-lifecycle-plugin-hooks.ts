@@ -48,7 +48,6 @@ export function emitGatewaySessionEndPluginHook(params: {
   if (!params.sessionId) {
     return;
   }
-  // Closing through any lifecycle prevents the shutdown finalizer from firing twice.
   forgetActiveSessionForShutdown(params.sessionId);
   const hookRunner = getGlobalHookRunner();
   const shouldEmitAutoReset =
@@ -111,7 +110,6 @@ export function emitGatewaySessionEndPluginHook(params: {
         ? { available: false as const, reason: "no-stable-cutoff" as const }
         : { available: false as const, reason: "unsupported-source" as const });
   const payload = buildSessionEndHookPayload({ ...hookParams, endedTranscript });
-  // Detached hooks outlive the emitting turn and must not retain its mutation ownership.
   void runWithSessionControllerCleanup(() =>
     runWithGatewayDetachedWorkContinuation(async () => {
       await hookRunner.runSessionEnd(payload.event, payload.context);

@@ -62,7 +62,6 @@ describe("post-ready maintenance scheduling", () => {
           cronState: createTestCronState({ start }),
         }),
       );
-      // Maintenance waits for the barrier inside this wake without holding root work.
       const maintenanceWake = clock.advanceBy(1);
       await new Promise<void>((resolve) => {
         setImmediate(resolve);

@@ -10,7 +10,6 @@ const livePools = resolveGlobalSingleton(
   () => new Map<WeakRef<ResourceOwningPool>, WorkerRequestKind>(),
 );
 
-// Broadcast discovery must not keep an abandoned pool and its module graph alive.
 function* reachablePools() {
   for (const [reference, kind] of livePools) {
     const pool = reference.deref();
@@ -41,7 +40,6 @@ export const liveWorkerTaskPools = {
       await joinOwnedWorkerTasks(closures);
       await finish();
     } finally {
-      // A closed pool starts no more workers; running ones remain in measured usage.
       releaseWorkerPoolMemoryBudget(pool);
     }
     for (const entry of reachablePools()) {
@@ -77,7 +75,6 @@ async function closeResources(key: string): Promise<void> {
   throwIfSettledRejected(results, "Worker resource cleanup failed");
 }
 
-/** Ask every live pool's workers to close the retained resources this key names. */
 export const closeWorkerTaskPoolResources =
   process.env.NODE_ENV === "test" || process.env.NODE_ENV === "development"
     ? (key: string) => {

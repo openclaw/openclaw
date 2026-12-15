@@ -1,12 +1,3 @@
-/**
- * Operator take-over of one browser, matching desktop computer control.
- *
- * Nothing changes until someone clicks Take control in the Browser panel. While that Control UI
- * connection holds control, input from anyone else (agent tools, CLI, other clients) is refused
- * at the shared route boundary; observation stays available and input that already started may
- * finish. Control ends when the holder releases it, disconnects, or sends no input for
- * BROWSER_OPERATOR_CONTROL_IDLE_MS, and when the browser runtime stops.
- */
 import type { ResolvedBrowserProfile } from "./profile.types.js";
 import type { BrowserRequest } from "./routes/types.js";
 import type { BrowserServerState } from "./server-context.types.js";
@@ -21,12 +12,6 @@ type ProfileControl = {
 
 const controls = new WeakMap<BrowserServerState, Map<string, ProfileControl>>();
 
-/**
- * Control belongs to the browser, not the profile name: several profiles may reach one browser
- * through the same cdpUrl. Existing-session profiles without a cdpUrl attach to the local Chrome
- * profile in their user data dir. Spelling one address two ways (localhost vs 127.0.0.1) still
- * gives two keys; accepted, as it needs a deliberately split config.
- */
 function browserKey(profile: ResolvedBrowserProfile): string {
   return profile.cdpUrl || `${profile.driver}:${profile.userDataDir ?? "default"}`;
 }
@@ -48,7 +33,6 @@ function profileControl(
   return control;
 }
 
-// GET routes and these POST routes only read the page; everything else is input.
 const OBSERVATION_POST_ROUTES = new Set([
   "/screenshot",
   "/pdf",
@@ -62,7 +46,6 @@ export function isBrowserInputRoute(method: "GET" | "POST" | "DELETE", path: str
   return method !== "GET" && !OBSERVATION_POST_ROUTES.has(path);
 }
 
-/** False while a connection other than `connId` holds control of this browser. */
 export function admitBrowserInput(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -72,10 +55,6 @@ export function admitBrowserInput(
   return !controller || controller.connId === connId;
 }
 
-/**
- * Record deliberate input from a Gateway client; the Browser panel marks it on each request.
- * It keeps the holder's control from going idle.
- */
 export function recordBrowserOperatorInput(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -87,10 +66,6 @@ export function recordBrowserOperatorInput(
   }
 }
 
-/**
- * `available` is false when the request carries no Control UI connection, for example when the
- * Gateway forwards it to a browser node; the panel offers Take control only where it is true.
- */
 type BrowserOperatorControlStatus = { available: boolean; controlled: boolean; byYou: boolean };
 
 export function readBrowserOperatorControl(
@@ -106,7 +81,6 @@ export function readBrowserOperatorControl(
   };
 }
 
-/** Give control to the requesting connection; a later taker replaces the current one. */
 export function takeBrowserOperatorControl(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -120,7 +94,6 @@ export function takeBrowserOperatorControl(
   control.controller?.release();
   const connId = requester.connId;
   const release = () => releaseBrowserOperatorControl(state, profile, connId);
-  // A forgotten takeover must not block the agent for good: release after idle input.
   const checkIdle = () => {
     const controller = control.controller;
     if (controller?.connId !== connId) {
@@ -154,7 +127,6 @@ export function takeBrowserOperatorControl(
   return readBrowserOperatorControl(state, profile, connId);
 }
 
-/** Release control held by this connection; another connection's control is left alone. */
 export function releaseBrowserOperatorControl(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,

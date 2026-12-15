@@ -1,5 +1,3 @@
-/** Pure file edit planning and shared display/unified-patch receipts. */
-
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { countNewlines, detectLineEnding, normalizeToLF } from "../../line-endings.js";
@@ -121,7 +119,6 @@ function applyReplacementsPreservingLineEndings(
     const matchEnd = replacement.matchIndex + replacement.matchLength;
     const restoredStart =
       originalOffsets[startLine]! + replacement.matchIndex - baseLines[startLine]!.start;
-    // A consumed newline includes the whole original terminator, including CRLF's extra byte.
     const restoredEnd =
       matchEnd === baseLines[endLine - 1]!.end
         ? originalOffsets[endLine]!
@@ -151,9 +148,7 @@ function applyReplacementsPreservingLineEndings(
 }
 
 interface FuzzyBoundary {
-  /** Original offset when the normalized boundary begins a replacement. */
   readonly start?: number;
-  /** Original offset when the normalized boundary ends a replacement. */
   readonly end?: number;
 }
 
@@ -198,7 +193,6 @@ function buildNfkcBoundaries(
 
     const boundary = boundaries[normalizedOffset] ?? {};
     if (normalizedSegment.length === 0) {
-      // Preserve omitted source text on either side of this collapsed boundary.
       boundaries[normalizedOffset] = {
         end: boundary.end ?? sourceStart,
         start: sourceEnd,
@@ -214,8 +208,6 @@ function buildNfkcBoundaries(
     boundaries[normalizedOffset] = { start: sourceEnd, end: sourceEnd };
   }
 
-  // Grapheme segmentation is only a mapping aid. Whole-string NFKC remains
-  // authoritative; fail closed if a runtime ever segments it differently.
   if (normalizedSegments.join("") !== authoritativeNfkc) {
     return undefined;
   }
@@ -305,7 +297,6 @@ function getBoundedLines(text: string, maxLines: number, maxScanChars: number): 
 function scoreCandidate(expected: string, candidate: string, minScore: number): number {
   const normalizedCandidate = candidate.trim();
   const maxLength = Math.max(expected.length, normalizedCandidate.length);
-  // Round outward: converting a previous score back to distance can lose precision.
   const distance = levenshteinDistance(
     expected,
     normalizedCandidate,
@@ -353,7 +344,7 @@ function describeCandidateDifference(expected: string, found: string): string {
     : `first difference at column ${differenceIndex + 1}`;
 }
 
-function getCandidateHint(content: string, oldText: string): string {
+export function getCandidateHint(content: string, oldText: string, firstLineNumber = 1): string {
   const expected = getBoundedLines(oldText, 32, 4096).reduce(
     (best, line) => (line.trim().length > best.trim().length ? line : best),
     "",
@@ -371,7 +362,7 @@ function getCandidateHint(content: string, oldText: string): string {
         candidates[EDIT_CANDIDATE_LIMIT - 1]?.score ?? EDIT_CANDIDATE_MIN_SCORE,
       );
       if (score >= EDIT_CANDIDATE_MIN_SCORE) {
-        candidates.push({ lineNumber: index + 1, line, score });
+        candidates.push({ lineNumber: index + firstLineNumber, line, score });
         candidates.sort((left, right) => right.score - left.score);
         candidates.length = Math.min(candidates.length, EDIT_CANDIDATE_LIMIT);
       }
@@ -414,13 +405,6 @@ function getUnsafeFuzzyBoundaryError(path: string, editIndex: number, totalEdits
   );
 }
 
-/**
- * Apply one or more exact-text replacements to LF-normalized content.
- *
- * All edits are matched against the same original content. Replacements are
- * assembled from original spans so offsets remain stable. Fuzzy matching is
- * lookup-only: replacements always splice into the original content.
- */
 function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
   const normalizedEdits = edits.map((edit) => ({
     oldText: normalizeToLF(edit.oldText),
@@ -477,7 +461,6 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
       );
     }
     if (fuzzy && fuzzyFile) {
-      // Uniqueness precedes boundary errors; only accepted fuzzy matches need the source map.
       fuzzyFile.boundaries ??= buildFuzzyBoundaries(normalizedContent, fuzzyFile.text);
       const start = fuzzyFile.boundaries?.[matchIndex]?.start;
       const end = fuzzyFile.boundaries?.[matchIndex + searchText.length]?.end;

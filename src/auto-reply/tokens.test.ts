@@ -1,4 +1,3 @@
-/** Tests silent-reply and heartbeat token parsing helpers. */
 import { describe, it, expect } from "vitest";
 import { isInternalFormattingArtifact } from "./tokens.js";
 

@@ -66,7 +66,6 @@ function assertConfig() {
 async function inspectRows(before) {
   const { getSessionEntryAsync, resolveStorePath } = await sdk("session-store-runtime");
   const { readVisibleSessionTranscriptMessageEntries } = await sdk("session-transcript-runtime");
-  // Bind the fixture store without config loading that could repair the first-hop result.
   const storePath = resolveStorePath(readJson(configPath).session?.store, {
     agentId: "main",
     env: process.env,
@@ -150,7 +149,6 @@ async function withReceiver(run) {
         }
         const connected = (await rpc("node.list", {})).nodes?.filter((row) => row.connected) ?? [];
         assert(connected.length <= 1, "Unexpected second source node");
-        // Device connection can precede the separate command-surface approval.
         if (
           connected.length === 1 &&
           commands.every((command) => connected[0].commands?.includes(command))
@@ -162,7 +160,6 @@ async function withReceiver(run) {
       throw new Error("Source node did not pair");
     });
   } finally {
-    // The same installed node must leave before replacing its package during update.
     if (node?.pid) {
       await stopProcessGroup(node, { graceMs: 5_000, ignoreSignalErrors: true });
     }
@@ -182,7 +179,6 @@ async function assertCatalog(rpc, startNode, sessions) {
     });
     catalog = result.catalogs.find(({ id }) => id === "openclaw");
     assert(catalog, "Receiver omitted OpenClaw catalog");
-    // The shipped baseline reports its first snapshot as CATALOG_LOADING.
     if (catalog.error?.code !== "CATALOG_LOADING") {
       assert.equal(catalog.error, undefined);
     }
@@ -233,7 +229,6 @@ if (mode === "configure") {
         token: { source: "env", provider: "default", id: "GATEWAY_AUTH_TOKEN_REF" },
       },
       controlUi: { enabled: false },
-      // The fixture owns approval; silent local approval would race its pending request IDs.
       nodes: {
         pairing: { autoApproveLocal: false, sshVerify: false },
         commands: { allow: commands },
@@ -244,7 +239,6 @@ if (mode === "configure") {
       defaults: {
         workspace: process.env.OPENCLAW_TEST_WORKSPACE_DIR,
         skipBootstrap: true,
-        // This data-only fixture must not inherit an implicit external agent runtime.
         models: { "openai/*": { agentRuntime: { id: "openclaw" } } },
       },
     },

@@ -67,6 +67,7 @@ struct ChatMessagePhotoStack: View {
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.imageComment) private var imageComment
+    @State private var visits: [String: OpenClawChatImageVisit] = [:]
     @State private var previews: [String: UIImage] = [:]
     @State private var removedPreviews: Set<String> = []
     @State private var failedPreviews: Set<String> = []
@@ -132,8 +133,11 @@ struct ChatMessagePhotoStack: View {
                         .rotationEffect(.degrees(card.angle))
                         .offset(card.offset)
                         .task(id: "\(id):\(ready):\(self.retryGenerations[id, default: 0])") {
-                            await self.loadPreview(page, ready: ready)
+                            let visit = self.visits[id] ?? OpenClawChatImageVisit()
+                            self.visits[id] = visit
+                            await visit.display { await self.loadPreview(page, ready: ready) }
                         }
+                        .onDisappear { self.visits.removeValue(forKey: id)?.cancel() }
                 }
                 Text(label)
                     .font(OpenClawChatTypography.footnote.weight(.medium))

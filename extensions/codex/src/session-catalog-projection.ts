@@ -27,7 +27,6 @@ export class CodexCatalogProjectionCapacityError extends Error {
   }
 }
 
-/** Direct mutations and events share one bound across asynchronous projection work. */
 export class CodexCatalogProjections {
   private active = 0;
 
@@ -48,7 +47,6 @@ export class CodexCatalogProjections {
   }
 }
 
-/** Consumes metadata already bounded by the native transport or rollout projector. */
 export async function projectCodexCatalogPage(
   response: Omit<CodexThreadListResponse, "data"> & { data: CodexCatalogNativeThread[] },
   params: CodexCatalogProjectionParams = {},
@@ -110,7 +108,6 @@ export async function projectCodexCatalogPage(
   }
 }
 
-/** Native activity/path changes invalidate the retained first-user preview. */
 export function canReuseCodexCatalogPreview(
   row: CodexCatalogIndexRow | undefined,
   thread: Pick<CodexThread, "id" | "path" | "updatedAt" | "recencyAt">,
@@ -162,7 +159,6 @@ export async function projectCodexCatalogDeltaPage(
   };
 }
 
-/** Sampled rollout content cannot supersede authoritative native settings. */
 export function mergeCodexCatalogRolloutRow(
   row: CodexCatalogIndexRow,
   existing: CodexCatalogIndexRow | undefined,

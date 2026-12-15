@@ -76,9 +76,6 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
           }
           await assertInventoryCurrent();
           const configuredPaths: string[] = [];
-          // Config can deliberately pin executables/assets from an older generation.
-          // Keep both boot-time users and current references; an incidental path
-          // may retain extra files, which is preferable to breaking a configured tool.
           visitConfigValueTree([params.startupConfig, getRuntimeConfigSnapshot()], (value) => {
             if (typeof value === "string") {
               const trimmed = value.trim();

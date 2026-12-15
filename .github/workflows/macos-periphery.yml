@@ -45,6 +45,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: /scripts/native-protocol-inputs.json
+          sparse-checkout-cone-mode: false
           fetch-tags: false
           persist-credentials: false
           submodules: false
@@ -72,12 +75,17 @@ jobs:
 
             // pull_request checks out GitHub's synthetic merge commit. Its first
             // parent is the exact base tree used to produce the tested result.
-            const result = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            const select = async (output, paths) => {
+              const result = await exec.getExecOutput("git", [
+                "diff-tree", "-r", "--quiet", "--no-renames", "HEAD^1", "HEAD", "--", ...paths,
+              ], { ignoreReturnCode: true, silent: true });
+              if (result.exitCode !== 0 && result.exitCode !== 1) {
+                throw new Error(`git diff-tree failed with exit code ${result.exitCode}`);
+              }
+              core.setOutput(output, String(result.exitCode === 1));
+            };
+
+            await select("should-scan", [
               "apps/macos/",
               ".github/workflows/macos-periphery.yml",
               ".github/workflows/ios-periphery-comment.yml",
@@ -86,18 +94,9 @@ jobs:
               "scripts/lib/swift-toolchain.sh",
               ":(exclude)apps/macos/README.md",
               ":(exclude)apps/macos/AGENTS.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (result.exitCode !== 0 && result.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${result.exitCode}`);
-            }
-            core.setOutput("should-scan", String(result.exitCode === 1));
+            ]);
 
-            const iosResult = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            await select("ios-scan", [
               "apps/ios/",
               "apps/shared/OpenClawKit/Sources/",
               "apps/swabble/Sources/SwabbleKit/",
@@ -123,19 +122,10 @@ jobs:
               ":(exclude)apps/ios/VERSIONING.md",
               ":(exclude)apps/ios/fastlane/SETUP.md",
               ":(exclude)apps/ios/fastlane/metadata/README.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (iosResult.exitCode !== 0 && iosResult.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${iosResult.exitCode}`);
-            }
-            core.setOutput("ios-scan", String(iosResult.exitCode === 1));
+            ]);
 
             const protocolInputs = JSON.parse(require("node:fs").readFileSync("scripts/native-protocol-inputs.json", "utf8"));
-            const sharedResult = await exec.getExecOutput("git", [
-              "diff",
-              "--quiet",
-              "HEAD^1",
-              "HEAD",
-              "--",
+            await select("shared-scan", [
               "apps/ios/",
               "apps/macos/",
               "apps/shared/OpenClawKit/",
@@ -160,11 +150,7 @@ jobs:
               ":(exclude)apps/ios/fastlane/metadata/README.md",
               ":(exclude)apps/macos/README.md",
               ":(exclude)apps/macos/AGENTS.md",
-            ], { ignoreReturnCode: true, silent: true });
-            if (sharedResult.exitCode !== 0 && sharedResult.exitCode !== 1) {
-              throw new Error(`git diff failed with exit code ${sharedResult.exitCode}`);
-            }
-            core.setOutput("shared-scan", String(sharedResult.exitCode === 1));
+            ]);
 
   macos-index:
     name: Build macOS Periphery reports

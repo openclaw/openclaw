@@ -77,7 +77,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
     scope: "session-entry",
   });
   await addToolNotes(harness);
-  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledTimes(2);
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(
@@ -99,7 +99,6 @@ it("does not retain notes for a watched run with no offered utility model", asyn
     agentId: "main",
     notes: [],
   });
-  // Re-establish a miss after the snapshot, then make the utility route eligible.
   await addToolNotes(harness);
   defaults.utilityModel = "restored/small";
   await addToolNotes(harness);
@@ -219,6 +218,33 @@ it("omits tool result bodies while preserving summarized tool arguments", async 
   expect(prompt).not.toContain(runtimeDetail);
   expect(prompt).not.toContain(commandOutput);
   expect(prompt).toContain(toolCommand);
+});
+
+it("accepts a second assessment when the model echoes the previous digest", async () => {
+  const firstAssessment = {
+    headline: "Checking the fix",
+    assessment: "Tests are passing.",
+    health: "on-track" as const,
+  };
+  const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
+    const { previousDigest } = JSON.parse(prompt) as {
+      previousDigest: typeof firstAssessment | null;
+    };
+    return modelMessage(previousDigest ?? firstAssessment);
+  });
+  const harness = createHarness({ completeModel });
+  await startAndAddToolNotes(harness.observer);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 1 });
+
+  await addToolNotes(harness);
+  await advance(12_000);
+  expectBroadcast(harness, { ...firstAssessment, revision: 2 });
+  expect(completeModel).toHaveBeenCalledTimes(2);
+  const secondRequest = JSON.parse(completeModel.mock.calls[1]?.[0].prompt ?? "{}") as {
+    previousDigest?: unknown;
+  };
+  expect(secondRequest.previousDigest).toEqual(firstAssessment);
 });
 
 it("coalesces live completions and cancels in-flight work for the terminal digest", async ({

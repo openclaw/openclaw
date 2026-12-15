@@ -1,4 +1,3 @@
-// Discord tests cover gateway plugin plugin behavior.
 import { EventEmitter } from "node:events";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../../test-support/runtime-spies.js";
@@ -65,8 +64,6 @@ vi.mock("openclaw/plugin-sdk/proxy-capture", async (importOriginal) => ({
   resolveDebugProxySettings: () => ({ enabled: false }),
 }));
 
-// Suite runs isolate=false: a partial factory here poisons the shared module
-// cache for later files in the worker, so spread the real module.
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>();
   return {

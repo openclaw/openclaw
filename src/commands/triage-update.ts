@@ -1,4 +1,3 @@
-// Preserve one failed update as bounded diagnostics across the updater's fresh CLI handoff.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -131,7 +130,6 @@ const createUpdateFailureSchema = <T extends z.ZodRawShape>(stepFields: T) =>
     );
 
 export const updateFailureSchema = createUpdateFailureSchema({});
-// Artifact inventories stay out of the repair-worker wire and bounded prompt contracts.
 const updateFailureArtifactSchema = createUpdateFailureSchema({
   doctorLintFindings: z.array(UpdateDoctorLintFindingSchema).optional(),
   signal: z.string().max(32).nullable().optional(),
@@ -139,7 +137,6 @@ const updateFailureArtifactSchema = createUpdateFailureSchema({
   outputLimitExceeded: z.boolean().optional(),
 });
 
-/** Full UpdateRunResult values satisfy this diagnostic-only projection. */
 export type TriageUpdateFailure = z.infer<typeof updateFailureArtifactSchema>;
 
 export function sanitizeTriageUpdateFailure(
@@ -175,11 +172,9 @@ export function sanitizeTriageUpdateFailure(
     if (Buffer.byteLength(JSON.stringify(redacted)) <= maxBytes) {
       return redacted;
     }
-    // Reserve quotes and the omission marker; escaping also consumes the JSON field budget.
     let budget = maxBytes - 7;
     for (;;) {
       const headBytes = Math.floor(budget / 2);
-      // Separate excerpts from words and redacted tokens so a second pass stays readable.
       const head = truncateUtf8Prefix(redacted, excerpt === "ends" ? headBytes : budget).replace(
         /\s+\S*$/u,
         "",
@@ -219,18 +214,15 @@ export function sanitizeTriageUpdateFailure(
           : undefined,
       },
       384,
-    ).replace(/\s+/gu, " "); // Match the whitespace normalization on compact reread.
+    ).replace(/\s+/gu, " ");
   if (compact) {
     const lint =
       result.steps.findLast((step) => step.doctorLintFindings && isFailedUpdateStep(step)) ??
       result.steps.findLast((step) => step.doctorLintFindings);
     if (lint) {
-      // Released 9.4 preserves this field. Reserve the complete link and receipt
-      // together so a second excerpt cannot cut into the inventory locator.
       const detail = text(errorDetail, Number.MAX_SAFE_INTEGER);
       const receipt = ` Doctor lint receipt: ${lintReceipt(lint)}`;
       let suffix = `${detail ? `. ${detail}` : ""}${receipt}`;
-      // A valid filesystem path can exceed the diagnostic field's entire budget.
       if (768 - Buffer.byteLength(JSON.stringify(suffix)) <= 7) {
         suffix = `. Complete Doctor lint inventory unavailable: diagnostic link exceeds error limit.${receipt}`;
       }
@@ -285,8 +277,6 @@ export function sanitizeTriageUpdateFailure(
           message: text(warning.message, 64, "ends"),
         }))
       : undefined;
-  // Fresh Doctor and config validation append terminal failures. Reserve the latest
-  // warning before earlier errors, and retain it if whole-record pruning is needed.
   const warnings = takePluginErrors(pluginWarnings?.slice(-1));
   const postUpdate = plugins
     ? {
@@ -329,7 +319,6 @@ export function sanitizeTriageUpdateFailure(
     : undefined;
   takePluginErrors(pluginWarnings?.slice(0, -1), true, warnings);
   const failedSteps = result.steps.filter(isFailedUpdateStep);
-  // Recovery steps fail after the first failure; keep the step that started them.
   const trigger = failedSteps.length > 1 ? failedSteps[0] : undefined;
   const latest = new Set([...(trigger ? [trigger] : []), ...failedSteps.slice(-2)]);
   const retained = new Set(
@@ -337,7 +326,6 @@ export function sanitizeTriageUpdateFailure(
       (step) =>
         latest.has(step) ||
         (preserveFindings && step.doctorLintFindings !== undefined) ||
-        // Stored receipt steps no longer carry the producer’s findings array.
         format === "stored",
     ),
   );
@@ -369,7 +357,6 @@ export function sanitizeTriageUpdateFailure(
               : {}),
           }
         : undefined,
-      // Prompt context keeps recent failures; artifacts also retain every lint inventory.
       steps: Array.from(retained, (step) => ({
         name: text(step.name, 64),
         exitCode: step.exitCode,
@@ -378,13 +365,10 @@ export function sanitizeTriageUpdateFailure(
           format !== "prompt" ? (step.signal === null ? null : text(step.signal, 32)) : undefined,
         killed: format !== "prompt" ? step.killed : undefined,
         outputLimitExceeded: format !== "prompt" ? step.outputLimitExceeded : undefined,
-        // Keep both ends of failed-step stderr; stdout keeps its terminal outcome excerpt.
         stderrTail:
           compact && step.doctorLintFindings
             ? lintReceipt(step)
             : text(step.stderrTail, 384, "ends"),
-        // Extract before whitespace folding; keep the error and first 12 frames in
-        // a separate 1 KiB JSON budget, including across artifact/prompt rereads.
         sqliteContentionCallSite: isFailedUpdateStep(step)
           ? text(
               step.sqliteContentionCallSite ??
@@ -410,9 +394,6 @@ export function sanitizeTriageUpdateFailure(
     },
     omittedDetails,
   };
-  // Fit whole records, retaining the latest failed step and at least one plugin cause.
-  // The triggering failure goes last among older records.
-  // Field caps reserve room for these plus identity and restart safety even after JSON escaping.
   if (format === "inventory" && preserveFindings) {
     return sanitized;
   }
@@ -438,18 +419,10 @@ export function sanitizeTriageUpdateFailure(
   return sanitized;
 }
 
-export async function readTriageUpdateFailure(
-  inputPath: string,
-  redaction: SupportRedactionContext,
-): Promise<TriageUpdateFailure> {
-  return (await readTriageUpdateArtifact(inputPath, redaction)).failure;
-}
-
 export async function readTriageUpdateArtifact(
   inputPath: string,
   redaction: SupportRedactionContext,
 ): Promise<{ failure: TriageUpdateFailure; save: () => Promise<string> }> {
-  // Let the descriptor check reject FIFOs without waiting for a writer.
   const flags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   const file = await fs.open(inputPath, flags);
@@ -469,8 +442,6 @@ export async function readTriageUpdateArtifact(
     const serialized = `${JSON.stringify(failure)}\n`;
     const support = path.resolve(redaction.stateDir, "logs", "support");
     const resolved = path.resolve(inputPath);
-    // Only advertise an existing file when its bytes already match a sanitized export.
-    // An imported or older artifact may contain details this reader doesn't recognize.
     if (
       path.dirname(resolved) === support &&
       /^openclaw-update-failure-[\da-f]{8}([-_])[\da-f]{4}\1[\da-f]{4}\1[\da-f]{4}\1[\da-f]{12}\.json$/iu.test(
@@ -515,7 +486,6 @@ async function writeTriageText(
 }
 
 function updateDiagnosticArtifactName(kind: "lint" | "failure", id: string = randomUUID()): string {
-  // Shipped support redactors must not mistake a numeric UUID tail for an account ID.
   return `openclaw-update-${kind}-${id.replaceAll("-", "_")}.json`;
 }
 
@@ -529,7 +499,6 @@ async function writeUpdateFailureLintArtifact(
   return outputPath;
 }
 
-/** Preserve captured failure diagnostics for triage and its printed retry commands. */
 export async function writeTriageUpdateFailure(
   failure: TriageUpdateFailure,
   options: { env?: NodeJS.ProcessEnv; outputPath?: string; assertCurrent?: () => void } = {},
@@ -563,7 +532,6 @@ export async function readPendingTriageUpdateFailure(
   env: NodeJS.ProcessEnv,
   redaction: SupportRedactionContext,
 ): Promise<TriageUpdateFailure | undefined> {
-  // Diagnostic evidence only; the resolution owner selects current ledger history.
   const { readRestartSentinelReadOnly } = await import("../infra/restart-sentinel.js");
   const sentinel = await readRestartSentinelReadOnly(env);
   if (sentinel?.payload.kind !== "update") {

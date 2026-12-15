@@ -8,7 +8,6 @@ export function readTranscriptViewport(element: HTMLElement) {
   };
 }
 
-/** Shared semantic boundary for treating the transcript as settled at its end. */
 export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
 
 export type ChatSessionScrollPosition = {
@@ -72,5 +71,17 @@ export function publishTranscriptScroll(
 ): void {
   for (const observer of transcriptObservers.get(element) ?? []) {
     observer(event);
+  }
+}
+
+export function writeTranscriptScroll(
+  element: HTMLElement,
+  top: number,
+  behavior?: ScrollBehavior,
+) {
+  if (behavior) {
+    element.scrollTo({ top, behavior });
+  } else {
+    element.scrollTop = top;
   }
 }

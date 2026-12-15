@@ -1,4 +1,3 @@
-// Tests shared ACP command helpers for formatting and identifiers.
 import { describe, expect, it } from "vitest";
 import { formatRuntimeOptionsText, parseSpawnInput, parseSteerInput } from "./shared.js";
 

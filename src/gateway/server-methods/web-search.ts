@@ -100,7 +100,6 @@ async function prepareWebSearchStatus(
   if (!scope.ok) {
     return { error: scope.error };
   }
-  // Missing publication is unavailable auth, never permission to reopen storage on a request.
   const authStore = getPreparedRuntimeAuthProfileStoreSnapshot(scope.agentDir) ?? {
     version: AUTH_STORE_VERSION,
     profiles: {},
@@ -109,7 +108,6 @@ async function prepareWebSearchStatus(
   const modelProvider = request.modelProvider?.trim() || defaultModel?.provider;
   const modelId = request.modelId?.trim() || defaultModel?.model;
   if (!modelProvider || !modelId) {
-    // Search routing depends on the model's runtime; without one there is nothing to report.
     return { error: errorShape(ErrorCodes.INVALID_REQUEST, NO_MODEL_CONFIGURED_MESSAGE) };
   }
   const modelRef = { provider: modelProvider, model: modelId };
@@ -204,11 +202,9 @@ async function prepareWebSearchStatus(
     };
     return { status, config, agentDir: scope.agentDir };
   }
-  // A named provider probe verifies that service, independently of a harness's native tools.
   if (provider && selected) {
     status.testProvider = { id: selected.id, label: selected.label };
   }
-  // Use published catalog/auth facts, without starting provider discovery on a Settings read.
   const catalog = await readPreparedCatalog(context, scope.agentId);
   let selectedAuthIssue: string | undefined;
   if (selected?.credentialSource === "auth-profile") {
@@ -364,7 +360,6 @@ function hasSearchAuthority(
   );
 }
 
-// Provider diagnostics may contain reflected credentials or request headers.
 function searchTestError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/401|403|auth|credential|api.?key|secret/i.test(message)) {

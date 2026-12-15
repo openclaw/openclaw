@@ -1,8 +1,3 @@
-/**
- * Internal runtime event prompt formatting.
- * Sanitizes background task completion events into protected runtime-context
- * blocks or plain prompt text.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { labelRuntimeContextText } from "../llm/types.js";
@@ -38,7 +33,6 @@ type AgentTaskCompletionInternalEvent = {
   status: AgentInternalEventStatus;
   statusLabel: string;
   result: string;
-  /** True only when the producer substituted placeholder text for an absent result. */
   noVisibleResult?: boolean;
   modelRouteChange?: string;
   attachments?: AgentGeneratedAttachment[];
@@ -49,19 +43,13 @@ type AgentTaskCompletionInternalEvent = {
 
 type TaskCompletionPromptMode = "plain" | "protected" | "data";
 
-// Status labels embed provider/lifecycle error text ("failed: <cause>",
-// "timed out: <cause>"), which is caller-supplied and unbounded. Keep the
-// single status line short so a large error cannot crowd out the child result
-// or the reply instruction in the parent's prompt.
 const MAX_TASK_COMPLETION_STATUS_LABEL_CHARS = 500;
 const TASK_COMPLETION_STATUS_LABEL_TRUNCATION_MARKER = "…[truncated]";
 
 const MEDIA_DIRECTIVE_CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f\u007f]`, "g");
 
-/** Internal event variants that can be rendered into agent prompt context. */
 export type AgentInternalEvent = AgentTaskCompletionInternalEvent;
 
-/** Collect ordered media descriptors and per-reference trust from internal events. */
 export function collectAgentInternalEventMedia(events: AgentInternalEvent[] | undefined): {
   mediaUrls: string[];
   attachments: NonNullable<AgentInternalEvent["attachments"]>;
@@ -148,7 +136,6 @@ function formatGeneratedMediaDirectiveLines(
   return [
     "Generated media:",
     ...mediaUrls.map((mediaUrl) => {
-      // Delimit literal quotes and suffixes that the unquoted parser treats as serialized output.
       const reference =
         mediaUrl.includes('"') || /[`'\\})\],]$/u.test(mediaUrl) ? `"${mediaUrl}"` : mediaUrl;
       return `MEDIA:${reference}`;
@@ -225,7 +212,6 @@ function formatTaskCompletionEvent(
   return lines.join("\n");
 }
 
-/** Provenance comes from the producer event; child output and labels remain data. */
 export function buildAgentInternalEventContext(
   events?: AgentInternalEvent[],
   supplemental: readonly RuntimeContextFragment[] = [],
@@ -243,7 +229,6 @@ export function buildAgentInternalEventContext(
   ];
 }
 
-/** Format internal runtime events for the protected runtime-context prompt block. */
 export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]): string {
   const blocks = (events ?? [])
     .filter((event) => event.type === "task_completion")
@@ -260,7 +245,6 @@ export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]
   );
 }
 
-/** Tell a completion turn which generated media the host already delivered. */
 export function formatGeneratedMediaDeliveredForPrompt(mediaUrls: string[]): string {
   return labelRuntimeContextText(
     [
@@ -278,7 +262,6 @@ export function formatGeneratedMediaDeliveredForPrompt(mediaUrls: string[]): str
   );
 }
 
-/** Format internal runtime events for plain prompts that lack context delimiters. */
 function formatAgentInternalEventsForPlainPrompt(events?: AgentInternalEvent[]): string {
   return (events ?? [])
     .filter((event) => event.type === "task_completion")
@@ -286,7 +269,6 @@ function formatAgentInternalEventsForPlainPrompt(events?: AgentInternalEvent[]):
     .join("\n\n---\n\n");
 }
 
-/** Remove only the canonical duplicate carried by the existing internal-events API. */
 export function resolveInternalEventPromptBody(
   body: string,
   events: AgentInternalEvent[] | undefined,
@@ -309,7 +291,6 @@ export function resolveInternalEventPromptBody(
   return body;
 }
 
-/** Plain runtimes and transcripts retain the existing visible event representation. */
 export function resolveAcpPromptBody(
   body: string,
   events: AgentInternalEvent[] | undefined,

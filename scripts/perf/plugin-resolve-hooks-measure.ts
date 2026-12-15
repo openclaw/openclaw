@@ -1,11 +1,3 @@
-/**
- * Measure the real plugin loader's process-wide resolve chain with 40 synthetic plugins.
- * Run on each revision: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/plugin-resolve-hooks-measure.ts [iterations=5000] [plugins=40]
- * Reports hook count after boot/replacements/disposal and sampled allocation + CPU
- * for warm host import() calls in separate timing/allocation passes. Append "probe"
- * to count instrumented calls/depth instead of using that run for timings. No Gateway or operator state is accessed.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import inspector from "node:inspector/promises";

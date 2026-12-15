@@ -512,7 +512,6 @@ it("preserves admitted sandbox streams across read markers, projections and late
           ...(unread ? {} : { expectedMarkedUnreadAt: null }),
         };
         let registrationObserved = false;
-        // Native admission and COMMIT are real; register the next turn before reply settlement.
         mocks.afterSessionEntryResult = () => {
           mocks.afterSessionEntryResult = undefined;
           expect(retained.signal.aborted).toBe(false);

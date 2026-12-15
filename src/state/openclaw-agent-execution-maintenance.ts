@@ -36,7 +36,6 @@ type MetadataInput =
       protection: SessionMaintenanceLiveProtection;
     };
 
-/** Metadata preparation and commit share the canonical actor's retained snapshots. */
 export function createAgentDatabaseMaintenanceOwner(context: {
   databaseOptions: ReclamationDatabaseOptions;
   openWriter(): OpenClawAgentDatabase;
@@ -65,8 +64,6 @@ export function createAgentDatabaseMaintenanceOwner(context: {
   const operations = {
     "session.maintenance.prepare": (input: PreparationInput) => {
       const kernel = expectDefined(maintenance, "Session maintenance kernel");
-      // Automatic maintenance coalesces per store. A stopped pass may leave
-      // its bounded snapshot here until the next preparation or ordinary close.
       releasePreparation();
       const prepared = kernel.prepareSessionMaintenanceInWorker({
         kind: "maintenance-plan",
@@ -193,7 +190,6 @@ export function createAgentDatabaseMaintenanceOwner(context: {
         facts: { kind: "agent-startup-fts" },
       });
       const state = { env: context.databaseOptions.env, path: receipt.sharedStatePath };
-      // The shared write fence excludes new leases through Doctor's backed-up repair.
       const changes = runOpenClawStateWriteTransaction((database) => {
         assertCurrent();
         const owners = readActiveOpenClawAgentDatabaseLeasesInDatabase(database.db).filter(
