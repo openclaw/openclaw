@@ -379,12 +379,16 @@ export function planRemember(
         submitted &&
         r.metadata.attribution === input.attribution &&
         importSentenceText(r.body.trim()) === importSentenceText(item.text.trim());
-      const prior = submitted && recorded === undated ? occurrenceEvidence(r.metadata) : undefined;
+      const prior = submitted ? occurrenceEvidence(r.metadata, stored?.citation) : undefined;
+      const sameQuote =
+        quote !== undefined &&
+        prior?.quote !== undefined &&
+        importSentenceText(quote) === importSentenceText(prior.quote);
       if (submitted && recorded === undated && !datedImport) {
         if (quote || prior?.quote) {
           const same =
             quote && prior?.quote
-              ? quote === prior.quote
+              ? sameQuote
               : !ambiguousOccurrence && prior && prior.sha256 === input.importSource?.hash;
           if (r.metadata.attribution !== input.attribution || !same) {
             continue;
@@ -401,14 +405,15 @@ export function planRemember(
         recorded === undated &&
         input.importSource &&
         sameImport &&
-        (!prior?.quote || prior.quote === quote) &&
-        sameImportPassage(
-          input.importSource,
-          prior,
-          item.text,
-          item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
-          Boolean(item.valid_from || item.expires_at),
-        )
+        (prior?.quote
+          ? sameQuote
+          : sameImportPassage(
+              input.importSource,
+              prior,
+              item.text,
+              item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
+              Boolean(item.valid_from || item.expires_at),
+            ))
       ) {
         retained = retained === undefined ? r : null;
         continue;
@@ -433,12 +438,13 @@ export function planRemember(
         if (
           !sameAssertion ||
           !input.importSource ||
-          !sameImportPassage(
-            input.importSource,
-            occurrenceEvidence(r.metadata, stored?.citation),
-            item.text,
-            occurrence ?? r.metadata.due_at ?? r.metadata.valid_from ?? r.metadata.expires_at,
-          )
+          (!sameQuote &&
+            !sameImportPassage(
+              input.importSource,
+              prior,
+              item.text,
+              occurrence ?? r.metadata.due_at ?? r.metadata.valid_from ?? r.metadata.expires_at,
+            ))
         ) {
           continue;
         }

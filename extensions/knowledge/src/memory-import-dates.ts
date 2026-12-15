@@ -96,26 +96,33 @@ export function memoryImportQuote(
   if (!value || !(validSourceDate(value) || isOccurrencePeriod(value))) {
     return undefined;
   }
-  const matches = lines.filter((line) => {
-    const plain = line.replace(listMarker, "");
+  const text = importSentenceText(item.text);
+  const wrapped = importSentenceSpans(lines).filter((span) => span.includes("\n"));
+  const matches = [...lines, ...wrapped].filter((line) => {
+    const plain = importSentenceText(line);
     const entry = datedEntry(plain);
     return entry
-      ? entry.text === item.text && matchesDate(entry.date, value)
-      : plain === value + ": " + item.text;
+      ? entry.text === text && matchesDate(entry.date, value)
+      : plain === value + ": " + text;
   });
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function memoryImportSentences(entries: readonly string[]) {
+function importSentenceSpans(entries: readonly string[]) {
   return entries
     .map((line) => (/^[ \t]*#{1,6}\s/u.test(line) ? "" : line))
     .join("\n")
     .split(/\n(?:[ \t]*\n|(?=[ \t]*(?:[-*+]|\d+[.)])\s))/u)
-    .flatMap((paragraph) =>
-      Array.from(segmenter.segment(paragraph.replace(listMarker, "").replaceAll("\n", " ")), (s) =>
-        s.segment.trim(),
-      ),
-    );
+    .flatMap((paragraph) => {
+      const raw = paragraph.replace(listMarker, "");
+      return Array.from(segmenter.segment(raw.replaceAll("\n", " ")), ({ index, segment }) =>
+        raw.slice(index, index + segment.length).trim(),
+      );
+    });
+}
+
+export function memoryImportSentences(entries: readonly string[]) {
+  return importSentenceSpans(entries).map(importSentenceText);
 }
 
 export function importSentenceText(text: string) {
