@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
+import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
@@ -14,6 +15,8 @@ import {
   isNamedProfile,
   parseGatewayPortEnvValue,
   resolveConfigPathCandidate,
+  resolveLegacyStateDirs,
+  resolveNewStateDir,
   resolveStateDir,
 } from "../config/paths.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
@@ -411,7 +414,7 @@ export async function resolveLegacySystemdUninstallTarget(
       unitName,
       "--all",
       "--property=FragmentPath,ConsistsOf,RequiredBy,RequisiteOf,BoundBy,PropagatesStopTo,OnSuccess,SuccessAction,FailureAction",
-      "--property=ActiveState,SubState,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
+      "--property=ActiveState,SubState,MainPID,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
     ],
     5000,
   );
@@ -446,7 +449,7 @@ export async function resolveLegacySystemdUninstallTarget(
     return retained;
   }
 
-  const home = resolveDaemonHomeDir(env);
+  const home = os.userInfo().homedir;
   if (!isPathInside(home, unitPath)) {
     return retained;
   }
@@ -464,14 +467,69 @@ export async function resolveLegacySystemdUninstallTarget(
   if (
     command?.sourcePath !== unitPath ||
     command.stateIdentityUnverified ||
-    hasGatewayServiceLauncherOverride(command) ||
-    (await systemdInstallationIdentity({ HOME: home, ...command.environment })) !==
-      (await systemdInstallationIdentity(env))
+    hasGatewayServiceLauncherOverride(command)
+  ) {
+    return retained;
+  }
+  const { programArguments, workingDirectory } = command;
+  const entry = resolveServiceEntrypointIndex(programArguments);
+  if (
+    entry === undefined ||
+    !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
+  ) {
+    return retained;
+  }
+  const identity = classifyOpenClawArgv(programArguments, {
+    command: "gateway",
+    cwd: workingDirectory,
+    requirePackageIdentity: true,
+  });
+  const selector = /^(?:OPENCLAW|CLAWDBOT)_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/u;
+  const serviceEnv: GatewayServiceEnv = { HOME: home, ...command.environment };
+  if (identity.kind !== "openclaw") {
+    const script = programArguments[entry];
+    const runtime = programArguments[0] ?? "";
+    if (
+      (!isNodeRuntime(runtime) && !isBunRuntime(runtime)) ||
+      !script ||
+      !path.isAbsolute(script) ||
+      !(await fs.stat(script).catch(ignoreMissingPath))?.isFile() ||
+      (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) !==
+        "clawdbot" ||
+      Object.keys(serviceEnv).some((key) => selector.test(`${key}=`))
+    ) {
+      return retained;
+    }
+    const serviceHome = () => serviceEnv.HOME ?? home;
+    const [legacy] = resolveLegacyStateDirs(serviceHome);
+    const migrated = legacy && (await fs.realpath(legacy).catch(ignoreMissingPath));
+    const current = await fs.realpath(resolveNewStateDir(serviceHome)).catch(ignoreMissingPath);
+    if (!migrated || migrated !== current) {
+      return retained;
+    }
+  }
+  if (
+    (await systemdInstallationIdentity(serviceEnv)) !== (await systemdInstallationIdentity(env))
   ) {
     return retained;
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {
+    const pid = parseStrictPositiveInteger(unit.mainpid);
+    const launch =
+      pid && (await fs.readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined));
+    if (!launch) {
+      return retained;
+    }
+    for (const assignment of launch.split("\0")) {
+      const key = assignment.slice(0, assignment.indexOf("="));
+      if (
+        (key === "HOME" || key === "USERPROFILE" || selector.test(assignment)) &&
+        assignment.slice(key.length + 1) !== serviceEnv[key]
+      ) {
+        return retained;
+      }
+    }
     const started = await execSystemctlUser(
       { ...env, LC_ALL: "C" },
       ["show", unitName, "--property=ExecMainStartTimestamp", "--value", "--timestamp=us+utc"],
@@ -498,34 +556,18 @@ export async function resolveLegacySystemdUninstallTarget(
   if (manager.termination !== "exit" || manager.code !== 0) {
     throw new Error(inspectionFailed);
   }
-  if (/^OPENCLAW_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/mu.test(manager.stdout)) {
-    return retained;
-  }
-  const { programArguments, workingDirectory } = command;
-  const entry = resolveServiceEntrypointIndex(programArguments);
   if (
-    entry === undefined ||
-    !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
+    manager.stdout
+      .split("\n")
+      .some(
+        (line) =>
+          selector.test(line) ||
+          (!command.environment.HOME && line.startsWith("HOME=") && line !== `HOME=${home}`),
+      )
   ) {
     return retained;
   }
-  const identity = classifyOpenClawArgv(programArguments, {
-    command: "gateway",
-    cwd: workingDirectory,
-    requirePackageIdentity: true,
-  });
-  if (identity.kind === "openclaw") {
-    return target;
-  }
-  const script = programArguments[entry];
-  const runtime = programArguments[0] ?? "";
-  return (isNodeRuntime(runtime) || isBunRuntime(runtime)) &&
-    script &&
-    path.isAbsolute(script) &&
-    (await fs.stat(script).catch(ignoreMissingPath))?.isFile() &&
-    (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) === "clawdbot"
-    ? target
-    : retained;
+  return target;
 }
 
 export async function resolveLegacySystemdInstallUnit(

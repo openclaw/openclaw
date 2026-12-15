@@ -653,6 +653,7 @@ async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
 export async function uninstallSystemdService({
   env,
   stdout,
+  warn = (message: string) => stdout.write(`${message}\n`),
 }: GatewayServiceManageArgs): Promise<void> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
@@ -709,7 +710,7 @@ export async function uninstallSystemdService({
           target === "running"
             ? "The old service is still running."
             : "The old service was left unchanged.";
-        stdout.write(`${message} To check it, run systemctl --user status ${legacyName}\n`);
+        warn(`${message} To check it, run systemctl --user status ${legacyName}`);
       } else if (target) {
         await uninstallUserSystemdGatewayUnit({
           env: {

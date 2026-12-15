@@ -1739,6 +1739,11 @@ describe("systemd service install and uninstall", () => {
     ["owned", true],
     ["owned", false],
     ["historical", false],
+    ["separate", false],
+    ["clawdbot-config", false],
+    ["removed-setting", true],
+    ["shell-home", false],
+    ["manager-home", false],
     ["custom", false],
     ["shared", false],
     ["profile", true],
@@ -1760,6 +1765,18 @@ describe("systemd service install and uninstall", () => {
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
       const name = "clawdbot-gateway.service";
+      const account = os.userInfo();
+      vi.spyOn(os, "userInfo").mockReturnValue({
+        ...account,
+        homedir: kind === "shell-home" ? account.homedir : env.HOME!,
+      });
+      const readFile = fs.readFile.bind(fs);
+      vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        if (args[0] === "/proc/4242/environ") {
+          return kind === "removed-setting" ? "OPENCLAW_STATE_DIR=/work\0" : `HOME=${env.HOME}\0`;
+        }
+        return await readFile(...args);
+      });
       const dir = path.dirname(unitPath);
       if (kind === "shared") {
         await fs.rmdir(dir);
@@ -1773,8 +1790,19 @@ describe("systemd service install and uninstall", () => {
       if (kind === "custom") {
         await writeUnit(stale, "unrelated unit");
       }
+      const inactive = kind === "foreign" || kind === "manager-home";
       const packageRoot = path.join(env.HOME!, "package");
-      const historical = kind === "historical";
+      const historical = ["historical", "separate", "clawdbot-config"].includes(kind);
+      if (historical) {
+        const state = path.join(env.HOME!, ".openclaw");
+        const legacyState = path.join(env.HOME!, ".clawdbot");
+        await fs.mkdir(state);
+        if (kind === "separate") {
+          await fs.mkdir(legacyState);
+        } else {
+          await fs.symlink(state, legacyState, "junction");
+        }
+      }
       const entry = path.join(packageRoot, historical ? "dist/entry.js" : "openclaw.mjs");
       await writeUnit(
         path.join(packageRoot, "package.json"),
@@ -1785,7 +1813,7 @@ describe("systemd service install and uninstall", () => {
       const foreign = ["/usr/bin/sleep", "3600"];
       const source = kind === "foreign" ? foreign : owned;
       const effective = kind === "foreign" || kind === "override" ? foreign : owned;
-      const removed = kind === "owned" || historical || kind === "custom";
+      const removed = ["owned", "historical", "custom"].includes(kind);
       const definition =
         `[Service]\nExecStart=${source.map((arg) => JSON.stringify(arg)).join(" ")}\n` +
         (kind === "also" ? "[Install]\nAlso=other.service\n" : "");
@@ -1797,7 +1825,12 @@ describe("systemd service install and uninstall", () => {
       mockManager({
         programArguments: effective,
         fragmentPath: legacy,
-        environment: kind === "profile" ? ["OPENCLAW_PROFILE=work"] : [],
+        environment:
+          kind === "profile"
+            ? ["OPENCLAW_PROFILE=work"]
+            : kind === "clawdbot-config"
+              ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
+              : [],
       });
       const manager = expectDefined(execFileMock.getMockImplementation(), "manager fixture");
       execFileMock.mockImplementation(async (command, args, options) => {
@@ -1805,6 +1838,9 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
+          if (kind === "manager-home") {
+            return nativeExit("HOME=/other/home");
+          }
           return nativeExit(kind === "inherited-state" ? "OPENCLAW_STATE_DIR=/other/state\n" : "");
         }
         if (args.includes("show") && args.includes(name)) {
@@ -1826,8 +1862,9 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
-              `ActiveState=${kind === "foreign" ? "inactive" : "active"}`,
-              `SubState=${kind === "foreign" ? "dead" : "running"}`,
+              "MainPID=4242",
+              `ActiveState=${inactive ? "inactive" : "active"}`,
+              `SubState=${inactive ? "dead" : "running"}`,
               `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
