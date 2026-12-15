@@ -205,14 +205,14 @@ it.each([
   { base: "Puck", talk: "Leda", request: " Aoede ", voice: "Aoede" },
 ])("preserves Talk voice precedence ($base, $talk, $request)", async (voices) => {
   const talkProviderConfig = { voiceId: voices.talk, modelId: "google/gemini-3.1-flash-tts" };
-  const providerConfig = await provider.resolveTalkConfig?.({
+  const providerConfig = provider.resolveTalkConfig?.({
     cfg: {},
     baseTtsConfig: { providers: { google: config({ voiceName: voices.base }) } },
     talkProviderConfig,
     timeoutMs: 10_000,
   });
   expect(providerConfig).toBeDefined();
-  const providerOverrides = await provider.resolveTalkOverrides?.({
+  const providerOverrides = provider.resolveTalkOverrides?.({
     talkProviderConfig,
     params: { voiceId: voices.request, modelId: "  " },
   });
