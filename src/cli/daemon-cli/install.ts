@@ -269,6 +269,15 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     const resolved = await realpathViaExistingPrefix(file);
     return resolved && !isPathInside(npmRoot, file) && !isPathInside(npmRoot, resolved);
   };
+  const caBundle = resolveEnvironmentValue(command?.environment, "NODE_EXTRA_CA_CERTS", "win32");
+  if (
+    caBundle &&
+    (path.normalize(caBundle) !== path.resolve(caBundle) || !(await outsideNpm(caBundle)))
+  ) {
+    throw new Error(
+      "Keep the Gateway certificate bundle outside the npm package. Set NODE_EXTRA_CA_CERTS in the saved launcher to its absolute path and retry the switch to Git.",
+    );
+  }
   for (const target of savedScript?.outputPaths ?? []) {
     const file = target.replace(/^%USERPROFILE%(?=[\\/])/iu, (key) => savedEnv.USERPROFILE ?? key);
     if (

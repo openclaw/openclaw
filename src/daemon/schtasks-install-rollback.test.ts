@@ -578,6 +578,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     EMPTY_VALUE: "",
   };
   const argv = [runtimePath, "--max-old-space-size=2048", previous, "gateway", "--port", "19437"];
+  const caBundle = path.join(root, "custom-ca.pem");
   const logTarget = "%USERPROFILE%\\.openclaw\\logs\\gateway-stdout.log";
   const content = buildTaskScript({ programArguments: argv, workingDirectory: root, environment })
     .replace(
@@ -586,6 +587,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         "@echo off",
         renderCmdSetAssignment("PATH", environment.PATH),
         renderCmdSetAssignment("CUTOVER_TASK_ONLY", "saved"),
+        renderCmdSetAssignment("NODE_EXTRA_CA_CERTS", caBundle),
         renderCmdSetAssignment("OPENCLAW_CONFIG_READONLY", "1"),
         'set "EMPTY_VALUE="',
         "",
@@ -721,6 +723,17 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/stop.*gateway.*disabled.*retry/iu));
     await expectOriginalLauncher();
     running = false;
+    const oldBundle = path.join(npm, "custom-ca.pem");
+    await fs.writeFile(oldBundle, "fixture");
+    const unsafe = content.replace(caBundle, path.join(savedHome, "npm", "custom-ca.pem"));
+    await writeLauncher(unsafe);
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(
+      /NODE_EXTRA_CA_CERTS.*retry/iu,
+    );
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(unsafe);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.rename(oldBundle, caBundle);
     await fs.writeFile(doctorProof + ".fail", "");
     await writeLauncher(withState(state + path.sep));
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
