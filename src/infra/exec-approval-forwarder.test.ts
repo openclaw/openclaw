@@ -431,7 +431,7 @@ describe("exec approval forwarder", () => {
         expect(text).toContain(`Change:\n\x60\x60\x60\x60\n${description}\n\x60\x60\x60\x60\n`);
         const markdown = markdownToIR(text);
         const code = markdown.styles.find((span) => span.style === "code_block");
-        expect(code && markdown.text.slice(code.start, code.end)).toBe(description);
+        expect(code && markdown.text.slice(code.start, code.end)).toBe(`${description}\n`);
         expect(text).toContain("/approve system-agent:req-1 allow-once|deny");
       });
 
