@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
 import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 
 const linuxRunnerTest = it.skipIf(process.platform === "win32");
 
@@ -31,7 +32,8 @@ if (path.basename(process.argv[1]) === "gh") {
     const endpoint = args.at(-1);
     const organization = endpoint.startsWith("orgs/");
     if (process.env.GH_TOKEN !== (organization ? "app-token" : "workflow-token")) process.exit(91);
-    if (endpoint.includes("/artifacts")) console.log(JSON.stringify([{artifacts: []}, ...history.artifacts.map(artifact => ({artifacts: [artifact]}))]));
+    if (endpoint.endsWith("/zip")) process.stdout.write(fs.readFileSync(path.join(root, "artifact-" + endpoint.match(/artifacts\\/(\\d+)\\/zip/)[1] + ".zip")));
+    else if (endpoint.includes("/artifacts")) console.log(JSON.stringify([{artifacts: []}, ...history.artifacts.map(artifact => ({artifacts: [artifact]}))]));
     else if (endpoint.includes("/jobs")) console.log(JSON.stringify([{jobs: []}, {jobs: history.jobs[endpoint.match(/attempts\\/(\\d+)\\//)[1]] || []}]));
     else if (organization) console.log(JSON.stringify([{runners: []}, {runners: history.runners || []}]));
     else process.exit(92);
@@ -124,8 +126,18 @@ if (args.includes("deletion")) {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as string[]);
-  const history = (data: unknown) =>
-    writeFileSync(join(root, "history.json"), JSON.stringify(data));
+  const history = (data: {
+    artifacts: { id: number; file: string; receipt: unknown; size_in_bytes?: number }[];
+    jobs: Record<string, unknown[]>;
+    runners?: { name: string }[];
+  }) => {
+    const artifacts = data.artifacts.map((artifact) => {
+      const archive = makeStoredZip({ [artifact.file]: JSON.stringify(artifact.receipt) });
+      writeFileSync(join(root, `artifact-${artifact.id}.zip`), archive);
+      return { ...artifact, size_in_bytes: artifact.size_in_bytes ?? archive.length };
+    });
+    writeFileSync(join(root, "history.json"), JSON.stringify({ ...data, artifacts }));
+  };
   const freshJob = () => {
     rmSync(join(root, "boat-" + role + "-runner.json"), { force: true });
     writeFileSync(output, "");
@@ -167,6 +179,7 @@ function recoveryFixture() {
     id: index + 1,
     name: `boat-release-123-1-decision-${kind}`,
     expired: false,
+    size_in_bytes: undefined as number | undefined,
     workflow_run: { id: 123, head_sha: "f".repeat(40) },
     file: `boat-decision-${kind}.json`,
     receipt: authenticatedFixtureReceipt(JSON.parse(f.value(kind))),
@@ -238,6 +251,28 @@ linuxRunnerTest("refuses artifact authentication after the hosted key changes", 
   const result = f.recover("2", { BOAT_API_KEY: "rotated-fixture-key" });
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("not authenticated");
+  expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
+});
+
+linuxRunnerTest("refuses oversized archives before downloading them", () => {
+  const f = recoveryFixture();
+  expectDefined(f.history.artifacts[0], "VM artifact").size_in_bytes = 65537;
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("archive identity or size is invalid");
+  expect(f.calls().some((args) => args.at(-1)?.endsWith("/zip") || args[1] === "download")).toBe(
+    false,
+  );
+});
+
+linuxRunnerTest("bounds expanded receipt bytes before authentication", () => {
+  const f = recoveryFixture();
+  expectDefined(f.history.artifacts[0], "VM artifact").receipt = authenticatedFixtureReceipt(
+    "x".repeat(4096),
+  );
+  const result = f.recover();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("ZIP entry is too large");
   expect(f.calls().some((args) => args.includes("delete") || args[1] === "unregister")).toBe(false);
 });
 

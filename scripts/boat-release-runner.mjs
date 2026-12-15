@@ -4,16 +4,15 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
-  lstatSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-archive.mjs";
 
 const [command, role] = process.argv.slice(2);
 if (
@@ -193,7 +192,7 @@ function githubCollection(endpoint, field, token) {
   return entries;
 }
 
-function downloadReceipt(artifact, kind, root, previous) {
+function downloadReceipt(artifact, kind, previous) {
   if (
     artifact.expired !== false ||
     artifact.workflow_run?.id !== Number(env.GITHUB_RUN_ID) ||
@@ -203,38 +202,37 @@ function downloadReceipt(artifact, kind, root, previous) {
       `Original Boat ${kind} artifact for attempt ${previous} is unavailable or belongs to another source; reconcile that allocation and start a new workflow run.`,
     );
   }
-  const directory = mkdtempSync(join(root, `${kind}-`));
-  const downloaded = run(
+  const maxArchiveBytes = 64 * 1024;
+  if (
+    !Number.isSafeInteger(artifact.id) ||
+    artifact.id <= 0 ||
+    !Number.isSafeInteger(artifact.size_in_bytes) ||
+    artifact.size_in_bytes <= 0 ||
+    artifact.size_in_bytes > maxArchiveBytes
+  ) {
+    throw new Error(`Original Boat ${kind} archive identity or size is invalid.`);
+  }
+  const downloaded = spawnSync(
     "gh",
-    [
-      "run",
-      "download",
-      env.GITHUB_RUN_ID,
-      "--repo",
-      env.GITHUB_REPOSITORY,
-      "--name",
-      artifact.name,
-      "--dir",
-      directory,
-    ],
-    60_000,
-    undefined,
-    { ...childEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+    ["api", `repos/${env.GITHUB_REPOSITORY}/actions/artifacts/${artifact.id}/zip`],
+    {
+      env: { ...childEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+      timeout: 60_000,
+      maxBuffer: maxArchiveBytes,
+    },
   );
   if (downloaded.error || downloaded.status !== 0) {
     throw new Error(`Original Boat ${kind} receipt could not be downloaded.`);
   }
   const file = `boat-${role}-${kind}.json`;
-  const entries = readdirSync(directory);
-  if (entries.length !== 1 || entries[0] !== file) {
-    throw new Error(`Original Boat ${kind} artifact contains unexpected files.`);
-  }
-  const path = join(directory, file);
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size > 4096) {
-    throw new Error(`Original Boat ${kind} receipt is not a bounded regular file.`);
-  }
-  return authenticateReceipt(readFileSync(path, "utf8"), kind, previous);
+  const files = inspectActionsArtifactZipWithPolicy(downloaded.stdout, {
+    expectedEntries: [file],
+    maxArchiveBytes,
+    maxCompressedEntryBytes: () => maxArchiveBytes,
+    maxEntryBytes: () => 4096,
+    maxExpandedBytes: 4096,
+  });
+  return authenticateReceipt(files.get(file).toString("utf8"), kind, previous);
 }
 
 function recover() {
@@ -301,11 +299,11 @@ function recover() {
         );
       }
       const expected = allocationIdentity(String(previous));
-      const vm = downloadReceipt(vmArtifact, "vm", root, previous);
+      const vm = downloadReceipt(vmArtifact, "vm", previous);
       vmReceipt(vm, expected.leaseID);
       let runner = "";
       if (runnerArtifact) {
-        runner = downloadReceipt(runnerArtifact, "runner", root, previous);
+        runner = downloadReceipt(runnerArtifact, "runner", previous);
         runnerReceipt(runner, expected);
       } else {
         const runners = githubCollection(
