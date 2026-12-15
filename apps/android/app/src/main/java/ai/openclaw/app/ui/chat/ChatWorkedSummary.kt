@@ -312,8 +312,8 @@ private fun workedToolOutcomes(
   val tools = linkedMapOf<Pair<String, String>, ChatToolActivity>()
   for (index in work) {
     val group = rows[index] as? ChatTimelineItem.ToolActivity ?: continue
-    group.tools.forEachIndexed { toolIndex, tool ->
-      if (tool.activity?.suppressChannelProgress != true) tools[group.disclosureKey to group.toolKeys[toolIndex]] = tool
+    group.tools.forEach { (key, tool) ->
+      if (tool.activity?.suppressChannelProgress != true) tools[group.disclosureKey to key] = tool
     }
   }
   // Prepared outcomes supersede raw error flags, including cleared or hidden facts.
