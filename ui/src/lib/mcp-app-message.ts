@@ -15,7 +15,7 @@ import { encodeTextAsDataUrl } from "../pages/chat/components/chat-attachment-te
 import { chatAttachmentFromDataUrl } from "../pages/chat/components/chat-attachments.ts";
 import { base64ToBytes } from "./bytes-base64.ts";
 import type { ChatAttachment } from "./chat/chat-types.ts";
-import { mcpAppMessageText } from "./mcp-app-message-content.ts";
+import { mcpAttachment, mcpAppMessageText } from "./mcp-app-message-content.ts";
 
 registerMcpAppEnglish();
 
@@ -60,33 +60,27 @@ export function mcpAppMessageInput(
     );
   try {
     for (const block of content) {
-      const title = block._meta?.["openai/title"];
-      if (block.type === "text") {
-        if (typeof title === "string" && title.trim()) {
-          attachText(block.text, title.trim());
-        }
-      } else if (block.type === "resource_link") {
-        attachText(JSON.stringify(block, null, 2), block.title?.trim() || block.name);
-      } else if (block.type === "resource" && "text" in block.resource) {
-        attachText(
-          JSON.stringify(block.resource, null, 2),
-          typeof title === "string" && title.trim() ? title.trim() : block.resource.uri,
-        );
-      } else if (block.type === "resource" && "blob" in block.resource) {
-        const resource = block.resource;
-        const binary = base64ToBytes(resource.blob);
+      const part = mcpAttachment(block);
+      if (part === null) {
+        throw new Error(t("mcpApp.errors.requestFailed"));
+      }
+      if (!part) {
+        continue;
+      }
+      if (part.kind === "text") {
+        attachText(part.value, part.name);
+      } else if (part.kind === "binary") {
+        const binary = base64ToBytes(part.value);
         const file = new File(
           [binary],
-          typeof title === "string"
-            ? title
-            : resource.uri.split("/").at(-1) || t("mcpApp.resourceContent"),
-          { type: resource.mimeType || "application/octet-stream" },
+          part.name ?? (part.uri.split("/").at(-1) || t("mcpApp.resourceContent")),
+          { type: part.mimeType || "application/octet-stream" },
         );
-        attachFile(file, () => `data:${file.type};base64,${resource.blob}`, file.name);
-      } else if (block.type === "image") {
+        attachFile(file, () => `data:${file.type};base64,${part.value}`, file.name);
+      } else {
         const attachment = chatAttachmentFromDataUrl(
-          `data:${block.mimeType};base64,${block.data}`,
-          typeof title === "string" ? title : t("mcpApp.imageContent"),
+          `data:${part.mimeType};base64,${part.value}`,
+          part.name ?? t("mcpApp.imageContent"),
           resolveChatAttachmentLimits(context.gateway.snapshot.hello?.policy),
           bytes,
         );
@@ -95,8 +89,6 @@ export function mcpAppMessageInput(
         }
         bytes += attachment.sizeBytes ?? 0;
         attachments.push(attachment);
-      } else {
-        throw new Error(t("mcpApp.errors.requestFailed"));
       }
     }
     return { text, attachments, createdAt: Date.now() };

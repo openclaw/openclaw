@@ -14,35 +14,79 @@ export function mcpAppMessageText(content: readonly ContentBlock[]): string {
     .join("\n\n");
 }
 
-// Count the files created by prepareMcpAppMessage, not the JSON transport envelope.
+// Both the review banner and the sender use the same attachment representation.
+export function mcpAttachment(block: ContentBlock) {
+  const rawTitle = block._meta?.["openai/title"];
+  const title = typeof rawTitle === "string" ? rawTitle : undefined;
+  switch (block.type) {
+    case "text":
+      return title?.trim()
+        ? { kind: "text" as const, value: block.text, name: title.trim() }
+        : undefined;
+    case "resource_link":
+      return {
+        kind: "text" as const,
+        value: JSON.stringify(block, null, 2),
+        name: block.title?.trim() || block.name,
+      };
+    case "resource":
+      if ("text" in block.resource) {
+        return {
+          kind: "text" as const,
+          value: JSON.stringify(block.resource, null, 2),
+          name: title?.trim() || block.resource.uri,
+        };
+      }
+      if ("blob" in block.resource) {
+        return {
+          kind: "binary" as const,
+          value: block.resource.blob,
+          name: title,
+          mimeType: block.resource.mimeType,
+          uri: block.resource.uri,
+        };
+      }
+      break;
+    case "image":
+      return {
+        kind: "image" as const,
+        value: block.data.replace(/\s+/g, ""),
+        name: title,
+        mimeType: block.mimeType,
+      };
+  }
+  return null;
+}
+
 export function summarizeMcpMessage(content: readonly ContentBlock[]) {
   let count = 0;
   let bytes = 0;
   let firstBody = "";
   for (const block of content) {
-    const title = block._meta?.["openai/title"];
     if (block.type === "text") {
       firstBody ||= block.text;
-      if (typeof title !== "string" || !title.trim()) {
-        continue;
-      }
-      bytes += new Blob([block.text]).size;
-    } else if (block.type === "resource_link") {
-      bytes += new Blob([JSON.stringify(block, null, 2)]).size;
-    } else if (block.type === "resource" && "text" in block.resource) {
+    }
+    if (block.type === "resource" && "text" in block.resource) {
       firstBody ||= block.resource.text;
-      bytes += new Blob([JSON.stringify(block.resource, null, 2)]).size;
-    } else if (block.type === "resource" && "blob" in block.resource) {
-      bytes += estimateBase64DecodedBytes(block.resource.blob);
-    } else if (block.type === "image") {
-      bytes += estimateBase64DecodedBytes(block.data);
-    } else {
+    }
+    const part = mcpAttachment(block);
+    if (!part) {
       continue;
     }
+    bytes +=
+      part.kind === "text"
+        ? new Blob([part.value]).size
+        : estimateBase64DecodedBytes(part.value.replace(/\s+/g, ""));
     count++;
   }
   const body = mcpAppMessageText(content) || firstBody;
-  const prefix = body.slice(0, 200);
+  let prefix = "";
+  for (const point of body) {
+    if (prefix.length + point.length > 200) {
+      break;
+    }
+    prefix += point;
+  }
   const excerpt =
     revealInvisibleConfirmChars(JSON.stringify(prefix)).slice(1, -1) +
     (body.length > prefix.length ? "…" : "");

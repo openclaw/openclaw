@@ -86,7 +86,9 @@ it("allows inspection of the last page and return to the first before approval",
   await waitForSolid(() => expect(dialog.textContent).toContain("END"));
   expect(dialog.textContent).toContain("Page 2 of 2");
   mounted.getByRole("button", { name: "Previous page" }).click();
-  await waitForSolid(() => expect(dialog.textContent).toContain("START"));
+  await waitForSolid(() => expect(dialog.textContent).toContain("Page 1 of 2"));
+  expect(dialog.querySelector(".mcp-app-confirm__preview")?.textContent).toContain("START");
+  expect(dialog.textContent).not.toContain("END");
   mounted.getByRole("button", { name: "Cancel" }).click();
   await expect(decision).resolves.toBe(false);
 });
