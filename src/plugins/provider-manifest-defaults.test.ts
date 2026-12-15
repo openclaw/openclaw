@@ -157,9 +157,9 @@ describe("manifest profile default source", () => {
     const prepared = prepare({ ...manifestOnly, ...overrides, modelCatalog });
     expect(prepared.defaults).toBeUndefined();
     expect(prepared.modelCatalog).toBe(modelCatalog);
-    const row = prepared.modelCatalog?.providers?.fixture?.models[0];
-    expect(row?.compat?.defaultThinkingLevel).toBe("low");
-    expect(captureProfileDefaultSources([row?.compat])).toEqual([]);
+    const unmarked = prepared.modelCatalog?.providers?.fixture?.models[0];
+    expect(unmarked?.compat?.defaultThinkingLevel).toBe("low");
+    expect(captureProfileDefaultSources([unmarked?.compat])).toEqual([]);
   });
 
   it.each([
