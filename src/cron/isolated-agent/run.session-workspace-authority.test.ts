@@ -32,8 +32,6 @@ import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { CronJobCreate } from "../types.js";
 import {
@@ -102,21 +100,7 @@ it.each([
     foreign || scenario === "foreign-unbound" || scenario === "operator" ? foreignKey : SESSION;
   const config = await prepareAuthorityConfig({
     tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"], fs: { workspaceOnly: true } },
-    gateway: {
-      roles: {
-        default: "workspace-operator",
-        definitions: {
-          "workspace-operator": {
-            scopes: ["operator.admin"],
-            agents: "*",
-            sessions: { others: "write" },
-          },
-        },
-      },
-    },
   });
-  await setCanonicalUserProfileRole(workspaceOwner().id, "workspace-operator");
-  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const managedRoot = scenario.includes("managed")
     ? tempDirs.make("cron-managed-workspace-")
     : undefined;

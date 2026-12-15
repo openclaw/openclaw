@@ -56,6 +56,18 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
+export function hasTransferredCronOwner(
+  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
+): boolean {
+  if (!job.ownerProfileId) {
+    return false;
+  }
+  const creator = job.createdActor;
+  return (
+    creator?.type !== "human" || creator.source !== "profile" || creator.id !== job.ownerProfileId
+  );
+}
+
 export function isCronScriptClonerSource(
   job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
   source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,

@@ -1,5 +1,4 @@
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
-import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
@@ -10,6 +9,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { hasTransferredCronOwner } from "./human-owner.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -142,7 +142,6 @@ export type ScheduledAdmissionFacts = Readonly<{
   resolvedToolsAllow?: readonly string[];
   parentRow?: ScheduledParentRowFacts;
   requesterCheck?: Readonly<{ owner: boolean }>;
-  operatorGrant?: Pick<TurnGrant, "owner">;
 }>;
 
 type ScheduledParentUnavailableReason = "removed" | "archived" | "worktree-missing";
@@ -280,30 +279,28 @@ function resolveAuthority(
     basis,
     ...(admissionSource ? { admissionSource } : {}),
   });
-  if (facts.trigger === "cron" && facts.operatorGrant) {
-    return withSource(facts.operatorGrant.owner, "operator-source");
-  }
   if (facts.trigger === "cron" && job.operatorSource) {
     return withSource(facts.requesterCheck?.owner === true, "operator-source");
   }
-  if (facts.trigger === "cron") {
-    const requester = resolveScheduledRequester(job);
+  if (facts.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
+    const owner = facts.requesterCheck?.owner === true;
+    return withSource(owner, owner ? "profile-role" : "none");
+  }
+  if (principal.kind === "parent") {
+    const { requester } = principal;
     if (requester.kind === "unknown") {
-      if (principal.kind === "parent") {
-        return job.scheduledToolPolicy?.mode === "trusted"
-          ? withSource(true, "trusted-policy")
-          : withSource(false, "none");
-      }
-    } else {
-      const owner = facts.requesterCheck?.owner === true;
-      const basis =
-        requester.kind === "operator-source"
-          ? "operator-source"
-          : requester.kind === "channel"
-            ? "channel-owner"
-            : "profile-role";
-      return withSource(owner, owner ? basis : "none");
+      return job.scheduledToolPolicy?.mode === "trusted"
+        ? withSource(true, "trusted-policy")
+        : withSource(false, "none");
     }
+    const owner = facts.requesterCheck?.owner === true;
+    const basis =
+      requester.kind === "operator-source"
+        ? "operator-source"
+        : requester.kind === "channel"
+          ? "channel-owner"
+          : "profile-role";
+    return withSource(owner, owner ? basis : "none");
   }
   if (principal.kind === "unbound-parent" || principal.kind === "operator") {
     return withSource(true, "legacy");

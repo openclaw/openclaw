@@ -623,7 +623,6 @@ export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
   | "operatorSourceExecutionRevision"
-  | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "commitGuard"

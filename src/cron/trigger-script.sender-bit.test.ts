@@ -367,7 +367,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
     },
   },
   {
-    name: "member script main: patching another person's session is refused",
+    name: "member script main: patching another person's session is refused by the member's role",
     testCase: {
       creator: "member",
       sessionTarget: "main",
@@ -376,16 +376,16 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
+      authority: "true/legacy",
       status: "error",
-      lastError: expect.stringContaining(SESSIONS_REFUSED),
-      dispatched: [],
+      lastError: expect.stringContaining(DIRECT_REFUSED),
+      dispatched: ["sessions.patch"],
       otherSession: "kept",
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
   },
   {
-    name: "member script main: patching the member's own session needs owner authority",
+    name: "member script main: patching the member's own session is accepted",
     testCase: {
       creator: "member",
       sessionTarget: "main",
@@ -397,10 +397,10 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
-      status: "error",
-      lastError: expect.stringContaining(SESSIONS_REFUSED),
-      dispatched: [],
+      authority: "true/legacy",
+      status: "ok",
+      lastError: undefined,
+      dispatched: ["sessions.patch"],
       otherSession: "kept",
       direct: expect.stringContaining(DIRECT_REFUSED),
     },
@@ -432,7 +432,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "true/profile-role",
+      authority: "true/legacy",
       status: "ok",
       lastError: undefined,
       dispatched: ACCEPTED,
