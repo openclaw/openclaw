@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreForSecretsRuntime } from "../agents/auth-profiles.js";
@@ -20,7 +21,7 @@ import {
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
-import { isInternalIncludeWriteTarget } from "../config/includes.js";
+import { readConfigIncludeFileWithGuards } from "../config/includes.js";
 import { coerceConfig } from "../config/io.read-helpers.js";
 import { formatJsonFileValue } from "../config/mutate.include-io.js";
 import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
@@ -245,26 +246,21 @@ function prepareSecretsBackup(
     ) {
       continue;
     }
-    const path = ["value", ...resolved.pathSegments.slice(prefix.length)];
-    const previous = getPath(backup, path);
-    const ref = coerceSecretRef(previous, coerceConfig(backup.value).secrets?.defaults);
-    if (
-      previous === undefined ||
-      previous === null ||
-      (ref && !plan.providerUpserts?.[ref.provider])
-    ) {
+    const field = ["value", ...resolved.pathSegments.slice(prefix.length)];
+    const previous = getPath(backup, field);
+    if (previous === undefined || previous === null) {
       continue;
     }
-    setPathExistingStrict(backup, path, target.ref);
+    changed = setPathExistingStrict(backup, field, target.ref) || changed;
     const provider = plan.providerUpserts?.[target.ref.provider];
     if (provider && !prefix.length) {
-      applyProviderPlanMutations({
-        config: coerceConfig(backup.value),
-        upserts: { [target.ref.provider]: provider },
-        deletes: undefined,
-      });
+      changed =
+        applyProviderPlanMutations({
+          config: coerceConfig(backup.value),
+          upserts: { [target.ref.provider]: provider },
+          deletes: undefined,
+        }) || changed;
     }
-    changed = true;
   }
   if (!changed) {
     return raw;
@@ -358,14 +354,15 @@ async function projectPlanState(params: {
       const include = snapshot.includeProvenance?.length
         ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
         : null;
-      if (
-        include &&
-        !isInternalIncludeWriteTarget({ configPath, includePath: include.includePath })
-      ) {
-        throw new Error("The included file is outside the config directory. Edit it directly.");
-      }
-      if (!include && snapshot.raw !== null) {
-        writeOptions.prepareBackup(snapshot.raw, []);
+      const raw = include
+        ? readConfigIncludeFileWithGuards({
+            includePath: include.includePath,
+            resolvedPath: include.includePath,
+            rootRealDir: fs.realpathSync(dirname(configPath)),
+          })
+        : snapshot.raw;
+      if (raw !== null) {
+        writeOptions.prepareBackup(raw, include?.boundaryPath ?? []);
       }
     }
   }

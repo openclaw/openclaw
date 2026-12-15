@@ -428,12 +428,18 @@ describe("secrets apply", () => {
       fixture.envPath,
       "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n", // pragma: allowlist secret
     );
+    const ref = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
+    const openai = { ...createOpenAiProviderConfig(), headers: { Cookie: OPENAI_API_KEY_ENV_REF } };
+    await writeConfig({ models: { providers: { openai } } });
     const plan = createPlan({
       targets: [
+        createOpenAiProviderTarget({ ref }),
         createOpenAiProviderTarget({
-          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+          type: "models.providers.headers",
+          path: "models.providers.openai.headers.Cookie",
+          ref,
         }),
-        { ...createAuthTarget(), ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" } },
+        { ...createAuthTarget(), ref },
       ],
       options: SCRUB_OPTIONS,
     });
@@ -469,14 +475,11 @@ describe("secrets apply", () => {
     expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
     expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledTimes(1);
 
-    const ref = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
-    expect(await readJsonFile(fixture.configPath)).toHaveProperty(
-      "models.providers.openai.apiKey",
-      ref,
-    );
-    expect(await readJsonFile(backup)).toEqual({
-      models: { providers: { openai: createOpenAiProviderConfig(ref) } },
+    const migrated = { ...openai, apiKey: ref, headers: { Cookie: ref } };
+    expect(await readJsonFile(fixture.configPath)).toMatchObject({
+      models: { providers: { openai: migrated } },
     });
+    expect(await readJsonFile(backup)).toEqual({ models: { providers: { openai: migrated } } });
     expect(await readText(`${backup}.1`)).toBe("older recovery copy");
     expect(await readText(`${backup}.manual`)).toBe(before.config);
 
