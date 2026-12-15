@@ -130,12 +130,6 @@ characters.
 Human-readable `list`, `info`, and `check` output neutralizes terminal control
 sequences in installed skill metadata before styling.
 
-When the per-source load limit leaves candidates unexamined, `list` warns and
-`info` qualifies misses as an incomplete search. JSON includes `discoveryLimits`
-and `warning`. Reaching the limit with no candidates left does not warn. For
-Workshop, the warning points to `openclaw skills workshop list --agent <id> --json`
-for the selected agent. Saved skills are not necessarily eligible or visible.
-
 `info` resolves an exact skill name before a metadata key. Key, case-insensitive,
 and separator-normalized matches must identify one skill; ambiguous selectors
 fail instead of choosing discovery order.
@@ -417,6 +411,10 @@ existing session. Removal preserves already selected revisions. See
 of the selected agent. Agents create and update these skills themselves; every
 change applies immediately and saves the previous version first. See
 [Skill Workshop](/tools/skill-workshop).
+
+Ordinary `skills list` and `skills info` include all valid live Workshop skills,
+without the candidate or load-count caps used for general filesystem roots.
+Per-file validation and eligibility requirements still apply.
 
 ```bash
 openclaw skills workshop list

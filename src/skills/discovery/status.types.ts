@@ -1,6 +1,5 @@
 import type { RequirementConfigCheck, Requirements } from "../../shared/requirements.js";
 import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/workspace-types.js";
-import type { SkillDiscoveryLimit } from "../loading/workspace-skill-sources.types.js";
 import type { SkillInstallSpec } from "../types.js";
 
 export type SkillInstallOption = {
@@ -45,7 +44,6 @@ export type SkillStatusReport = {
   agentId?: string;
   agentSkillFilter?: string[];
   skills: SkillStatusEntry[];
-  discoveryLimits?: SkillDiscoveryLimit[];
 };
 
 export type WorkspaceSkillStatusFacts = {

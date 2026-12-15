@@ -68,7 +68,7 @@ function listChildDirectories(
   dir: string,
   opts: {
     followSymlinks?: boolean;
-    maxCandidateDirs: number;
+    maxCandidateDirs?: number;
     budget?: SkillDiscoveryBudget;
     onDiagnostic?: SkillDiscoveryReporter;
   },
@@ -81,11 +81,14 @@ function listChildDirectories(
   if (budget) {
     budget.remainingDirectoryScans -= 1;
   }
-  const maxRawEntriesToScan = resolveRawEntryScanLimit(opts.maxCandidateDirs);
+  const maxRawEntriesToScan =
+    opts.maxCandidateDirs === undefined
+      ? undefined
+      : resolveRawEntryScanLimit(opts.maxCandidateDirs);
   const scan = walkDirectorySync(dir, {
     maxDepth: 1,
     maxEntries: budget
-      ? Math.min(maxRawEntriesToScan, budget.remainingRawEntries)
+      ? Math.min(maxRawEntriesToScan ?? budget.remainingRawEntries, budget.remainingRawEntries)
       : maxRawEntriesToScan,
     symlinks: opts.followSymlinks === false ? "skip" : "include",
     include: (entry) =>
@@ -424,7 +427,8 @@ export function discoverSkillCandidates(params: {
       ? marker
       : undefined;
   };
-  const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
+  const workshop = params.source === "openclaw-workshop";
+  const rootIsContainer = workshop || Boolean(acceptDirectChild);
   const baseDir = rootIsContainer
     ? rootDir
     : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
@@ -490,6 +494,25 @@ export function discoverSkillCandidates(params: {
   if (!rootIsContainer && hasSkillFileCandidate(baseDir)) {
     const candidate = readCandidate(baseDir, baseDirRealPath);
     return { candidates: candidate ? [candidate] : [], rootIsSkill: true, configuredRootCandidate };
+  }
+
+  if (workshop) {
+    const { dirs } = listChildDirectories(baseDir, { onDiagnostic: params.onDiagnostic });
+    const candidates = dirs
+      .toSorted((a, b) => a.localeCompare(b))
+      .flatMap((name) => {
+        const skillDir = path.join(baseDir, name);
+        const skillDirRealPath = resolveCandidateDirectory(skillDir, baseDirRealPath);
+        if (!skillDirRealPath) {
+          return [];
+        }
+        const file = inspectSkillFileCandidate(skillDir);
+        const candidate = file.present
+          ? readCandidate(skillDir, skillDirRealPath, name, file.stat)
+          : undefined;
+        return candidate ? [candidate] : [];
+      });
+    return { candidates, rootIsSkill: false };
   }
 
   const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);

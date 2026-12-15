@@ -211,7 +211,6 @@ async function prepareCapturedWorkspaceSkillEntries(
   entries: SkillEntry[];
   runtime?: WorkspaceSkillSources["runtime"];
   status?: WorkspaceSkillSources["status"];
-  discoveryLimits?: WorkspaceSkillSources["discoveryLimits"];
 }> {
   const { assertCurrent, libraryContext, librarySelections } = preparation;
   assertCurrent();
@@ -270,7 +269,6 @@ async function prepareCapturedWorkspaceSkillEntries(
           ),
       runtime: sources.runtime,
       status: sources.status,
-      discoveryLimits: sources.discoveryLimits,
     };
   }
   const { agentWorkspaceDir, executionWorkspaceDir } = normalizeWorkspaceSkillRoots({
@@ -358,10 +356,6 @@ async function prepareCapturedWorkspaceSkillEntries(
           libraryEntries,
         )),
     runtime: sources.runtime,
-    discoveryLimits: [
-      ...(gatewaySources.discoveryLimits ?? []),
-      ...(sources.discoveryLimits ?? []),
-    ],
     status: sources.status
       ? {
           ...sources.status,
@@ -382,7 +376,6 @@ export async function prepareWorkspaceSkillEntries(
   entries: SkillEntry[];
   runtime?: WorkspaceSkillSources["runtime"];
   status?: WorkspaceSkillSources["status"];
-  discoveryLimits?: WorkspaceSkillSources["discoveryLimits"];
 }> {
   const preparation = captureWorkspaceSkillPreparation(workspaceDir, opts, assertCurrent);
   const sources = await prepareCapturedWorkspaceSkillEntries(workspaceDir, opts, preparation);

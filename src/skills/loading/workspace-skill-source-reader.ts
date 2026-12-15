@@ -16,7 +16,6 @@ import {
 } from "./skill-root-loader.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type {
-  SkillDiscoveryLimit,
   WorkspaceSkillSourceRequest,
   WorkspaceSkillSources,
 } from "./workspace-skill-sources.types.js";
@@ -25,7 +24,6 @@ export async function readWorkspaceSkillSources(
   request: WorkspaceSkillSourceRequest,
   batch?: SkillSourceReadBatch,
 ): Promise<WorkspaceSkillSources> {
-  const discoveryLimits: SkillDiscoveryLimit[] = [];
   const config: OpenClawConfig = {
     skills: {
       limits: request.limits,
@@ -38,7 +36,7 @@ export async function readWorkspaceSkillSources(
           config,
           bundledSkillsDir: request.sourcePlan.bundledSkillsDir,
         })
-      : loadWorkspaceSkillSourceEntries(request.sourcePlan, config, batch, discoveryLimits);
+      : loadWorkspaceSkillSourceEntries(request.sourcePlan, config, batch);
   const executionEntries = request.executionWorkspaceDir
     ? loadExecutionSkillEntries(request.executionWorkspaceDir, config, batch)
     : [];
@@ -70,7 +68,6 @@ export async function readWorkspaceSkillSources(
     executionEntries,
     runtime: { platform: process.platform, bins },
     ...(status ? { status } : {}),
-    ...(discoveryLimits.length ? { discoveryLimits } : {}),
   };
 }
 

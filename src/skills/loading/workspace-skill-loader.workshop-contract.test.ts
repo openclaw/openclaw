@@ -28,9 +28,9 @@ async function writeSkill(root: string, name: string, description: string) {
 }
 
 describe("Workshop discovery contract", () => {
-  it("distinguishes a partial Workshop inventory from a missing skill on cold and warm reads", async () => {
-    for (const count of [200, 201]) {
-      const home = tempDirs.make("workshop-limit-");
+  it("keeps every saved Workshop skill in the CLI inventory beyond filesystem discovery limits", async () => {
+    for (const count of [200, 201, 305]) {
+      const home = tempDirs.make("workshop-inventory-");
       await withEnvAsync(
         { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
         async () => {
@@ -56,32 +56,13 @@ describe("Workshop discovery contract", () => {
               list.skills.filter(
                 (skill: { source: string }) => skill.source === "openclaw-workshop",
               ),
-            ).toHaveLength(200);
-            const found = JSON.parse(formatSkillInfo(report, "sample-200", { json: true }));
-            expect(found).toMatchObject({ eligible: true, modelVisible: true });
-            const missing = JSON.parse(formatSkillInfo(report, "sample-201", { json: true }));
-            if (count === 200) {
-              expect(list.discoveryLimits).toBeUndefined();
-              expect(list.warning).toBeUndefined();
-              expect(missing.error.message).toBe('Skill "sample-201" not found.');
-              continue;
-            }
-            const limits = [
-              { source: "openclaw-workshop", dir: root, maxSkillsLoadedPerSource: 200 },
-            ];
-            expect(list.discoveryLimits).toEqual(limits);
-            expect(missing.discoveryLimits).toEqual(limits);
-            expect(missing.error.message).toContain("discovery was incomplete");
-            for (const output of [
-              list.warning,
-              missing.warning,
-              formatSkillsList(report, {}),
-              formatSkillInfo(report, "sample-201", {}),
-            ]) {
-              expect(output).toContain("openclaw-workshop");
-              expect(output).toContain("maxSkillsLoadedPerSource=200");
-              expect(output).toContain("skills workshop list --agent unit --json");
-            }
+            ).toHaveLength(count);
+            const name = `sample-${count}`;
+            expect(JSON.parse(formatSkillInfo(report, name, { json: true }))).toMatchObject({
+              name,
+              source: "openclaw-workshop",
+              eligible: true,
+            });
           }
         },
       );

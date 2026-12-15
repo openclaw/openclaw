@@ -205,7 +205,6 @@ export async function prepareWorkspaceSkillStatus(
       entries: sources.entries,
       files,
       runtime,
-      discoveryLimits: sources.discoveryLimits,
     }),
     files,
   };
@@ -216,7 +215,6 @@ export function buildWorkspaceSkillStatus(
   opts?: WorkspaceSkillStatusOptions & {
     files?: WorkspaceSkillStatusFacts["files"];
     runtime?: WorkspaceSkillSources["runtime"];
-    discoveryLimits?: WorkspaceSkillSources["discoveryLimits"];
   },
 ): SkillStatusReport {
   const { managedSkillsDir, agentSkillFilter, skillEntries, context } =
@@ -236,7 +234,6 @@ export function buildWorkspaceSkillStatus(
     agentId: opts?.agentId,
     agentSkillFilter,
     skills: [],
-    ...(opts?.discoveryLimits?.length ? { discoveryLimits: opts.discoveryLimits } : {}),
   };
   for (const entry of skillEntries) {
     const { required, ...requirements } = buildSkillRequirements(entry, context);
