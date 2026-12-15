@@ -67,7 +67,7 @@ struct ChatActivitySheetView: View {
         .tint(.primary)
         .accessibilityIdentifier("chat-activity-sheet")
         .presentationDetents([self.restingDetent, .large], selection: Binding(
-            get: { (self.expanded ?? (self.sheet == .subagents)) ? .large : self.restingDetent },
+            get: { (self.expanded ?? self.startsExpanded) ? .large : self.restingDetent },
             set: { self.expanded = $0 == .large }))
         .presentationContentInteraction(self.isPullRequest ? .scrolls : .automatic)
         .presentationDragIndicator(.visible)
@@ -86,8 +86,13 @@ struct ChatActivitySheetView: View {
         return false
     }
 
+    private var startsExpanded: Bool {
+        if case .swarm = self.sheet { return true }
+        return self.sheet == .subagents
+    }
+
     private var restingDetent: PresentationDetent {
-        if self.sheet == .subagents || self.isPullRequest { return .medium }
+        if self.startsExpanded || self.isPullRequest { return .medium }
         let fitted = (self.fittedHeight ?? 0) - ChatActivitySheetMetrics.emptySpaceAfterLastGroup
         return .height(max(ChatActivitySheetMetrics.minimumHeight, fitted))
     }
@@ -105,6 +110,8 @@ struct ChatActivitySheetView: View {
                     self.dismiss()
                 },
                 onTurnOff: { self.dismiss() })
+        case let .swarm(id):
+            ChatSwarmSheet(viewModel: self.viewModel, groupID: id, onOpenChild: self.onOpenChild)
         case .subagents:
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
         case .pullRequest(_, true):
