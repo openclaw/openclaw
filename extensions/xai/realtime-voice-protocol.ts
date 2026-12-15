@@ -267,6 +267,26 @@ export abstract class XaiRealtimeVoiceProtocol {
     this.sendEvent({ type: "response.create" });
   }
 
+  protected isRecoveryResponseTerminal(
+    eventType: string,
+    responseId: string | undefined,
+    outputResponse: { id?: string; ended: boolean; recoveryId?: string | null } | undefined,
+    retiredResponseIds?: ReadonlySet<string>,
+  ): boolean {
+    if (
+      !outputResponse?.ended ||
+      outputResponse.recoveryId === undefined ||
+      (eventType !== "response.done" && eventType !== "response.cancelled") ||
+      responseId === undefined ||
+      retiredResponseIds?.has(responseId)
+    ) {
+      return false;
+    }
+    return outputResponse.recoveryId === null
+      ? responseId !== outputResponse.id
+      : responseId === outputResponse.recoveryId;
+  }
+
   protected shouldFenceResponseEvent(
     eventType: string,
     responseId: string | undefined,
@@ -283,15 +303,6 @@ export abstract class XaiRealtimeVoiceProtocol {
       return false;
     }
     if (outputResponse.ended) {
-      const recoveryId = outputResponse.recoveryId;
-      if (
-        recoveryId !== undefined &&
-        (eventType === "response.done" || eventType === "response.cancelled") &&
-        responseId !== undefined &&
-        (recoveryId === null ? responseId !== outputResponse.id : responseId === recoveryId)
-      ) {
-        return false;
-      }
       return true;
     }
     return (

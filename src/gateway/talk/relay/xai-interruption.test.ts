@@ -422,9 +422,39 @@ it("fences stale keyed output and no-ID response.done during active-response rec
       ),
     ).toHaveLength(0);
 
-    send("response.done", { response: { id: "X", status: "completed", output: [] } });
+    send("response.done", {
+      response: {
+        id: "X",
+        status: "completed",
+        output: [
+          {
+            id: "item-x",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "audio", transcript: "Unowned recovery response X" }],
+          },
+        ],
+      },
+    });
     await waitForCreates(2);
     expect(sentByClient.filter((frame) => frame.type === "response.create")).toHaveLength(2);
+    expect(
+      recorder.events.filter((entry) => (entry.payload as { type?: string })?.type === "error"),
+    ).toHaveLength(0);
+    expect(
+      recorder.events.filter(
+        (entry) =>
+          (entry.payload as { type?: string; text?: string })?.type === "transcript" &&
+          (entry.payload as { text?: string })?.text === "Unowned recovery response X",
+      ),
+    ).toHaveLength(0);
+    expect(
+      recorder.events.filter(
+        (entry) =>
+          (entry.payload as { type?: string; responseId?: string })?.type === "audioDone" &&
+          (entry.payload as { responseId?: string })?.responseId === "X",
+      ),
+    ).toHaveLength(0);
 
     send("response.created", { response: { id: "B" } });
     send("response.output_audio.delta", {

@@ -267,6 +267,27 @@ export class XaiRealtimeVoiceBridge
   protected handleEvent(event: XaiRealtimeEvent, connection: RealtimeVoiceSessionConnection): void {
     const responseId = event.response_id ?? event.response?.id;
     if (
+      this.isRecoveryResponseTerminal(
+        event.type,
+        responseId,
+        this.outputResponse,
+        this.retiredOutputResponseIds,
+      )
+    ) {
+      if (!this.acceptsEvent(connection)) {
+        return;
+      }
+      this.retireOutputResponseId(responseId);
+      this.outputResponse = { id: responseId, ended: true };
+      this.responseActive = false;
+      this.responseCreateInFlight = false;
+      this.responseCancelInFlight = false;
+      this.toolCallBuffers.clear();
+      this.finalizedToolCallItems.clear();
+      this.flushPendingResponseCreate();
+      return;
+    }
+    if (
       this.shouldFenceResponseEvent(
         event.type,
         responseId,
@@ -703,14 +724,14 @@ export class XaiRealtimeVoiceBridge
   private handleErrorEvent(error: unknown): void {
     const detail = readXaiRealtimeErrorDetail(error);
     if (detail.startsWith(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX)) {
-      if (this.outputResponse?.ended) {
-        this.retireOutputResponseId(this.outputResponse.id);
+      if (!this.outputResponse || this.outputResponse.ended) {
+        this.retireOutputResponseId(this.outputResponse?.id);
         const activeResponseId = detail
           .slice(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX.length)
           .trim()
           .match(/^[^\s.,;]+/)?.[0];
         this.outputResponse = {
-          id: this.outputResponse.id,
+          id: this.outputResponse?.id,
           ended: true,
           recoveryId: activeResponseId ?? null,
         };

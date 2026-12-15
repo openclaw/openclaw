@@ -229,8 +229,9 @@ describe("xAI realtime voice response lifecycle and chaos fuzzer", () => {
     expect(creates[1]).toEqual({ type: "response.create" });
   });
 
-  it("keeps a retired terminal fenced during active-response recovery until the active response finishes", async () => {
-    const { bridge, socket, onAudio, onResponseDone } = await connectXaiBridge();
+  it("keeps a retired terminal fenced during active-response recovery and drops recovery terminal output", async () => {
+    const { bridge, socket, onAudio, onResponseDone, onTranscript, onToolCall, onEvent } =
+      await connectXaiBridge();
 
     socket.emitServer({ type: "response.created", response: { id: "resp-a" } });
     socket.emitServer({
@@ -268,14 +269,36 @@ describe("xAI realtime voice response lifecycle and chaos fuzzer", () => {
 
     socket.emitServer({
       type: "response.done",
-      response: { id: "resp-x", status: "completed", output: [] },
+      response: {
+        id: "resp-x",
+        status: "completed",
+        output: [
+          {
+            id: "item-x",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "audio", transcript: "Unowned recovery response X" }],
+          },
+          {
+            id: "fc-x",
+            type: "function_call",
+            status: "completed",
+            call_id: "call-x",
+            name: "lookup_status",
+            arguments: '{"question":"orphan"}',
+          },
+        ],
+      },
     });
 
-    expect(onResponseDone).toHaveBeenCalledTimes(2);
-    expect(onResponseDone).toHaveBeenLastCalledWith({
-      status: "completed",
-      responseId: "resp-x",
-    });
+    expect(onTranscript).not.toHaveBeenCalled();
+    expect(onToolCall).not.toHaveBeenCalled();
+    expect(onResponseDone).toHaveBeenCalledTimes(1);
+    expect(
+      onEvent.mock.calls.some(
+        ([event]) => event.direction === "server" && event.responseId === "resp-x",
+      ),
+    ).toBe(false);
     expect(parseSent(socket).filter((e) => e.type === "response.create")).toHaveLength(2);
 
     socket.emitServer({ type: "response.created", response: { id: "resp-b" } });
@@ -283,7 +306,7 @@ describe("xAI realtime voice response lifecycle and chaos fuzzer", () => {
       type: "response.done",
       response: { id: "resp-b", status: "completed", output: [] },
     });
-    expect(onResponseDone).toHaveBeenCalledTimes(3);
+    expect(onResponseDone).toHaveBeenCalledTimes(2);
     expect(onResponseDone).toHaveBeenLastCalledWith({
       status: "completed",
       responseId: "resp-b",
