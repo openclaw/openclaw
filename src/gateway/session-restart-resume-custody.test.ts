@@ -225,10 +225,8 @@ it.each([
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
           const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
-          const custody = await prepareRestartCompletionCustody(restart, {
-            target,
-            entries: [{ sessionKey: target.sessionKey, entry }],
-          });
+          const stores = await prepareRestartStores(restart, [target]);
+          const custody = await prepareRestartCompletionCustody(restart, stores![0]!);
           const before = (await readSessionQueuedInputPage(target)).rows;
           expect(before).toHaveLength(1);
           const row = before[0]!;
@@ -238,7 +236,6 @@ it.each([
             origin_source_json: null,
             end_cause: null,
           });
-          expect(custody.ownsInput(row, target.agentId)).toBe(requester === "current");
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(
             correction || requester !== "current",
           );
@@ -268,6 +265,7 @@ it.each([
           expect((await readSessionQueuedInputPage(target)).rows).toEqual(
             current && !ended ? before : [],
           );
+          expect(custody.ownsInput(row, target.agentId)).toBe(requester === "current");
           expect(
             await readSessionSubmittedInput(target, `${runId}:user`, { includeSource: true }),
           ).toMatchObject({

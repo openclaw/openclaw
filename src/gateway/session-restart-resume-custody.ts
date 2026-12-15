@@ -144,38 +144,29 @@ export async function prepareRestartCompletionCustody(
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
       const requester = entries.find(({ sessionKey }) => sessionKey === row.session_key)?.entry;
-      const corrections = new Map(
-        runs
-          .filter(
-            (entry) =>
-              entry.requesterAgentId === agentId &&
-              entry.completionRequesterSessionId !== undefined &&
-              requester?.archivedAt === undefined &&
-              matchesSessionGeneration(
-                {
-                  sessionId: entry.completionRequesterSessionId,
-                  lifecycleRevision: entry.completionRequesterLifecycleRevision,
-                  exact: "transcript",
-                },
-                requester,
-              ) &&
-              matchesSessionGeneration(
-                {
-                  sessionId: row.session_id,
-                  lifecycleRevision: requester?.lifecycleRevision,
-                  exact: "transcript",
-                },
-                requester,
-              ) &&
-              entry.childSessionKey === message.provenance?.sourceSessionKey &&
-              entry.requesterOperatorSource !== undefined &&
-              entry.lateExecCompletion?.pendingMessage !== undefined &&
-              !entry.lateExecCompletion.settled,
-          )
-          .map((entry) => [subagentLateExecCompletionRunId(entry), entry]),
-      );
-      const correction = corrections.get(row.run_id);
-      if (correction && (!yieldedRunId || corrections.get(yieldedRunId) === correction)) {
+      if (
+        requester?.sessionId === row.session_id &&
+        requester.archivedAt === undefined &&
+        (!yieldedRunId || yieldedRunId === row.run_id) &&
+        runs.some(
+          (entry) =>
+            entry.lateExecCompletion?.pendingMessage !== undefined &&
+            !entry.lateExecCompletion.settled &&
+            subagentLateExecCompletionRunId(entry) === row.run_id &&
+            entry.requesterAgentId === agentId &&
+            entry.requesterOperatorSource !== undefined &&
+            entry.childSessionKey === message.provenance?.sourceSessionKey &&
+            entry.completionRequesterSessionId !== undefined &&
+            matchesSessionGeneration(
+              {
+                sessionId: entry.completionRequesterSessionId,
+                lifecycleRevision: entry.completionRequesterLifecycleRevision,
+                exact: "transcript",
+              },
+              requester,
+            ),
+        )
+      ) {
         return true;
       }
       const runsById = new Map(runs.map((entry) => [entry.runId, entry]));

@@ -120,6 +120,8 @@ async function prepareRestartStore(
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
                 if (
                   child.requesterSettleWake ||
+                  (child.lateExecCompletion?.pendingMessage !== undefined &&
+                    !child.lateExecCompletion.settled) ||
                   child.delivery?.status === "pending" ||
                   child.delivery?.status === "in_progress"
                 ) {
