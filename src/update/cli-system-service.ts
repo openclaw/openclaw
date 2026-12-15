@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -27,18 +28,22 @@ import {
 } from "../daemon/systemd-service-account-command.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { checkGlobalPackageUpdateAdmission } from "../infra/package-update-manager-preflight.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import {
+  canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
   detectGlobalInstallManagerForRoot,
+  resolveGlobalInstallSpec,
   resolveGlobalInstallTarget,
 } from "../infra/update-global.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { UPDATE_GLOBAL_PERMISSION_REASON } from "../shared/update-outcome.js";
 import { VERSION } from "../version.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
@@ -186,8 +191,14 @@ export async function updateSystemServicePackage(
       "The system service's package manager could not be identified. Nothing changed.",
     );
   }
+  const effectiveChannel = resolveEffectiveUpdateChannel({
+    configChannel: channel,
+    currentVersion: VERSION,
+    installKind: "package",
+  }).channel;
+  const tag = normalizeTag(opts.tag) ?? undefined;
   if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
-    const requested = normalizeTag(opts.tag) ?? "";
+    const requested = tag ?? "";
     const refusal = formatSystemServiceAccountRefusal(
       {
         root,
@@ -195,11 +206,7 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: resolveEffectiveUpdateChannel({
-            configChannel: channel,
-            currentVersion: VERSION,
-            installKind: "package",
-          }).channel,
+          channel: effectiveChannel,
         },
       },
       unit,
@@ -220,17 +227,77 @@ export async function updateSystemServicePackage(
     timeoutMs: remaining(),
   });
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
-  const target = await resolveTarget({
-    kind: "package",
-    channel: resolveEffectiveUpdateChannel({
-      configChannel: channel,
-      currentVersion: VERSION,
-      installKind: "package",
-    }).channel,
-    tag: normalizeTag(opts.tag) ?? undefined,
-    timeoutMs: remaining(),
-  });
-  if (target.kind !== "package") {
+  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "latest" });
+  const target =
+    opts.dryRun &&
+    (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${tag ?? "latest"}`)
+      ? null
+      : await resolveTarget({
+          kind: "package",
+          channel: effectiveChannel,
+          tag,
+          timeoutMs: remaining(),
+        });
+  if (opts.dryRun) {
+    const admission = await checkGlobalPackageUpdateAdmission(installTarget, "openclaw");
+    const restart = opts.restart !== false;
+    const selected = target?.kind === "package" ? target.spec : spec;
+    const actions = [
+      target?.version === VERSION
+        ? `Check the already-current global package ${selected}`
+        : `Replace only the global package with ${selected}`,
+      restart
+        ? `Restart ${unit.unitName} if the package changes or the service needs it, and check Gateway startup`
+        : "Skip restart (because --no-restart is set)",
+    ];
+    const notes = admission?.stderrTail ? [`Would refuse update: ${admission.stderrTail}`] : [];
+    if (opts.json) {
+      defaultRuntime.writeJson({
+        runId: randomUUID(),
+        dryRun: true,
+        root,
+        installKind: "package",
+        mode: manager,
+        updateInstallKind: "package",
+        switchToGit: false,
+        switchToPackage: false,
+        restart,
+        requestedChannel: channel,
+        storedChannel: null,
+        effectiveChannel,
+        tag: selected,
+        currentVersion: VERSION,
+        targetVersion: target?.version ?? null,
+        ...(!target
+          ? { targetVersionReason: "The package artifact is not staged during a dry-run." }
+          : {}),
+        downgradeRisk: target ? (compareSemverStrings(VERSION, target.version) ?? 0) > 0 : null,
+        actions,
+        notes,
+        ...(admission?.stderrTail
+          ? {
+              failures: [
+                {
+                  reason:
+                    admission.name === "package-permissions"
+                      ? UPDATE_GLOBAL_PERMISSION_REASON
+                      : admission.name,
+                  message: admission.stderrTail,
+                  failureFacts: admission.failureFacts,
+                },
+              ],
+            }
+          : {}),
+      });
+    } else {
+      defaultRuntime.log("Update dry-run (no changes applied)");
+      for (const line of [...actions, ...notes]) {
+        defaultRuntime.log(`  - ${line}`);
+      }
+    }
+    return;
+  }
+  if (target?.kind !== "package") {
     throw new Error("A system-service package update requires a package target.");
   }
   const nodeEngine =

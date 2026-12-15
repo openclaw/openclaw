@@ -287,7 +287,6 @@ export async function tryRunSystemServicePackageUpdate(
   if (
     process.platform !== "linux" ||
     process.geteuid?.() !== 0 ||
-    opts.dryRun ||
     opts.run ||
     opts.recovery ||
     opts.sourceUpdate ||

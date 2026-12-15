@@ -226,7 +226,7 @@ export async function previewUpdateCommand(params: {
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
       : packageRelease
-        ? "Restart the Gateway to activate the prepared release if a service or running Gateway is available. Otherwise, activation waits for the next start."
+        ? "Ask a reachable running Gateway to restart and activate the prepared release. Otherwise, activation waits for the next start."
         : "Restart gateway service and run doctor checks";
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",

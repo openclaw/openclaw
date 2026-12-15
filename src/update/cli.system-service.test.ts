@@ -258,6 +258,39 @@ afterEach(async () => {
   await home.restore();
 });
 
+it("previews the system unit's package replacement without opening either account's state", async () => {
+  const program = new Command();
+  registerUpdateCli(program);
+  await program.parseAsync(["update", "--dry-run", "--json", "--tag", "2026.11.29"], {
+    from: "user",
+  });
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      dryRun: true,
+      targetVersion: "2026.11.29",
+      actions: [
+        expect.stringMatching(/replace.*global.*openclaw@2026\.11\.29/i),
+        expect.stringContaining("Restart openclaw-gateway.service"),
+      ],
+    }),
+  );
+  expect(native.probe).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+  expect(await fs.readdir(serviceState)).toEqual(["openclaw.json"]);
+});
+
+it("previews a system service artifact without packing it or promising a restart", async () => {
+  await updateCommand({ dryRun: true, tag: "file:/opt/candidate.tgz", restart: false });
+  expect(defaultRuntime.log).toHaveBeenCalledWith(
+    expect.stringContaining("file:/opt/candidate.tgz"),
+  );
+  expect(defaultRuntime.log).toHaveBeenCalledWith(expect.stringContaining("Skip restart"));
+  expect(native.target).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+});
+
 it.each([
   [false, "openclaw"],
   [true, "openclaw"],
