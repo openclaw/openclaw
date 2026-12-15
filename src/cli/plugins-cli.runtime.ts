@@ -352,9 +352,9 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         pluginConfigWarnings.add(warning);
       }
       const hasInstallTreeIssues =
-        [errors, diags.filter(({ code }) => code !== "implicit-startup-lost"), shadowed].some(
-          ({ length }) => length > 0,
-        ) || compatibility.some(({ severity }) => severity === "warn");
+        [errors, shadowed].some(({ length }) => length > 0) ||
+        diags.some(({ code }) => code !== "implicit-startup-lost") ||
+        compatibility.some(({ severity }) => severity === "warn");
       const doctorOk = !hasInstallTreeIssues && pluginConfigWarnings.size === 0;
       exitCode = doctorOk ? 0 : 1;
 

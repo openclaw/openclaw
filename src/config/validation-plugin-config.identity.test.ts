@@ -84,7 +84,7 @@ describe("mixed-case manifest settings", () => {
   );
 });
 
-it("keeps the diagnostic code on plugin warnings", () => {
+it("keeps only the lost-startup code on plugin warnings", () => {
   const { warnings } = validateConfigObjectRawWithPlugins(
     { plugins: { slots: { memory: "none" }, entries: { "mixed-demo": { enabled: true } } } },
     {
@@ -98,6 +98,12 @@ it("keeps the diagnostic code on plugin warnings", () => {
               pluginId: "MiXeD-demo",
               message: "no startup activation",
             },
+            {
+              level: "warn",
+              code: "sdk-incompatible",
+              pluginId: "MiXeD-demo",
+              message: "built for another SDK",
+            },
           ],
         },
       },
@@ -108,6 +114,10 @@ it("keeps the diagnostic code on plugin warnings", () => {
       path: "plugins.entries.mixed-demo",
       message: "plugin MiXeD-demo: no startup activation",
       code: "implicit-startup-lost",
+    },
+    {
+      path: "plugins.entries.mixed-demo",
+      message: "plugin MiXeD-demo: built for another SDK",
     },
   ]);
 });
