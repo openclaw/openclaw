@@ -292,7 +292,16 @@ export async function generatePostgresSchemas(
               "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
             data.tables.find((table) => table.name === item.table)!.indexes--;
           }
+          if (item.table === "session_transcript_cold_cleanup_marks") {
+            item.sql = null;
+            item.category = "same-version SQLite table";
+            item.reason =
+              "First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+          }
         }
+        data.tables = data.tables.filter(
+          (table) => table.name !== "session_transcript_cold_cleanup_marks",
+        );
       }
       translatePostgresTriggers(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
@@ -323,6 +332,7 @@ export async function generatePostgresSchemas(
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
           item.category !== "same-version SQLite index" &&
+          item.category !== "same-version SQLite table" &&
           [
             "table",
             "column",

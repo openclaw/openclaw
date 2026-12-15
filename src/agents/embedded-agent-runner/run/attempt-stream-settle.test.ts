@@ -418,7 +418,6 @@ describe("attempt projection persistence through settlement", () => {
             toolResultMaxChars: 4_000,
             toolResultPromptProjectionState: projectionState,
             trajectoryRecorder: null,
-            transcriptLeafId: null,
             transcriptPrompt: "continue",
           });
           await settleWithPlugins(input);

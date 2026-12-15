@@ -186,6 +186,13 @@ reason `agent_run_terminal_timeout` or `idle_timeout_circuit_breaker`. These are
 terminal stops, not provider failures or requests to try another model. The
 existing run deadline and cost limits still apply.
 
+For `caller_signal_aborted`, the same event includes `abortCause` when the
+existing cancellation category can be read safely, such as `user-stop`, `rpc`,
+`watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. This category does not include the
+private cancellation reason text and does not identify the original fault by
+itself. Correlate it with the run, session, and native-client diagnostics.
+Recording it does not change cancellation or permit another fallback attempt.
+
 Local session-coordination errors also stop fallback. For example, when prepared
 session capability metadata changes, or another write changes the session entry
 while a turn prepares its own write, OpenClaw surfaces that error without trying
