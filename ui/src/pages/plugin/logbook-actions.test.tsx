@@ -74,6 +74,7 @@ it.each([
       expect(view.queryByRole("alert")).toBeNull();
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
+        signal: expect.any(AbortSignal),
         message: "Couldn’t confirm the capture change.",
         description: "Capture change rejected.",
       });
@@ -97,6 +98,7 @@ it.each([
   await waitForSolid(() =>
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
+      signal: expect.any(AbortSignal),
       message: title,
       description: "Synthetic action unconfirmed.",
     }),
@@ -155,6 +157,7 @@ it.each([
     if (title) {
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
+        signal: expect.any(AbortSignal),
         message: title,
         description: "Late Logbook refusal.",
       });
@@ -162,6 +165,35 @@ it.each([
       expect(showToast).not.toHaveBeenCalled();
     }
     expect(request).toHaveBeenCalledTimes(action === "Regenerate" ? 2 : 1);
+  },
+);
+
+it.each(["Pause capture", "Analyze now", "Generate"])(
+  "retires the failed %s toast when its retry is admitted",
+  async (action) => {
+    const retry = Promise.withResolvers<unknown>();
+    onTestFinished(() => retry.resolve({ ...initialStatus, started: true }));
+    const request = vi.fn(() => retry.promise).mockRejectedValueOnce(new Error("Not confirmed."));
+    const client = clientFor(request);
+    const view = mountSolid(() => (
+      <Logbook initialClient={client} getRetired={() => neverRetired} />
+    ));
+    await waitForSolid(() =>
+      expect(view.queryByRole("button", { name: "Pause capture" })).not.toBeNull(),
+    );
+    view.getByRole("button", { name: action }).click();
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(showToast).mock.calls[0]?.[0].signal;
+    expect(signal?.aborted).toBe(false);
+    await waitForSolid(() => {
+      const button = view.getByRole("button", { name: action }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute("aria-busy")).not.toBe("true");
+    });
+    view.getByRole("button", { name: action }).click();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(signal?.aborted).toBe(true);
+    expect(showToast).toHaveBeenCalledTimes(1);
   },
 );
 

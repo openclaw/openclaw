@@ -55,6 +55,11 @@ export function createLogbook(
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
   type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
+  const actionToasts = new Map<PendingAction, AbortController>();
+  function dismissActionToast(action: PendingAction) {
+    actionToasts.get(action)?.abort();
+    actionToasts.delete(action);
+  }
   let errorOwner: "load" | "standupLoading" | "askLoading" = "load";
   function setError(error: string | null, owner: typeof errorOwner = "load") {
     state.error = error;
@@ -63,6 +68,7 @@ export function createLogbook(
   const projection = projectMutableSource(state, (source) => source);
   notify = projection.publish;
   function resetDay(day: string) {
+    dismissActionToast("standupLoading");
     dayLifetime.resolve();
     dayLifetime = Promise.withResolvers<void>();
     state.day = day;
@@ -199,6 +205,7 @@ export function createLogbook(
     const askDay = pending === "askLoading" ? actionDay : null;
     const isCurrent = () => client === current && (askDay === null || askDay === dayLifetime);
     state[pending] = true;
+    dismissActionToast(pending);
     if (errorOwner === pending) {
       setError(null, pending);
     }
@@ -221,9 +228,12 @@ export function createLogbook(
                 : pending === "analysisPending"
                   ? "logbook.actions.analysisUnconfirmed"
                   : "logbook.standup.unavailable";
+            const toast = new AbortController();
+            actionToasts.set(pending, toast);
             showToast({
               severity: "error",
               message: t(title),
+              signal: toast.signal,
               description: error == null ? undefined : formatUiError(error) || undefined,
             });
           }
@@ -245,6 +255,10 @@ export function createLogbook(
     }
     return () => {
       dayLifetime.resolve();
+      for (const toast of actionToasts.values()) {
+        toast.abort();
+      }
+      actionToasts.clear();
       poll.stop();
       client = null;
       backgroundRefreshQueued = false;
