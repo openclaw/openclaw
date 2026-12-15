@@ -75,6 +75,16 @@ function interruptedNoticeSource(
   };
 }
 
+class StaleRequesterOccurrenceError extends Error {
+  constructor() {
+    super("requester occurrence changed before notice settlement commit");
+    this.name = "StaleRequesterOccurrenceError";
+  }
+}
+
+export const REFUSED_INTERRUPTED_NOTICE_PHASE =
+  "Held: interrupted notice refused (requester replaced)";
+
 /**
  * Deliver an owed interrupted-spawn notice: the notice row insert and the
  * obligation clear commit together (RFC §5.4.2). Returns the queue entry ID
@@ -144,13 +154,33 @@ export async function deliverOwedDelegateNotice(
     expectedRequesterOccurrence: capturedOccurrence,
   });
   const { bound } = prepareSessionDeliveryEnqueue(notice, now);
-  const settled = await settleContinuationNotice({
-    recordId: record.recordId,
-    ownerSessionKey: record.ownerSessionKey,
-    expectedRevision: record.revision,
-    notice: bound,
-    now,
-  });
+  let settled: Awaited<ReturnType<typeof settleContinuationNotice>>;
+  try {
+    settled = await settleContinuationNotice(
+      {
+        recordId: record.recordId,
+        ownerSessionKey: record.ownerSessionKey,
+        expectedRevision: record.revision,
+        notice: bound,
+        now,
+      },
+      {
+        assertBeforeCommit: () => {
+          if (!loadOwnerOccurrenceMatches()) {
+            throw new StaleRequesterOccurrenceError();
+          }
+        },
+      },
+    );
+  } catch (err) {
+    if (err instanceof StaleRequesterOccurrenceError) {
+      log.warn(
+        `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} rolled back settlement because requester occurrence changed before commit`,
+      );
+      return undefined;
+    }
+    throw err;
+  }
   if (settled.outcome !== "settled") {
     return undefined;
   }

@@ -30,10 +30,21 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
   entry: QueuedPostCompactionDelegateDelivery;
   queueContext?: OpenClawStateWorkerContext;
 }): Promise<void> {
+  const expectedRequesterOccurrence =
+    params.entry.sourceSessionId && params.entry.sourceLifecycleRevision
+      ? {
+          sessionId: params.entry.sourceSessionId,
+          lifecycleRevision: params.entry.sourceLifecycleRevision,
+        }
+      : undefined;
+  if (!expectedRequesterOccurrence) {
+    return;
+  }
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: params.entry.sessionKey,
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
+    expectedRequesterOccurrence,
   });
   // Insert-if-absent under the entry-derived key: a redelivery after a crash
   // between this insert and the entry's settlement resolves to the same row.

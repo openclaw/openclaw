@@ -189,3 +189,29 @@ it("lists a running claim with stored occurrence as held without payload when cu
   expect(listing).toContain("continuation-fold-unknown-amt-inspect");
   expect(listing).toContain("unknown amount");
 });
+
+it("does not report a spawn-interrupted delegate whose notice was already delivered as suppressed", async () => {
+  const { updateContinuationRecords } = await import("../continuation/custody/custody-store.js");
+  const row = await enqueuePendingDelegate(sessionKey, { task: "already delivered notice task" });
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: row.recordId,
+        ownerSessionKey: sessionKey,
+        expectedRevision: row.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: null,
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  const listing = await runCommand("/continuations");
+  expect(listing).not.toContain(row.recordId);
+  expect(listing).not.toContain("held: interrupted notice suppressed");
+});

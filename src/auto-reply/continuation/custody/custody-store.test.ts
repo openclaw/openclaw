@@ -505,6 +505,11 @@ describe("payload custody and scrub", () => {
     );
     expect(deletedCreator.outcome).toBe("deleted");
     expect(fs.existsSync(payloadFile(options, ATTACHMENT_A))).toBe(true);
+    // Durable on-disk ownership transfers to surviving co-holder so release survives process restart.
+    const transferredOnDisk = JSON.parse(
+      fs.readFileSync(payloadFile(options, ATTACHMENT_A), "utf8"),
+    ) as { recordId?: string };
+    expect(transferredOnDisk.recordId).toBe("delegate-b");
 
     const deletedLast = await deleteContinuationRecord(
       { recordId: "delegate-b", ownerSessionKey: OWNER, expectedRevision: 0 },

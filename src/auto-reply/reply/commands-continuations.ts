@@ -26,6 +26,7 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
     { decodeWorkState },
     { listHeldBracketElections },
     { RESET_RELEASED_CLAIM_PHASE },
+    { REFUSED_INTERRUPTED_NOTICE_PHASE },
     { subagentRuns },
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
@@ -37,6 +38,7 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
     import("../continuation/work-flow-state.js"),
     import("../continuation/bracket-election-quarantine.js"),
     import("../continuation/session-reset.js"),
+    import("../continuation/delegate-spawn-interrupted.js"),
     import("../../agents/subagents/registry/subagent-registry-memory.js"),
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
@@ -102,7 +104,7 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
   ).filter(
     (record) =>
       record.terminalNoticePending === "delegate-spawn-interrupted" ||
-      record.failureReason === "spawn-interrupted",
+      record.phase === REFUSED_INTERRUPTED_NOTICE_PHASE,
   );
   for (const record of owedFailed) {
     const state = decodeDelegateState(record);

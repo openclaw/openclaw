@@ -298,13 +298,24 @@ export function planReleasedAttachment(
   db: EngineConnection,
   record: { recordId: string; ownerSessionKey: string; attachmentId: string },
 ): ContinuationCommitFacts["releasedAttachments"] {
-  const otherHolder = db
+  const otherHolder: unknown = db
     .prepare(
-      "SELECT 1 FROM continuation_records WHERE attachment_id = ? AND record_id != ? LIMIT 1",
+      "SELECT record_id FROM continuation_records WHERE attachment_id = ? AND record_id != ? LIMIT 1",
     )
     .get(record.attachmentId, record.recordId);
-  if (otherHolder !== undefined) {
-    return [{ recordId: record.recordId, attachmentId: record.attachmentId, deferred: true }];
+  if (
+    typeof otherHolder === "object" &&
+    otherHolder !== null &&
+    "record_id" in otherHolder &&
+    typeof otherHolder.record_id === "string"
+  ) {
+    return [
+      {
+        recordId: record.recordId,
+        attachmentId: record.attachmentId,
+        transferToRecordId: otherHolder.record_id,
+      },
+    ];
   }
   return [{ recordId: record.recordId, attachmentId: record.attachmentId }];
 }

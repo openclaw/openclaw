@@ -161,8 +161,12 @@ function gatewayInstance(config: OpenClawConfig) {
         const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
         const sessionId =
-          loadSessionEntry({ agentId: "main", storePath, sessionKey: childSessionKey })
-            ?.sessionId ?? `session-${childRunId}`;
+          loadSessionEntry({
+            agentId: "main",
+            storePath,
+            sessionKey: childSessionKey,
+            readConsistency: "latest",
+          })?.sessionId ?? `session-${childRunId}`;
         const manager = await SessionManager.openAsync({
           agentId: "main",
           sessionKey: childSessionKey,

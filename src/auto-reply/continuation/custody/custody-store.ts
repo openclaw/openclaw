@@ -18,6 +18,7 @@ import {
 import {
   releaseContinuationCustodyPayload,
   storeContinuationCustodyPayload,
+  transferContinuationCustodyPayloadOwnership,
   type ContinuationCustodyPayload,
 } from "./custody-payload-store.js";
 import {
@@ -188,13 +189,17 @@ async function execute<Key extends keyof Operations>(
   type: Key,
   input: Operations[Key]["input"],
   touchedOwners: readonly string[],
+  assertBeforeCommit?: () => void,
 ): Promise<Operations[Key]["output"]> {
   if (!BOOT_READ_COMMANDS.has(type)) {
     await ensureReady(custody);
   }
   let output: Operations[Key]["output"];
   try {
-    const assertCurrent = () => custody.context.admission.assertCurrent();
+    const assertCurrent = () => {
+      custody.context.admission.assertCurrent();
+      assertBeforeCommit?.();
+    };
     output = await runOpenClawStateWorkerOperation(
       custody.context,
       (scope) => scope.execute({ type, input }),
@@ -220,29 +225,22 @@ async function execute<Key extends keyof Operations>(
  * release leaves an unreferenced file for the startup reconcile, never a
  * record pointing at a missing file.
  */
-const deferredAttachmentHolders = new Map<string, Set<string>>();
-
 async function releaseScrubbedPayloads(
   custody: Custody,
   facts: ContinuationCommitFacts,
 ): Promise<void> {
-  for (const { attachmentId, recordId, deferred } of facts.releasedAttachments) {
-    if (deferred === true) {
-      let holders = deferredAttachmentHolders.get(attachmentId);
-      if (!holders) {
-        holders = new Set();
-        deferredAttachmentHolders.set(attachmentId, holders);
-      }
-      holders.add(recordId);
-      continue;
-    }
-    const deferredHolders = deferredAttachmentHolders.get(attachmentId);
-    const allowedRecordIds = deferredHolders ? [recordId, ...deferredHolders] : [recordId];
+  for (const { attachmentId, recordId, transferToRecordId } of facts.releasedAttachments) {
     try {
-      await releaseContinuationCustodyPayload(attachmentId, recordId, custody.env, {
-        allowedRecordIds,
-      });
-      deferredAttachmentHolders.delete(attachmentId);
+      if (transferToRecordId !== undefined) {
+        await transferContinuationCustodyPayloadOwnership(
+          attachmentId,
+          recordId,
+          transferToRecordId,
+          custody.env,
+        );
+      } else {
+        await releaseContinuationCustodyPayload(attachmentId, recordId, custody.env);
+      }
     } catch {
       // The startup reconcile removes files that no live record references.
     }
@@ -497,11 +495,15 @@ export function recordContinuationSpawnAttemptFailure(
  */
 export function settleContinuationNotice(
   input: ContinuationNoticeSettlementInput,
-  options?: ContinuationCustodyStoreOptions,
+  options?: ContinuationCustodyStoreOptions & { assertBeforeCommit?: () => void },
 ): Promise<ContinuationNoticeSettlementResult> {
-  return execute(capture(options), "continuationCustody.settleNotice", input, [
-    input.ownerSessionKey,
-  ]);
+  return execute(
+    capture(options),
+    "continuationCustody.settleNotice",
+    input,
+    [input.ownerSessionKey],
+    options?.assertBeforeCommit,
+  );
 }
 
 export function quarantineContinuationRecord(

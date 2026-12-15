@@ -876,15 +876,9 @@ export async function dispatchToolDelegates(
         commitPlannedChainState(dispatchChainId);
         // Ensure the requester's continuationChainId is durably persisted BEFORE releasing the
         // child's acceptance hold, so a fast child completion cannot announce against an unnamed
-        // requester row.
+        // requester row. Fail closed if persistence fails (do not confirm acceptance).
         if (!params.persistBeforeTerminalCommit && params.persistChainState) {
-          try {
-            await params.persistChainState(acceptedTerminalChainState);
-          } catch (err) {
-            log.warn(
-              `[continuation:delegate-chain-state-persist-failed] flowId=${delegate.flowId ?? "unknown"} session=${sessionKey} error=${formatErrorMessage(err)}`,
-            );
-          }
+          await params.persistChainState(acceptedTerminalChainState);
         }
         // Final acceptance point (H1 §3.2): disarm the child's durable acceptance intent.
         const acceptance = await result.confirmAccepted?.();

@@ -269,6 +269,37 @@ export async function deliverQueuedSessionDeliveryCore(params: {
       ? !entry || !isSameSessionOccurrence(entry, expectedRequesterOccurrence)
       : isInterruptedNotice
   ) {
+    const recordPrefix = "continuation-spawn-interrupted:record:";
+    if (params.entry.idempotencyKey?.startsWith(recordPrefix)) {
+      const recordId = params.entry.idempotencyKey.slice(recordPrefix.length);
+      if (recordId) {
+        try {
+          const [
+            { listContinuationRecords, updateContinuationRecords },
+            { REFUSED_INTERRUPTED_NOTICE_PHASE },
+          ] = await Promise.all([
+            import("../auto-reply/continuation/custody/custody-store.js"),
+            import("../auto-reply/continuation/delegate-spawn-interrupted.js"),
+          ]);
+          const [custodyRecord] = await listContinuationRecords({ recordIds: [recordId] });
+          if (custodyRecord && custodyRecord.phase !== REFUSED_INTERRUPTED_NOTICE_PHASE) {
+            await updateContinuationRecords(
+              [
+                {
+                  recordId: custodyRecord.recordId,
+                  ownerSessionKey: custodyRecord.ownerSessionKey,
+                  expectedRevision: custodyRecord.revision,
+                  patch: { phase: REFUSED_INTERRUPTED_NOTICE_PHASE },
+                },
+              ],
+              { now: Date.now() },
+            );
+          }
+        } catch {
+          // Best-effort hold marker; dead-lettering below still prevents delivery.
+        }
+      }
+    }
     refuseStaleAuthorityReplay({
       sessionKey: canonicalKey,
       agentId: params.entry.agentId ?? agentId,

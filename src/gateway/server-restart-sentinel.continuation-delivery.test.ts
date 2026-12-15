@@ -426,6 +426,51 @@ describe("restart recovery of queued continuation deliveries", () => {
     expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
   });
 
+  it("post-compaction queue-entry interrupted notice carries sourceSessionId+sourceLifecycleRevision and replays to unchanged original requester", async () => {
+    const { enqueueQueueEntryInterruptedNotice } =
+      await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+    const { loadPendingSessionDeliveries } =
+      await import("../infra/session-delivery-queue-storage.js");
+    const { captureContinuationQueueContext } =
+      await import("../auto-reply/continuation/queue-context.js");
+    await enqueueQueueEntryInterruptedNotice({
+      entry: {
+        id: "pc-entry-unchanged-1",
+        kind: "postCompactionDelegate",
+        sessionKey: "agent:main:main",
+        sourceSessionId: "orig-s1",
+        sourceLifecycleRevision: "orig-r1",
+        task: "post-compaction unchanged owner task",
+        createdAt: Date.now(),
+        enqueuedAt: Date.now(),
+        retryCount: 0,
+      },
+    });
+    const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    const noticeRow = pending.find(
+      (row) =>
+        row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-unchanged-1",
+    );
+    expect(noticeRow).toBeDefined();
+    mocks.enqueueSystemEvent.mockClear();
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: { sessionId: "orig-s1", lifecycleRevision: "orig-r1", updatedAt: 2 },
+      store: {},
+      storePath: "/tmp/sessions.json",
+      canonicalKey: "agent:main:main",
+      storeKeys: ["agent:main:main"],
+      legacyKey: undefined,
+    });
+    await deliverQueuedSessionDelivery({
+      deps: {} as never,
+      stateDir: testState.stateDir,
+      entry: noticeRow!,
+    }).catch(() => undefined);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves distinct durable identities for identical recovered system events", async () => {
     const createEntry = (id: string) =>
       ({

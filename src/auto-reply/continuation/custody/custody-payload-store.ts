@@ -171,11 +171,52 @@ export async function loadContinuationCustodyPayload(
  * write. A file bound to another record is left in place; an absent file is
  * already released.
  */
+/**
+ * Transfer durable payload file ownership from a releasing holder to a surviving
+ * co-holder in `continuation_records` so last-holder release survives process restarts.
+ * Never alters a file bound to an unrelated record.
+ */
+export async function transferContinuationCustodyPayloadOwnership(
+  attachmentId: string,
+  fromRecordId: string,
+  toRecordId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<"transferred" | "absent" | "foreign"> {
+  if (!isSubagentAttachmentId(attachmentId) || !toRecordId) {
+    return "foreign";
+  }
+  const root = payloadRoot(env);
+  const store = privateFileStore(root);
+  let raw: unknown;
+  try {
+    raw = await store.readJsonIfExists(payloadPath(attachmentId), {
+      maxBytes: PAYLOAD_MAX_BYTES,
+    });
+  } catch {
+    return "foreign";
+  }
+  if (raw === null) {
+    return "absent";
+  }
+  const parsed = PayloadSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.recordId !== fromRecordId) {
+    return "foreign";
+  }
+  const text = `${JSON.stringify({ ...parsed.data, recordId: toRecordId }, null, 2)}\n`;
+  await (
+    await store.root()
+  ).write(payloadPath(attachmentId), text, {
+    atomic: true,
+    private: true,
+    durable: "file",
+  });
+  return "transferred";
+}
+
 export async function releaseContinuationCustodyPayload(
   attachmentId: string,
   recordId: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { allowedRecordIds?: readonly string[] },
 ): Promise<"released" | "absent" | "foreign"> {
   if (!isSubagentAttachmentId(attachmentId)) {
     return "foreign";
@@ -193,8 +234,7 @@ export async function releaseContinuationCustodyPayload(
     return "absent";
   }
   const parsed = PayloadSchema.safeParse(raw);
-  const allowed = options?.allowedRecordIds ?? [recordId];
-  if (!parsed.success || !allowed.includes(parsed.data.recordId)) {
+  if (!parsed.success || parsed.data.recordId !== recordId) {
     return "foreign";
   }
   await removeSubagentAttachmentTree(root, attachmentId);
