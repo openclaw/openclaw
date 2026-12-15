@@ -319,7 +319,7 @@ it.each([
       `${text} Choose another model to keep this session’s current execution restrictions.`,
     );
     expect(host.chatMessage).toBe("Keep this draft; never replay it");
-    expectRequestCounts(host.request, { "sessions.patch": 1, "config.get": 1, "chat.send": 0 });
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.patch": 0, "chat.send": 0 });
   },
 );
 
