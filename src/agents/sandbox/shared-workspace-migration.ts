@@ -207,13 +207,15 @@ export async function assertLegacySharedWorkspaceRetired(
       backend === "podman"
         ? bindPodmanSandboxEngine(target)
         : bindSharedWorkspaceDockerTarget(target);
-    const key = engineKey(engine);
+    const key = backend === "docker" ? target.key : engineKey(engine);
     let selected = engines.get(key);
     if (!selected) {
       await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
       const store = await captureSharedWorkspaceEngineStore(engine, params.signal);
       selected = { engine, target, store, configured, owners: new Map() };
       engines.set(key, selected);
+    } else if (JSON.stringify(selected.target) !== JSON.stringify(target)) {
+      await validateSharedWorkspaceEngineTarget(engine, target, params.signal);
     }
     selected.configured ||= configured;
     return selected;
@@ -269,17 +271,23 @@ export async function assertLegacySharedWorkspaceRetired(
         runtime.kind !== migration.kind ||
         runtime.entry.createdAtMs !== migration.createdAtMs ||
         engine.id !== migration.engineId ||
-        JSON.stringify(engine.globalArgs ?? []) !==
-          JSON.stringify(
-            migration.engineId === "podman" && migration.engineTarget
-              ? bindPodmanSandboxEngine(migration.engineTarget).globalArgs
-              : (migration.engineTarget?.globalArgs ?? []),
-          )
+        (engine.id === "docker"
+          ? migration.engineTarget?.key !== target.key
+          : JSON.stringify(engine.globalArgs ?? []) !==
+            JSON.stringify(
+              migration.engineTarget
+                ? bindPodmanSandboxEngine(migration.engineTarget).globalArgs
+                : [],
+            ))
       ) {
         continue;
       }
+      const recoveryEngine =
+        migration.engineId === "docker" && migration.engineTarget
+          ? bindSharedWorkspaceDockerTarget(migration.engineTarget)
+          : engine;
       if (!relevant(runtime, migration)) {
-        const original = await containerState(engine, migration.id, {
+        const original = await containerState(recoveryEngine, migration.id, {
           strict: true,
           signal: probeSignal(),
         }).catch((cause: unknown) => {
@@ -295,7 +303,7 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       await retireLegacySharedWorkspaceRuntime({
         runtime,
-        engine,
+        engine: recoveryEngine,
         id: migration.id,
         rootDir: migration.rootDir,
         guard: params.guard,
@@ -369,7 +377,7 @@ export async function assertLegacySharedWorkspaceRetired(
         continue;
       }
       const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
-      if (recordedTarget) {
+      if (recordedTarget && engine.id === "docker") {
         await forgetAbsentLegacySharedWorkspaceRuntime({
           runtime,
           engine,

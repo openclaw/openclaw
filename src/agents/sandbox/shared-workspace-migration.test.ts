@@ -1458,3 +1458,38 @@ it("automatically carries shared-root work through workspace admission", async (
   ).rejects.toMatchObject({ code: "ENOENT" });
   expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("shared-data");
 });
+
+it("retains an absent Podman owner whose original store was never recorded", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const unrelated = path.join(state.root, "unrelated-root");
+  await registerLegacy("shared", "podman", false, { workspaceDir: unrelated });
+  legacyExists = false;
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect((await readRegistry()).entries).toHaveLength(1);
+  config.agents!.defaults!.sandbox!.workspaceRoot = unrelated;
+  await expect(prepare()).rejects.toThrow("original runtime is absent");
+  expect((await readRegistry()).entries).toHaveLength(1);
+});
+
+it("recognizes a recorded Docker owner through a context alias of the same daemon", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  const unrelated = path.join(state.root, "unrelated-root");
+  await registerLegacy("shared", "docker", false, { workspaceDir: unrelated });
+  mounts[0]!.Source = unrelated;
+  vi.stubEnv("DOCKER_CONTEXT", "same-daemon");
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "context" && args[1] === "inspect") {
+      return { code: 0, stdout: JSON.stringify({ Host: dockerTarget.globalArgs[1] }), stderr: "" };
+    }
+    return await execute(engine, args, options);
+  });
+  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  expect(legacyExists).toBe(true);
+  expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+    1,
+  );
+});
