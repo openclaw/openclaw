@@ -4,6 +4,7 @@ import {
   AuditRunInspectResultSchema,
   type ExecutionIdentityContextV1,
 } from "../../packages/gateway-protocol/src/index.js";
+import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
@@ -920,5 +921,45 @@ describe("execution decision facts", () => {
     expect(result.decisionDisplays).toEqual([
       expect.objectContaining({ selectorId: "decision-fact:1" }),
     ]);
+  });
+
+  it("caches retention bounds per connection to skip redundant counts and deletes on inserts", () => {
+    const database = databaseOptions();
+    seedExecutionContext(database);
+    const opened = openOpenClawStateDatabase(database);
+    const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
+      if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
+        return "count";
+      }
+      if (sql.startsWith('delete from "execution_decision_facts"')) {
+        return "delete";
+      }
+      return null;
+    });
+    try {
+      for (let i = 0; i < 5; i++) {
+        recordExecutionDecisionFactInDatabase(receipt(`cached-${i}`, 100 + i), {
+          ...database,
+          database: opened,
+          now: 200 + i,
+        });
+      }
+      // First insert warms the retention cache; subsequent non-expired inserts skip count/delete.
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(0);
+
+      // Advancing past retention triggers expiry pruning and refreshes cached bounds.
+      recordExecutionDecisionFactInDatabase(receipt("after-expiry", RETENTION_MS + 1000), {
+        ...database,
+        database: opened,
+        now: RETENTION_MS + 1000,
+      });
+      expect(work.counts.delete).toBe(1);
+      expect(
+        opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
+      ).toEqual({ count: 1 });
+    } finally {
+      work.restore();
+    }
   });
 });

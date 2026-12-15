@@ -9,6 +9,7 @@ import {
 } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
+import { stageSqliteTransactionState } from "../infra/sqlite-transaction.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
@@ -53,6 +54,16 @@ const EXECUTION_IDENTITY_CONTEXT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const EXECUTION_IDENTITY_CONTEXT_MAX_ROWS = 100_000;
 const EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_IDENTITY_HMAC_REF_RE = /^hmac-sha256:v1:[a-f0-9]{32}:[a-f0-9]{64}$/u;
+
+type ExecutionIdentityRetentionState = {
+  rowCount: number;
+  nextExpiryAt: number;
+};
+
+const executionIdentityContextRetention = new WeakMap<
+  EngineConnection,
+  ExecutionIdentityRetentionState
+>();
 
 const ensureExecutionIdentityContextSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_identity_contexts",
@@ -158,36 +169,109 @@ function deleteExpiredExecutionIdentityContexts(db: EngineConnection, now: numbe
   );
 }
 
+function readExecutionIdentityContextRetention(
+  db: EngineConnection,
+): ExecutionIdentityRetentionState {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    executionIdentityDb(db)
+      .selectFrom("execution_identity_contexts")
+      .select((eb) => [
+        eb.fn.countAll<number>().as("count"),
+        eb.fn.min<number | null>("created_at").as("oldest"),
+      ]),
+  );
+  return {
+    rowCount: normalizeSqliteNumber(row?.count ?? null) ?? 0,
+    nextExpiryAt:
+      (normalizeSqliteNumber(row?.oldest ?? null) ?? Number.POSITIVE_INFINITY) +
+      EXECUTION_IDENTITY_CONTEXT_RETENTION_MS,
+  };
+}
+
+function deleteOverflowExecutionIdentityContexts(db: EngineConnection, limit: number) {
+  const kysely = executionIdentityDb(db);
+  const oldestOverflowIds = kysely
+    .selectFrom("execution_identity_contexts")
+    .select("context_id")
+    .orderBy("created_at", "asc")
+    .orderBy("context_id", "asc")
+    .limit(limit);
+  return executeSqliteQuerySync(
+    db,
+    kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
+  );
+}
+
 function pruneExecutionIdentityContextsAfterInsert(
   db: EngineConnection,
   now: number,
-  limits: { maxRows: number; pruneBatchRows: number },
+  insertedAt: number,
+  customLimits?: { maxRows: number; pruneBatchRows: number },
 ): void {
-  const kysely = executionIdentityDb(db);
-  const expired = deleteExpiredExecutionIdentityContexts(db, now, limits.pruneBatchRows);
-  const expiredCount = Number(expired.numAffectedRows ?? 0n);
-  const remainingPruneBudget = Math.max(0, limits.pruneBatchRows - expiredCount);
-  if (remainingPruneBudget > 0) {
-    const rowCount =
-      normalizeSqliteNumber(
-        executeSqliteQueryTakeFirstSync(
-          db,
-          kysely
-            .selectFrom("execution_identity_contexts")
-            .select((eb) => eb.fn.countAll<number>().as("count")),
-        )?.count ?? null,
-      ) ?? 0;
-    const oldestOverflowIds = kysely
-      .selectFrom("execution_identity_contexts")
-      .select("context_id")
-      .orderBy("created_at", "asc")
-      .orderBy("context_id", "asc")
-      .limit(Math.min(remainingPruneBudget, Math.max(0, rowCount - limits.maxRows)));
-    executeSqliteQuerySync(
-      db,
-      kysely.deleteFrom("execution_identity_contexts").where("context_id", "in", oldestOverflowIds),
-    );
+  stageSqliteTransactionState(db, {
+    commit: () => {},
+    rollback: () => executionIdentityContextRetention.delete(db),
+    invalidate: () => executionIdentityContextRetention.delete(db),
+  });
+  if (customLimits) {
+    executionIdentityContextRetention.delete(db);
+    const expired = deleteExpiredExecutionIdentityContexts(db, now, customLimits.pruneBatchRows);
+    const expiredCount = Number(expired.numAffectedRows ?? 0n);
+    const remainingPruneBudget = Math.max(0, customLimits.pruneBatchRows - expiredCount);
+    if (remainingPruneBudget === 0) {
+      return;
+    }
+    const rowCount = readExecutionIdentityContextRetention(db).rowCount;
+    const overflow = Math.min(remainingPruneBudget, Math.max(0, rowCount - customLimits.maxRows));
+    if (overflow > 0) {
+      deleteOverflowExecutionIdentityContexts(db, overflow);
+    }
+    return;
   }
+  const cached = executionIdentityContextRetention.get(db);
+  let retention = cached
+    ? {
+        rowCount: cached.rowCount + 1,
+        nextExpiryAt: Math.min(
+          cached.nextExpiryAt,
+          insertedAt + EXECUTION_IDENTITY_CONTEXT_RETENTION_MS,
+        ),
+      }
+    : readExecutionIdentityContextRetention(db);
+  let remainingPruneBudget = EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS;
+  let pruned = false;
+  if (retention.nextExpiryAt < now) {
+    const expired = deleteExpiredExecutionIdentityContexts(db, now, remainingPruneBudget);
+    const deleted = Number(expired.numAffectedRows ?? 0n);
+    retention.rowCount = Math.max(0, retention.rowCount - deleted);
+    remainingPruneBudget = Math.max(0, remainingPruneBudget - deleted);
+    pruned = true;
+  }
+  if (remainingPruneBudget > 0 && retention.rowCount > EXECUTION_IDENTITY_CONTEXT_MAX_ROWS) {
+    retention = readExecutionIdentityContextRetention(db);
+    if (retention.rowCount > EXECUTION_IDENTITY_CONTEXT_MAX_ROWS) {
+      const retainedTarget = Math.max(
+        0,
+        EXECUTION_IDENTITY_CONTEXT_MAX_ROWS - EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS,
+      );
+      const overflow = Math.min(
+        remainingPruneBudget,
+        Math.max(0, retention.rowCount - retainedTarget),
+      );
+      if (overflow > 0) {
+        const deleted = Number(
+          deleteOverflowExecutionIdentityContexts(db, overflow).numAffectedRows ?? 0n,
+        );
+        retention.rowCount = Math.max(0, retention.rowCount - deleted);
+        pruned = pruned || deleted > 0;
+      }
+    }
+  }
+  if (pruned) {
+    retention = readExecutionIdentityContextRetention(db);
+  }
+  executionIdentityContextRetention.set(db, retention);
 }
 
 export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
@@ -201,6 +285,7 @@ export function pruneExpiredExecutionIdentityContextsInDatabase(params: {
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      executionIdentityContextRetention.delete(db);
       const deleted = deleteExpiredExecutionIdentityContexts(
         db,
         params.now ?? Date.now(),
@@ -257,10 +342,8 @@ function persistExecutionIdentityAdmissionEnvelope(
         pruneExecutionIdentityContextsAfterInsert(
           db,
           options.now ?? Date.now(),
-          options.limits ?? {
-            maxRows: EXECUTION_IDENTITY_CONTEXT_MAX_ROWS,
-            pruneBatchRows: EXECUTION_IDENTITY_CONTEXT_PRUNE_BATCH_ROWS,
-          },
+          plannedContext.createdAt,
+          options.limits,
         );
         return plannedContext;
       },
