@@ -5,6 +5,10 @@ import {
   resolveExecTitle,
   unwrapToolCallForDisplay,
 } from "../../../../src/agents/tool-display-call.js";
+import {
+  parseShellOptions,
+  parseShellWords,
+} from "../../../../src/agents/tool-display-exec-shell.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "./chat-types.ts";
@@ -56,11 +60,67 @@ function activity(key: string, params?: Record<string, string>) {
 type Family = "reads" | "changes" | "searches" | "commands" | "compactions" | "other";
 type Completed = Partial<Record<Family, true>>;
 
-function commandName(raw?: string) {
-  if (!raw || /[;&|<>$\n`]/u.test(raw)) {
+type ProjectCheck = "tests" | "build" | "projectChecks";
+
+export function hasRecordedResult(item: AgentActivityItem) {
+  return (
+    item.status === "completed" || item.status === "failed" || (!item.status && !item.unpairedCall)
+  );
+}
+
+function simpleCommand(raw: unknown) {
+  return typeof raw === "string" && !/[;&|<>$\n`]/u.test(raw) ? raw.trim() : undefined;
+}
+
+// A check can be retried. A compound command like "pnpm test && git push"
+// could fail on the push, so only summarize standalone checks this way.
+export function projectCheck(call: { name?: string; args?: unknown }): ProjectCheck | undefined {
+  if (!COMMAND_TOOL_NAMES.has(call.name?.trim().toLowerCase() ?? "")) {
     return undefined;
   }
-  const [program, action, task] = raw.split(/\s+/u, 3);
+  const command = simpleCommand(asNullableRecord(call.args)?.command);
+  if (!command) {
+    return undefined;
+  }
+  const [program = "", action, script] = command.split(/\s+/u, 3);
+  if (!/^(?:npm|pnpm|yarn|bun)$/u.test(program)) {
+    return /^(?:vitest|jest|pytest|(?:go|cargo)\s+test|python3?\s+-m\s+pytest)(?:\s|$)/u.test(
+      command,
+    )
+      ? "tests"
+      : undefined;
+  }
+  let sub = action;
+  let target = script;
+  if (action?.startsWith("-")) {
+    const { words, unsupported } = parseShellWords(command);
+    if (unsupported) {
+      return undefined;
+    }
+    const options = ["--filter", "-F", "-C", "--dir", "--prefix", "--cwd"];
+    [sub, target] = parseShellOptions(words, 1, options).positional;
+  }
+  const task = sub === "run" || sub === "exec" ? target : sub;
+  if (!task) {
+    return undefined;
+  }
+  if (/^(?:vitest|jest|pytest)$/u.test(task)) {
+    return "tests";
+  }
+  if (sub === "exec") {
+    return undefined;
+  }
+  if (/^test(?::|$)/u.test(task)) {
+    return "tests";
+  }
+  if (task === "build" || task === "ui:build") {
+    return "build";
+  }
+  return /^(?:lint|typecheck|check|tsgo)(?::|$)/u.test(task) ? "projectChecks" : undefined;
+}
+
+function commandName(raw?: string) {
+  const [program, action] = simpleCommand(raw)?.split(/\s+/u, 2) ?? [];
   if (
     program === "git" &&
     action &&
@@ -70,14 +130,8 @@ function commandName(raw?: string) {
   ) {
     return program + " " + action;
   }
-  if (program && /^(?:npm|pnpm|yarn|bun)$/u.test(program)) {
-    const script = action === "run" ? task : action;
-    return script && /^(?:test|lint|typecheck|build|check|ui:build|tsgo:ui)$/u.test(script)
-      ? program + (action === "run" ? " run " : " ") + script
-      : program;
-  }
   return program &&
-    /^(?:git|gh|go|cargo|openclaw|vitest|jest|pytest|python3?|node|deno|make|tsc|docker|curl|rg|grep|ls|find|cat|echo|printf)$/u.test(
+    /^(?:git|gh|go|cargo|openclaw|npm|pnpm|yarn|bun|python3?|node|deno|make|tsc|docker|curl|rg|grep|ls|find|cat|echo|printf)$/u.test(
       program,
     )
     ? program
@@ -87,18 +141,12 @@ function commandName(raw?: string) {
 type Commands = {
   count: number;
   name?: string;
-  checks?: string;
+  check?: ProjectCheck;
+  ranCheck?: boolean;
   git: boolean;
 };
 
-function commandTask(name: string) {
-  return /^(?:npm|pnpm|yarn|bun) (?:run )?(\S+)$/u.exec(name)?.[1];
-}
-
 function recordCommand(commands: Commands, name?: string) {
-  if (name && commandTask(name)) {
-    commands.checks = commands.checks === undefined || commands.checks === name ? name : "";
-  }
   if (commands.count++ === 0) {
     commands.name = name;
   } else if (commands.name !== name) {
@@ -108,13 +156,13 @@ function recordCommand(commands: Commands, name?: string) {
 }
 
 function describeCommands(commands: Commands, files: string, updated: boolean) {
-  if (commands.checks !== undefined) {
-    const check = commands.checks
-      ? t("chat.toolCards.ranCommand", { command: commands.checks })
-      : activity("projectChecks");
-    return updated ? files + " · " + check : check;
+  if (updated) {
+    return files;
   }
-  if (!commands.count || updated) {
+  if (commands.check) {
+    return activity(commands.ranCheck ? commands.check : commands.check + "Attempt");
+  }
+  if (!commands.count) {
     return files;
   }
   if (commands.name) {
@@ -226,23 +274,28 @@ export function summarizeToolGroup(
         scripts++;
         continue;
       }
-      command = script ? activity("script") : commandName(raw);
+      const check = projectCheck(call);
+      if (check && state !== "running" && hasRecordedResult(item)) {
+        commands.check = !commands.check || commands.check === check ? check : "projectChecks";
+        commands.ranCheck ||= state === "completed";
+        continue;
+      }
+      command = script
+        ? activity("script")
+        : check
+          ? activity(check + "Attempt")
+          : commandName(raw);
       if (state === "failed") {
         const rejected = script && card?.scriptInputRejected;
         const label = rejected
           ? activity("scriptRejected")
           : activity("commandFailed", { command: command ?? activity("command") });
         const scriptTitle = script && !rejected && resolveExecTitle(args);
-        const task = command && commandTask(command);
         issues.push({
           state: "failed",
           label: scriptTitle ? label + " · " + scriptTitle : label,
           family: "command",
-          compact: task
-            ? activity("commandFailed", { command: task })
-            : rejected
-              ? activity("scriptNotRun")
-              : undefined,
+          compact: rejected ? activity("scriptNotRun") : undefined,
         });
         continue;
       }
@@ -301,12 +354,10 @@ export function summarizeToolGroup(
       operations.push(operation);
     } else if (!state) {
       const label = command ?? activity(family === "commands" ? "command" : family + "Pending");
-      const task = command && commandTask(command);
       issues.push({
         state: "unconfirmed",
         label,
         family: family === "commands" ? "command" : "file",
-        compact: task ? activity("unconfirmedAction", { action: task }) : undefined,
       });
     } else if (
       state === "failed" &&
@@ -345,6 +396,7 @@ export function summarizeToolGroup(
     !updated &&
     !completed.reads &&
     !commands.count &&
+    !commands.check &&
     !operations.length &&
     !mixedSearch &&
     fileSearch

@@ -95,11 +95,14 @@ calls join the activity group that follows it instead of appearing as separate r
 
 While work is running, the activity row shows the current action. Once it
 finishes, related steps share a short summary such as **Checked chats and
-subagents**. A failed or unconfirmed action stays identifiable. For example,
-**pnpm test · Unconfirmed** means Chat received no definite test outcome.
-**Sent to Design · Couldn’t send to QA** shows which delivery failed. Expand the
-row to inspect the original steps, inputs, outputs, and outcomes in order.
+subagents**. **Ran tests** describes the activity without claiming the tests
+passed. If the agent edits a file and retries a check, **Updated files** stays
+in the summary. Expand the row to see each attempt and any recorded exit code.
 Commentary and events with their own rows separate activity groups.
+
+For multiple messages, **1 sent · 1 failed** counts delivery attempts.
+Expand the row to see each recipient and outcome. **Delivery unconfirmed**
+means the destination may have received the message. Check before retrying.
 
 Claude CLI activity can appear while a turn is running. If the turn finishes
 silently without delivering a reply, Control UI hides its activity. The saved

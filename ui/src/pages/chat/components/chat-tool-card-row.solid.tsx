@@ -275,6 +275,13 @@ export function ToolCardRow(props: ToolCardProps & { displayCard?: ToolCard }) {
     ) {
       return undefined;
     }
+    if (
+      state === "unknown" &&
+      card().toolOutput?.outcome === "unknown" &&
+      view().kind === "command"
+    ) {
+      return "outcomeUnknown";
+    }
     if (!inline() && (view().kind !== "generic" || launch() || !operation()?.showOutcome)) {
       return undefined;
     }
@@ -372,6 +379,7 @@ export function ToolCardRow(props: ToolCardProps & { displayCard?: ToolCard }) {
         {
           "chat-tool-row--running": running(),
           "chat-tool-row--command": view().kind === "command",
+          "chat-tool-row--delivery": isDeliveryTool(display().name),
           [`chat-tool-row--${linkedRow()}`]: Boolean(linkedRow()),
         },
       ]}

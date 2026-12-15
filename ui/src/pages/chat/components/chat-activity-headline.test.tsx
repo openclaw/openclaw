@@ -75,37 +75,31 @@ function query(part: string) {
 }
 
 it.each([
-  [{ status: "error", targetDisposition: "not_accepted" }, "Sent to Design", "Couldn’t send to QA"],
-  [{ status: "error", error: "The connection closed." }, "Sent to Design", "Delivery unconfirmed"],
-  [{ status: "error", middlewareError: true }, "Sent to Design", "Delivery unconfirmed"],
-  [
-    { status: "error", selfHold: { acceptance: "uncertain" } },
-    "Sent to Design",
-    "Delivery unconfirmed",
-  ],
-  [{ status: "queued" }, "Sent to Design", "Queued for QA"],
-  [
-    { status: "started", retained: { acceptance: "not_accepted" } },
-    "Sent to Design",
-    "Message to QA deferred",
-  ],
-  [{ status: "timeout", sentBeforeError: true }, "2 sent", "QA reply timed out"],
+  [{ status: "error", targetDisposition: "not_accepted" }, "1 sent · 1 failed"],
+  [{ status: "error", error: "The connection closed." }, "1 sent · 1 unconfirmed"],
+  [{ status: "error", middlewareError: true }, "1 sent · 1 unconfirmed"],
+  [{ status: "error", selfHold: { acceptance: "uncertain" } }, "1 sent · 1 unconfirmed"],
+  [{ status: "queued" }, "1 sent · 1 queued"],
+  [{ status: "started", retained: { acceptance: "not_accepted" } }, "1 sent · 1 deferred"],
+  [{ status: "timeout", sentBeforeError: true }, "2 sent · Reply timed out"],
   [
     { status: "error", sentBeforeError: true, targetDisposition: "queued" },
-    "2 sent",
-    "QA reply unavailable",
+    "2 sent · Reply unavailable",
   ],
-  [{ status: "accepted", replyWait: { status: "unavailable" } }, "2 sent", "QA reply unavailable"],
-  [{ status: "ok" }, "Sent to Design and QA", undefined],
+  [{ status: "accepted", replyWait: { status: "unavailable" } }, "2 sent · Reply unavailable"],
+  [{ status: "ok" }, "Sent 2 messages"],
 ] as const)(
-  "summarizes delivery to both chats from the actual receipts (%j)",
-  async (receipt, sent, issue) => {
+  "summarizes delivery without putting task titles in the group (%j)",
+  async (receipt, expected) => {
     const send = (id: string) =>
-      createToolCall(id, "sessions_send", { label: id, message: "The release notes are ready." });
+      createToolCall(id, "sessions_send", {
+        label: `Review the Gateway configuration flow and saved connection state on ${id}`,
+        message: "The release notes are ready.",
+      });
     const messages = [
-      createAssistantMessage([send("Design"), send("QA")]),
-      createToolResultMessage("Design", "sessions_send", '{"status":"ok"}'),
-      createToolResultMessage("QA", "sessions_send", JSON.stringify(receipt), {
+      createAssistantMessage([send("iOS"), send("macOS")]),
+      createToolResultMessage("iOS", "sessions_send", '{"status":"ok"}'),
+      createToolResultMessage("macOS", "sessions_send", JSON.stringify(receipt), {
         isError: receipt.status === "error" || receipt.status === "timeout",
       }),
     ];
@@ -113,11 +107,7 @@ it.each([
       (item) => item.kind === "group",
     );
     await renderActivityFixture(groups, { showToolCalls: true, showReasoning: false });
-    const summary = query("summary")!;
-    expect(summary.textContent).toContain(sent);
-    if (issue) {
-      expect(summary.textContent).toContain(issue);
-    }
+    expect(query("summary")?.textContent?.trim()).toBe(expected);
   },
 );
 
@@ -357,6 +347,23 @@ it("shows a command once when its live activity group is expanded", async () => 
   expect(container.textContent?.split(command)).toHaveLength(2);
 });
 
+it("keeps a failed check in the details while work continues and after the run ends", async () => {
+  const args = { command: "pnpm test sidebar" };
+  const groups = [group("current", [toolActivity("exec", args, true)], "active-run", args)];
+  for (const runActive of [true, false]) {
+    await renderActivityFixture(groups, { ...liveOptions, runActive });
+    advanceTimersByTime(200);
+    expect(query("summary")?.textContent?.trim()).toBe("Test run");
+  }
+  await renderActivityFixture(groups, {
+    ...liveOptions,
+    runActive: false,
+    isToolMessageExpanded: () => true,
+  });
+  expect(container.textContent).toContain(args.command);
+  expect(container.textContent).toMatch(/failed|error/i);
+});
+
 it("shows the recorded automation action without expanding the live activity group", async () => {
   const args = { action: "list" };
   const activity = projectAgentToolActivity({
@@ -392,7 +399,7 @@ it.each([
   ["crabbox", { action: "create" }, "running", "Creating Crabbox"],
   ["browser", { action: "status" }, "completed", "Checked browser status"],
   ["file_fetch", {}, "failed", "Fetch file"],
-  ["exec", { command: "npm test" }, "failed", "npm test"],
+  ["exec", { command: "git push" }, "failed", "git push"],
   ["message", { action: "send", dryRun: true }, "running", "Preview: Send message"],
 ] as const)(
   "uses the recorded %s action in the closed group (%j, %s)",

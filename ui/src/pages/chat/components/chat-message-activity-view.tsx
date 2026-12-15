@@ -10,7 +10,12 @@ import {
   readToolApprovalReviews,
   resolveToolApprovalReviewOutcome,
 } from "../../../lib/chat/tool-approval-reviews.ts";
-import { summarizeToolGroup, readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
+import {
+  hasRecordedResult,
+  projectCheck,
+  readPreparedActivity,
+  summarizeToolGroup,
+} from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
   projectToolCardActivityOutcome,
@@ -175,8 +180,7 @@ function prepareActivityGroup(
             );
           }
         : undefined,
-      describe: (operations, work) =>
-        copy.module().summarizeOperations(operations, work, opts.subagents?.subagentSessions),
+      describe: (operations, work) => copy.module().summarizeOperations(operations, work),
     });
   };
   const approvalReviews = cards.flatMap((card) => readToolApprovalReviews(card.details));
@@ -208,7 +212,9 @@ function prepareActivityGroup(
       approvalReviews.length === 0 &&
       cardGroups.length === 1 &&
       step !== undefined &&
-      stepCall?.name.trim().toLowerCase() !== "view_image" &&
+      stepCall !== undefined &&
+      stepCall.name.trim().toLowerCase() !== "view_image" &&
+      !(stepActivity && hasRecordedResult(stepActivity) && projectCheck(stepCall)) &&
       (!hasPreparedActivity ||
         ((step.children.length > 0 || stepInput?.kind !== "edit" || Boolean(stepInput.path)) &&
           visibleCalls.size === 1 &&

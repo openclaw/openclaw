@@ -598,12 +598,12 @@ it.each([
   [{ status: "accepted", targetDisposition: "queued" }, "Sent message to Release review"],
   [
     { status: "accepted", replyWait: { status: "unavailable" } },
-    "Sent to Release review · reply unavailable",
+    "Sent · reply unavailable · Release review",
   ],
   [{ status: "queued", runStarted: false }, "Queued message to Release review"],
   [
     { status: "started", retained: { acceptance: "not_accepted" } },
-    "Message to Release review deferred",
+    "Message deferred · Release review",
   ],
   [{ status: "ok", reply: "Received" }, "Sent message to Release review"],
   [{ status: "no_reply" }, "Sent message to Release review"],
@@ -637,7 +637,7 @@ it.each([
       isError: true,
       details: { status: "timeout", error: "agent run timed out", sentBeforeError: true },
     },
-    "Sent to Review · reply timed out",
+    "Sent · reply timed out · Review",
   ],
   [
     {
@@ -663,7 +663,7 @@ it.each([
       details: { status: "timed_out" },
       outputText: JSON.stringify({ status: "timeout", sentBeforeError: true }),
     },
-    "Sent to Review · reply timed out",
+    "Sent · reply timed out · Review",
   ],
   [
     {

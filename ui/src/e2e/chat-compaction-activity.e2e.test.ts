@@ -24,7 +24,7 @@ suite.define(() => {
     {
       openAI: false,
       timed: false,
-      label: "Updated files · Ran pnpm test",
+      label: "Updated files",
     },
     { openAI: true, timed: false, label: "Worked" },
     { openAI: true, timed: true, label: "Worked for 13s" },

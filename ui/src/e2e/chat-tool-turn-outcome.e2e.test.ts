@@ -406,7 +406,7 @@ suite.define(() => {
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
       .toBe("dark");
-    expect((await summary.textContent())?.trim()).toBe("Updated files · Ran pnpm test");
+    expect((await summary.textContent())?.trim()).toBe("Updated files");
     expect(await patchRow.locator(".chat-tool-row__verb").textContent()).toBe("Changed");
     await context.close();
   });

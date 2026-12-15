@@ -458,7 +458,7 @@ describe("grouped chat rendering", () => {
   it("distinguishes missing results from unknown outcomes in raw command history", async () => {
     const call = createAssistantMessage(
       [
-        createToolCall("check", "exec", { command: "pnpm test workspace.test.ts" }),
+        createToolCall("check", "exec", { command: "git push origin update" }),
         createToolCall("list", "exec", { command: "git status --short" }),
       ],
       { timestamp: 1 },
@@ -467,11 +467,12 @@ describe("grouped chat rendering", () => {
       timestamp: 2,
       isError: false,
     });
-    const renderRawHistory = async (messages: TestMessage[]) => {
+    const renderRawHistory = async (messages: TestMessage[], expanded = true) => {
       renderActivityGroup(groupsOf(buildItems({ messages })), {
         showReasoning: false,
         runActive: false,
         ...expandedTools,
+        isToolExpanded: () => expanded,
       });
       await settleToolBridges(harness.view);
     };
@@ -487,8 +488,9 @@ describe("grouped chat rendering", () => {
         toolOutput: { source: "execution", modelInput: "unverified", outcome: "unknown" },
       },
     });
-    await renderRawHistory([call, completed, unknown]);
-    expect(elementText(".chat-activity-group__label")).toBe("pnpm test");
+    await renderRawHistory([call, completed, unknown], false);
+    expect(elementText(".chat-activity-group__body")).toContain("Outcome unknown");
+    expect(elementText(".chat-activity-group__label")).toBe("git push");
     expect(elementText(".chat-activity-status")).toContain("Unconfirmed");
   });
 

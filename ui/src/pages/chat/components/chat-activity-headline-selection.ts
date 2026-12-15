@@ -2,6 +2,7 @@ import type { AgentActivityItem } from "../../../../../packages/gateway-protocol
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import { hasRecordedResult, projectCheck } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import type { resolveToolOperation } from "./chat-tool-operation-copy.ts";
@@ -39,13 +40,21 @@ export function selectActivityHeadline(
   let operationLabel: string | undefined;
   let delivery = false;
   if (card && raw) {
+    const call = unwrapToolCallForDisplay(card);
+    const toolName = call.name.trim().toLowerCase();
+    const settled = hasRecordedResult(operation);
+    if (settled && projectCheck(call)) {
+      return undefined;
+    }
     const addressed = addressedSession(card, subagentSessions, recordedStopNames);
-    const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
     const outcome =
       status === "completed"
         ? "succeeded"
         : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
     const description = raw.operation(card, outcome, addressed, operation.meta);
+    if (settled && activity.length > 1 && description.delivery) {
+      return undefined;
+    }
     delivery = (outcome === "failed" || outcome === "unknown") && Boolean(description.delivery);
     operationLabel =
       !delivery &&

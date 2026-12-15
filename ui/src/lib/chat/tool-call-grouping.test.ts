@@ -47,16 +47,20 @@ describe("summarizeToolGroup", () => {
       ]),
     ).toBe("Tool calls · failed");
     const write = prepared("tool:shared", "Write", { name: "write", toolCallId: "shared" });
-    const command = prepared("tool:shared", "Command", { name: "exec", toolCallId: "shared" });
+    const command = prepared("tool:shared", "Command", {
+      name: "exec",
+      toolCallId: "shared",
+      status: "failed",
+    });
     expect(
       summarizeToolGroup([write, command], {
-        cards: new Map([[command, { id: "shared", name: "exec", args: { command: "pnpm test" } }]]),
+        cards: new Map([[command, { id: "shared", name: "exec", args: { command: "git push" } }]]),
         activityKeys: new Map([
           [write, "run-a:shared"],
           [command, "run-b:shared"],
         ]),
       }),
-    ).toBe("Updated files · Ran pnpm test");
+    ).toBe("Updated files · git push failed");
   });
 
   it("keeps the blocking outcome visible ahead of missing results and skipped calls", () => {
@@ -76,9 +80,9 @@ describe("summarizeToolGroup", () => {
     const command = prepared("command", "Exec", { name: "exec", status: "failed" });
     expect(summarizeToolGroup([command])).toBe("Command failed");
     expect(summarizeToolGroup([{ ...command, status: "running" }])).toBe("Running commands");
-    const missing = { id: "command", name: "exec", args: { command: "pnpm test" }, exitCode: 127 };
+    const missing = { id: "command", name: "exec", args: { command: "git push" }, exitCode: 127 };
     expect(summarizeToolGroup([command], { cards: new Map([[command, missing]]) })).toBe(
-      "pnpm test failed",
+      "git push failed",
     );
     const skipped = { ...command, status: "skipped" as const };
     expect(summarizeToolGroup([skipped], { cards: new Map([[skipped, missing]]) })).toBe(
@@ -128,7 +132,7 @@ describe("summarizeToolGroup", () => {
       "Updated files · Interrupted actions",
     );
     expect(summarizeToolGroup([write, test, command], options)).toBe(
-      "pnpm test failed · Interrupted actions",
+      "Updated files · Interrupted actions",
     );
   });
 
@@ -201,45 +205,39 @@ describe("summarizeToolGroup", () => {
     );
   });
 
-  it("identifies the command with an unresolved result, independently of call order", () => {
-    const build = { name: "exec", args: { command: "pnpm build" } };
-    const check = {
-      name: "exec",
-      args: { command: "pnpm test notes.test.ts" },
-      activity: prepared("check", "Exec", { name: "exec", status: undefined }),
-    };
-    expect(group(build, check)).toBe("pnpm test · Unconfirmed");
-    expect(group(check, build)).toBe("pnpm test · Unconfirmed");
+  it("keeps verification attempts in the details, including a retry with corrected arguments", () => {
+    const test = { name: "exec", args: { command: "pnpm -C ui exec vitest sidebar" } };
     const failed = {
-      ...build,
-      activity: prepared("build", "Exec", { name: "exec", status: "failed" }),
+      ...test,
+      activity: prepared("first", "Exec", { name: "exec", status: "failed" }),
+      exitCode: 1,
     };
-    expect(group(failed, check)).toBe("pnpm build failed · pnpm test unconfirmed");
-    expect(group(check, failed)).toBe(group(failed, check));
-    const send = { name: "sessions_send", args: { label: "QA" } };
-    const readFailure = {
-      name: "read",
-      activity: prepared("read", "Read", { name: "read", status: "failed" }),
+    const retry = {
+      name: "exec",
+      args: { command: "pnpm --filter @app/ui run test -- sidebar.test.ts" },
     };
-    expect(group(readFailure, failed)).toBe("pnpm build failed · File reads failed");
-    expect(group(failed, check, { ...send, details: { status: "queued" } })).toBe(
-      "pnpm build failed · pnpm test unconfirmed · Queued for QA",
+    expect(group(failed, retry)).toBe("Ran tests");
+    expect(group({ ...failed, activity: { ...failed.activity, status: "blocked" } }, retry)).toBe(
+      "Test run · Blocked",
     );
-    expect(
-      group(failed, { ...send, details: { status: "error", targetDisposition: "not_accepted" } }),
-    ).toBe("pnpm build failed · Couldn’t send to QA");
-    expect(group({ ...send, details: { status: "queued" } }, check)).toBe(
-      "pnpm test unconfirmed · Queued for QA",
+    expect(group(retry, failed)).toBe("Ran tests");
+    expect(group(failed, { name: "write" }, retry)).toBe("Updated files");
+    expect(group(failed, { name: "exec", args: { command: "pnpm lint" } })).toBe(
+      "Ran project checks",
     );
-    expect(
-      group({ ...failed, args: { code: "return null" }, scriptInputRejected: true }, check),
-    ).toBe("Couldn’t start script · pnpm test unconfirmed");
-    expect(
-      group(
-        { name: "write" },
-        { ...check, exitCode: 1, activity: { ...check.activity, status: "failed" } },
-      ),
-    ).toBe("Updated files · pnpm test failed");
+    const push = {
+      name: "exec",
+      args: { command: "git push" },
+      activity: prepared("push", "Exec", { name: "exec", status: "failed" }),
+    };
+    expect(group(failed, push)).toBe("git push failed");
+    expect(group(push, retry)).toBe("git push failed");
+    const unknown = prepared("unknown", "Exec", { name: "exec", status: undefined });
+    expect(group({ ...test, activity: unknown })).toBe("Test run");
+    const fetch = { name: "exec", args: { command: "git fetch" }, activity: unknown };
+    expect(group(push, fetch)).toBe("git push failed · git fetch unconfirmed");
+    expect(group(fetch, push)).toBe(group(push, fetch));
+    expect(group({ ...failed, args: { command: "pnpm test && git push" } })).toBe("Command failed");
   });
 
   it("names only supported command prefixes and keeps confirmed file changes visible", () => {
@@ -250,7 +248,7 @@ describe("summarizeToolGroup", () => {
     expect(group(read, { name: "exec", args: { command: "find build -type f -delete" } })).toBe(
       "Ran find",
     );
-    expect(group(read, write, test)).toBe("Updated files · Ran pnpm test");
+    expect(group(read, write, test)).toBe("Updated files");
     expect(
       group(
         { name: "exec", args: { command: "git status --short" } },
@@ -276,14 +274,14 @@ describe("summarizeToolGroup", () => {
     );
   });
 
-  it("counts delivery attempts with results and keeps a successful retry distinct", () => {
+  it("counts attempts without assuming that different calls addressed different people", () => {
     const send = { name: "sessions_send", args: { label: "QA" } };
     expect(
       group(
         { name: "sessions_send", args: { label: "Design" }, details: { status: "queued" } },
         { ...send, details: { status: "error", targetDisposition: "not_accepted" } },
       ),
-    ).toBe("Couldn’t send to QA · Queued for Design");
+    ).toBe("1 failed · 1 queued");
     expect(
       group(
         {
@@ -293,7 +291,7 @@ describe("summarizeToolGroup", () => {
         },
         { name: "sessions_send", args: { label: "Design" }, details: { status: "ok" } },
       ),
-    ).toBe("Sent to QA and Design");
+    ).toBe("Sent 2 messages");
     expect(
       group(
         {
@@ -306,7 +304,7 @@ describe("summarizeToolGroup", () => {
         },
         { name: "sessions_send", args: { label: "Design" }, details: { status: "ok" } },
       ),
-    ).toBe("Sent to Design");
+    ).toBe("Sent message");
     const failure = {
       ...send,
       details: { status: "error", targetDisposition: "not_accepted" },
@@ -320,7 +318,7 @@ describe("summarizeToolGroup", () => {
         { name: "conversations_turn", ...delivered, isError: true },
       ),
     ).toBe("2 sent · Reply unavailable");
-    expect(group(failure, retry)).toBe("Sent 1 of 2 messages");
+    expect(group(failure, retry)).toBe("1 sent · 1 failed");
     expect(
       group(
         { name: "read" },
@@ -332,19 +330,19 @@ describe("summarizeToolGroup", () => {
       args: { action: "send" },
       details: { messageDelivery: { status: "failed" } },
     };
-    expect(group(retry, rejected)).toBe("Sent to QA · Message delivery failed");
+    expect(group(retry, rejected)).toBe("1 sent · 1 failed");
     expect(group(rejected, retry)).toBe(group(retry, rejected));
     expect(group(rejected, rejected)).toBe("2 messages failed");
-    expect(group(failure, retry, rejected)).toBe("Sent 1 of 3 messages");
+    expect(group(failure, retry, rejected)).toBe("1 sent · 2 failed");
     const channel = { ...rejected, details: { messageDelivery: { status: "settled" } } };
     const disconnected = {
       name: "message",
       args: { action: "send" },
       activity: prepared("attempt", "Send", { name: "message", status: "failed" }),
     };
-    expect(group(disconnected, channel)).toBe("1 sent · Delivery unconfirmed");
+    expect(group(disconnected, channel)).toBe("1 sent · 1 unconfirmed");
     const telegram = { ...channel, details: { ok: true, messageId: "123", chatId: "456" } };
-    expect(group(telegram, failure)).toBe("1 sent · Couldn’t send to QA");
+    expect(group(telegram, failure)).toBe("1 sent · 1 failed");
     expect(
       group({ ...telegram, args: { action: "edit" }, details: { ok: true, hasMessageId: true } }),
     ).toBe("Edited message");
@@ -359,15 +357,15 @@ describe("summarizeToolGroup", () => {
     }
     expect(
       group({ ...channel, details: { ok: true, result: { ...result, ok: false } } }, failure),
-    ).toBe("Couldn’t send to QA · Delivery unconfirmed");
+    ).toBe("1 failed · 1 unconfirmed");
     expect(
       group(
         { ...telegram, details: { ok: true, messageId: "123", payload: { changed: false } } },
         failure,
       ),
-    ).toBe("Couldn’t send to QA · Delivery unconfirmed");
+    ).toBe("1 failed · 1 unconfirmed");
     expect(group({ ...telegram, details: { ok: true, messageId: "unknown" } }, failure)).toBe(
-      "Couldn’t send to QA · Delivery unconfirmed",
+      "1 failed · 1 unconfirmed",
     );
     expect(
       group(
@@ -376,28 +374,21 @@ describe("summarizeToolGroup", () => {
         { name: "sessions_send", args: { label: "Ops" }, details: { status: "queued" } },
         rejected,
       ),
-    ).toBe("2 sent · Message delivery failed · Queued for Ops");
+    ).toBe("2 sent · 1 failed · 1 queued");
     expect(
       group(
         failure,
         { ...retry, args: { label: "Ops" } },
         { ...send, args: { label: "Design" }, details: { status: "queued" } },
       ),
-    ).toBe("1 sent · Couldn’t send to QA · Queued for Design");
-    expect(
-      group(failure, retry, {
-        name: "sessions_send",
-        args: { label: "Design" },
-        details: { status: "queued" },
-      }),
-    ).toBe("Sent 1 of 3 messages · Queued for Design");
+    ).toBe("1 sent · 1 failed · 1 queued");
     expect(
       group(failure, retry, {
         name: "exec",
         args: { command: "pnpm test" },
         activity: prepared("test", "Test", { name: "exec", status: "failed" }),
       }),
-    ).toBe("pnpm test failed · Sent 1 of 2 messages");
+    ).toBe("1 sent · 1 failed");
   });
 
   it("keeps confirmed actions ahead of supporting lookups, without promoting requests", () => {
@@ -562,6 +553,6 @@ describe("summarizeToolGroup", () => {
         },
         { name: "subagent", activity: first },
       ),
-    ).toBe("pnpm test failed · Couldn’t deliver subagent result");
+    ).toBe("Couldn’t deliver subagent result");
   });
 });

@@ -308,6 +308,12 @@
   white-space: nowrap;
 }
 
+.chat-activity-group.is-open .chat-tool-row--delivery .chat-tool-row__title,
+.chat-tool-row--delivery[aria-expanded="true"] .chat-tool-row__title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .chat-tool-msg-summary.chat-tool-row--command {
   color: var(--chat-tool-activity-color);
 }
