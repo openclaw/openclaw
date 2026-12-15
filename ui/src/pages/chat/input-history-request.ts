@@ -1,9 +1,6 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { lazyModule } from "solid-js";
-import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
-import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   captureOlderHistoryClaim,
   chatHistoryBoundarySelector,
@@ -104,24 +101,14 @@ export function createInputHistoryNavigation(
     load: async (messageId, sessionId, current) => {
       const sessionKey = state.sessionKey;
       const agentId = resolveChatAgentId(state);
-      const { createSidebarFullMessageLoader } = await import("./chat-pane-sidebar-layout.ts");
-      if (!current()) return null;
-      setChatError(state, null);
-      const result = await createSidebarFullMessageLoader(
-        state,
-        gateway,
-      )?.({
-        messageId,
-        sessionId: sessionId ?? undefined,
-        sessionKey,
-        agentId,
-        maxChars: CHAT_MESSAGE_MAX_CHARS,
-      });
-      const message = asOptionalRecord(result?.message);
-      return result?.ok &&
-        message?.role === "user" &&
-        asOptionalRecord(message["__openclaw"])?.truncated !== true
-        ? (extractText(message) ?? null)
+      const { loadFullPrompt } = await olderPrompts();
+      return current()
+        ? loadFullPrompt(state, gateway, {
+            sessionKey,
+            agentId,
+            sessionId: sessionId ?? undefined,
+            messageId,
+          })
         : null;
     },
     unavailable: () => setChatError(state, t("chat.messages.fullContentLoadExhausted")),

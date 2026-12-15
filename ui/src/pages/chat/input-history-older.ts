@@ -1,9 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-older-request.ts";
 import {
   type captureOlderHistoryClaim,
@@ -14,7 +17,10 @@ import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import { resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { requiresChatHistoryReload } from "./chat-history.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+import type { SidebarFullMessageLoader } from "./components/chat-sidebar-content-types.ts";
 import {
   CHAT_INPUT_HISTORY_LIMIT,
   userInput,
@@ -117,4 +123,22 @@ export async function recallOlderInput(
     }
   }
   return null;
+}
+
+export async function loadFullPrompt(
+  state: ChatPageHost,
+  gateway: ApplicationGateway,
+  request: Parameters<SidebarFullMessageLoader>[0],
+): Promise<string | null> {
+  setChatError(state, null);
+  const result = await createSidebarFullMessageLoader(
+    state,
+    gateway,
+  )?.({ ...request, maxChars: CHAT_MESSAGE_MAX_CHARS });
+  const message = asOptionalRecord(result?.message);
+  return result?.ok &&
+    message?.role === "user" &&
+    asOptionalRecord(message["__openclaw"])?.truncated !== true
+    ? (extractText(message) ?? null)
+    : null;
 }
