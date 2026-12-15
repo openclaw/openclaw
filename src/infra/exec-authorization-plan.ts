@@ -62,6 +62,7 @@ export type ExecAuthorizationCandidate = {
   allowAlways: boolean;
   requiredCwd?: string;
   pinExecutable?: true;
+  unrestrictedManualArgs?: true;
   effectiveCwd?: string | null;
   reasons: string[];
 };

@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -11,7 +14,9 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { evaluateShellAllowlistWithAuthorization } from "./exec-approvals-allowlist.js";
 import { updateExecApprovals } from "./exec-approvals-store.js";
+import { buildAuthorizedShellCommandFromPlan } from "./exec-authorization-render.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -66,5 +71,56 @@ it.each(readers)(
       { id: "added", pattern: "/usr/bin/true" },
     ]);
     expect(retained.defaults?.security).toBe("allowlist");
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "runs a saved v1 directory grant after a local command carrier",
+  async () => {
+    // Frozen pre-change record for /bin/pwd without arguments in /tmp.
+    await updateExecApprovals({
+      update: {
+        kind: "replace",
+        file: {
+          version: 1,
+          agents: {
+            main: {
+              allowlist: [
+                { pattern: "**/true" },
+                {
+                  pattern: "**/pwd",
+                  source: "allow-always",
+                  argPattern:
+                    "sha256:cwd-argv:v1:228bb99df892c8b9d3665ea681772168d500cd289b648a6241036d9b010c2310",
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    await closeOpenClawStateDatabaseAsync();
+    openOpenClawStateDatabase();
+    const saved = await loadExecApprovalsReadOnlyAsync();
+    const result = await evaluateShellAllowlistWithAuthorization({
+      command: "command true && /bin/pwd",
+      cwd: "/tmp",
+      env: { PATH: "/bin" },
+      enforceDirectoryAtLaunch: true,
+      safeBins: new Set(),
+      allowlist: saved.agents?.main?.allowlist ?? [],
+    });
+    expect(result.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
+    const rendered = buildAuthorizedShellCommandFromPlan({
+      plan: expectDefined(result.authorizationPlan, "expected shell plan"),
+      mode: "enforced",
+      segmentSatisfiedBy: result.segmentSatisfiedBy,
+    });
+    if (!rendered.ok) {
+      throw new Error(rendered.reason);
+    }
+    expect(
+      execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
+    ).toBe(realpathSync("/tmp"));
   },
 );

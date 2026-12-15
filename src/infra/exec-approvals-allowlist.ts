@@ -796,6 +796,9 @@ async function evaluateAuthorizationPlan(params: {
         candidate.requiredCwd = candidate.effectiveCwd;
       }
       if (match) {
+        if (params.context.nodeDirectory === "execution" && !match.source && !match.argPattern) {
+          candidate.unrestrictedManualArgs = true;
+        }
         result.allowlistMatches.push(match);
       }
       result.segments.push(candidate.sourceSegment);

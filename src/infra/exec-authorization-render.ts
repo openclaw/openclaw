@@ -145,7 +145,38 @@ function replacementForCandidate(params: {
   mode: AuthorizedShellRenderMode;
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
   requiresEnforcedRender: boolean;
+  node: boolean;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
+  const { candidate } = params;
+  const step = candidate.sourceStep;
+  // A manual executable-only rule leaves argument expansion to the node shell.
+  // Replace only the carrier prefix, never the original argument source.
+  if (
+    params.node &&
+    candidate.pinExecutable &&
+    candidate.unrestrictedManualArgs &&
+    params.satisfiedBy === "allowlist" &&
+    step.argv[0] === "command" &&
+    step.argv[1] === candidate.sourceSegment.resolution?.effectiveArgv?.[0]
+  ) {
+    const operand = step.argvSpans?.[1];
+    const planned = resolvePlannedSegmentArgv(candidate.sourceSegment);
+    if (
+      operand &&
+      planned?.[0] &&
+      planned.length === step.argv.length - 1 &&
+      operand.endIndex <= step.span.endIndex &&
+      operand.startIndex >= step.executableSpan.endIndex
+    ) {
+      const prefix = { ...step.span, endIndex: operand.endIndex };
+      return validatedReplacement(
+        params.command,
+        prefix,
+        sourceStepSlice({ candidate, span: prefix }),
+        renderBareShellToken(planned[0]),
+      );
+    }
+  }
   if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
@@ -288,7 +319,24 @@ export function buildAuthorizedShellCommandFromPlan(params: {
       if (!stepSpan || !executableSpan) {
         return { ok: false, reason: "replacement outside wrapper payload" };
       }
-      nested.push({ ...candidate, sourceStep: { ...step, span: stepSpan, executableSpan } });
+      const argvSpans = [executableSpan];
+      if (
+        params.mode === "node" &&
+        candidate.pinExecutable &&
+        candidate.unrestrictedManualArgs &&
+        step.argv[0] === "command" &&
+        step.argvSpans?.[1]
+      ) {
+        const operand = mapSpan(step.argvSpans[1]);
+        if (!operand) {
+          return { ok: false, reason: "operand outside wrapper payload" };
+        }
+        argvSpans.push(operand);
+      }
+      nested.push({
+        ...candidate,
+        sourceStep: { ...step, span: stepSpan, executableSpan, argvSpans },
+      });
     }
     const inner = renderCandidates(payload, nested, params.mode, segmentSatisfiedBy);
     if (!inner.ok) {
@@ -325,6 +373,7 @@ function renderCandidates(
       command,
       candidate,
       mode: stepMode,
+      node: mode === "node",
       satisfiedBy: segmentSatisfiedBy[index],
       requiresEnforcedRender,
     });
