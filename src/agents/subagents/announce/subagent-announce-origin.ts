@@ -168,7 +168,6 @@ export async function resolveBoundCompletionOrigin(
   requesterOrigin?: DeliveryContext,
   options?: { requireExactMatch: true; cfg: OpenClawConfig },
 ) {
-  // A user follow-up needs the channel's binding identity, not a chat-local thread ID.
   const requesterConversation = options?.requireExactMatch
     ? resolveInboundConversationResolution({ cfg: options.cfg, ...requesterOrigin })
     : resolveAnnounceConversation(requesterOrigin);
