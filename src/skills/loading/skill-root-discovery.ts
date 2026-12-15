@@ -25,7 +25,7 @@ const DEFAULT_MAX_CANDIDATES_PER_ROOT = 300;
 const DEFAULT_MAX_SKILLS_LOADED_PER_SOURCE = 200;
 const DEFAULT_MAX_SKILL_FILE_BYTES = 256_000;
 const DEFAULT_MIN_RAW_ENTRIES_PER_DIRECTORY_SCAN = 1_000;
-const DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN = 10_000;
+export const DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN = 10_000;
 const MAX_GROUPED_SKILL_SCAN_DEPTH = 6;
 const MAX_CONFIGURED_ROOT_GROUPED_SKILL_SCAN_DEPTH = 2;
 
@@ -45,8 +45,6 @@ type PluginSkillCandidate = {
   skillFileStat: fs.Stats;
   rankOnly: boolean;
 };
-
-type StagedSkillGroup = { name: string; dir: string };
 
 type SkillDiscoveryBudget = {
   remainingDirectoryScans: number;
@@ -70,14 +68,13 @@ function listChildDirectories(
     followSymlinks?: boolean;
     maxCandidateDirs: number;
     budget?: SkillDiscoveryBudget;
-    stagedGroup?: StagedSkillGroup;
     onDiagnostic?: SkillDiscoveryReporter;
   },
 ) {
   const { budget } = opts;
   if (budget && (budget.remainingDirectoryScans <= 0 || budget.remainingRawEntries <= 0)) {
     budget.truncated = true;
-    return { dirs: [], scannedEntryCount: 0, truncated: false, budgetExhausted: true };
+    return { dirs: [], scannedEntryCount: 0, truncated: false };
   }
   if (budget) {
     budget.remainingDirectoryScans -= 1;
@@ -104,9 +101,6 @@ function listChildDirectories(
       return [];
     }
   });
-  if (opts.stagedGroup && !dirs.includes(opts.stagedGroup.name)) {
-    dirs.push(opts.stagedGroup.name);
-  }
   for (const failure of scan.failedDirs) {
     if (!isMissingPathError(failure.error)) {
       opts.onDiagnostic?.({ kind: "read", path: failure.path, message: String(failure.error) });
@@ -161,7 +155,6 @@ function containsDiscoverableSkill(
     skipTopLevelDirName?: string;
     includeRoot?: boolean;
     symlinkCandidates?: boolean;
-    stagedGroup?: StagedSkillGroup;
   },
 ): boolean {
   const discoveryBudget = createSkillDiscoveryBudget(opts.maxCandidateDirs);
@@ -183,9 +176,7 @@ function containsDiscoverableSkill(
     ) {
       return true;
     }
-    const stagedGroup = candidate.depth === 0 ? opts.stagedGroup : undefined;
     const childDirs = listChildDirectories(candidate.dir, {
-      stagedGroup,
       budget: discoveryBudget,
       followSymlinks: false,
       maxCandidateDirs: opts.maxCandidateDirs,
@@ -326,15 +317,8 @@ function resolveContainedSkillPath(params: {
   return null;
 }
 
-function resolveNestedSkillsRoot(
-  dir: string,
-  maxEntriesToScan: number,
-  stagedGroup?: StagedSkillGroup,
-): string {
-  if (stagedGroup && stagedGroup.name !== "skills") {
-    return dir;
-  }
-  const nested = stagedGroup?.dir ?? path.join(dir, "skills");
+function resolveNestedSkillsRoot(dir: string, maxEntriesToScan: number): string {
+  const nested = path.join(dir, "skills");
   try {
     if (!fs.statSync(nested).isDirectory()) {
       return dir;
@@ -349,7 +333,6 @@ function resolveNestedSkillsRoot(
     containsDiscoverableSkill(dir, {
       maxCandidateDirs: scanLimit,
       skipTopLevelDirName: "skills",
-      stagedGroup,
       symlinkCandidates: true,
     })
   ) {
@@ -389,15 +372,14 @@ export function discoverSkillCandidates(params: {
   limits: ResolvedSkillDiscoveryLimits;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
-  stagedGroup?: StagedSkillGroup;
+  stagedGroupName?: string;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }): {
   candidates: CandidateSkillDir[];
   rootIsSkill: boolean;
   configuredRootCandidate?: CandidateSkillDir;
-  stagedGroupWidth?: number;
-  stagedGroupUnscanned?: boolean;
+  truncated?: boolean;
 } {
   const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
@@ -418,10 +400,11 @@ export function discoverSkillCandidates(params: {
       rootIsSkill: true,
     };
   }
-  const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
+  const rootIsContainer =
+    params.source === "openclaw-workshop" || Boolean(acceptDirectChild || params.stagedGroupName);
   const baseDir = rootIsContainer
     ? rootDir
-    : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot, params.stagedGroup);
+    : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot);
   const resolveCandidateDirectory = (candidatePath: string, boundaryRealPath: string) => {
     if (!shouldEnforceConfiguredSkillRootContainment(params.source)) {
       return tryRealpath(candidatePath);
@@ -490,23 +473,11 @@ export function discoverSkillCandidates(params: {
   const baseDirIsNestedSkillsRoot = path.resolve(baseDir) === path.resolve(rootDir, "skills");
   const baseDirLooksLikeSkillsRoot = path.basename(baseDir) === "skills";
   const discoveryBudget = createSkillDiscoveryBudget(maxCandidatesPerRoot);
-  let stagedGroupWidth = 0;
-  let stagedGroupUnscanned = false;
-  const recordScan = (scan: ReturnType<typeof listChildDirectories>, nestedDir?: string) => {
+  const reportTruncatedScan = (
+    scan: ReturnType<typeof listChildDirectories>,
+    nestedDir?: string,
+  ) => {
     const candidateLimitReached = scan.dirs.length > maxCandidatesPerRoot;
-    if (params.stagedGroup && isPathInside(params.stagedGroup.dir, nestedDir ?? baseDir)) {
-      if (
-        scan.budgetExhausted ||
-        (scan.truncated &&
-          (discoveryBudget.remainingRawEntries === 0 ||
-            scan.scannedEntryCount >= DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN))
-      ) {
-        stagedGroupUnscanned = true;
-      } else if (scan.truncated || candidateLimitReached) {
-        const width = scan.truncated ? scan.scannedEntryCount + 1 : scan.dirs.length;
-        stagedGroupWidth = Math.max(stagedGroupWidth, width);
-      }
-    }
     discoveryBudget.truncated ||= candidateLimitReached;
     if (!scan.truncated && !candidateLimitReached) {
       return;
@@ -530,9 +501,7 @@ export function discoverSkillCandidates(params: {
       ...(nestedDir ? { maxGroupedSkillScanDepth: MAX_GROUPED_SKILL_SCAN_DEPTH } : {}),
     });
   };
-  const stagedGroup = baseDir === rootDir ? params.stagedGroup : undefined;
   const childDirScan = listChildDirectories(baseDir, {
-    stagedGroup,
     budget: discoveryBudget,
     followSymlinks: !acceptDirectChild,
     maxCandidateDirs: maxCandidatesPerRoot,
@@ -550,15 +519,15 @@ export function discoverSkillCandidates(params: {
     limitedChildren.push("skills");
   }
 
-  recordScan(childDirScan);
-  if (stagedGroup && !limitedChildren.includes(stagedGroup.name)) {
-    stagedGroupWidth = childDirs.length;
-  }
+  reportTruncatedScan(childDirScan);
 
   const skillCandidates: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => {
-      const skillDir = stagedGroup?.name === name ? stagedGroup.dir : path.join(baseDir, name);
+      const skillDir = path.join(baseDir, name);
+      if (params.stagedGroupName && params.stagedGroupName !== "skills") {
+        return { skillDir, name, depth: 2 };
+      }
       return {
         skillDir,
         name,
@@ -604,7 +573,7 @@ export function discoverSkillCandidates(params: {
       onDiagnostic: params.onDiagnostic,
     });
     const nestedChildren = nestedChildScan.dirs;
-    recordScan(nestedChildScan, candidate.skillDir);
+    reportTruncatedScan(nestedChildScan, candidate.skillDir);
 
     for (const nestedName of nestedChildren.toSorted(compareNames).slice(0, maxCandidatesPerRoot)) {
       scanQueue.push({
@@ -635,8 +604,7 @@ export function discoverSkillCandidates(params: {
     candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
     rootIsSkill: false,
     configuredRootCandidate,
-    ...(stagedGroupWidth ? { stagedGroupWidth } : {}),
-    ...(stagedGroupUnscanned ? { stagedGroupUnscanned } : {}),
+    ...(params.stagedGroupName && discoveryBudget.truncated ? { truncated: true } : {}),
   };
 }
 

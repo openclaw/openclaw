@@ -318,6 +318,32 @@ describe("skill archive install", () => {
     expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
   });
 
+  it.each([
+    ["siblings", 6, 300, 302],
+    ["resources", 7, 260, 400],
+  ] as const)("keeps a child when %s exhaust discovery", async (kind, buckets, width, limit) => {
+    const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
+    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+    const root = kind === "siblings" ? path.join(workspaceDir, "skills") : extractedRoot;
+    for (let i = 0; i < buckets; i++) {
+      const bucket = path.join(root, `a${i}`);
+      await fs.mkdir(bucket, { recursive: true });
+      await Promise.all(
+        Array.from({ length: width }, (_, j) =>
+          fs.mkdir(path.join(bucket, `d${String(j).padStart(3, "0")}`)),
+        ),
+      );
+    }
+    const parent = kind === "siblings" ? "deep" : `a${buckets - 1}/d${width - 1}`;
+    await writeSkill(path.join(extractedRoot, parent, "child"), skillFileContent("Child"));
+    expect((await install("z-group", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+    const skills = loadWorkspaceSkills(workspaceDir, {
+      workspaceOnly: true,
+      config: { skills: { limits: { maxCandidatesPerRoot: limit } } },
+    });
+    expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
+  });
+
   it("keeps an updated group when a narrower scan selects a sibling skills root", async () => {
     const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));

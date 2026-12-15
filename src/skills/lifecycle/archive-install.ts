@@ -27,6 +27,7 @@ import type { InstallSafetyOverrides } from "../../plugins/install-security-scan
 import type { InstallPolicyOrigin, InstallPolicySource } from "../../security/install-policy.js";
 import { loadSingleSkillDirectory, mayHaveSkillDescription } from "../loading/local-loader.js";
 import {
+  DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN,
   discoverSkillCandidates,
   resolveSkillDiscoveryLimits,
 } from "../loading/skill-root-discovery.js";
@@ -99,21 +100,16 @@ async function normalizeClawHubInstructions(
     const discovery = resolveSkillDiscoveryLimits({ skills: { limits } });
     const defaults = resolveSkillDiscoveryLimits();
     const maxBytes = Math.max(defaults.maxSkillFileBytes, discovery.maxSkillFileBytes);
-    const hadNoParent =
-      (await pathExists(targetDir)) && !(await pathExists(path.join(targetDir, "SKILL.md")));
     let maxCandidatesPerRoot = discovery.maxCandidatesPerRoot;
     for (;;) {
       const scan = discoverSkillCandidates({
-        dir: path.dirname(stageDir),
+        dir: stageDir,
         source,
-        stagedGroup: { name: path.basename(targetDir), dir: stageDir },
+        stagedGroupName: path.basename(targetDir),
         limits: { ...discovery, maxCandidatesPerRoot },
         allowedSymlinkTargetRealPaths: [],
       });
       for (const { skillDir, skillDirRealPath, skillFileStat } of scan.candidates) {
-        if (!isPathInside(stageDir, skillDir)) {
-          continue;
-        }
         if (skillFileStat?.isFile() && skillFileStat.size > maxBytes) {
           if (mayHaveSkillDescription(skillDir, skillDirRealPath, maxBytes)) {
             return false;
@@ -132,17 +128,13 @@ async function normalizeClawHubInstructions(
           return false;
         }
       }
-      if (scan.stagedGroupUnscanned && hadNoParent) {
-        return false;
-      }
-      const width = Math.max(scan.stagedGroupWidth ?? 0, defaults.maxCandidatesPerRoot);
-      if (
-        width <= maxCandidatesPerRoot ||
-        (!scan.stagedGroupUnscanned && !scan.stagedGroupWidth && !hadNoParent)
-      ) {
+      if (!scan.truncated) {
         break;
       }
-      maxCandidatesPerRoot = width;
+      if (maxCandidatesPerRoot >= DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN) {
+        return false;
+      }
+      maxCandidatesPerRoot = DEFAULT_MAX_RAW_ENTRIES_PER_DIRECTORY_SCAN;
     }
   }
   await canonicalizeInstructions(stageDir, entries);
