@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { platform } from "node:os";
@@ -25,7 +26,8 @@ function getPortPool(): PortPool {
   if (hostPortPool.value) {
     return hostPortPool.value;
   }
-  if (platform() !== "linux") {
+  const host = platform();
+  if (host !== "linux" && host !== "win32") {
     return (hostPortPool.value = {
       ranges: [{ start: 30_000, end: 64_999 }],
       excludesEphemeral: false,
@@ -33,20 +35,34 @@ function getPortPool(): PortPool {
   }
   let raw: string;
   try {
-    raw = readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+    raw =
+      host === "win32"
+        ? execFileSync("netsh.exe", ["int", "ipv4", "show", "dynamicport", "tcp"], {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 5_000,
+          })
+        : readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
   } catch (cause) {
-    throw new Error("failed to read Linux ephemeral TCP port range", { cause });
+    throw new Error(`failed to read ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`, {
+      cause,
+    });
   }
-  const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(raw);
-  const low = Number(match?.[1]);
-  const high = Number(match?.[2]);
-  if (!match || low < 1 || high > 65535 || low > high) {
-    throw new Error("invalid Linux ephemeral TCP port range");
+  const values =
+    host === "win32"
+      ? [...raw.matchAll(/:\s*(\d+)\s*$/gmu)].map((match) => Number(match[1]))
+      : /^\s*(\d+)\s+(\d+)\s*$/u.exec(raw)?.slice(1).map(Number);
+  const low = values?.[0] ?? Number.NaN;
+  const high = host === "win32" ? low + (values?.[1] ?? Number.NaN) - 1 : (values?.[1] ?? Number.NaN);
+  if (values?.length !== 2 || low < 1 || high > 65535 || low > high) {
+    throw new Error(`invalid ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`);
   }
+  const start = host === "win32" ? 30_000 : 1024;
+  const end = host === "win32" ? 64_999 : 65535;
   return (hostPortPool.value = {
     ranges: [
-      { start: 1024, end: low - 1 },
-      { start: Math.max(1024, high + 1), end: 65535 },
+      { start, end: Math.min(end, low - 1) },
+      { start: Math.max(start, high + 1), end },
     ].filter((range) => range.start <= range.end),
     excludesEphemeral: true,
   });
@@ -154,6 +170,7 @@ async function allocateDeterministicPortBlock(
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
       if (
         allowPermissionFallback &&
+        platform() === "linux" &&
         pool.excludesEphemeral &&
         (code === "EPERM" || code === "EACCES")
       ) {
@@ -207,6 +224,9 @@ async function allocateDeterministicPortBlock(
     }
   }
 
+  if (platform() === "win32") {
+    await getFreePort();
+  }
   throw new Error("failed to acquire a free port block");
 }
 
