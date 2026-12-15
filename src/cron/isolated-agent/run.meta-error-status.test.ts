@@ -18,7 +18,6 @@ import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.j
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -412,8 +411,9 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const res = await runTurn();
       expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
-      const reason = resolveCronRunErrorReason(res.error, "openai", res.errorClassification);
-      expect(cronFailureDetailLines(reason)).toEqual(["Cause: rate_limit"]);
+      expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
+        "rate_limit",
+      );
     },
   );
 

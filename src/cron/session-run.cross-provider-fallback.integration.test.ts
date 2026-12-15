@@ -305,8 +305,8 @@ it("keeps a job with no usable account on its schedule and alerts once without a
     expect(notice?.kind === "auto-disabled" ? notice.text : "").toBe(
       [
         'Automation "test" failed',
-        "Cause: auth",
-        "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+        "OpenClaw couldn’t sign in to the model provider.",
+        "Check the provider account under Models in the OpenClaw app.",
         "OpenClaw will check again on a later scheduled run.",
       ].join("\n"),
     );

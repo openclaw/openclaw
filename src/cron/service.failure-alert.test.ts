@@ -67,6 +67,37 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  it.each(["announce", "webhook"] as const)(
+    "keeps model recovery and diagnostics separate on %s alerts",
+    (mode) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const webhook = { mode: "webhook", to: "https://example.invalid/alerts" } as const;
+        const error = "Synthetic model lookup failed (private catalog detail)";
+        const job = await addJob("Weekly report", {
+          failureAlert: mode === "webhook" ? webhook : telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "model_not_found" },
+        });
+        const alert = expectAlertFields(
+          sendCronFailureAlert,
+          mode === "webhook" ? webhook : { ...telegramRoute, mode },
+        );
+        const lines =
+          mode === "webhook"
+            ? ["Cause: model_not_found", `Last error: ${error}`]
+            : [
+                "OpenClaw couldn’t find the model this automation uses.",
+                "In Automations, check this automation’s model and choose an available one.",
+                "OpenClaw couldn't confirm whether a message was delivered.",
+              ];
+        expect(alert.text).toBe(['Automation "Weekly report" failed', ...lines].join("\n"));
+        expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("model_not_found");
+      }),
+  );
+
   it.each([
     [true, "This run sent a message to Telegram."],
     [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
@@ -237,6 +268,30 @@ describe("CronService failure alerts", () => {
       },
     ));
 
+  it("gives the owner a Models settings step for a sign-in failure without a chat action", () =>
+    withAlerts(async ({ addJob, enqueueSessionEvent, runCronFailureRepair, runJob }) => {
+      const sessionKey = "agent:main:owner";
+      const job = await addJob("Private report", {
+        delivery: { mode: "none" },
+        owner: { sessionKey },
+      });
+      await runJob(job, 0, {
+        status: "error",
+        error: "Synthetic sign-in failure",
+        errorClassification: { kind: "reason", reason: "auth" },
+      });
+      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+        [
+          'Automation "Private report" failed',
+          "OpenClaw couldn’t sign in to the model provider.",
+          "Check the provider account under Models in the OpenClaw app.",
+          "OpenClaw will check again on a later scheduled run.",
+        ].join("\n"),
+        expect.objectContaining({ sessionKey, skipRepairAfterPost: true }),
+      );
+      expect(runCronFailureRepair).not.toHaveBeenCalled();
+    }));
+
   it("keeps fallback session events on the failing job owner", () =>
     withAlerts(
       async ({ cron, enqueueSessionEvent, requestHeartbeat, addJob }) => {
@@ -318,7 +373,7 @@ describe("CronService failure alerts", () => {
         await runJob(job, 1);
 
         await runJob(job, 2, timeoutFailure);
-        expectAlertTextContaining(sendCronFailureAlert, "Cause: timeout");
+        expectAlertTextContaining(sendCronFailureAlert, "The automation ran out of time.");
 
         await runJob(job, 2, { status: "ok" });
 
@@ -454,7 +509,7 @@ describe("CronService failure alerts", () => {
           await cron.run(job.id, "force");
 
           const alert = alertCallArg(sendCronFailureAlert);
-          expect(alert.text).toContain("Cause: auth_permanent");
+          expect(alert.text).toContain("The model provider isn’t accepting the saved sign-in.");
           expect(alert.text).toContain("Send /login openai");
           if (oneShot) {
             expect(cron.getJob(job.id)?.enabled).toBe(false);

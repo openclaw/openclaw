@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FAILOVER_REASONS } from "../agents/failover/signal.js";
 import { cronFailureDetailLines } from "./failure-notification-text.js";
 
 const GENERIC_DETAIL = "Check automation history for details.";
@@ -6,34 +7,27 @@ const GENERIC_DETAIL = "Check automation history for details.";
 describe("cronFailureDetailLines", () => {
   it("prefers a classified failure over producer-authored detail", () => {
     expect(cronFailureDetailLines("timeout", { kind: "command-exit", exitCode: 7 })).toEqual([
-      "Cause: timeout",
+      "The automation ran out of time.",
     ]);
   });
 
-  it("explains how to repair an unsupported model selection", () => {
-    expect(cronFailureDetailLines("model_not_found")).toEqual([
-      "Cause: model_not_found",
-      "Run `openclaw doctor --fix` to repair provider-declared retired model references.",
-      "Choose a supported model for this automation or remove its model override to use the agent default. If the agent default is unavailable, update it too.",
-    ]);
+  it("uses a distinct explanation for each known cause without exposing reason codes", () => {
+    const explanations = FAILOVER_REASONS.filter(
+      (reason) => reason !== "unknown" && reason !== "unclassified",
+    ).map((reason) => cronFailureDetailLines(reason)[0]);
+    expect(new Set(explanations).size).toBe(explanations.length);
+    for (const explanation of explanations) {
+      expect(explanation).toMatch(/^[A-Z].*\.$/);
+      expect(explanation).not.toMatch(/^Cause:|_/);
+    }
   });
 
-  it.each([
-    [
-      "route_unavailable",
-      "The provider cannot serve this model right now. Choose another model for this automation or ask the provider operator to restore the route, then run it again.",
-    ],
-    [
-      "billing",
-      "Ask the provider account owner to resolve the billing error, or choose another provider for this automation, then run it again.",
-    ],
-    [
-      "server_error",
-      "The AI service is having trouble. Wait a moment and run the automation again, or choose another provider.",
-    ],
-  ] as const)("gives %s failures an actionable recovery step", (reason, guidance) => {
-    expect(cronFailureDetailLines(reason)).toEqual([`Cause: ${reason}`, guidance]);
-  });
+  it.each(["unknown", "unclassified", undefined] as const)(
+    "points to automation history when the cause is not known (%s)",
+    (reason) => {
+      expect(cronFailureDetailLines(reason)).toEqual([GENERIC_DETAIL]);
+    },
+  );
 
   it.each([
     [{ kind: "command-exit", exitCode: 7 } as const, ["Cause: command exited with code 7"]],
@@ -77,9 +71,5 @@ describe("cronFailureDetailLines", () => {
         code: "timeout",
       }),
     ).toEqual(["Cause: trigger script timed out"]);
-  });
-
-  it("uses the generic fallback without a classified or producer-authored fact", () => {
-    expect(cronFailureDetailLines(undefined)).toEqual([GENERIC_DETAIL]);
   });
 });

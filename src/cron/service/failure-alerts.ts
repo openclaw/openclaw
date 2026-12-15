@@ -362,7 +362,10 @@ function buildFailureAlertPayload(params: {
     : undefined;
   const signInHint = signInFailure
     ? [
-        providerLoginRecovery?.hint ?? AUTH_INVALID_TOKEN_USER_TEXT,
+        providerLoginRecovery?.hint ??
+          (params.route.mode === "webhook"
+            ? AUTH_INVALID_TOKEN_USER_TEXT
+            : "Check the provider account under Models in the OpenClaw app."),
         ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
           ? ["OpenClaw will check again on a later scheduled run."]
           : []),

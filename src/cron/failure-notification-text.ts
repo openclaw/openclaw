@@ -3,6 +3,38 @@ import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./ty
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 
+const CLASSIFIED_FAILURE_DETAIL: Record<FailoverReason, readonly string[]> = {
+  auth: ["OpenClaw couldn’t sign in to the model provider."],
+  auth_permanent: ["The model provider isn’t accepting the saved sign-in."],
+  format: ["The model request wasn’t accepted in its current format."],
+  rate_limit: ["The model provider’s rate limit blocked the model request."],
+  overloaded: ["The model provider was too busy to handle the request."],
+  billing: [
+    "The model provider reported a billing problem.",
+    "Ask the provider account owner to check billing.",
+  ],
+  server_error: ["The model provider reported a service error."],
+  route_unavailable: [
+    "The configured connection couldn’t serve this model.",
+    "Choose another model in Automations.",
+  ],
+  timeout: ["The automation ran out of time."],
+  tls_certificate: ["OpenClaw couldn’t verify the model provider’s security certificate."],
+  context_overflow: [
+    "The input was too large for the model.",
+    "In Automations, choose a model that supports larger inputs.",
+  ],
+  model_not_found: [
+    "OpenClaw couldn’t find the model this automation uses.",
+    "In Automations, check this automation’s model and choose an available one.",
+  ],
+  session_expired: ["The model provider’s session is no longer available."],
+  empty_response: ["The model returned no content."],
+  no_error_details: ["The model request failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
+  unclassified: [GENERIC_FAILURE_DETAIL],
+  unknown: [GENERIC_FAILURE_DETAIL],
+};
+
 const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
   blocked_tool_call: [
     "The agent was blocked waiting on a tool call that made no progress.",
@@ -41,29 +73,9 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
-): string[] {
-  if (errorReason === "billing" || errorReason === "server_error") {
-    return [
-      `Cause: ${errorReason}`,
-      errorReason === "billing"
-        ? "Ask the provider account owner to resolve the billing error, or choose another provider for this automation, then run it again."
-        : "The AI service is having trouble. Wait a moment and run the automation again, or choose another provider.",
-    ];
-  }
+): readonly string[] {
   if (errorReason) {
-    if (errorReason === "route_unavailable") {
-      return [
-        `Cause: ${errorReason}`,
-        "The provider cannot serve this model right now. Choose another model for this automation or ask the provider operator to restore the route, then run it again.",
-      ];
-    }
-    return errorReason === "model_not_found"
-      ? [
-          `Cause: ${errorReason}`,
-          "Run `openclaw doctor --fix` to repair provider-declared retired model references.",
-          "Choose a supported model for this automation or remove its model override to use the agent default. If the agent default is unavailable, update it too.",
-        ]
-      : [`Cause: ${errorReason}`];
+    return CLASSIFIED_FAILURE_DETAIL[errorReason];
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
