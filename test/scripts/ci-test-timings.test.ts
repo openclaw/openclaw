@@ -228,10 +228,12 @@ function samplerDirectLog(seconds: number) {
   ].join("\n");
 }
 
+type FailedSamplerRequest = { endpoint: string; message: string; attempts?: number };
+
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
-  failedRequest?: { endpoint: string; message: string; attempts?: number };
+  failedRequest?: FailedSamplerRequest | FailedSamplerRequest[];
   inventoryWait?: { runId: number } & ({ waitForRunIds: number[] } | { waitForLogJobId: number });
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
@@ -289,11 +291,12 @@ const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
-if (args[1] === fixture.failedRequest?.endpoint) {
+const failedRequest = [fixture.failedRequest].flat().find(request => request?.endpoint === args[1]);
+if (failedRequest) {
   const attempts = fs.readFileSync(requests, "utf8").trim().split("\\n")
     .filter(line => JSON.parse(line)[1] === args[1]).length;
-  if (fixture.failedRequest.attempts === undefined || attempts <= fixture.failedRequest.attempts) {
-    console.error(fixture.failedRequest.message);
+  if (failedRequest.attempts === undefined || attempts <= failedRequest.attempts) {
+    console.error(failedRequest.message);
     process.exit(1);
   }
 }
@@ -762,6 +765,77 @@ describe("CI timing sampler provenance", () => {
     });
     reject(fixture, "GitHub read failed", false);
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
+  it.each(["gh: HTTP 404", "gh: Not Found (HTTP 404)", "error: github returned status 404"])(
+    "omits every attempt of a cohort with a missing job log: %s",
+    async (message) => {
+      const endpoint = "repos/fixture/repo/actions/jobs/32/logs";
+      const fixture = makeFixture({
+        runs: [samplerRun(3, { run_attempt: 2 }), ...samplerRuns([1, 2])],
+        jobs: [
+          samplerJob(31, 3, { log: compactLog(900) }),
+          samplerJob(32, 3, { run_attempt: 2 }),
+          samplerJob(33, 3, { run_attempt: 2, log: compactLog(700) }),
+          ...pair().jobs,
+        ],
+        baseline: compactBaseline({ "keep-without-complete-inventory": 80 }),
+        failedRequest: { endpoint, message },
+      });
+      const captured = invoke(fixture, false, 2, [], "capture");
+      expect(captured.stdout).toContain("Skipped unavailable main run 3:");
+      expect((await fixture.readCapture()).runs.map(({ id }) => id)).toEqual([1, 2]);
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
+      invoke(fixture, false, 2, [], "replay");
+      expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+        "keep-without-complete-inventory": 80,
+        "core-unit-src-security-2": 20,
+      });
+    },
+  );
+  it.each([false, true])(
+    "keeps fatal sibling log failures fatal (missing first: %s)",
+    (missingFirst) => {
+      const missing = {
+        endpoint: "repos/fixture/repo/actions/jobs/31/logs",
+        message: "gh: HTTP 404",
+      };
+      const fatal = {
+        endpoint: "repos/fixture/repo/actions/jobs/32/logs",
+        message: "gh: Forbidden (HTTP 403)",
+      };
+      const fixture = makeFixture({
+        runs: [samplerRun(3), ...samplerRuns([1, 2])],
+        jobs: [
+          ...(missingFirst ? [31, 32] : [32, 31]).map((id) => samplerJob(id, 3)),
+          ...pair().jobs,
+        ],
+        failedRequest: [missing, fatal],
+      });
+      reject(fixture, /Forbidden \(HTTP 403\)/u, false, false, 2, [], "capture");
+      expect(fixture.hasCapture()).toBe(false);
+      expect(fixture.requestUrls()).not.toContain("repos/fixture/repo/actions/jobs/11/logs");
+    },
+  );
+  it("keeps a mixed-status log failure fatal", () => {
+    const fixture = makeFixture({
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/jobs/11/logs",
+        message: "gh: Forbidden (HTTP 403)\ngh: HTTP 404",
+      },
+    });
+    reject(fixture, /Forbidden \(HTTP 403\)/u, false);
+  });
+  it("fails when an explicitly requested tooling run has a missing job log", () => {
+    const fixture = makeFixture({
+      toolingRuns: samplerRuns([1], { event: "pull_request" }),
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/jobs/11/logs",
+        message: "gh: HTTP 404",
+      },
+    });
+    reject(fixture, /HTTP 404/u, false, false, 2, [1], "capture");
+    expect(fixture.hasCapture()).toBe(false);
   });
   it("fails when an explicitly requested tooling run has unavailable metadata", () => {
     const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
