@@ -250,8 +250,7 @@ function canonicalPersistedCredential(
       const { key: _key, ...rest } = persisted;
       return { ...rest, keyRef: ref };
     }
-  }
-  if (persisted.type === "token" && !persisted.tokenRef) {
+  } else if (persisted.type === "token" && !persisted.tokenRef) {
     const ref = parseSecretRef(persisted.token, defaults);
     if (ref) {
       const { token: _token, ...rest } = persisted;
@@ -261,18 +260,16 @@ function canonicalPersistedCredential(
   return persisted;
 }
 
-function readMaterializedStaticSecret(
-  credential: AuthProfileCredential,
-  defaults: SecretDefaults | undefined,
+function readStaticCredentialValue(
+  credential: AuthProfileCredential | undefined,
 ): string | undefined {
-  const raw =
-    credential.type === "api_key"
+  return normalizeOptionalSecretInput(
+    credential?.type === "api_key"
       ? credential.key
-      : credential.type === "token"
+      : credential?.type === "token"
         ? credential.token
-        : undefined;
-  const normalized = normalizeOptionalSecretInput(raw);
-  return normalized && !parseSecretRef(raw, defaults) ? normalized : undefined;
+        : undefined,
+  );
 }
 
 async function resolveScopedSharedCredentialValue(params: {
@@ -292,10 +289,7 @@ async function resolveScopedSharedCredentialValue(params: {
   }
   const sharedStore = await loadAuthProfileStoreWithoutExternalProfilesAsync(undefined);
   params.signal?.throwIfAborted();
-  if (!isScopeCurrent()) {
-    return undefined;
-  }
-  const sharedSource = sharedStore.profiles[profileId];
+  const sharedSource = isScopeCurrent() ? sharedStore.profiles[profileId] : undefined;
   if (!sharedSource || sharedSource.setup?.replacement) {
     return undefined;
   }
@@ -321,13 +315,16 @@ async function resolveScopedSharedCredentialValue(params: {
       continue;
     }
     seenInActiveSnapshot = true;
-    const resolved = readMaterializedStaticSecret(candidate, defaults);
+    const ownerId = resolveAuthProfileSecretOwnerId({ agentDir: entry.agentDir, profileId });
+    if (findActiveDegradedSecretOwner("account", ownerId)) {
+      continue;
+    }
+    const resolved = readStaticCredentialValue(candidate);
     if (resolved) {
       return resolved;
     }
   }
   if (seenInActiveSnapshot) {
-    // Active runtime already observed this shared profile unmaterialized (degraded).
     return undefined;
   }
   try {
@@ -352,11 +349,14 @@ async function resolveScopedSharedCredentialValue(params: {
       }),
     });
     params.signal?.throwIfAborted();
-    if (!isScopeCurrent() || prepared.authStoreCredentialsRevision !== scope.credentialsRevision) {
+    if (
+      !isScopeCurrent() ||
+      prepared.authStoreCredentialsRevision !== scope.credentialsRevision ||
+      (prepared.degradedOwners?.length ?? 0) > 0
+    ) {
       return undefined;
     }
-    const profile = prepared.authStores[0]?.store.profiles[profileId];
-    return profile ? readMaterializedStaticSecret(profile, defaults) : undefined;
+    return readStaticCredentialValue(prepared.authStores[0]?.store.profiles[profileId]);
   } catch {
     params.signal?.throwIfAborted();
     return undefined;

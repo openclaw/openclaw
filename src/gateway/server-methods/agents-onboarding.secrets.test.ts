@@ -12,6 +12,7 @@ import {
   ensureAuthProfileStoreAsync,
   updateAuthProfileStoreWithLock,
 } from "../../agents/auth-profiles/store-runtime.js";
+import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import { runEmbeddedAgent as runEmbeddedAgentOwner } from "../../agents/embedded-agent.js";
 import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
@@ -32,37 +33,31 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 vi.mock("../../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
 
 const profileId = "fixture:github";
-const sharedSecretId = "SHARED_COPILOT_TOKEN";
-const sharedTokenValue = "synthetic-shared-token";
-const mainPrivateSecretId = "MAIN_PRIVATE_TOKEN";
-const mainPrivateTokenValue = "synthetic-main-private-token";
-const sharedSecretRef = { source: "store", provider: "default", id: sharedSecretId } as const;
-const mainPrivateSecretRef = {
-  source: "store",
-  provider: "default",
-  id: mainPrivateSecretId,
-} as const;
+const sharedRef = { source: "store", provider: "default", id: "SHARED_COPILOT_TOKEN" } as const;
+const mainPrivateRef = { source: "store", provider: "default", id: "MAIN_PRIVATE_TOKEN" } as const;
+const opaqueSecretValue = "${MODEL_KEY}";
 const modelTransport = { modelId: "test-model", modelApi: "openai-responses" } as const;
-const probeResult = {
-  meta: {
-    durationMs: 1,
-    finalAssistantVisibleText: "OK",
-    executionTrace: { winnerProvider: "fixture", winnerModel: "test-model" },
-  },
-};
 
 let temp: TempHomeEnv;
 let configPath: string;
 
-const readSnapshot = () =>
-  readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
+const writeSecret = (name: string, value: string) =>
+  writeSecretStoreEntry({
+    scope: { kind: "team" },
+    name,
+    value,
+    kind: "secret",
+    updatedBy: "test",
+  });
+
+const setSharedStoreLocation = (location: "state-db" | "legacy-main") => {
+  writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location });
+  noteCommittedSharedAuthStoreOwnership({ location });
+};
 
 async function writeBaseConfig(overrides?: Partial<OpenClawConfig>): Promise<OpenClawConfig> {
   const cfg: OpenClawConfig = {
-    agents: {
-      defaults: { model: "fixture/test-model" },
-      entries: { main: {} },
-    },
+    agents: { defaults: { model: "fixture/test-model" }, entries: { main: {} } },
     auth: {
       profiles: {
         [profileId]: { provider: "fixture", mode: "token" },
@@ -87,7 +82,6 @@ async function writeBaseConfig(overrides?: Partial<OpenClawConfig>): Promise<Ope
             },
           ],
         },
-        ...overrides?.models?.providers,
       },
     },
   };
@@ -95,13 +89,22 @@ async function writeBaseConfig(overrides?: Partial<OpenClawConfig>): Promise<Ope
   return cfg;
 }
 
-function setSharedStoreOwnership(location: "state-db" | "legacy-main") {
-  writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location });
-  noteCommittedSharedAuthStoreOwnership({ location });
-}
+const writeMainLocalProfile = (
+  cfg: OpenClawConfig,
+  id: string,
+  credential: AuthProfileCredential,
+) =>
+  updateAuthProfileStoreWithLock({
+    agentDir: resolveAgentDir(cfg, "main"),
+    sharedStoreWrite: false,
+    updater(store) {
+      store.profiles[id] = credential;
+      return true;
+    },
+  });
 
-async function activateGatewaySnapshot(allowUnavailableSecretOwners = false) {
-  const snapshot = await readSnapshot();
+async function activateSnapshot(allowUnavailableSecretOwners = false) {
+  const snapshot = await readConfigFileSnapshot({ observe: false, pluginValidation: "core-only" });
   expect(snapshot.valid, JSON.stringify(snapshot.issues)).toBe(true);
   const prepared = await prepareSecretsRuntimeSnapshot({
     config: snapshot.sourceConfig,
@@ -114,27 +117,14 @@ async function activateGatewaySnapshot(allowUnavailableSecretOwners = false) {
   runtimeSnapshot.setRuntimeConfigAppliedHash(
     runtimeSnapshot.hashRuntimeConfigValue(snapshot.sourceConfig),
   );
-  return snapshot;
-}
-
-function createGatewayOptions(
-  runtimeConfig: OpenClawConfig,
-  signal?: AbortSignal,
-): GatewayRequestHandlerOptions {
   return {
-    req: { type: "req", id: "agents-create", method: "agents.create" },
-    params: { name: "New agent", onboarding: true },
-    context: {
-      getRuntimeConfig: () => runtimeConfig,
-      isConfigReloadSettled: () => true,
-    },
-    client: { connect: { client: { mode: "ui" }, scopes: ["operator.admin"] } },
-    respond: vi.fn(),
-    ...(signal ? { signal } : {}),
-  } as unknown as GatewayRequestHandlerOptions;
+    snapshot,
+    runtimeConfig: runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig,
+  };
 }
 
-function mockProbeAuthResolution(onResolved?: (apiKey: string | undefined) => void) {
+async function runProbe(runtimeConfig: OpenClawConfig) {
+  let resolvedKey: string | undefined;
   vi.mocked(runEmbeddedAgentOwner).mockImplementation(async (params) => {
     const store = await ensureAuthProfileStoreAsync(params.agentDir, {
       readOnly: true,
@@ -149,9 +139,27 @@ function mockProbeAuthResolution(onResolved?: (apiKey: string | undefined) => vo
       store,
       signal: params.abortSignal,
     });
-    onResolved?.(auth.apiKey);
-    return probeResult;
+    resolvedKey = auth.apiKey;
+    return {
+      meta: {
+        durationMs: 1,
+        finalAssistantVisibleText: "OK",
+        executionTrace: { winnerProvider: "fixture", winnerModel: "test-model" },
+      },
+    };
   });
+  const options = {
+    req: { type: "req", id: "agents-create", method: "agents.create" },
+    params: { name: "New agent", onboarding: true },
+    context: { getRuntimeConfig: () => runtimeConfig, isConfigReloadSettled: () => true },
+    client: { connect: { client: { mode: "ui" }, scopes: ["operator.admin"] } },
+    respond: vi.fn(),
+  } as unknown as GatewayRequestHandlerOptions;
+  const prepared = await prepareAgentOnboarding(options, "bot-new", {
+    name: "New agent",
+    onboarding: true,
+  });
+  return { prepared, resolvedKey };
 }
 
 beforeEach(async () => {
@@ -171,204 +179,89 @@ afterEach(async () => {
   await temp.restore();
 });
 
-it.each(["state-db", "legacy-main"] as const)(
-  "resolves a shared store-backed token SecretRef during agents.create onboarding (%s)",
-  async (location) => {
-    setSharedStoreOwnership(location);
-    await writeBaseConfig();
-    await writeSecretStoreEntry({
-      scope: { kind: "team" },
-      name: sharedSecretId,
-      value: sharedTokenValue,
-      kind: "secret",
-      updatedBy: "test",
-    });
-    await upsertAuthProfileAsync({
-      profileId,
-      credential: { type: "token", provider: "fixture", tokenRef: sharedSecretRef },
-    });
-
-    const snapshot = await activateGatewaySnapshot();
-    const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-    let resolvedKey: string | undefined;
-    mockProbeAuthResolution((apiKey) => {
-      resolvedKey = apiKey;
-    });
-
-    const prepared = await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-      name: "New agent",
-      onboarding: true,
-    });
-
-    expect(prepared.expectedConfigHash).toBe(snapshot.hash);
-    expect(resolvedKey).toBe(sharedTokenValue);
-    const botAgentDir = resolveAgentDir(runtimeConfig, "bot-new");
-    // The read-only probe must never publish the unpublished agent into global auth snapshots.
-    expect(getRuntimeAuthProfileStoreSnapshotCore(botAgentDir)).toBeUndefined();
-    // Scoped access must end once the probe returns.
-    const postProbeStore = await ensureAuthProfileStoreAsync(botAgentDir, {
-      readOnly: true,
-      allowKeychainPrompt: false,
-      config: runtimeConfig,
-    });
-    await expect(
-      resolveApiKeyForProviderCore({
-        cfg: runtimeConfig,
-        provider: "fixture",
-        ...modelTransport,
-        agentDir: botAgentDir,
-        store: postProbeStore,
-      }),
-    ).rejects.toThrow("secret reference was not materialized by the active runtime");
-  },
-);
-
-it("does not borrow main's private per-agent credential during agents.create onboarding", async () => {
-  setSharedStoreOwnership("state-db");
-  const cfg = await writeBaseConfig();
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: mainPrivateSecretId,
-    value: mainPrivateTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
-  await updateAuthProfileStoreWithLock({
-    agentDir: resolveAgentDir(cfg, "main"),
-    sharedStoreWrite: false,
-    updater(store) {
-      store.profiles[profileId] = {
-        type: "token",
-        provider: "fixture",
-        tokenRef: mainPrivateSecretRef,
-      };
-      return true;
-    },
-  });
-
-  const snapshot = await activateGatewaySnapshot();
-  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-  mockProbeAuthResolution();
-
-  await expect(
-    prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-      name: "New agent",
-      onboarding: true,
-    }),
-  ).rejects.toThrow(/No API key found|No credentials found/i);
-});
-
-it("uses the shared store SecretRef even when main locally shadows the same profile ID", async () => {
-  setSharedStoreOwnership("state-db");
-  const cfg = await writeBaseConfig();
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: sharedSecretId,
-    value: sharedTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: mainPrivateSecretId,
-    value: mainPrivateTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
-  await upsertAuthProfileAsync({
-    profileId,
-    credential: { type: "token", provider: "fixture", tokenRef: sharedSecretRef },
-  });
-  await updateAuthProfileStoreWithLock({
-    agentDir: resolveAgentDir(cfg, "main"),
-    sharedStoreWrite: false,
-    updater(store) {
-      store.profiles[profileId] = {
-        type: "token",
-        provider: "fixture",
-        tokenRef: mainPrivateSecretRef,
-      };
-      return true;
-    },
-  });
-
-  const snapshot = await activateGatewaySnapshot();
-  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-  let resolvedKey: string | undefined;
-  mockProbeAuthResolution((apiKey) => {
-    resolvedKey = apiKey;
-  });
-
-  await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-    name: "New agent",
-    onboarding: true,
-  });
-
-  expect(resolvedKey).toBe(sharedTokenValue);
-});
-
-it("does not bypass an active degraded shared SecretRef during agents.create onboarding", async () => {
-  setSharedStoreOwnership("state-db");
+it("borrows opaque shared SecretRef values without publishing or leaking post-probe access", async () => {
+  setSharedStoreLocation("state-db");
   await writeBaseConfig();
+  await writeSecret(sharedRef.id, opaqueSecretValue);
   await upsertAuthProfileAsync({
     profileId,
-    credential: { type: "token", provider: "fixture", tokenRef: sharedSecretRef },
+    credential: { type: "token", provider: "fixture", tokenRef: sharedRef },
   });
 
-  const snapshot = await activateGatewaySnapshot(true);
-  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-  // Writing the secret after startup without reloading must not bypass active runtime degradation.
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: sharedSecretId,
-    value: sharedTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
-  mockProbeAuthResolution();
+  const { snapshot, runtimeConfig } = await activateSnapshot();
+  const { prepared, resolvedKey } = await runProbe(runtimeConfig);
+  expect(prepared.expectedConfigHash).toBe(snapshot.hash);
+  expect(resolvedKey).toBe(opaqueSecretValue);
 
+  const botAgentDir = resolveAgentDir(runtimeConfig, "bot-new");
+  expect(getRuntimeAuthProfileStoreSnapshotCore(botAgentDir)).toBeUndefined();
+  const store = await ensureAuthProfileStoreAsync(botAgentDir, {
+    readOnly: true,
+    allowKeychainPrompt: false,
+    config: runtimeConfig,
+  });
   await expect(
-    prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-      name: "New agent",
-      onboarding: true,
+    resolveApiKeyForProviderCore({
+      cfg: runtimeConfig,
+      provider: "fixture",
+      ...modelTransport,
+      agentDir: botAgentDir,
+      store,
     }),
   ).rejects.toThrow("secret reference was not materialized by the active runtime");
 });
 
-it("resolves a shared store-backed api_key SecretRef during agents.create onboarding", async () => {
-  setSharedStoreOwnership("state-db");
-  await writeBaseConfig({
-    auth: { profiles: { [profileId]: { provider: "fixture", mode: "api_key" } } },
+it("does not borrow main's private per-agent credential", async () => {
+  setSharedStoreLocation("state-db");
+  const cfg = await writeBaseConfig();
+  await writeSecret(mainPrivateRef.id, "synthetic-main-private-token");
+  await writeMainLocalProfile(cfg, profileId, {
+    type: "token",
+    provider: "fixture",
+    tokenRef: mainPrivateRef,
   });
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: sharedSecretId,
-    value: sharedTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
+
+  const { runtimeConfig } = await activateSnapshot();
+  await expect(runProbe(runtimeConfig)).rejects.toThrow(/No API key found|No credentials found/i);
+});
+
+it("materializes opaque shared SecretRef values when main locally shadows the profile", async () => {
+  setSharedStoreLocation("state-db");
+  const cfg = await writeBaseConfig();
+  await writeSecret(sharedRef.id, opaqueSecretValue);
+  await writeSecret(mainPrivateRef.id, "synthetic-main-private-token");
   await upsertAuthProfileAsync({
     profileId,
-    credential: { type: "api_key", provider: "fixture", keyRef: sharedSecretRef },
+    credential: { type: "token", provider: "fixture", tokenRef: sharedRef },
+  });
+  await writeMainLocalProfile(cfg, profileId, {
+    type: "token",
+    provider: "fixture",
+    tokenRef: mainPrivateRef,
   });
 
-  const snapshot = await activateGatewaySnapshot();
-  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-  let resolvedKey: string | undefined;
-  mockProbeAuthResolution((apiKey) => {
-    resolvedKey = apiKey;
+  const { runtimeConfig } = await activateSnapshot();
+  const { resolvedKey } = await runProbe(runtimeConfig);
+  expect(resolvedKey).toBe(opaqueSecretValue);
+});
+
+it("does not bypass an active degraded shared SecretRef", async () => {
+  setSharedStoreLocation("state-db");
+  await writeBaseConfig();
+  await upsertAuthProfileAsync({
+    profileId,
+    credential: { type: "token", provider: "fixture", tokenRef: sharedRef },
   });
 
-  await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-    name: "New agent",
-    onboarding: true,
-  });
-
-  expect(resolvedKey).toBe(sharedTokenValue);
+  const { runtimeConfig } = await activateSnapshot(true);
+  await writeSecret(sharedRef.id, "synthetic-late-token");
+  await expect(runProbe(runtimeConfig)).rejects.toThrow(
+    "secret reference was not materialized by the active runtime",
+  );
 });
 
 it("ignores an unselected malformed shadowed shared file SecretRef on another provider", async () => {
-  setSharedStoreOwnership("state-db");
+  setSharedStoreLocation("state-db");
   const malformedFilePath = path.join(temp.home, ".openclaw", "malformed-secrets.json");
   await fs.writeFile(malformedFilePath, JSON.stringify({ broken: { nested: true } }), "utf8");
   const cfg = await writeBaseConfig({
@@ -378,24 +271,13 @@ it("ignores an unselected malformed shadowed shared file SecretRef on another pr
         "other:shadowed": { provider: "other", mode: "api_key" },
       },
     },
-    secrets: {
-      providers: {
-        badfile: { source: "file", path: malformedFilePath, mode: "json" },
-      },
-    },
+    secrets: { providers: { badfile: { source: "file", path: malformedFilePath, mode: "json" } } },
   });
-  await writeSecretStoreEntry({
-    scope: { kind: "team" },
-    name: sharedSecretId,
-    value: sharedTokenValue,
-    kind: "secret",
-    updatedBy: "test",
-  });
+  await writeSecret(sharedRef.id, "synthetic-shared-token");
   await upsertAuthProfileAsync({
     profileId,
-    credential: { type: "token", provider: "fixture", tokenRef: sharedSecretRef },
+    credential: { type: "token", provider: "fixture", tokenRef: sharedRef },
   });
-  // Shared store has a malformed file ref for an unrelated provider; main shadows it locally.
   await upsertAuthProfileAsync({
     profileId: "other:shadowed",
     credential: {
@@ -404,30 +286,13 @@ it("ignores an unselected malformed shadowed shared file SecretRef on another pr
       keyRef: { source: "file", provider: "badfile", id: "/broken" },
     },
   });
-  await updateAuthProfileStoreWithLock({
-    agentDir: resolveAgentDir(cfg, "main"),
-    sharedStoreWrite: false,
-    updater(store) {
-      store.profiles["other:shadowed"] = {
-        type: "api_key",
-        provider: "other",
-        key: "synthetic-main-local-other-key",
-      };
-      return true;
-    },
+  await writeMainLocalProfile(cfg, "other:shadowed", {
+    type: "api_key",
+    provider: "other",
+    key: "synthetic-main-local-other-key",
   });
 
-  const snapshot = await activateGatewaySnapshot();
-  const runtimeConfig = runtimeSnapshot.getRuntimeConfigSnapshot() ?? snapshot.runtimeConfig;
-  let resolvedKey: string | undefined;
-  mockProbeAuthResolution((apiKey) => {
-    resolvedKey = apiKey;
-  });
-
-  await prepareAgentOnboarding(createGatewayOptions(runtimeConfig), "bot-new", {
-    name: "New agent",
-    onboarding: true,
-  });
-
-  expect(resolvedKey).toBe(sharedTokenValue);
+  const { runtimeConfig } = await activateSnapshot();
+  const { resolvedKey } = await runProbe(runtimeConfig);
+  expect(resolvedKey).toBe("synthetic-shared-token");
 });

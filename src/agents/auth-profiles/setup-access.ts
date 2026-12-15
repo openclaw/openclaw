@@ -22,10 +22,7 @@ type SetupCredentialAccess = {
   agentDir?: string;
   isActive: () => boolean;
   runtimeCredential?: SetupRuntimeCredential;
-  sharedRead?: {
-    sourceConfig: OpenClawConfig;
-    credentialsRevision: number;
-  };
+  sharedRead?: Omit<SetupSharedCredentialScope, "agentDir" | "isActive">;
 };
 
 const setupCredentialAccess = new AsyncLocalStorage<SetupCredentialAccess>();
@@ -83,37 +80,23 @@ export function getSetupSharedCredentialScope(
   if (!access?.sharedRead || !agentDir || access.agentDir !== agentDir) {
     return undefined;
   }
-  return {
-    agentDir,
-    sourceConfig: access.sharedRead.sourceConfig,
-    credentialsRevision: access.sharedRead.credentialsRevision,
-    isActive: access.isActive,
-  };
+  return { agentDir, ...access.sharedRead, isActive: access.isActive };
 }
 
-async function runWithSetupCredentialAccess<T>(
-  params: {
-    profileId?: string;
-    agentDir?: string;
-    signal?: AbortSignal;
-    isCurrent?: () => boolean;
-    runtimeCredential?: SetupRuntimeCredential;
-    sharedRead?: SetupCredentialAccess["sharedRead"];
-  },
+async function runSetupAccess<T>(
+  entry: Omit<SetupCredentialAccess, "isActive">,
+  guards: { signal?: AbortSignal; isCurrent?: () => boolean },
   run: () => Promise<T>,
 ): Promise<T> {
   const parent = setupCredentialAccess.getStore();
   let active = true;
   return await setupCredentialAccess.run(
     {
-      profileId: params.profileId,
-      agentDir: params.agentDir,
-      runtimeCredential: params.runtimeCredential,
-      sharedRead: params.sharedRead,
+      ...entry,
       isActive: () =>
         active &&
-        !params.signal?.aborted &&
-        (params.isCurrent?.() ?? true) &&
+        !guards.signal?.aborted &&
+        (guards.isCurrent?.() ?? true) &&
         (!parent || parent.isActive()),
     },
     async () => {
@@ -126,7 +109,7 @@ async function runWithSetupCredentialAccess<T>(
   );
 }
 
-export async function withSetupCredentialAccess<T>(
+export function withSetupCredentialAccess<T>(
   params: {
     profileId: string;
     agentDir?: string;
@@ -141,18 +124,14 @@ export async function withSetupCredentialAccess<T>(
     : parent?.profileId === params.profileId && parent.agentDir === params.agentDir
       ? parent.runtimeCredential
       : undefined;
-  return await runWithSetupCredentialAccess(
-    {
-      profileId: params.profileId,
-      agentDir: params.agentDir,
-      signal: params.signal,
-      runtimeCredential,
-    },
+  return runSetupAccess(
+    { profileId: params.profileId, agentDir: params.agentDir, runtimeCredential },
+    params,
     run,
   );
 }
 
-export async function withScopedSharedAuthReadAccess<T>(
+export function withScopedSharedAuthReadAccess<T>(
   params: {
     agentDir: string;
     sourceConfig: OpenClawConfig;
@@ -161,16 +140,15 @@ export async function withScopedSharedAuthReadAccess<T>(
   },
   run: () => Promise<T>,
 ): Promise<T> {
-  return await runWithSetupCredentialAccess(
+  return runSetupAccess(
     {
       agentDir: params.agentDir,
-      signal: params.signal,
-      isCurrent: params.isCurrent,
       sharedRead: {
         sourceConfig: params.sourceConfig,
         credentialsRevision: getRuntimeAuthProfileStoreCredentialsRevision(),
       },
     },
+    params,
     run,
   );
 }

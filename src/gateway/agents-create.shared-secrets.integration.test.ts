@@ -12,7 +12,6 @@ import {
 import { upsertAuthProfileAsync } from "../agents/auth-profiles/profiles.js";
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeConfig } from "../config/config.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
@@ -37,8 +36,11 @@ async function runIsolatedAgentsCreateCase(params: {
   missingSelectedSecret?: boolean;
 }) {
   const expectedSecret = `synthetic-shared-${params.mode}-${params.location}`;
-  const secretId = `SHARED_${params.mode.toUpperCase()}_SECRET`;
-  const secretRef = { source: "store", provider: "default", id: secretId } as const;
+  const secretRef = {
+    source: "store",
+    provider: "default",
+    id: `SHARED_${params.mode.toUpperCase()}_SECRET`,
+  } as const;
   const requests: Array<{ method?: string; url?: string; auth?: string }> = [];
   const providerWork: Promise<void>[] = [];
   const {
@@ -90,18 +92,14 @@ async function runIsolatedAgentsCreateCase(params: {
     const profileId = `${provider.providerId}:shared`;
 
     await withOpenClawTestState(
-      {
-        label: params.label,
-        env: createAuthorityGatewayTestEnv(),
-      },
+      { label: params.label, env: createAuthorityGatewayTestEnv() },
       async (state) => {
         writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: params.location });
         noteCommittedSharedAuthStoreOwnership({ location: params.location });
-
         if (!params.missingSelectedSecret) {
           await writeSecretStoreEntry({
             scope: { kind: "team" },
-            name: secretId,
+            name: secretRef.id,
             value: expectedSecret,
             kind: "secret",
             updatedBy: "test",
@@ -114,12 +112,7 @@ async function runIsolatedAgentsCreateCase(params: {
               ? { type: "token", provider: provider.providerId, tokenRef: secretRef }
               : { type: "api_key", provider: provider.providerId, keyRef: secretRef },
         });
-
-        let extraProfiles: NonNullable<OpenClawConfig["auth"]>["profiles"];
         if (params.includeUnavailableUnselected) {
-          extraProfiles = {
-            "other:shadowed": { provider: "other", mode: "api_key" },
-          };
           await upsertAuthProfileAsync({
             profileId: "other:shadowed",
             credential: {
@@ -153,12 +146,12 @@ async function runIsolatedAgentsCreateCase(params: {
           scopes: ["operator.admin"],
           hotReloadRecovery: recoveryRestart,
           onEvent: (evt) => {
-            if (evt.event !== "chat" || !evt.payload || typeof evt.payload !== "object") {
-              return;
-            }
-            const payload = evt.payload as { sessionKey?: unknown; state?: unknown };
+            const payload =
+              evt.event === "chat" && evt.payload && typeof evt.payload === "object"
+                ? (evt.payload as { sessionKey?: unknown; state?: unknown })
+                : undefined;
             if (
-              payload.state === "final" &&
+              payload?.state === "final" &&
               typeof payload.sessionKey === "string" &&
               (onboardingSessionKey === undefined || payload.sessionKey === onboardingSessionKey)
             ) {
@@ -181,7 +174,9 @@ async function runIsolatedAgentsCreateCase(params: {
             auth: {
               profiles: {
                 [profileId]: { provider: provider.providerId, mode: params.mode },
-                ...extraProfiles,
+                ...(params.includeUnavailableUnselected
+                  ? { "other:shadowed": { provider: "other", mode: "api_key" as const } }
+                  : {}),
               },
             },
             models: {
@@ -205,7 +200,6 @@ async function runIsolatedAgentsCreateCase(params: {
         const workspace = state.path(`${agentId}-workspace`);
         try {
           await server.startupSettled;
-
           if (params.missingSelectedSecret) {
             await expect(
               client.request<AgentsCreateResult>("agents.create", {
@@ -233,27 +227,10 @@ async function runIsolatedAgentsCreateCase(params: {
             onboarding: { status: "completed" },
           });
           expect(recoveryRestart).not.toHaveBeenCalled();
-          onboardingSessionKey = created.onboarding!.sessionKey;
-          // Pre-creation probe must have hit the real provider with the materialized shared secret.
-          expect(requests.length).toBeGreaterThanOrEqual(1);
-          expect(requests[0]).toEqual({
-            method: "POST",
-            url: "/v1/responses",
-            auth: `Bearer ${expectedSecret}`,
-          });
           expect(getRuntimeConfig().agents?.entries).toHaveProperty(agentId);
+          onboardingSessionKey = created.onboarding!.sessionKey;
 
-          // Wait for the detached onboarding intro turn started by agents.create to finish.
           await withinTest(introFinal.promise, params.signal);
-          expect(requests.length).toBeGreaterThanOrEqual(2);
-          expect(requests[1]).toEqual({
-            method: "POST",
-            url: "/v1/responses",
-            auth: `Bearer ${expectedSecret}`,
-          });
-
-          // Send a real user chat turn on the newly created agent's session and wait for completion.
-          const beforeTurn = requests.length;
           const runId = `turn-${randomUUID()}`;
           const sent = await client.request<{ runId?: string }>("chat.send", {
             sessionKey: onboardingSessionKey,
@@ -265,13 +242,12 @@ async function runIsolatedAgentsCreateCase(params: {
             params.signal,
           );
           expect(terminal).toMatchObject({ status: "ok" });
-          const turnRequests = requests.slice(beforeTurn);
-          expect(turnRequests.length).toBeGreaterThanOrEqual(1);
-          expect(turnRequests.at(-1)).toEqual({
+          const expectedReq = {
             method: "POST",
             url: "/v1/responses",
             auth: `Bearer ${expectedSecret}`,
-          });
+          };
+          expect(requests).toEqual([expectedReq, expectedReq, expectedReq]);
         } finally {
           await disconnectGatewayClient(client);
           await server.close();
@@ -287,26 +263,26 @@ async function runIsolatedAgentsCreateCase(params: {
 
 it.for([
   {
-    name: "completes agents.create and a follow-up chat turn with a shared token SecretRef and ignores unselected broken shadowed shared refs (state-db)",
+    name: "completes agents.create and a follow-up turn with shared token SecretRef and ignores unselected broken shadowed refs (state-db)",
     label: "agents-create-shared-token-state-db",
     location: "state-db" as const,
     mode: "token" as const,
     includeUnavailableUnselected: true,
   },
   {
-    name: "completes agents.create and a follow-up chat turn with a shared token SecretRef (legacy-main)",
+    name: "completes agents.create and a follow-up turn with shared token SecretRef (legacy-main)",
     label: "agents-create-shared-token-legacy-main",
     location: "legacy-main" as const,
     mode: "token" as const,
   },
   {
-    name: "completes agents.create and a follow-up chat turn with a shared api_key SecretRef (state-db)",
+    name: "completes agents.create and a follow-up turn with shared api_key SecretRef (state-db)",
     label: "agents-create-shared-apikey-state-db",
     location: "state-db" as const,
     mode: "api_key" as const,
   },
   {
-    name: "refuses agents.create when the selected shared token SecretRef is degraded/unavailable (state-db)",
+    name: "refuses agents.create when selected shared token SecretRef is degraded (state-db)",
     label: "agents-create-degraded-token-state-db",
     location: "state-db" as const,
     mode: "token" as const,
