@@ -58,6 +58,7 @@ import type { GatewayToolCallerSource } from "./gateway-caller-context.types.js"
 import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt.types.js";
 
 type GatewayToolCallerIdentity = {
+  readOnly?: boolean;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   personalToolParticipants?: ReplyTurnParticipants;
@@ -506,6 +507,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      readOnly: inheritedOwner?.readOnly === true || identity.readOnly === true ? true : undefined,
       sessionEventModel: inheritedValue("sessionEventModel"),
       sessionEventCwd: inheritedValue("sessionEventCwd"),
       ...inheritSessionEventToolPolicy(
@@ -633,6 +635,7 @@ export function createGatewayToolCallerWrapper(
       ? {
           agentId,
           sessionKey: source.agentSessionKey.trim(),
+          readOnly: source.fsPolicy?.readOnly,
           gatewayUiCommandTarget: source.gatewayUiCommandTarget,
           turnSourceChannel: source.agentChannel,
           turnSourceTo: source.currentMessagingTarget ?? source.currentChannelId ?? source.agentTo,
