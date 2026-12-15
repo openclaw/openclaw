@@ -2,14 +2,20 @@ import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
+import { prepareAgentRunReplyText } from "../../agents/agent-run-terminal-reply.js";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
+import { readTaggedReplyControl } from "../../auto-reply/reply/tagged-reply-control.js";
 import { isToolCallContentType, isToolResultContentType } from "../../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
-import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  projectAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
 import {
   isAssistantTextContentBlockType,
   isSilentAssistantTranscriptMessage,
+  readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../../shared/chat-message-content.js";
@@ -61,6 +67,61 @@ function isProjectedForwardedMessage(message: Record<string, unknown>): boolean 
       provenance.sourceTool === "cron" &&
       Boolean(provenance.jobId && provenance.runId && provenance.sourceSessionKey))
   );
+}
+
+/** Prepares raw stored text before display transforms, retaining its visible disposition. */
+export function prepareAssistantHistoryMessage(message: unknown): unknown {
+  const entry = readObjectRecord(message);
+  if (
+    entry?.role !== "assistant" ||
+    entry.display === true ||
+    entry.display === false ||
+    readTerminalSourceReplyDeliveryMirror(entry) ||
+    isProjectedForwardedMessage(entry)
+  ) {
+    return message;
+  }
+  const projected = projectAssistantDisplayContent(entry);
+  const contentField = projected === entry ? "content" : ASSISTANT_DISPLAY_CONTENT_FIELD;
+  const field = typeof entry.text === "string" ? "text" : contentField;
+  const inlineText = entry[field];
+  if (typeof inlineText !== "string" && !Array.isArray(projected.content)) {
+    return message;
+  }
+  const finalBlocks = readAssistantTextBlocksForPhase(projected, "final_answer");
+  const blocks = finalBlocks.length ? finalBlocks : readAssistantTextBlocksForPhase(projected);
+  const rawText =
+    typeof inlineText === "string" ? inlineText : blocks.map((block) => block.text).join("");
+  const tagged = readTaggedReplyControl(rawText);
+  const text = tagged ? tagged.text : prepareAgentRunReplyText(rawText);
+  if (text === undefined || text === rawText) {
+    return message;
+  }
+  // History is projected more than once. This is already prepared text,
+  // even when it is itself NO_REPLY or starts with another control-looking line.
+  if (typeof inlineText === "string") {
+    return { ...entry, [field]: text, display: true };
+  }
+  let remainingPrefix =
+    tagged?.start ?? (rawText.endsWith(text) ? rawText.length - text.length : 0);
+  let remainingLength = text.length;
+  const replacements = new Map<unknown, unknown>();
+  for (const block of blocks) {
+    const removed = Math.min(remainingPrefix, block.text.length);
+    remainingPrefix -= removed;
+    const visible = block.text.slice(removed, removed + remainingLength);
+    remainingLength -= visible.length;
+    if (visible !== block.text) {
+      replacements.set(block, { ...block, text: visible });
+    }
+  }
+  return {
+    ...entry,
+    [contentField]: Array.isArray(projected.content)
+      ? projected.content.map((block) => replacements.get(block) ?? block)
+      : projected.content,
+    display: true,
+  };
 }
 
 function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): boolean {

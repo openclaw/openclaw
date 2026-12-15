@@ -155,12 +155,10 @@ it("ends a stopped partial's model content with the interruption tag, never empt
   }));
 
 it.each([
-  { label: "counts a display-only attachment append as unread activity", heartbeat: false },
-  {
-    label: "keeps a bare heartbeat acknowledgement out of unread activity",
-    heartbeat: true,
-  },
-])("$label", ({ heartbeat }) =>
+  ["counts a display-only attachment as unread activity", undefined],
+  ["keeps a bare heartbeat out of unread activity", "HEARTBEAT_OK"],
+  ["keeps a prepared heartbeat out of unread activity", "NO_REPLY\nHEARTBEAT_OK\nNO_REPLY"],
+])("%s", (_label, heartbeat) =>
   withOpenClawTestState(
     {
       label: heartbeat ? "chat-inject-heartbeat" : "chat-inject-attachment",
@@ -182,7 +180,7 @@ it.each([
         lastActivityAt: settled,
       });
       const content = heartbeat
-        ? [{ type: "text", text: "HEARTBEAT_OK" }]
+        ? [{ type: "text", text: heartbeat }]
         : await createManagedOutgoingMediaBlocks({
             sessionKey: fixture.sessionKey,
             agentId: fixture.agentId,
@@ -194,15 +192,14 @@ it.each([
               },
             ],
           });
-      expect(
-        await appendInjectedAssistantMessageToTranscript({
-          ...fixture,
-          message: heartbeat ? "HEARTBEAT_OK" : "",
-          content,
-          config: {},
-          idempotencyKey: `${fixture.sessionId}:activity`,
-        }),
-      ).toMatchObject({ ok: true });
+      const appended = await appendInjectedAssistantMessageToTranscript({
+        ...fixture,
+        message: heartbeat ?? "",
+        content,
+        config: {},
+        idempotencyKey: `${fixture.sessionId}:activity`,
+      });
+      expect(appended).toMatchObject({ ok: true });
       const entry = loadSessionEntry({
         agentId: fixture.agentId,
         sessionKey: fixture.sessionKey,
@@ -212,6 +209,9 @@ it.each([
       expect(entry?.updatedAt).toBeGreaterThan(settled);
       if (heartbeat) {
         expect(entry?.lastActivityAt).toBe(settled);
+        expect(
+          projectChatDisplayMessages([{ ...appended.message, openclawDisplayContent: content }]),
+        ).toEqual([]);
       } else {
         expect(entry?.lastActivityAt).toBeGreaterThan(settled);
       }

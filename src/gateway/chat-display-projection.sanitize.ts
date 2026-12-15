@@ -7,19 +7,16 @@ import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
-import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
 import { normalizeContextUsage } from "../agents/usage.js";
-import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
-import { shouldDropAssistantHistoryMessage } from "../config/sessions/session-history-visibility.js";
+import {
+  prepareAssistantHistoryMessage,
+  shouldDropAssistantHistoryMessage,
+} from "../config/sessions/session-history-visibility.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
-import {
-  parseAssistantTextSignature,
-  readAssistantTextBlocksForPhase,
-  readTerminalSourceReplyDeliveryMirror,
-} from "../shared/chat-message-content.js";
+import { parseAssistantTextSignature } from "../shared/chat-message-content.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -36,7 +33,6 @@ import {
   hasTranscriptMediaFacts,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
-  isProjectedForwardedMessage,
   markChatHistoryDisplayTruncated,
   shouldPreserveAssistantControlReplyText,
   stripAssistantMediaDirectivesForDisplay,
@@ -359,59 +355,6 @@ function sanitizeNumericMetadata(
   return Object.keys(projected).length > 0 ? projected : undefined;
 }
 
-/** Prepares raw stored text before display transforms, retaining its visible disposition. */
-export function prepareAssistantHistoryMessage(message: unknown): unknown {
-  const entry = readObjectRecord(message);
-  if (
-    entry?.role !== "assistant" ||
-    entry.display === true ||
-    entry.display === false ||
-    readTerminalSourceReplyDeliveryMirror(entry) ||
-    isProjectedForwardedMessage(entry)
-  ) {
-    return message;
-  }
-  const field = typeof entry.text === "string" ? "text" : "content";
-  const inlineText = entry[field];
-  if (typeof inlineText !== "string" && !Array.isArray(entry.content)) {
-    return message;
-  }
-  const finalBlocks = readAssistantTextBlocksForPhase(entry, "final_answer");
-  const blocks = finalBlocks.length ? finalBlocks : readAssistantTextBlocksForPhase(entry);
-  const rawText =
-    typeof inlineText === "string" ? inlineText : blocks.map((block) => block.text).join("");
-  const tagged = readTaggedReplyControl(rawText);
-  const text = tagged ? tagged.text : prepareAgentRunReplyText(rawText);
-  if (text === undefined || text === rawText) {
-    return message;
-  }
-  // History is projected more than once. This is already prepared text,
-  // even when it is itself NO_REPLY or starts with another control-looking line.
-  if (typeof inlineText === "string") {
-    return { ...entry, [field]: text, display: true };
-  }
-  let remainingPrefix =
-    tagged?.start ?? (rawText.endsWith(text) ? rawText.length - text.length : 0);
-  let remainingLength = text.length;
-  const replacements = new Map<unknown, unknown>();
-  for (const block of blocks) {
-    const removed = Math.min(remainingPrefix, block.text.length);
-    remainingPrefix -= removed;
-    const visible = block.text.slice(removed, removed + remainingLength);
-    remainingLength -= visible.length;
-    if (visible !== block.text) {
-      replacements.set(block, { ...block, text: visible });
-    }
-  }
-  return {
-    ...entry,
-    content: Array.isArray(entry.content)
-      ? entry.content.map((block) => replacements.get(block) ?? block)
-      : entry.content,
-    display: true,
-  };
-}
-
 export function sanitizeChatHistoryMessage(
   message: unknown,
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
@@ -714,3 +657,5 @@ export function sanitizeChatHistoryMessages(
   }
   return changed ? next : messages;
 }
+
+export { prepareAssistantHistoryMessage };

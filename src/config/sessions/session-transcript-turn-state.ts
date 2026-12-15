@@ -1,10 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
-import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  projectAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { isAcpDeliveryDuplicateAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
-import { isDroppedAssistantHistoryMessage } from "./session-history-visibility.js";
+import {
+  isDroppedAssistantHistoryMessage,
+  prepareAssistantHistoryMessage,
+} from "./session-history-visibility.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -116,12 +122,15 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       }
     }
     if (!message || message.display !== false) {
+      const { [ASSISTANT_DISPLAY_CONTENT_FIELD]: _, ...modelMessage } = message ?? {};
       hasVisibleAppendedMessage ||=
         !message ||
-        [message, projectAssistantDisplayContent(message)].some(
+        [modelMessage, projectAssistantDisplayContent(message)].some(
           (candidate) =>
             !isSilentAssistantTranscriptMessage(candidate) &&
-            !isHeartbeatOkResponse(candidate as { role: string; content?: unknown }),
+            !isHeartbeatOkResponse(
+              prepareAssistantHistoryMessage(candidate) as { role: string; content?: unknown },
+            ),
         );
     }
     previousTranscriptMessage = message ?? previousTranscriptMessage;
