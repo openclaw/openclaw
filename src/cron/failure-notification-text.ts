@@ -94,16 +94,17 @@ export function cronFailureDetailLines(
   failureNotificationDetail?: CronFailureNotificationDetail,
   options: { latestRun?: boolean; modelTarget?: "automation" | "conversation" } = {},
 ): readonly string[] {
-  if (errorReason) {
-    if (
-      errorReason === "timeout" &&
+  if (
+    failureNotificationDetail?.kind === "scheduler-execution-deadline" ||
+    (errorReason === "timeout" &&
       ((failureNotificationDetail?.kind === "command-timeout" &&
         failureNotificationDetail.mode === "wall-clock") ||
         (failureNotificationDetail?.kind === "agent-stall" &&
-          failureNotificationDetail.classification === "execution_deadline"))
-    ) {
-      return ["The automation ran out of time."];
-    }
+          failureNotificationDetail.classification === "execution_deadline")))
+  ) {
+    return ["The automation ran out of time."];
+  }
+  if (errorReason) {
     const detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
     if (!detail) {
       return [GENERIC_FAILURE_DETAIL];

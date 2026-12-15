@@ -2,7 +2,8 @@ import {
   classifyOAuthRefreshFailure,
   classifyOAuthRefreshFailureError,
 } from "../agents/auth-profiles/oauth-refresh-failure.js";
-import type { FailoverError } from "../agents/failover/error.js";
+import { NoUsableProviderAuthSourceError } from "../agents/auth-profiles/selection-error.js";
+import { findErrorProperty, type FailoverError } from "../agents/failover/error.js";
 import { classifySpecificProviderAccessFailure } from "../agents/failover/provider-access-failure.js";
 import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
 import type { CronAuthRecovery } from "./types.js";
@@ -14,6 +15,15 @@ export function resolveCronAuthRecovery(
   const attempt = failover?.attempts?.at(-1);
   if (failover?.attempts && !attempt) {
     return { kind: "none" };
+  }
+  if (
+    failover &&
+    !attempt &&
+    findErrorProperty(failover.cause, (cause) =>
+      cause instanceof NoUsableProviderAuthSourceError ? true : undefined,
+    )
+  ) {
+    return { kind: "no-usable-account" };
   }
   const selected = attempt ?? failover;
   const diagnostic = attempt

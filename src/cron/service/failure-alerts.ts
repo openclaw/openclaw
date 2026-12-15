@@ -280,6 +280,7 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
 function resolveFailureAlertAuthRecovery(
   reason: FailoverReason | undefined,
   error: string | undefined,
+  job: CronJob,
   terminalAuthRecovery?: CronAuthRecovery,
 ) {
   const recovery = terminalAuthRecovery ?? resolveCronAuthRecovery(error);
@@ -288,6 +289,17 @@ function resolveFailureAlertAuthRecovery(
       recovery.kind === "api-key-rejected" &&
       (reason === "auth_permanent" || terminalAuthRecovery !== undefined)
         ? REJECTED_API_KEY_HINT
+        : undefined,
+    accountHint:
+      recovery.kind === "no-usable-account"
+        ? [
+            "Check or add a provider account under Models in the OpenClaw app.",
+            ...(job.schedule.kind !== "at" &&
+            isJobEnabled(job) &&
+            job.state.nextRunAtMs !== undefined
+              ? ["This automation is still scheduled."]
+              : []),
+          ].join("\n")
         : undefined,
     login:
       recovery.kind === "oauth"
@@ -349,10 +361,12 @@ function buildFailureAlertPayload(params: {
     ? resolveFailureAlertAuthRecovery(
         errorReason,
         params.error,
+        params.job,
         params.route.mode === "webhook" ? undefined : params.terminalAuthRecovery,
       )
     : undefined;
   const keyHint = params.route.mode === "webhook" ? undefined : recovery?.keyHint;
+  const accountHint = params.route.mode === "webhook" ? undefined : recovery?.accountHint;
   const unconfirmedAuth = errorReason === "auth" && params.terminalAuthRecovery?.kind === "none";
   const providerLoginRecovery = recovery?.login;
   const payloadKind = params.job.payload.kind;
@@ -379,7 +393,7 @@ function buildFailureAlertPayload(params: {
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
         : cronFailureDetailLines(
-            keyHint || unconfirmedAuth ? "auth_permanent" : errorReason,
+            keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
             params.failureNotificationDetail,
             {
               modelTarget,
@@ -405,6 +419,7 @@ function buildFailureAlertPayload(params: {
   ].join("\n");
   const accessHint =
     keyHint ??
+    accountHint ??
     (signInFailure &&
     ((errorReason === "auth" && !unconfirmedAuth) ||
       providerLoginRecovery ||
@@ -562,12 +577,13 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
-      const { keyHint, login } = resolveFailureAlertAuthRecovery(
+      const { keyHint, accountHint, login } = resolveFailureAlertAuthRecovery(
         params.errorReason,
         params.error,
+        params.job,
         params.terminalAuthRecovery,
       );
-      const accessHint = keyHint ?? login?.hint;
+      const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,

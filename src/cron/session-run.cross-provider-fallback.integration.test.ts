@@ -296,7 +296,6 @@ it("keeps a job with no usable account on its schedule and alerts once without a
   await runSessionFallback({ primary: "removed", backup: "none" }, async (run) => {
     expect(run.hits.primary).toEqual([]);
     expect(run.result.status).toBe("error");
-    expect(run.result.terminalAuthRecovery).toEqual({ kind: "none" });
     const { apply, deferredNotifications, startedAt } = applyRun(run);
     expect(run.job.enabled).toBe(true);
     expect(run.job.state.autoDisabled).toBeUndefined();
@@ -308,8 +307,11 @@ it("keeps a job with no usable account on its schedule and alerts once without a
         'Automation "test" failed',
         "OpenClaw didn’t have the access this automation needed.",
         "Check automation history for details.",
+        "Check or add a provider account under Models in the OpenClaw app.",
+        "This automation is still scheduled.",
       ].join("\n"),
     );
+    expect(run.result.terminalAuthRecovery).toEqual({ kind: "no-usable-account" });
     apply();
     expect(deferredNotifications).toHaveLength(1);
     expect(run.job.enabled).toBe(true);

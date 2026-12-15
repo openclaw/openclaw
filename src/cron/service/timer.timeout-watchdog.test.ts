@@ -191,6 +191,56 @@ it("keeps a saved one-shot reminder when its outbound delivery times out", async
   }
 });
 
+it.each(["announce", "webhook"] as const)(
+  "states a confirmed scheduler deadline only on human alerts after a started run hangs (%s)",
+  async (mode) => {
+    const initial = agentJob("hung-after-start-" + mode, 1);
+    const job = {
+      ...initial,
+      schedule: { kind: "every", everyMs: 10_000, anchorMs: SCHEDULED_AT - 10_000 } as const,
+      failureAlert:
+        mode === "webhook"
+          ? { mode, to: "https://example.invalid/alerts", after: 1 }
+          : { mode, channel: "matrix", to: "!confirmed-deadline:matrix-qa.test", after: 1 },
+    };
+    const runner = pendingRunner(({ onExecutionStarted }) =>
+      onExecutionStarted?.({ jobId: job.id, phase: "model_call_started" }),
+    );
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance, jobState } = await fixture(job, {
+      runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert,
+    });
+    const timer = onTimer(state);
+    try {
+      const signal = await runner.started.promise;
+      await advance(999);
+      expect(signal?.aborted).toBe(false);
+      await advance(11);
+      await timer;
+      expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
+      expect(jobState().lastErrorReason).toBe("timeout");
+      expect(requireJob(state, job.id).enabled).toBe(true);
+      expect(jobState().nextRunAtMs).toBeGreaterThan(SCHEDULED_AT);
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text;
+      if (mode === "webhook") {
+        expect(text).toContain("Cause: timeout");
+        expect(text).toContain(jobState().lastError);
+        expect(text).not.toContain("The automation ran out of time.");
+      } else {
+        expect(text).toContain("The automation ran out of time.");
+      }
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(timer, runner.result.promise);
+    }
+  },
+);
+
 it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
   resetActiveCronTaskRunsForTests();
   const job = agentJob("late-cancel-after-timeout", 1);

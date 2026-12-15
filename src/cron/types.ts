@@ -163,6 +163,7 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
   | {
@@ -176,6 +177,7 @@ export type CronFailureNotificationDetail =
 export type CronAuthRecovery =
   | { kind: "none" }
   | { kind: "api-key-rejected" }
+  | { kind: "no-usable-account" }
   | { kind: "oauth"; provider: string | null; reason: OAuthRefreshFailureReason };
 
 export type CronRunOutcome = {
