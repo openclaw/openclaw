@@ -38,6 +38,7 @@ describe("Models provider login", () => {
               type: "api_key",
               status: "static",
               source: "config",
+              configuredForProvider: true,
               displayName: "Studio",
             }),
             profile("example:work", {

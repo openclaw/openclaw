@@ -47,9 +47,11 @@ it.each(["edit", "add"] as const)(
       if (method === "models.authStatus") {
         const auth = createApiKeyProviderData().authStatus!;
         auth.providers[0]!.profiles[0]!.source = "config";
+        auth.providers[0]!.profiles[0]!.configuredForProvider = true;
         auth.providers[0]!.profiles[0]!.displayName = "Studio";
         auth.providers[0]!.profiles.push({
           profileId: "openai:backup",
+          source: "config",
           type: "api_key",
           status: "static",
           displayName: "Studio",

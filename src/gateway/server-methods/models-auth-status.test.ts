@@ -484,6 +484,30 @@ describe("models.authStatus", () => {
     expect(provider?.profiles[0]?.logoutSupported).toBeUndefined();
   });
 
+  it("distinguishes key bindings for providers sharing an endpoint", async () => {
+    const baseUrl = "https://example.com/v1";
+    mocks.getRuntimeConfig.mockReturnValue({
+      models: {
+        providers: {
+          alpha: { baseUrl, apiKey: "alpha:primary", models: [] },
+          beta: { baseUrl, apiKey: "alpha:studio", models: [] },
+        },
+      },
+    });
+    setPreparedProfiles({
+      "alpha:primary": { type: "api_key", provider: "alpha", key: "primary" },
+      "alpha:studio": { type: "api_key", provider: "alpha", key: "studio" },
+    });
+    await useRealHealth();
+
+    const alpha = (await readAuthStatus()).providers.find((entry) => entry.provider === "alpha");
+    const primary = alpha?.profiles.find((profile) => profile.profileId === "alpha:primary");
+    const studio = alpha?.profiles.find((profile) => profile.profileId === "alpha:studio");
+    expect(primary).toMatchObject({ source: "config", configuredForProvider: true });
+    expect(studio?.source).toBe("config");
+    expect(studio?.configuredForProvider).toBeUndefined();
+  });
+
   it("locks alias priority to the configured credential", async () => {
     const boundProfileId = "minimax:cn";
     const config = {

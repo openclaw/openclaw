@@ -200,7 +200,7 @@ export function createKeyReplacement(props: ModelProvidersViewProps, provider: (
       value: profile.profileId,
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
-      configured: profile.source === "config",
+      configured: profile.configuredForProvider,
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
     if (owner?.apiKey?.source !== "config") {
