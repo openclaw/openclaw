@@ -1,3 +1,4 @@
+import type { SystemsHistoryResult } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
@@ -9,10 +10,9 @@ import { enableHostDesktop as enableHostDesktopConfig } from "../../components/d
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
-import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
   loadSystemsInventory,
   projectSystemsInventory,
@@ -21,27 +21,30 @@ import {
   type SystemsInventoryRow,
 } from "./systems-data.ts";
 import {
-  SYSTEMS_GATEWAY_STALE_MS,
-  SYSTEMS_NODE_STALE_MS,
+  mergeTelemetry,
+  sampleFromHistory,
+  SYSTEMS_RANGES,
   systemMeasurements,
+  type SystemsRangeId,
   type SystemsTelemetrySample,
 } from "./systems-telemetry.ts";
 
-const TELEMETRY_SAMPLE_LIMIT = 120;
+export const SYSTEMS_OVERVIEW_ID = "overview";
+
+type NodeHostStats = NonNullable<NodeListNode["hostStats"]>;
+
+// `node.hostStats` payloads were validated by the Gateway; this only narrows the event shape.
+function isHostStatsEvent(value: unknown): value is NodeHostStats {
+  return (
+    isRecord(value) &&
+    typeof value.updatedAtMs === "number" &&
+    typeof value.cpuCount === "number" &&
+    typeof value.memoryTotalBytes === "number" &&
+    typeof value.memoryFreeBytes === "number"
+  );
+}
 
 const UNPLACED = JSON.stringify([null, null]);
-
-const PHONE_WIDTH_QUERY = "(max-width: 640px)";
-
-const HEALTH_COLLAPSED_STORAGE_KEY = "openclaw:systems:health-collapsed";
-
-function readHealthCollapsed(): boolean {
-  try {
-    return getSafeLocalStorage()?.getItem(HEALTH_COLLAPSED_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
 
 function placementFact(payload: unknown): [sessionKey: string, fact: string] | undefined {
   if (!isRecord(payload) || typeof payload.sessionKey !== "string" || !("placement" in payload)) {
@@ -64,9 +67,8 @@ type SystemsState = {
   query: string;
   sortMode: SystemsSortMode;
   statusFilter: SystemsStatusFilter;
-  showStats: boolean | null;
-  showDetails: boolean;
-  healthCollapsed: boolean;
+  range: SystemsRangeId;
+  screenOpen: boolean;
   desktopSetupError: string | null;
 };
 
@@ -76,17 +78,14 @@ export function createSystems(context: ApplicationContext) {
   const state: SystemsState = {
     inventory: null,
     rows: [],
-    selectedId: null,
+    selectedId: SYSTEMS_OVERVIEW_ID,
     query: "",
     sortMode: "online-first",
     statusFilter: "all",
-    showStats: null,
-    showDetails: false,
-    healthCollapsed: readHealthCollapsed(),
+    range: "1h",
+    screenOpen: false,
     desktopSetupError: null,
   };
-  const phoneWidth = globalThis.matchMedia?.(PHONE_WIDTH_QUERY);
-  const statsVisible = () => state.showStats ?? !phoneWidth?.matches;
   const presentationScope = gatewayPresentationScope(context.gateway);
   const lifecycle = createGatewayConnectionLifecycle(context.gateway.snapshot);
   const telemetry = new Map<string, readonly SystemsTelemetrySample[]>();
@@ -94,6 +93,8 @@ export function createSystems(context: ApplicationContext) {
   const notify = listeners.publish;
 
   let desktopSetupRequest: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let historyRequest: { controller: AbortController; windowMs: number } | undefined;
+  let historyWindowMs = 0;
   let subscriptions: Array<() => void> = [];
 
   type TelemetrySource = "systemInfo" | "nodes";
@@ -124,6 +125,7 @@ export function createSystems(context: ApplicationContext) {
 
   const selected = () =>
     current() ? state.rows.find((row) => row.environment.id === state.selectedId) : undefined;
+  const overviewSelected = () => state.selectedId === SYSTEMS_OVERVIEW_ID;
 
   function hostDesktopEnabled(): boolean {
     const config = resolveEditableSnapshotConfig(context.runtimeConfig.state.configSnapshot);
@@ -203,6 +205,10 @@ export function createSystems(context: ApplicationContext) {
         : [];
   }
 
+  function appendTelemetry(id: string, samples: readonly SystemsTelemetrySample[]): void {
+    telemetry.set(id, mergeTelemetry(telemetry.get(id) ?? [], samples, Date.now()));
+  }
+
   function recordTelemetry(gatewaySampled: boolean): void {
     const currentIds = new Set(state.rows.map((row) => row.environment.id));
     for (const id of telemetry.keys()) {
@@ -213,27 +219,93 @@ export function createSystems(context: ApplicationContext) {
     for (const row of state.rows) {
       const id = row.environment.id;
       const stats = systemMeasurements(row);
-      if (!stats) {
-        telemetry.delete(id);
-        continue;
-      }
-      const gatewayHost = id === "gateway";
-      if (gatewayHost && !gatewaySampled) {
+      if (!stats || (id === "gateway" && !gatewaySampled)) {
         continue;
       }
       const at = row.node?.hostStats?.updatedAtMs ?? sampledAtMs();
-      if (at === null) {
-        continue;
+      if (at !== null) {
+        appendTelemetry(id, [{ at, stats }]);
       }
-      const previous = telemetry.get(id) ?? [];
-      const last = previous.at(-1);
-      if (last && at <= last.at) {
-        continue;
-      }
-      const staleAfter = gatewayHost ? SYSTEMS_GATEWAY_STALE_MS : SYSTEMS_NODE_STALE_MS;
-      const history = last && at - last.at <= staleAfter ? previous : [];
-      telemetry.set(id, [...history.slice(-(TELEMETRY_SAMPLE_LIMIT - 1)), { at, stats }]);
     }
+  }
+
+  function applyHistory(history: SystemsHistoryResult): void {
+    const cpuCount = (id: string) =>
+      state.rows.find((row) => row.environment.id === id)?.node?.hostStats?.cpuCount ??
+      (id === "gateway" ? state.inventory?.gatewaySystemInfo?.cpuCount : undefined) ??
+      1;
+    appendTelemetry(
+      "gateway",
+      history.gateway.map((sample) => sampleFromHistory(sample, cpuCount("gateway"))),
+    );
+    for (const { nodeId, samples } of history.nodes) {
+      const id = `node:${nodeId}`;
+      appendTelemetry(
+        id,
+        samples.map((sample) => sampleFromHistory(sample, cpuCount(id))),
+      );
+    }
+  }
+
+  async function loadHistory(): Promise<void> {
+    const windowMs = SYSTEMS_RANGES.find((range) => range.id === state.range)!.ms;
+    const scope = lifecycle.capture();
+    if (
+      !active ||
+      !current() ||
+      !scope ||
+      windowMs <= historyWindowMs ||
+      (historyRequest && historyRequest.windowMs >= windowMs) ||
+      !canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
+        requireAdvertisement: true,
+      })
+    ) {
+      return;
+    }
+    historyRequest?.controller.abort();
+    const request = { controller: new AbortController(), windowMs };
+    historyRequest = request;
+    try {
+      const history = await scope.client.request<SystemsHistoryResult>(
+        "systems.history",
+        { windowMs: Math.max(windowMs, SYSTEMS_RANGES[1].ms) },
+        { signal: request.controller.signal },
+      );
+      if (historyRequest === request && lifecycle.isCurrent(scope) && current()) {
+        historyWindowMs = Math.max(windowMs, SYSTEMS_RANGES[1].ms);
+        applyHistory(history);
+        notify();
+      }
+    } catch {
+      // History only fills the charts sooner; live samples keep arriving without it.
+    } finally {
+      if (historyRequest === request) {
+        historyRequest = undefined;
+      }
+    }
+  }
+
+  function applyNodeHostStats(payload: unknown): void {
+    if (
+      !isRecord(payload) ||
+      typeof payload.nodeId !== "string" ||
+      !isHostStatsEvent(payload.hostStats) ||
+      !state.inventory
+    ) {
+      return;
+    }
+    const nodeId = payload.nodeId;
+    const hostStats = payload.hostStats;
+    const nodes = state.inventory.nodes.map((node) =>
+      node.nodeId === nodeId ? { ...node, hostStats } : node,
+    );
+    if (!nodes.some((node) => node.nodeId === nodeId)) {
+      return;
+    }
+    state.inventory = { ...state.inventory, nodes };
+    state.rows = projectSystemsTelemetry(state.rows, { nodes });
+    appendTelemetry(`node:${nodeId}`, [{ at: hostStats.updatedAtMs, stats: hostStats }]);
+    notify();
   }
 
   function cancelRefresh(): void {
@@ -242,15 +314,22 @@ export function createSystems(context: ApplicationContext) {
       request.controller.abort();
     }
     telemetryRequests.clear();
+    historyRequest?.controller.abort();
+    historyRequest = undefined;
     refreshQueued = undefined;
+  }
+
+  function resetTelemetry(): void {
+    telemetry.clear();
+    historyWindowMs = 0;
   }
 
   function clear(): void {
     cancelRefresh();
     state.inventory = null;
     state.rows = [];
-    state.selectedId = null;
-    telemetry.clear();
+    state.selectedId = SYSTEMS_OVERVIEW_ID;
+    resetTelemetry();
     resetDesktopSetup();
     state.query = "";
   }
@@ -270,22 +349,11 @@ export function createSystems(context: ApplicationContext) {
         refreshQueued = refreshQueued === "manual" ? "manual" : intent;
         return;
       }
-      const initial = state.inventory === null;
       state.inventory = state.inventory
         ? { ...state.inventory, environments: inventory.environments }
         : inventory;
       projectRows();
       recordTelemetry(true);
-      if (initial && state.selectedId === null) {
-        const currentSession = context.gateway.snapshot.sessionKey;
-        state.selectedId =
-          state.rows.find((row) =>
-            row.sessions.some((relation) => relation.session.key === currentSession),
-          )?.environment.id ??
-          state.rows.find((row) => row.environment.id === "gateway")?.environment.id ??
-          state.rows[0]?.environment.id ??
-          null;
-      }
     },
     onError: () => {},
   });
@@ -293,7 +361,7 @@ export function createSystems(context: ApplicationContext) {
   async function refresh(intent: "automatic" | "manual" = "automatic"): Promise<void> {
     const snapshot = context.gateway.snapshot;
     if (lifecycle.transition(snapshot)) {
-      telemetry.clear();
+      resetTelemetry();
     }
     const scope = lifecycle.capture();
     if (!active || !current() || !scope || !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
@@ -307,7 +375,9 @@ export function createSystems(context: ApplicationContext) {
     cancelRefresh();
     const pending = inventoryRequest.run(refreshIntent);
     const receipt = inventoryRequest.read;
-    void refreshTelemetry({ inventory: true, fresh: refreshIntent === "manual" });
+    void refreshTelemetry({ inventory: true, fresh: refreshIntent === "manual" }).then(() =>
+      loadHistory(),
+    );
     await pending;
     if (inventoryRequest.read === receipt && refreshQueued) {
       void refresh();
@@ -324,19 +394,21 @@ export function createSystems(context: ApplicationContext) {
       !active ||
       !current() ||
       !scope ||
-      (!options.inventory && (!selectedRow || !inventory || loading()))
+      (!options.inventory && ((!selectedRow && !overviewSelected()) || !inventory || loading()))
     ) {
       return;
     }
-    const gatewayHost = selectedRow?.environment.id === "gateway";
+    const gatewayHost = overviewSelected() || selectedRow?.environment.id === "gateway";
     if (!options.inventory && !gatewayHost && selectedRow?.environment.type !== "node") {
       return;
     }
     const sources: readonly TelemetrySource[] = options.inventory
       ? ["systemInfo", "nodes"]
-      : gatewayHost
-        ? ["systemInfo"]
-        : ["nodes"];
+      : overviewSelected()
+        ? ["systemInfo", "nodes"]
+        : gatewayHost
+          ? ["systemInfo"]
+          : ["nodes"];
     const inventoryReady = options.inventory ? inventoryRequest.read : null;
     const sample = async (source: TelemetrySource) => {
       if (telemetryRequests.has(source)) {
@@ -428,7 +500,7 @@ export function createSystems(context: ApplicationContext) {
     desktopSetupBusy,
     canEnableHostDesktop,
     telemetryHistory,
-    statsVisible,
+    overviewSelected,
     select(id: string): void {
       if (!current() || !id.trim()) {
         return;
@@ -441,24 +513,21 @@ export function createSystems(context: ApplicationContext) {
       }
       if (id !== state.selectedId) {
         resetDesktopSetup();
+        state.screenOpen = false;
       }
       state.selectedId = id;
       notify();
     },
     updatePresentation(
-      patch: Partial<
-        Pick<SystemsState, "query" | "sortMode" | "statusFilter" | "showStats" | "showDetails">
-      >,
+      patch: Partial<Pick<SystemsState, "query" | "sortMode" | "statusFilter" | "screenOpen">>,
     ): void {
       Object.assign(state, patch);
       notify();
     },
-    setHealthCollapsed(collapsed: boolean): void {
-      state.healthCollapsed = collapsed;
-      try {
-        getSafeLocalStorage()?.setItem(HEALTH_COLLAPSED_STORAGE_KEY, String(collapsed));
-      } catch {}
+    setRange(range: SystemsRangeId): void {
+      state.range = range;
       notify();
+      void loadHistory();
     },
     setPresented(presented: boolean): void {
       if (active === presented) {
@@ -474,16 +543,6 @@ export function createSystems(context: ApplicationContext) {
       let location = context.router.getState().location;
       const placements = new Map<string, string>();
       subscriptions = [
-        ...(phoneWidth
-          ? [
-              listen(phoneWidth, "change", () => {
-                notify();
-                if (state.showStats === null && !phoneWidth.matches) {
-                  void refreshTelemetry();
-                }
-              }),
-            ]
-          : []),
         context.router.subscribe((next) => {
           if (next.location !== location) {
             location = next.location;
@@ -497,7 +556,7 @@ export function createSystems(context: ApplicationContext) {
           } else if (changed) {
             cancelRefresh();
             resetDesktopSetup();
-            telemetry.clear();
+            resetTelemetry();
             if (snapshot.phase === "connected") {
               void refresh();
             }
@@ -520,13 +579,8 @@ export function createSystems(context: ApplicationContext) {
             event.event === "config.changed"
           ) {
             void refresh();
-          } else if (
-            event.event === "node.hostStats" &&
-            isRecord(event.payload) &&
-            typeof event.payload.nodeId === "string" &&
-            state.selectedId === `node:${event.payload.nodeId}`
-          ) {
-            void refreshTelemetry();
+          } else if (event.event === "node.hostStats") {
+            applyNodeHostStats(event.payload);
           }
         }),
         context.sessions.subscribe(() => {
@@ -535,7 +589,7 @@ export function createSystems(context: ApplicationContext) {
         }),
       ];
       if (lifecycle.transition(context.gateway.snapshot)) {
-        telemetry.clear();
+        resetTelemetry();
       }
       if (!current()) {
         clear();

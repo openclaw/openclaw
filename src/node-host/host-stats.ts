@@ -2,6 +2,7 @@ import os from "node:os";
 import type { NodeHostStatsPayload } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { tryReadDiskSpace } from "../infra/disk-space.js";
 import { readHostFreeMemoryBytes } from "../infra/host-memory.js";
+import { readNetworkCounters } from "../infra/network-counters.js";
 
 function clampFinite(value: number, maximum = Number.MAX_SAFE_INTEGER): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(maximum, value)) : 0;
@@ -30,5 +31,17 @@ export function sampleNodeHostStats(): NodeHostStatsPayload {
           diskAvailableBytes: Math.round(clampFinite(disk.availableBytes, diskTotalBytes)),
         }
       : {}),
+  };
+}
+
+/** Adds the machine facts and network counters that Gateways advertising host-stats details accept. */
+export async function sampleNodeHostStatsDetails(): Promise<NodeHostStatsPayload> {
+  const network = await readNetworkCounters();
+  const cpuModel = os.cpus()[0]?.model.trim().slice(0, 256);
+  return {
+    ...sampleNodeHostStats(),
+    ...(cpuModel ? { cpuModel } : {}),
+    uptimeMs: Math.round(clampFinite(os.uptime() * 1000)),
+    ...(network ? { networkRxBytes: network.rxBytes, networkTxBytes: network.txBytes } : {}),
   };
 }

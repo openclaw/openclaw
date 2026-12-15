@@ -28,7 +28,7 @@ import {
 import { redactSensitiveText } from "../logging/redact.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 import type { NodeHostClient } from "./client.js";
-import { sampleNodeHostStats } from "./host-stats.js";
+import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
 
@@ -134,7 +134,13 @@ export function startNodeHostConnection({
         return;
       }
       try {
-        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, sampleNodeHostStats());
+        const stats = gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS)
+          ? await sampleNodeHostStatsDetails()
+          : sampleNodeHostStats();
+        if (generation !== gatewayConnectionGeneration) {
+          return;
+        }
+        const params = buildNodeEventParams(NODE_HOST_STATS_EVENT, stats);
         await connectionClient.request("node.event", params);
       } catch (error) {
         if (generation === gatewayConnectionGeneration && !failureLogged) {
