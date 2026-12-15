@@ -54,7 +54,7 @@ type SessionPrefetchCandidate = {
   sessionKey: string;
   snapshotKey: string;
   canonicalSessionKey: string;
-  sessionId: GatewaySessionRow["sessionId"];
+  row: GatewaySessionRow;
 };
 
 type SessionPrefetchCycle = {
@@ -126,13 +126,18 @@ class SessionPrefetcher {
     const previous = this.snapshot;
     this.snapshot = snapshot;
     const running = this.running;
-    if (
-      running &&
-      (!this.isCurrent(running.snapshot, running.candidate) ||
-        !mayPrefetchHistory(snapshot, running.snapshot.intentSessionKey ?? undefined) ||
-        (running.candidate && this.isOpen(running.candidate.snapshotKey)))
-    ) {
-      this.retireCycle();
+    if (running && !running.controller.signal.aborted) {
+      if (!this.isCurrent(running.snapshot, running.candidate)) {
+        this.retireCycle();
+      } else if (running.candidate && this.isOpen(running.candidate.snapshotKey)) {
+        queueMicrotask(() => {
+          if (this.running === running) {
+            this.retireCycle();
+          }
+        });
+      } else if (!mayPrefetchHistory(snapshot, running.snapshot.intentSessionKey ?? undefined)) {
+        this.retireCycle();
+      }
     }
     if (previous?.client !== snapshot.client) {
       this.lastAttemptAt.clear();
@@ -305,7 +310,7 @@ class SessionPrefetcher {
         agentId: row.agentId,
       }),
       snapshotKey,
-      sessionId: row.sessionId,
+      row,
     };
   }
 
@@ -328,7 +333,13 @@ class SessionPrefetcher {
     }
     return (
       current.rows?.some(
-        (row) => row.key === candidate.sessionKey && row.sessionId === candidate.sessionId,
+        (row) =>
+          row.key === candidate.sessionKey &&
+          row.sessionId === candidate.row.sessionId &&
+          row.agentId === candidate.row.agentId &&
+          row.activeLeafEntryId === candidate.row.activeLeafEntryId &&
+          row.lifecycleRevision === candidate.row.lifecycleRevision &&
+          !isSessionRunStateActive(row),
       ) === true
     );
   }

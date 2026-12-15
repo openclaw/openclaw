@@ -1,6 +1,9 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
 import {
   clearChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -31,6 +34,83 @@ describe("prefetch read retirement", () => {
     ({ cache, store, updatePrefetch } = fixture);
   });
   afterEach(async () => fixture.dispose());
+  it.each(["ready", "late", "changed"])("opens during a held prefetch: %s", async (order) => {
+    const key = "agent:main:intended";
+    const response = createDeferred<ReturnType<typeof historyResult>>();
+    const fresh = historyResult("fresh");
+    let signal: AbortSignal | undefined;
+    let recovery: unknown;
+    const snapshot = prefetchState(
+      (method, params, options) => {
+        if (method === "chat.history") {
+          signal = options?.signal;
+          options?.onSent?.("early");
+          return response.promise;
+        }
+        if (method === "chat.startup") {
+          recovery = params;
+        }
+        return { ...fresh, metadata: {}, stateRevision: { commands: "commands-v1" } };
+      },
+      [row(key, NOW)],
+    );
+    const state = makeChatHost({
+      sessionKey: key,
+      client: snapshot.client,
+      chatMessagesBySession: cache,
+      settings: snapshotHost.settings,
+      chatMessage: "Unsent draft",
+    });
+    onTestFinished(() => state.sessions.dispose());
+    const admitted = createDeferred<Awaited<ReturnType<typeof state.sessions.subscribeMessages>>>();
+    const subscribe = vi
+      .spyOn(state.sessions, "subscribeMessages")
+      .mockReturnValue(admitted.promise);
+    updatePrefetch(snapshot);
+    fixture.intend(key);
+    await advancePrefetch();
+    updatePrefetch({ ...snapshot, openSessionKeys: [key], loadingSessionKeys: [key] });
+    const ready = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+    const opening = loadChatHistory(state, { startup: true, deferBranches: true });
+    expect(subscribe.mock.calls[0]?.[1]?.initialHistory).toMatchObject({
+      limit: 8,
+      prefetchedRequestId: "early",
+    });
+    fixture.intend("agent:main:other");
+    await Promise.resolve();
+    expect(signal?.aborted).toBe(false);
+    if (order !== "late") {
+      response.resolve(historyResult(key));
+      await settlePromises();
+    }
+    admitted.resolve({
+      key,
+      initialHistory: {
+        ok: true,
+        payload:
+          order === "changed"
+            ? fresh
+            : {
+                sessionId: `id:${key}`,
+                prefetchedMessages: 1,
+                metadata: { commands: [] },
+                stateRevision: { commands: "commands-v1" },
+              },
+      },
+    });
+    await ready;
+    const result = await opening;
+    if (order === "late") {
+      expect(recovery).toMatchObject({ knownState: { commands: "commands-v1" } });
+      expect(result?.metadata?.commands).toEqual([]);
+    } else {
+      expect(recovery).toBeUndefined();
+    }
+    response.resolve(historyResult(key));
+    await settlePromises();
+    expect(state.chatMessages).toEqual((order === "ready" ? historyResult(key) : fresh).messages);
+    expect(state.chatMessage).toBe("Unsent draft");
+  });
   it("retires the running reader and keeps the short schedule for new intent", async () => {
     const first = "agent:main:first";
     const intended = "agent:main:intended";
@@ -72,6 +152,9 @@ describe("prefetch read retirement", () => {
     "disconnect",
     "target invalidation",
     "profile clear",
+    "active run",
+    "branch change",
+    "new lifecycle",
   ] as const)(
     "retires a held prefetch after %s without following an abandoned cursor reset",
     async (change) => {
@@ -100,6 +183,7 @@ describe("prefetch read retirement", () => {
         updatePrefetch({ ...snapshot, loadingSessionKeys: snapshot.openSessionKeys });
       } else if (change === "opened pane") {
         updatePrefetch({ ...snapshot, openSessionKeys: [key] });
+        await Promise.resolve();
       } else if (change === "hidden document") {
         fixture.setVisibility("hidden");
         document.dispatchEvent(new Event("visibilitychange"));
@@ -107,6 +191,14 @@ describe("prefetch read retirement", () => {
         updatePrefetch({ ...snapshot, client: null });
       } else if (change === "target invalidation") {
         clearChatMessagesFromCache(cache, snapshotHost, { sessionKey: key });
+      } else if (change !== "profile clear") {
+        const next = {
+          ...row(key, NOW - 1),
+          hasActiveRun: change === "active run",
+          activeLeafEntryId: change === "branch change" ? "new-leaf" : undefined,
+          lifecycleRevision: change === "new lifecycle" ? "new-revision" : undefined,
+        };
+        updatePrefetch({ ...snapshot, rows: [next] });
       } else {
         await clearStoredChatSnapshots();
       }

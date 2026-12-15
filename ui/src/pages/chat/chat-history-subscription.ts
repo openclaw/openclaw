@@ -18,7 +18,12 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
+import { CHAT_HISTORY_COMPACT_LIMIT } from "./chat-history-request-params.ts";
+import {
+  captureChatHistoryRun,
+  chatHistoryRequestParams,
+  joinOpeningPrefetch,
+} from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -295,7 +300,15 @@ async function synchronizeSelectedSessionMessageSubscription(
           agentId: _agentId,
           ...initialHistory
         } = params ?? { sessionKey: nextKey, agentId: requestAgentId };
-        const subscribed = await sessions.subscribeMessages(
+        const prefetch =
+          params?.limit === CHAT_HISTORY_COMPACT_LIMIT &&
+          !params.inputRunIds &&
+          !requestAgentId &&
+          !opts?.beforeHello &&
+          !state.chatRunId
+            ? joinOpeningPrefetch(state, signal)
+            : undefined;
+        const subscription = sessions.subscribeMessages(
           nextKey,
           {
             agentId: nextSubscriptionAgentId ?? undefined,
@@ -303,15 +316,21 @@ async function synchronizeSelectedSessionMessageSubscription(
             includeApprovals:
               state.connected &&
               canSubscribeSessionApprovals(state.hello, state.client?.instanceId, state.selfUser),
-            initialHistory: params ? initialHistory : undefined,
+            initialHistory: prefetch
+              ? { ...initialHistory, prefetchedRequestId: prefetch.requestId }
+              : params
+                ? initialHistory
+                : undefined,
             signal,
           },
           opts?.beforeHello ? { beforeHello: true } : undefined,
         );
+        const subscribed = await (prefetch ? subscription.finally(prefetch.release) : subscription);
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
             paramsKey: JSON.stringify(params),
             result: subscribed.initialHistory,
+            prefetchedMessages: prefetch?.messages(),
             observation,
             owner: state,
             run,

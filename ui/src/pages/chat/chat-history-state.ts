@@ -21,6 +21,7 @@ import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 export type InitialChatHistoryReceipt = {
   paramsKey: string;
   result: GatewaySessionInitialHistoryResult;
+  prefetchedMessages?: unknown[];
   observation: Omit<ChatHistoryObservation, "run">;
   owner: object;
   run?: ChatHistoryRunObservation;
