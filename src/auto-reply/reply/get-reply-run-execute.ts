@@ -76,6 +76,7 @@ import {
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
+import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
@@ -730,6 +731,9 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
+  if (opts?.turnAdoptionLifecycle?.queuedMessage) {
+    bindQueuedMessageRefresh(followupRun, ctx);
+  }
   if (!groupTurn || groupTurn.round === 1) {
     bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);
   }

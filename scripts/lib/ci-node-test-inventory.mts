@@ -225,6 +225,19 @@ export function listNodeTestConfigFiles(config: string): string[] | undefined {
 }
 
 export function listNodeTestVolumeConfigFiles(config: string): string[] | undefined {
+  if (config === "test/vitest/vitest.cli.config.ts") {
+    const owner = getCliVitestProjectOwner();
+    return listScopedOwnerTestFiles(owner).filter(
+      (file) => !isSharedVitestExcludedPath(file, owner.root),
+    );
+  }
+  if (config === "test/vitest/vitest.cli-process.config.ts") {
+    return listScopedOwnerTestFiles({
+      root: ".",
+      include: cliProcessTestFiles,
+      exclude: [],
+    }).filter((file) => !isSharedVitestExcludedPath(file));
+  }
   if (config === "test/vitest/vitest.gateway-server.config.ts") {
     return listScopedOwnerTestFiles({
       root: "src/gateway",
@@ -262,9 +275,12 @@ export function listNodeTestVolumeConfigFiles(config: string): string[] | undefi
   const scopedOwner =
     config === "test/vitest/vitest.infra.config.ts"
       ? infraTestOwner
-      : [agentVitestProjectOwners.core, agentVitestProjectOwners.support].find(
-          (owner) => owner.config === config,
-        );
+      : [
+          agentVitestProjectOwners.core,
+          agentVitestProjectOwners.support,
+          agentVitestProjectOwners.tools,
+          agentVitestProjectOwners.spawnProductionBoundary,
+        ].find((owner) => owner.config === config);
   if (scopedOwner) {
     return listScopedOwnerTestFiles(scopedOwner).filter(
       (file) => !isSharedVitestExcludedPath(file, scopedOwner.root === "." ? "" : scopedOwner.root),

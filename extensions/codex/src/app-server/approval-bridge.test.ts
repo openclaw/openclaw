@@ -600,6 +600,9 @@ describe("Codex app-server approval bridge", () => {
       command: "cat /tmp/private_key",
     });
     expect(result).toEqual({ decision: "decline" });
+    expect(beforeToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ requiresUnchangedParams: true }),
+    );
     expectNoHumanApproval();
     approvalEvent(params, {
       status: "denied",
