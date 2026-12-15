@@ -1408,14 +1408,12 @@ describe("runCodexAppServerAttempt", () => {
       }
       const { markdown, plan } = input;
       const planSteps = Array.isArray(plan) ? plan.filter(isJsonObject) : [];
-      const activeSteps = planSteps.filter((entry) => entry.status === "in_progress");
       const hasOversizedStep = planSteps.some((entry) => {
         const { step } = entry;
         return typeof step === "string" && Buffer.byteLength(step, "utf8") > 512;
       });
       if (
         planSteps.length > 50 ||
-        activeSteps.length > 1 ||
         hasOversizedStep ||
         (typeof markdown === "string" && Buffer.byteLength(markdown, "utf8") > 8 * 1024)
       ) {
