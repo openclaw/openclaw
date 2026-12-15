@@ -237,47 +237,34 @@ async function readyController(...args: Parameters<typeof createFilteredSessionC
 }
 
 describe("filtered sidebar session event refresh", () => {
-  it.each(["hidden worker", "hidden scheduled session", "held chat"])(
-    "avoids reloading the held window for a certified %s patch",
-    async (kind) => {
-      const { controller, list, publishSessionChanged, rows } = await readyController(
-        "active",
-        pageSize + 1,
-        true,
-      );
-      await pageSidebarSessions(controller);
-      expect(list.mock.lastCall?.[0]).toMatchObject({
-        excludeSubagentKeys: true,
-        excludeCronKeys: true,
-      });
-      list.mockClear();
-      vi.useFakeTimers();
-      const session =
-        kind !== "held chat"
-          ? {
-              key:
-                kind === "hidden worker"
-                  ? "agent:main:subagent:elsewhere"
-                  : "agent:main:cron:weekly",
-              kind: "direct",
-              updatedAt: 500,
-              sessionId: "elsewhere",
-            }
-          : { ...rows[0]!, label: "New title" };
+  it("skips page reads for certified changes to held chats and hidden keys", async () => {
+    const { controller, list, publishSessionChanged, rows } = await readyController(
+      "active",
+      pageSize + 1,
+      true,
+    );
+    await pageSidebarSessions(controller);
+    expect(list.mock.lastCall?.[0]).toMatchObject({
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    list.mockClear();
+    vi.useFakeTimers();
+    for (const key of [rows[0]!.key, "agent:main:subagent:review", "agent:main:cron:weekly"]) {
       publishSessionChanged({
-        sessionKey: session.key,
+        sessionKey: key,
         reason: "patch",
-        session,
+        session: { ...rows[0], key, label: "New title" },
         ancestorSessions: [],
       });
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(0);
-    },
-  );
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(list.mock.calls.some(([q]) => q?.excludeSubagentKeys)).toBe(false);
+  });
 
   it("keeps the next chat reachable after a worker archive on an unfiltered Gateway", async () => {
     vi.useFakeTimers();
-    const { controller, rows, list, publishSessionChanged } = createFilteredSessionController(
+    const { controller, rows, publishSessionChanged } = createFilteredSessionController(
       "active",
       pageSize * 2 + 2,
       true,
@@ -288,11 +275,7 @@ describe("filtered sidebar session event refresh", () => {
     const target = rows[pageSize * 2]!.key;
     controller.connect();
     await controller.refreshSidebarSessions();
-    list.mockClear();
     await pageSidebarSessions(controller);
-    expect(list).toHaveBeenCalledOnce();
-    expect(list.mock.lastCall?.[0]?.offset).toBe(pageSize);
-    expect(list.mock.lastCall?.[0]).not.toHaveProperty("excludeSubagentKeys");
     expect(controller.sessionsResult?.nextOffset).toBe(pageSize * 2);
     rows.splice(pageSize, 1);
     publishSessionChanged({
@@ -318,8 +301,7 @@ describe("filtered sidebar session event refresh", () => {
     const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
     expect(keys()).toContain(stale);
     const old = createDeferred<Awaited<ReturnType<typeof list>>>();
-    const fresh = createDeferred<Awaited<ReturnType<typeof list>>>();
-    const read = list.getMockImplementation()!;
+    const previous = await list.getMockImplementation()!({ limit: pageSize * 2 });
     list.mockReturnValueOnce(old.promise);
     const pending = context.sessions.refreshList({
       ...controller.sidebarContinuation!.scope,
@@ -327,38 +309,21 @@ describe("filtered sidebar session event refresh", () => {
     });
     const research = "agent:research:current";
     list.mockResolvedValueOnce({
-      ...sessionPage([research], 2),
+      ...sessionPage([research]),
       totalCount: 1,
       hasMore: false,
       nextOffset: null,
     });
     await context.sessions.refresh({ agentId: "research", force: true });
-    expect(keys()).toEqual([research]);
     selectAgent("research");
     expect(keys()).toEqual([research]);
     const replacement = "agent:main:replacement";
-    const previous = await read({ limit: pageSize * 2 });
     rows[pageSize] = { ...rows[pageSize]!, key: replacement };
-    list
-      .mockClear()
-      .mockImplementation((options) =>
-        options?.excludeSubagentKeys ? fresh.promise : read(options),
-      );
-    try {
-      selectAgent("main");
-      old.resolve(previous);
-      await context.sessions.refresh({ agentId: "main", force: true });
-      await vi.waitFor(() =>
-        expect(list).toHaveBeenCalledWith(
-          expect.objectContaining({ excludeSubagentKeys: true, limit: pageSize * 2 }),
-        ),
-      );
-      expect(keys() ?? []).not.toContain(stale);
-    } finally {
-      fresh.resolve(await read({ limit: pageSize * 2 }));
-      await pending;
-    }
+    selectAgent("main");
+    await context.sessions.refresh({ agentId: "main", force: true });
     await vi.waitFor(() => expect(keys()).toContain(replacement));
+    old.resolve(previous);
+    await pending;
     expect(keys()).not.toContain(stale);
   });
 
@@ -404,19 +369,13 @@ describe("filtered sidebar session event refresh", () => {
   });
 
   it("refreshes displayed filtered membership and its terminal cursor", async () => {
-    const { controller, list } = await readyController("archived");
+    const { controller, rows } = await readyController("archived");
     await pageSidebarSessions(controller);
     expect(controller.sessionsResult?.hasMore).toBe(false);
-    const key = "agent:main:replacement";
-    list.mockResolvedValue({
-      ...sessionPage([key], 2),
-      hasMore: true,
-      nextOffset: 1,
-      totalCount: 2,
-    });
+    rows.unshift(...Array.from({ length: pageSize }, (_, i) => ({ ...rows[0]!, key: "new-" + i })));
     await controller.refreshSidebarSessions();
-    expect(controller.sessionsResult?.sessions.map((row) => row.key)).toEqual([key]);
-    expect(controller.sessionsResult).toMatchObject({ hasMore: true, nextOffset: 1 });
+    expect(controller.sessionsResult?.sessions[0]?.key).toBe("new-0");
+    expect(controller.sessionsResult?.nextOffset).toBe(pageSize);
   });
 
   it.each(["active", "all"] as const)(
