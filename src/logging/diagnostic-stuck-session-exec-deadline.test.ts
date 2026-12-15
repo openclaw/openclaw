@@ -1,7 +1,9 @@
 import { performance } from "node:perf_hooks";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.wrapper.js";
+import { getSession } from "../agents/bash-process-registry.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import {
@@ -71,7 +73,7 @@ describe("heartbeat recovery after exec preparation", () => {
   });
 
   it.each(["future", "expired", "absent"] as const)(
-    "rechecks a %s command deadline at queued recovery dispatch",
+    "rechecks a command with a %s deadline at queued recovery dispatch",
     async (deadlineState) => {
       const sessionId = `exec-preparation-${deadlineState}`;
       const ref = { sessionId, sessionKey: `agent:main:${sessionId}`, runId: sessionId };
@@ -127,19 +129,29 @@ describe("heartbeat recovery after exec preparation", () => {
 
         preparation.resolve({});
         await spawned.promise;
-        await spawn.mock.results[0]?.value;
-        await vi.advanceTimersByTimeAsync(0);
+        const run = expectDefined(await spawn.mock.results[0]?.value, "spawned exec");
+        await vi.waitFor(() => expect(getSession(run.runId)?.processActivity).toBe(run.activity));
         await waitForDiagnosticEventsDrained();
         const deadline = getDiagnosticSessionActivitySnapshot(ref).activeToolDeadlineAtMs;
-        if (deadlineState !== "absent") {
-          expect(deadline).toBe(Date.now() + 1_400_000 + 900_000);
+        if (deadlineState === "absent") {
+          expect(deadline).toBeUndefined();
+          expect(operation.watchdog.decide()).toMatchObject({
+            action: "observe",
+            reason: "exec_running",
+          });
+        } else {
+          expect(deadline).toBe(run.startedAtMs + 1_400_000 + 900_000);
         }
         if (deadlineState === "expired") {
           vi.setSystemTime(deadline! + 1);
         }
         const outcome = await recoverStuckDiagnosticSession({ ...ref, operation, ageMs: 930_000 });
-        if (deadlineState === "future") {
-          expect(outcome).toMatchObject({ status: "skipped", action: "observe_only" });
+        if (deadlineState !== "expired") {
+          expect(outcome).toMatchObject({
+            status: "skipped",
+            action: "observe_only",
+            reason: "active_reply_work",
+          });
           expect(abort).not.toHaveBeenCalled();
           completed.resolve({ code: 0, signal: null });
           await expect(execution).resolves.toMatchObject({
