@@ -40,6 +40,9 @@ function replyPartOutcome(
   target: SourceDeliveryTarget,
   index?: number,
 ): "covered" | "rejected" | undefined {
+  if (index === undefined && delivery?.status === "pending" && delivery.pendingCaptionData) {
+    return "rejected";
+  }
   if (
     !delivery ||
     (index === undefined && delivery.status === "pending" && delivery.captionRemainder)
@@ -121,6 +124,7 @@ function remainingStreamText(
     const source = block.sourceText;
     const approved = approvedCaption(block);
     const rewritten = approved?.replace(/\s+/gu, "");
+    let longerWord = false;
     const matches = (value: typeof source, from: number) => {
       const end =
         from +
@@ -143,6 +147,9 @@ function remainingStreamText(
         /[\p{L}\p{N}]$/u.test(candidate) &&
         /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
       ) {
+        if (typeof value !== "string" && from === offset) {
+          longerWord = true;
+        }
         return undefined;
       }
       if (!fallback) {
@@ -199,7 +206,11 @@ function remainingStreamText(
       }
     }
     if (end === undefined) {
-      if (fallback && (block.delivery?.status === "rejected" || block.approvedText === "")) {
+      if (
+        fallback &&
+        !longerWord &&
+        (block.delivery?.status === "rejected" || block.approvedText === "")
+      ) {
         limitToMatched = true;
       }
       continue;

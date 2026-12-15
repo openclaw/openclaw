@@ -395,6 +395,32 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     );
     expect(calls).toMatchObject([{ message: "Compile" }, { message: text }]);
   });
+  it.each(["block", "final"])("keeps a pending keyboard out of a plain %s retry", async (mode) => {
+    const text = "alpha beta";
+    const delivery = {
+      ...pending,
+      route: undefined,
+      mediaRoutes: [route],
+      captionRemainder: "beta",
+      pendingCaptionData: { telegram: { buttons: ["Continue"] } },
+    };
+    const calls =
+      mode === "block"
+        ? await retry(text, [{ ...streamedFile, sourceText: text, delivery }], [upload])
+        : await retry(text, [], [{ ...upload, text, delivery }]);
+    expect(calls).toEqual([]);
+  });
+  it.each([true, false])(
+    "keeps a longer terminal word after a veto (prefix sent %s)",
+    async (sentPrefix) => {
+      const text = sentPrefix ? "alpha Building finished" : "Building finished";
+      const calls = await retry(text, [
+        ...(sentPrefix ? [block("alpha", sent, 5)] : []),
+        block("Build", rejected, 5),
+      ]);
+      expect(calls).toMatchObject([{ message: "Building finished" }]);
+    },
+  );
   it("keeps the shared pending tail of a stream and a final", async () => {
     const text = "alpha beta";
     const delivery = {
