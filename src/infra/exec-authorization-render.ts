@@ -134,12 +134,16 @@ function sourceStepSlice(params: {
   return params.candidate.sourceStep.text.slice(relativeStart, relativeEnd);
 }
 
+export function requiresEnforcedShellRender(candidate: ExecAuthorizationCandidate): boolean {
+  return candidate.requiredCwd !== undefined || candidate.pinExecutable === true;
+}
+
 function replacementForCandidate(params: {
   command: string;
   candidate: ExecAuthorizationCandidate;
   mode: AuthorizedShellRenderMode;
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
-  guardedPayload: boolean;
+  requiresEnforcedRender: boolean;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
   if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
@@ -161,7 +165,7 @@ function replacementForCandidate(params: {
   if (
     params.mode === "enforced" &&
     params.candidate.transport.kind === "shell-wrapper" &&
-    (!params.guardedPayload || !params.candidate.transport.payloadSpan)
+    (!params.requiresEnforcedRender || !params.candidate.transport.payloadSpan)
   ) {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
@@ -236,14 +240,14 @@ export function buildAuthorizedShellCommandFromPlan(params: {
   }
 
   const replacements: SourceReplacement[] = [];
-  const guardedPayload = candidates.some((candidate) => candidate.requiredCwd !== undefined);
+  const requiresEnforcedRender = candidates.some(requiresEnforcedShellRender);
   for (const [index, candidate] of candidates.entries()) {
     const replacement = replacementForCandidate({
       command: params.plan.originalCommand,
       candidate,
       mode: params.mode,
       satisfiedBy: segmentSatisfiedBy[index],
-      guardedPayload,
+      requiresEnforcedRender,
     });
     if (!replacement) {
       continue;

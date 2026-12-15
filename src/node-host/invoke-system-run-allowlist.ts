@@ -12,7 +12,10 @@ import {
   type SkillBinTrustEntry,
 } from "../infra/exec-approvals.js";
 import type { ExecAuthorizationPlan } from "../infra/exec-authorization-plan.js";
-import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
+import {
+  buildAuthorizedShellCommandFromPlan,
+  requiresEnforcedShellRender,
+} from "../infra/exec-authorization-render.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
   normalizeExecutableToken,
@@ -150,9 +153,7 @@ export async function resolveSystemRunExecArgv(params: {
   const requiresEnforcedRender =
     params.authorizationPlan?.ok &&
     params.authorizationPlan.groups.some((group) =>
-      group.candidates.some(
-        (candidate) => candidate.requiredCwd !== undefined || candidate.pinExecutable,
-      ),
+      group.candidates.some(requiresEnforcedShellRender),
     );
   if (!parseableTransport) {
     return requiresEnforcedRender ? null : execArgv;

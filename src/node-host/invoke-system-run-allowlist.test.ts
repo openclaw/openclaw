@@ -304,13 +304,14 @@ describe("resolveSystemRunExecArgv", () => {
   );
 });
 
-it.skipIf(process.platform === "win32")(
-  "pins an explicitly approved cd executable before reusing the request directory grant",
-  async () => {
+it.skipIf(process.platform === "win32").each(["direct", "wrapper"])(
+  "pins an explicitly approved cd executable before reusing the request directory grant (%s)",
+  async (mode) => {
     const cwd = makeExecApprovalsTempDir();
     const executable = makeExecutable(cwd, "cd");
-    fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
-    const shellCommand = "cd / && /bin/pwd";
+    fs.writeFileSync(executable, "#!/bin/sh\necho pinned\n");
+    const shellCommand = mode === "wrapper" ? "sh -c 'cd . && true'" : "cd / && /bin/pwd";
+    const env = { PATH: cwd + ":/bin:/usr/bin" };
     const argv = ["/bin/sh", "-c", shellCommand];
     const approvals = resolveExecApprovalsFromFile({
       agentId: "main",
@@ -320,6 +321,7 @@ it.skipIf(process.platform === "win32")(
           main: {
             allowlist: [
               { pattern: executable },
+              { pattern: fs.realpathSync("/bin/true") },
               {
                 pattern: "**/pwd",
                 source: "allow-always",
@@ -339,7 +341,7 @@ it.skipIf(process.platform === "win32")(
       safeBinProfiles: {},
       trustedSafeBinDirs: new Set(),
       cwd,
-      env: { PATH: cwd },
+      env,
       skillBins: [],
       autoAllowSkills: false,
     });
@@ -356,8 +358,11 @@ it.skipIf(process.platform === "win32")(
     const launched = await runExecutable({
       argv: expectDefined(rendered, "expected pinned node argv"),
       cwd,
-      env: { PATH: cwd },
+      env,
     });
-    expect(launched).toEqual({ exitCode: 0, stdout: cwd + "\n" });
+    expect(launched).toEqual({
+      exitCode: 0,
+      stdout: mode === "wrapper" ? "pinned\n" : "pinned\n" + cwd + "\n",
+    });
   },
 );
