@@ -697,6 +697,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     expect(repeated).not.toContain("Watched Sessions");
     expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
     expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+    expect(await turn(granted)).toContain("- skill_library (core)");
   });
 
   it("quotes producer data in the new-session model prompt while retaining transcript bytes", async () => {

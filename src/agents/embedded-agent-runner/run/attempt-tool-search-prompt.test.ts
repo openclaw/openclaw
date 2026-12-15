@@ -5,6 +5,7 @@ import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { NO_RUN_GRANTED_TOOLS } from "../../tool-search-directory.js";
 import { createToolSearchTools } from "../../tool-search.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -133,6 +134,21 @@ it("keeps explicit task creation discoverable in Code Mode and removes revoked c
   }
   const refreshPrompt = await prepared.prepareToolPrompt(restricted.tools);
   expect(refreshPrompt(prepared.systemPromptText)).not.toContain("`sessions_create`");
+});
+
+it("replaces and restores a run grant when only dispatch reachability changes", async () => {
+  const { runtime, sourceTools, prepared } = await promptFixture();
+  const { tools } = runtime.compactTools([...sourceTools, createStubTool("skill_library")]);
+  const grants = () =>
+    prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+  const granted = (await prepared.prepareToolPrompt!(tools))(prepared.systemPromptText);
+  expect(grants()).toContain("- skill_library (core)");
+  const hidden = (
+    await prepared.prepareToolPrompt!(tools.filter((tool) => tool.name !== "dispatch_action"))
+  )(granted);
+  expect(grants()).toContain(NO_RUN_GRANTED_TOOLS);
+  (await prepared.prepareToolPrompt!(tools))(hidden);
+  expect(grants()).toContain("- skill_library (core)");
 });
 
 it("does not recommend a deferred skill through a refused dispatcher", async () => {
