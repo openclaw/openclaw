@@ -106,8 +106,6 @@ export function getPluginCacheRetirementSignal(cache: PluginCache): AbortSignal 
   return getPluginCacheRetainers(cache).controller.signal;
 }
 
-// A retired cache belongs to a replaced plugin generation. Raise the typed error so an agent turn
-// can move to the current generation instead of reading it as an abort of its own work.
 export function assertPluginCacheCurrent(signal: AbortSignal): void {
   if (signal.aborted) {
     throw new PluginInventoryRetiredError();

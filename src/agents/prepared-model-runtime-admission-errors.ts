@@ -43,9 +43,6 @@ export class PreparedModelRuntimeSupersededBeforeRequestError extends PreparedMo
   }
 }
 
-// An attempt that fails before its request because its runtime or plugin inventory was replaced
-// can continue on the current generation. A plugin reload retires the cache a running turn was
-// admitted under, so the turn's next attempt hits PluginInventoryRetiredError while preparing tools.
 export function preparedModelRuntimeSupersededBeforeRequest(
   error: unknown,
 ): PreparedModelRuntimeSupersededBeforeRequestError | undefined {
