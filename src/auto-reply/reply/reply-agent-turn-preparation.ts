@@ -221,6 +221,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
     let admissionFailed = false;
     let callerOwnsOperation = false;
     let releaseSourceAdmission: (() => Promise<void>) | undefined;
+    let finishQueuedRead: ((approved: boolean) => void) | undefined;
     let principalAuthority: Awaited<ReturnType<typeof prepareReplySystemPrincipalAuthority>>;
     try {
       callerOwnsOperation = params.onOperationOwned?.(operation) === true;
@@ -383,6 +384,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           }
         }
         assertAdmissionCurrent();
+        let edited: Pick<typeof queued, "summaryLine" | "prompt" | "transcriptPrompt"> | undefined;
         if (
           latest !== undefined &&
           latest !== message.original &&
@@ -399,7 +401,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 : tail;
             return body.slice(0, offset) + replacement + suffix;
           };
-          const edited = {
+          edited = {
             summaryLine: update(sourceBody, 0),
             prompt: update(queuedSource.prompt, promptOffset),
             transcriptPrompt:
@@ -410,10 +412,20 @@ export async function prepareReplyAgentTurn<TConfigured>(
           recorder?.replaceTextBeforePersistence?.(
             (edited.transcriptPrompt ?? edited.prompt).slice(promptOffset).trim(),
           );
-          Object.assign(queuedSource, edited);
           Object.assign(queued, edited);
         }
-        lifecycle.queuedMessage = undefined;
+        finishQueuedRead = (approved) => {
+          if (approved || recorder?.hasPersisted() || recorder?.getPendingInputMessage?.()) {
+            if (edited) {
+              Object.assign(queuedSource, edited);
+            }
+            lifecycle.queuedMessage = undefined;
+          } else if (edited) {
+            recorder?.replaceTextBeforePersistence?.(
+              (transcript ?? queuedSource.prompt).slice(promptOffset).trim(),
+            );
+          }
+        };
       }
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
@@ -502,6 +514,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
         recorder: turn.queued.userTurnTranscriptRecorder,
         runId: turn.runId,
       });
+      finishQueuedRead?.(true);
+      finishQueuedRead = undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
         try {
@@ -603,6 +617,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       return { kind: "admitted", configured, turn } as const;
     } catch (error) {
       admissionFailed = true;
+      finishQueuedRead?.(false);
       const failure = error instanceof Error ? error : new Error(formatErrorMessage(error));
       if (!operation.result) {
         operation.fail("run_failed", failure);

@@ -309,7 +309,7 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.for(["GREEN", ""])("retries the caption change to %j", async (latest, { signal }) => {
+  it.for(["GREEN", "", "Audio"])("retries the caption change to %j", async (latest, { signal }) => {
     const { createFollowupRunner } = await import("./followup-runner.js");
     const outputs = [
       {
@@ -333,7 +333,7 @@ describe("followup queue durable input consumption", () => {
     });
     recorders.push(recorder);
     const stage = vi.spyOn(recorder, "stageApproved").mockRejectedValueOnce(new Error("busy"));
-    const read = vi.fn(async () => latest);
+    const read = vi.fn(async () => (latest === "Audio" ? undefined : latest));
     const run = createQueueTestRun(
       {
         prompt: transcriptPrompt.replaceAll("\r\n", "\n") + marker,
@@ -354,6 +354,7 @@ describe("followup queue durable input consumption", () => {
       run.controllerInput!.claim!.operation!.fail("run_failed", new Error("lost admission"));
       return "DISCARDED";
     });
+    read.mockResolvedValueOnce(latest === "GREEN" ? undefined : "OLD");
     vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
       const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
       assert(message);
@@ -372,14 +373,15 @@ describe("followup queue durable input consumption", () => {
     );
     await withinTest(run.controllerInput!.settlement.promise, signal);
     expect(stage).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenCalledTimes(2);
+    const saved = latest === "Audio" ? body : expected;
     expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         commandBody: prefix + expected + marker,
-        transcriptCommandBody: prefix + expected,
+        transcriptCommandBody: prefix + saved,
       }),
     );
-    expect(await loadMessages()).toMatchObject([{ message: { content: expected } }]);
+    expect(await loadMessages()).toMatchObject([{ message: { content: saved } }]);
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
