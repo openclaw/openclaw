@@ -233,10 +233,6 @@ process.stdin.pipe(child.stdin);
                 listEnvironments: store.list,
                 getTransport: () => adapter,
                 workspaceTransfer: transfer,
-                validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
-                launchNodeWorker: async () => {
-                  throw new Error("No model turn belongs in destination proof");
-                },
               });
               let config: OpenClawConfig = {
                 agents: {
@@ -261,7 +257,7 @@ process.stdin.pipe(child.stdin);
               const provider: WorkerProvider = {
                 id: "synthetic",
                 requiresNodeEnrollment: true,
-                supportedExecutionModes: ["worker-turn"],
+                supportedExecutionModes: ["remote-exec"],
                 resolveAllocation: unexpectedProvision,
                 provision: unexpectedProvision,
                 inspect: async () => ({ status: "active" }),
@@ -387,7 +383,7 @@ process.stdin.pipe(child.stdin);
                   ...intent,
                   providerId: provider.id,
                   profileId: "development",
-                  profileSnapshot: { settings: {}, executionMode: "worker-turn" },
+                  profileSnapshot: { settings: {}, executionMode: "remote-exec" },
                 });
                 environment = await store.transition({
                   environmentId: environment.environmentId,
@@ -416,7 +412,7 @@ process.stdin.pipe(child.stdin);
                     ...identity,
                     profileId: "development",
                     requiredProfile: "development",
-                    executionMode: "worker-turn",
+                    executionMode: "remote-exec",
                     idempotencyKey,
                   },
                   undefined,

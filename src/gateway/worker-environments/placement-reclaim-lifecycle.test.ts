@@ -66,7 +66,7 @@ it.each([
       to: "attached",
       patch: support.attachedPatch(environmentId, REQUEST.sessionId),
     });
-    const active = await harness.placements.seedActive(attached.ownerEpoch);
+    const active = await harness.placements.seedActive(attached.ownerEpoch, "remote-exec");
     if (active.state !== "active") {
       throw new Error("expected active placement");
     }
@@ -124,8 +124,6 @@ it.each([
       getEnvironment: (id) => environments.get(id),
       listEnvironments: () => environments.list(),
       getTransport: () => transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
       workspaceTransfer: transfer,
     });
     tunnels.bindWorkspaceBindingResolver(async () => ({
@@ -138,7 +136,7 @@ it.each([
       ownerEpoch: attached.ownerEpoch,
       deviceId: attached.nodeDeviceId!,
       sessionId: active.sessionId,
-      executionMode: "worker-turn",
+      executionMode: "remote-exec",
       expectedBuild: build,
     });
     const workspace = await harness.environments.startTunnel({
@@ -179,7 +177,7 @@ it.each([
       });
     }
     const service = support.createService(
-      support.createProvider({ supportedExecutionModes: ["worker-turn"], destroy }),
+      support.createProvider({ supportedExecutionModes: ["remote-exec"], destroy }),
       { nodeTunnelManager: tunnels, providerCallTimeoutMs: 1_000 },
     );
     let primaryError: unknown;

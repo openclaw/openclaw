@@ -695,8 +695,6 @@ describe("node worker provider provisioning", () => {
       getEnvironment: (id) => state.store.get(id),
       listEnvironments: () => state.store.list(),
       getTransport: () => transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => false,
       workspaceTransfer,
     });
     const stop = vi.spyOn(nodeTunnels, "stop");
