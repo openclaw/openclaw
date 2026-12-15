@@ -77,6 +77,16 @@ vi.mock("../auto-reply/continuation/delegate-store-post-compaction.js", async (i
   };
 });
 
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match:
+      | { kind?: string; runId?: string; excludeMirrors?: boolean }
+      | ((event: unknown) => boolean),
+  ) => findSeededContinuationTranscriptEvent(scope, match),
+}));
+
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
 import { stagePostCompactionDelegate } from "../auto-reply/continuation/delegate-store-post-compaction.js";
 import * as delegateStore from "../auto-reply/continuation/delegate-store.js";
@@ -93,6 +103,10 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { drainSystemEventEntries } from "../infra/system-events.js";
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
 import { runSubagentAnnounceFlow as runSubagentAnnounceFlowCore } from "./subagents/announce/subagent-announce.js";
 import * as subagentSpawn from "./subagents/spawn/subagent-spawn.js";
 
@@ -158,6 +172,10 @@ async function writeSessionStore(data: Record<string, unknown>) {
         typeof record.sessionId === "string" && record.sessionId.trim()
           ? record.sessionId
           : `session-${sessionKey}`,
+      lifecycleRevision:
+        typeof record.lifecycleRevision === "string" && record.lifecycleRevision.trim()
+          ? record.lifecycleRevision
+          : `rev-${sessionKey}`,
     } as SessionEntry);
   }
 }
@@ -171,11 +189,15 @@ async function runSubagentAnnounceFlow(params: AnnounceFlowParams) {
     if (!existingKeys.has(sessionKey)) {
       await replaceSessionEntry(
         { agentId: "main", sessionKey, storePath },
-        { sessionId: `session-${sessionKey}`, updatedAt: Date.now() },
+        {
+          sessionId: `session-${sessionKey}`,
+          lifecycleRevision: `rev-${sessionKey}`,
+          updatedAt: Date.now(),
+        },
       );
     }
   }
-  return await runSubagentAnnounceFlowCore(params);
+  return await runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowCore, params);
 }
 
 function buildChainShardParams(hopIndex: number): AnnounceFlowParams {

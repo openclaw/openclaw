@@ -801,7 +801,11 @@ async function seedRequesterSession(requester: Requester) {
       agentId: requester.agentId,
       storePath: resolveSessionStorePathCore(undefined, { agentId: requester.agentId }),
     },
-    { sessionId: `sess-${requester.agentId}-${requester.sessionKey}`, updatedAt: Date.now() },
+    {
+      sessionId: `sess-${requester.agentId}-${requester.sessionKey}`,
+      lifecycleRevision: `rev-${requester.agentId}-${requester.sessionKey}`,
+      updatedAt: Date.now(),
+    },
   );
 }
 

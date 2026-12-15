@@ -95,17 +95,29 @@ vi.mock("./subagents/announce/subagent-announce.runtime.js", () => ({
   waitForEmbeddedAgentRunEnd: vi.fn(async () => true),
 }));
 
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match:
+      | { kind?: string; runId?: string; excludeMirrors?: boolean }
+      | ((event: unknown) => boolean),
+  ) => findSeededContinuationTranscriptEvent(scope, match),
+}));
+
 // mock-isolation: Delivery and requester lookups are scripted; the real module reads the session store and delivers to channels.
 vi.mock("./subagents/announce/subagent-announce-delivery.js", () => ({
   deliverSubagentAnnouncement: async () => ({ delivered: true, path: "direct" }),
   loadRequesterSessionEntry: (sessionKey: string) => ({
     entry: {
       sessionId: `session-${sessionKey}`,
+      lifecycleRevision: `rev-${sessionKey}`,
       updatedAt: Date.now(),
     },
   }),
   loadSessionEntryByKey: (sessionKey: string) => ({
     sessionId: `session-${sessionKey}`,
+    lifecycleRevision: `rev-${sessionKey}`,
     updatedAt: Date.now(),
   }),
   resolveAnnounceOrigin: (
@@ -133,7 +145,15 @@ vi.mock("./subagents/spawn/subagent-depth.js", () => ({
   getSubagentDepthFromSessionStoreInWorker: async () => requesterDepthMock(),
 }));
 
-const { runSubagentAnnounceFlow } = await import("./subagents/announce/subagent-announce.js");
+const {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} = await import("./subagent-announce.continuation-transcript.test-support.js");
+const { runSubagentAnnounceFlow: runSubagentAnnounceFlowRaw } =
+  await import("./subagents/announce/subagent-announce.js");
+const runSubagentAnnounceFlow = (
+  params: Parameters<typeof runSubagentAnnounceFlowRaw>[0],
+) => runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 
 async function readQueuedSystemEventDeliveries(stateDir: string): Promise<QueuedSessionDelivery[]> {
   return loadPendingSessionDeliveries(captureContinuationQueueContext(stateDir));

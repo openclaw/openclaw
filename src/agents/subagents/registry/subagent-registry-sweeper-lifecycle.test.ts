@@ -177,7 +177,7 @@ it("cancels last-row sweeps and restores cadence", async () => {
 });
 
 it("fences a pre-existing zero-delay sweep for each custody activation, then sweeps ordinary crash-left work", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+  await withSweeperState(async () => {
     const ready = { current: false };
     const legacy = createArchivedSubagentSweeperRun({
       runId: "legacy-suspended",
@@ -206,8 +206,10 @@ it("fences a pre-existing zero-delay sweep for each custody activation, then swe
       ready.current = true;
       sweeper.schedule({ delayMs: 0 });
       await vi.advanceTimersByTimeAsync(0);
-      expect(settle).toHaveBeenCalledOnce();
-      expect(completeSubagentRunWithRecovery).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(settle).toHaveBeenCalledOnce();
+        expect(completeSubagentRunWithRecovery).toHaveBeenCalledOnce();
+      });
 
       // An in-process restart re-arms the same gate, including for an already scheduled tick.
       ready.current = false;
@@ -219,8 +221,10 @@ it("fences a pre-existing zero-delay sweep for each custody activation, then swe
       ready.current = true;
       sweeper.schedule({ delayMs: 0 });
       await vi.advanceTimersByTimeAsync(0);
-      expect(settle).toHaveBeenCalledTimes(2);
-      expect(completeSubagentRunWithRecovery).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => {
+        expect(settle).toHaveBeenCalledTimes(2);
+        expect(completeSubagentRunWithRecovery).toHaveBeenCalledTimes(2);
+      });
     } finally {
       settle.mockRestore();
       await sweeper.reset();

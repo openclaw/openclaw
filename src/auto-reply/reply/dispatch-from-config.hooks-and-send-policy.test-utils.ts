@@ -312,6 +312,10 @@ describe("before_dispatch hook", () => {
     )[2] as PluginSubagentRequesterContext | undefined;
     expect(requester).toEqual({
       sessionKey: "agent:main:telegram:direct:fallback",
+      capturedIdentity: {
+        sessionId: "canonical-session-id",
+        continuationChainId: "__unnamed_root_requester__",
+      },
       origin: {
         channel: "telegram",
         to: "telegram:999",

@@ -6,6 +6,7 @@
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, vi } from "vitest";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { requestContinuationWake } from "../../../auto-reply/continuation/continuation-wake.js";
 import { enqueueContinuationReturnDeliveries } from "../../../auto-reply/continuation/targeting.js";
 import * as sessionEventHandoff from "../../../auto-reply/reply/session-event-handoff.js";
@@ -204,6 +205,9 @@ export function useRestartCustodyWorld() {
       // Spawn records the requester's agent; restart completion recovery admits by it.
       requesterAgentId: "main",
       requesterOperatorSource,
+      completionRequesterSessionId: "sess-parent",
+      completionRequesterLifecycleRevision: "rev-parent",
+      completionRequesterContinuationChainId: UNNAMED_ROOT_REQUESTER_CHAIN_ID,
       task: `[continuation:chain-hop:1] Delegated task (turn 1/5): ${runId}`,
       cleanup: "keep",
       expectsCompletionMessage: true,
@@ -261,12 +265,17 @@ export function useRestartCustodyWorld() {
   }
 
   async function writeParentSession() {
-    return await writeSubagentSessionEntry({
+    const storePath = await writeSubagentSessionEntry({
       stateDir: fixture.stateDir,
       agentId: "main",
       sessionKey: parent,
       defaultSessionId: "sess-parent",
     });
+    await replaceSessionEntry(
+      { storePath, sessionKey: parent },
+      { sessionId: "sess-parent", lifecycleRevision: "rev-parent", updatedAt: Date.now() },
+    );
+    return storePath;
   }
 
   /** Startup's root resume, then the sweeps that would follow it. */

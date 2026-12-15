@@ -116,16 +116,35 @@ vi.mock("./subagents/announce/subagent-announce-delivery.runtime.js", () =>
   }),
 );
 
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match:
+      | { kind?: string; runId?: string; excludeMirrors?: boolean }
+      | ((event: unknown) => boolean),
+  ) => findSeededContinuationTranscriptEvent(scope, match),
+}));
+
 // mock-isolation: Delivery and requester lookups are scripted; the real module reads the session store and delivers to channels.
 vi.mock("./subagents/announce/subagent-announce-delivery.js", () => ({
   deliverSubagentAnnouncement: (params: unknown) => deliverSubagentAnnouncementMock(params),
   loadRequesterSessionEntry: (sessionKey: string) => {
     const store = loadSessionStoreMock("/tmp/sessions.json");
-    return { entry: store?.[sessionKey] };
+    const entry = store?.[sessionKey] as Record<string, unknown> | undefined;
+    return {
+      entry:
+        entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+          ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
+          : entry,
+    };
   },
   loadSessionEntryByKey: (sessionKey: string) => {
     const store = loadSessionStoreMock("/tmp/sessions.json");
-    return store?.[sessionKey];
+    const entry = store?.[sessionKey] as Record<string, unknown> | undefined;
+    return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+      ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
+      : entry;
   },
   resolveAnnounceOrigin: (
     _entry: unknown,
@@ -177,7 +196,15 @@ vi.mock("../auto-reply/continuation/continuation-wake.js", () => ({
 }));
 
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowRaw } from "./subagents/announce/subagent-announce.js";
+import type { SubagentAnnounceFlowParams } from "./subagents/announce/subagent-announce.types.js";
+
+const runSubagentAnnounceFlow = (params: SubagentAnnounceFlowParams) =>
+  runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 
 const childSessionKey = "agent:main:subagent:silent-test";
 const requesterSessionKey = "agent:main:main";

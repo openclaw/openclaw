@@ -142,10 +142,37 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
+  findTranscriptEvent: (
+    scope: unknown,
+    match:
+      | { kind?: string; runId?: string; excludeMirrors?: boolean }
+      | ((event: unknown) => boolean),
+  ) => findSeededContinuationTranscriptEvent(scope, match),
+}));
+
+import {
+  findSeededContinuationTranscriptEvent,
+  runSubagentAnnounceWithAuthoritativeTranscript,
+} from "./subagent-announce.continuation-transcript.test-support.js";
+import { runSubagentAnnounceFlow as runSubagentAnnounceFlowCore } from "./subagents/announce/subagent-announce.js";
 import * as subagentSpawn from "./subagents/spawn/subagent-spawn.js";
 
-type AnnounceFlowParams = Parameters<typeof runSubagentAnnounceFlow>[0];
+type AnnounceFlowParams = Parameters<typeof runSubagentAnnounceFlowCore>[0];
+
+async function runSubagentAnnounceFlow(params: AnnounceFlowParams) {
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: params.requesterSessionKey, storePath },
+    {
+      sessionId: `session-${params.requesterSessionKey}`,
+      lifecycleRevision: `rev-${params.requesterSessionKey}`,
+      updatedAt: Date.now(),
+    },
+  );
+  return await runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowCore, params);
+}
 
 function makeConfig(): OpenClawConfig {
   return {

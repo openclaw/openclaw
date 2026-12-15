@@ -1,8 +1,13 @@
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../auto-reply/continuation/delegate-fold-payment.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import {
   createVisibleAssistantResultEventMatcher,
   isEligibleRawContinuationBracketEventForRun,
 } from "../sessions/transcript-visible-record.js";
+import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
 import type { SubagentAnnounceFlowParams } from "./subagents/announce/subagent-announce.types.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagents/registry/subagent-registry.types.js";
@@ -77,6 +82,41 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
     params.childAgentId ?? parseAgentSessionKey(params.childSessionKey)?.agentId ?? "main";
   const requesterAgentId =
     params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId ?? "main";
+  let liveRequesterEntry:
+    | { sessionId?: string; lifecycleRevision?: string; continuationChainId?: string }
+    | undefined;
+  if (!options?.requesterIdentity) {
+    try {
+      liveRequesterEntry = await loadSessionEntryByKey(
+        params.requesterSessionKey,
+        requesterAgentId,
+      );
+    } catch {
+      liveRequesterEntry = undefined;
+    }
+    if (!liveRequesterEntry) {
+      try {
+        const storePath = resolveSessionStorePathCore(getRuntimeConfigSnapshot()?.session?.store, {
+          agentId: requesterAgentId,
+        });
+        liveRequesterEntry = loadSessionEntry({
+          agentId: requesterAgentId,
+          storePath,
+          sessionKey: params.requesterSessionKey,
+        });
+      } catch {
+        liveRequesterEntry = undefined;
+      }
+    }
+  }
+  const requesterSessionId = options?.requesterIdentity?.sessionId ?? liveRequesterEntry?.sessionId;
+  const requesterLifecycleRevision =
+    options?.requesterIdentity?.lifecycleRevision ?? liveRequesterEntry?.lifecycleRevision;
+  const requesterChainId =
+    options?.requesterIdentity?.continuationChainId ??
+    (liveRequesterEntry
+      ? (liveRequesterEntry.continuationChainId ?? UNNAMED_ROOT_REQUESTER_CHAIN_ID)
+      : undefined);
   const record: SubagentRunRecord = {
     runId: params.childRunId,
     childSessionKey: params.childSessionKey,
@@ -85,17 +125,11 @@ export async function runSubagentAnnounceWithAuthoritativeTranscript<T>(
     requesterSessionKey: params.requesterSessionKey,
     requesterDisplayKey: params.requesterSessionKey,
     requesterAgentId,
-    ...(options?.requesterIdentity?.sessionId
-      ? { completionRequesterSessionId: options.requesterIdentity.sessionId }
+    ...(requesterSessionId ? { completionRequesterSessionId: requesterSessionId } : {}),
+    ...(requesterLifecycleRevision
+      ? { completionRequesterLifecycleRevision: requesterLifecycleRevision }
       : {}),
-    ...(options?.requesterIdentity?.lifecycleRevision
-      ? { completionRequesterLifecycleRevision: options.requesterIdentity.lifecycleRevision }
-      : {}),
-    ...(options?.requesterIdentity?.continuationChainId
-      ? {
-          completionRequesterContinuationChainId: options.requesterIdentity.continuationChainId,
-        }
-      : {}),
+    ...(requesterChainId ? { completionRequesterContinuationChainId: requesterChainId } : {}),
     task: params.task ?? "",
     cleanup: params.cleanup,
     createdAt: params.startedAt ?? 1,

@@ -212,11 +212,20 @@ vi.mock("./subagents/announce/subagent-announce-delivery.js", () => ({
   deliverSubagentAnnouncement: deliverSubagentAnnouncementMock,
   loadRequesterSessionEntry: (sessionKey: string) => {
     const store = loadSessionStoreMock("/tmp/sessions.json");
-    return { entry: store?.[sessionKey] };
+    const entry = store?.[sessionKey] as Record<string, unknown> | undefined;
+    return {
+      entry:
+        entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+          ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
+          : entry,
+    };
   },
   loadSessionEntryByKey: (sessionKey: string) => {
     const store = loadSessionStoreMock("/tmp/sessions.json");
-    return store?.[sessionKey];
+    const entry = store?.[sessionKey] as Record<string, unknown> | undefined;
+    return entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision
+      ? { ...entry, lifecycleRevision: `rev-${entry.sessionId}` }
+      : entry;
   },
   resolveAnnounceOrigin: (
     _entry: unknown,
