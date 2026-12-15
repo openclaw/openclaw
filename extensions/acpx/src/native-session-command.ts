@@ -1,3 +1,4 @@
+import type { AcpAgentSessionInfo } from "acpx/runtime";
 import type {
   OpenClawPluginCommandDefinition,
   PluginCommandContext,
@@ -88,16 +89,27 @@ export function createAcpxNativeSessionCommand(params: {
       return resolved;
     }
     const { agent, chat, rest, agentFlag } = resolved;
-    const page = await agent.controls.list(chat, AbortSignal.timeout(120_000));
+    const signal = AbortSignal.timeout(120_000);
     const needle = rest.join(" ").trim().toLowerCase();
-    const sessions = page.sessions
-      .filter(
-        (session) =>
+    const sessions: AcpAgentSessionInfo[] = [];
+    let cursor: string | undefined;
+    do {
+      signal.throwIfAborted();
+      const page = await agent.controls.list(chat, signal, cursor);
+      for (const session of page.sessions) {
+        if (
           !needle ||
           session.title?.toLowerCase().includes(needle) ||
-          session.sessionId.toLowerCase().includes(needle),
-      )
-      .slice(0, LIST_LIMIT);
+          session.sessionId.toLowerCase().includes(needle)
+        ) {
+          sessions.push(session);
+          if (sessions.length === LIST_LIMIT) {
+            break;
+          }
+        }
+      }
+      cursor = page.nextCursor;
+    } while (cursor && sessions.length < LIST_LIMIT);
     const note = agent.containedTurns
       ? `\nRestricted turns run ${agent.label} in a private session store and do not continue these sessions.`
       : "";
