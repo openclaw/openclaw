@@ -48,16 +48,15 @@ describe("Google AI Ultra plan errors", () => {
   });
 
   it.each([
-    { status: 503, message: "Unavailable", delays: [2_000, 4_000] },
-    { status: 504, message: "Deadline exceeded", delays: [2_000, 4_000] },
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
     {
       status: 403,
       message: "Propagation of the new permission may take a few minutes.",
-      delays: [2_000, 4_000, 8_000, 15_000, 30_000],
     },
   ])(
-    "supplies core retry policy only for plan HTTP $status results",
-    async ({ status, message, delays }) => {
+    "returns the host server_error reason only for temporary plan HTTP $status failures",
+    async ({ status, message }) => {
       const fetch = vi.fn(async () => Response.json({ error: { message } }, { status }));
       vi.stubGlobal("fetch", fetch);
       const model = {
@@ -93,9 +92,7 @@ describe("Google AI Ultra plan errors", () => {
         if (plan) {
           expect(fetch).toHaveBeenCalledOnce();
         }
-        expect(classifyGooglePlanError(ctx)).toEqual(
-          plan ? { reason: "server_error", retryDelaysMs: delays } : undefined,
-        );
+        expect(provider.classifyFailoverReason?.(ctx)).toBe(plan ? "server_error" : undefined);
         if (plan && status === 403) {
           expect(formatGooglePlanError(ctx)).toBe(
             "Google hasn’t finished enabling your Gemini permission.\nWait a few minutes, then try again. You don’t need to sign in again.",

@@ -98,13 +98,6 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
     case "scope-missing":
     case "client-disabled":
       return "auth_permanent" as const;
-    case "unavailable":
-      return { reason: "server_error", retryDelaysMs: [2_000, 4_000] } as const;
-    case "permission-propagating":
-      return {
-        reason: "server_error",
-        retryDelaysMs: [2_000, 4_000, 8_000, 15_000, 30_000],
-      } as const;
     case "allowance":
       return "rate_limit" as const;
     case "not-entitled":
@@ -112,6 +105,8 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
     case "not-on-plan":
     case "region":
       return "route_unavailable" as const;
+    case "unavailable":
+    case "permission-propagating":
     case "failed":
       return "server_error" as const;
     default:
