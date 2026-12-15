@@ -83,10 +83,7 @@ function redactProviderFailureText(value: string): string {
       /\b(?:localhost|[\w-]+(?:\.[\w-]+)*\.(?:home\.arpa|internal|local|lan))\b/giu,
       "[host redacted]",
     )
-    .replace(
-      /(?<![\w:])\[?(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?\]?(?!\w)/giu,
-      redactAddress,
-    )
+    .replace(/(?<![\w:])\[?(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?\]?(?!\w)/giu, redactAddress)
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, redactAddress)
     .replace(/(\bgetaddrinfo\s+E(?:NOTFOUND|AI_AGAIN)\s+)(?!\[)[\w.-]+/giu, "$1[host redacted]");
 }
