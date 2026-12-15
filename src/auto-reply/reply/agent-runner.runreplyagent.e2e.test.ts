@@ -3863,12 +3863,12 @@ describe("runReplyAgent typing", () => {
     [
       "direct",
       "fast",
-      "↪️ Speed switched from Ultrafast to Fast for this turn: openai/gpt-5.5 does not support Ultrafast.",
+      "↪️ Requested speed switched from Ultrafast to Fast: openai/gpt-5.5 does not support Ultrafast.",
     ],
     [
       "direct",
       "standard",
-      "↪️ Speed switched from Ultrafast to Standard for this turn: openai/gpt-5.5 does not support Ultrafast or Fast.",
+      "↪️ Requested speed switched from Ultrafast to Standard: openai/gpt-5.5 does not support Ultrafast or Fast.",
     ],
     ["group", "fast", undefined],
     ["direct", undefined, undefined],

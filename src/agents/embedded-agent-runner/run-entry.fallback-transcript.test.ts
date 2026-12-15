@@ -194,15 +194,11 @@ describe("run entry durable fallback notices", () => {
   });
 
   it.each([
-    [
-      "agent:main:fallback-notice",
-      "fast",
-      "Fast for this turn: openai/gpt-4.1-mini does not support Ultrafast.",
-    ],
+    ["agent:main:fallback-notice", "fast", "Fast: openai/gpt-4.1-mini does not support Ultrafast."],
     [
       "agent:main:cron:speed-job",
       "standard",
-      "Standard for this turn: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
+      "Standard: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
     ],
   ] as const)(
     "records one speed notice in %s for Ultrafast to %s",
@@ -216,7 +212,7 @@ describe("run entry durable fallback notices", () => {
         .filter(Boolean);
       expect(messages).toMatchObject([
         {
-          content: [{ text: `Speed switched from Ultrafast to ${text}` }],
+          content: [{ text: `Requested speed switched from Ultrafast to ${text}` }],
           openclawDeliveryMirror: { kind: "model-fallback", runId: f.scope.runId, phase: "speed" },
         },
       ]);
