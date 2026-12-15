@@ -949,6 +949,21 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(spokenFirst.exists, "SPOKEN_ROW_FOLDED_INTO_WORK")
     }
 
+    func testTemplatePluginReceipts() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "template-plugin-receipts"),
+            additionalArguments: ["--openclaw-template-plugin-receipts-fixture", "--openclaw-no-reactions-fixture"])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["Set up the weekly report template."].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "template-plugin-receipts")
+        XCTAssertTrue(app.staticTexts["Installed Calendar Notes"].waitForExistence(timeout: 5))
+        let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Install Report Export"))
+            .firstMatch
+        XCTAssertTrue(failed.label.contains("Failed"))
+        XCTAssertTrue(failed.label.contains("Package version unavailable."))
+        XCTAssertFalse(app.buttons["Installed Calendar Notes"].exists)
+    }
+
     func testSystemNoticesExpandAndCollapseWithoutLosingTheirBody() throws {
         self.launchApp(
             for: ScreenshotTarget(

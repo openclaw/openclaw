@@ -676,6 +676,52 @@ struct ChatMessageBubble: View, @MainActor Equatable {
     }
 }
 
+#if os(iOS)
+private struct ChatPluginReceiptRow: View {
+    let name: String
+    let failed: Bool
+    let reason: String?
+    private var column = ChatTranscriptIconColumn()
+
+    private var title: AttributedString {
+        let format = self.failed ? String(localized: "Install %@") : String(localized: "Installed %@")
+        var title = AttributedString(String(format: format, self.name))
+        if let range = title.range(of: self.name, options: .backwards) {
+            title[range].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return title
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                ChatToolRowLabel(asset: "plug") {
+                    Text(self.title)
+                }
+                if self.failed {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Image(systemName: "exclamationmark.circle")
+                            .accessibilityHidden(true)
+                        Text("Failed")
+                    }
+                    .font(OpenClawChatTypography.footnoteSemiBold)
+                    .foregroundStyle(OpenClawChatTheme.danger)
+                    .layoutPriority(1)
+                }
+            }
+            if self.failed, let reason {
+                Text(verbatim: reason)
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, self.column.width + self.column.spacing)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+#endif
+
 enum ChatUserMessageDisclosurePolicy {
     static let collapsedLineLimit = 12
     static let collapsedCharacterLimit = 700
@@ -786,6 +832,17 @@ extension ChatMessageBubble {
                         .padding(.vertical, 5)
                 }
             }
+
+            #if os(iOS)
+            if self.message.role == "assistant", self.message.content.contains(where: { $0.displayName != nil }) {
+                ForEach(self.message.content.indices, id: \.self) { index in
+                    let block = self.message.content[index]
+                    if let name = block.displayName {
+                        ChatPluginReceiptRow(name: name, failed: block.status == "error", reason: block.error)
+                    }
+                }
+            }
+            #endif
 
             if !toolActivityItems.isEmpty {
                 ChatToolActivityList(items: toolActivityItems)
