@@ -342,7 +342,38 @@ export const LOCAL_HOST = Object.freeze({ grant: decideTurnGrant(["operator.admi
 export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   grant:
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
+  scopes: client?.connect?.scopes ?? [],
 });
+
+export function admitGatewayPortalOpen(
+  authority: { grant: TurnGrant; scopes: readonly string[] },
+  target:
+    | { kind: "configured-permanent" }
+    | { kind: "gateway-host"; isToolAllowed: () => boolean }
+    | { kind: "attached-environment"; hasSessionToolCaller: boolean },
+): "owner" | "session" | "configured-permanent" {
+  if (target.kind === "configured-permanent") {
+    return "configured-permanent";
+  }
+  const owner = authority.grant.owner && operatorScopeSatisfied("operator.admin", authority.scopes);
+  if (target.kind === "attached-environment") {
+    if (!target.hasSessionToolCaller) {
+      throw new OperatorRefusalError("portal-session-required", {
+        action: "open an attached-environment portal",
+      });
+    }
+    return owner ? "owner" : "session";
+  }
+  if (!owner) {
+    throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
+  }
+  if (!target.isToolAllowed()) {
+    throw new OperatorRefusalError("gateway-tool-policy-denies", {
+      action: "open a Gateway-host portal",
+    });
+  }
+  return "owner";
+}
 
 export function readCommandSenderAdmission(
   ctx: MsgContext,
