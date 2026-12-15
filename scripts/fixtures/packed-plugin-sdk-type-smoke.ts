@@ -5,8 +5,6 @@ import {
 } from "openclaw/plugin-sdk/websocket-runtime";
 import "./packed-plugin-sdk-setup-consumer.js";
 
-// A legacy adapter cannot handle payload pings or additional event kinds.
-// Check the inputs directly: method bivariance can hide widened parameters.
 declare const legacySocket: {
   readyState: number;
   bufferedAmount: number;

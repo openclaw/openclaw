@@ -371,6 +371,29 @@ it("shows changed adapter declarations before large additions truncate the revie
   expect(text).toContain('on(event: "pong" | "ping"): void');
 });
 
+it("shows added export signatures before large new declarations truncate the review", () => {
+  const text = report({
+    digest: "a".repeat(64),
+    entrypointsAdded: [],
+    entrypointsRemoved: [],
+    exports: [
+      {
+        after: { closureHash: "b".repeat(64), declaration: "type Added = Wide;", kind: "type" },
+        before: null,
+        change: "added",
+        declarationChanges: [
+          { name: "Wide", before: null, after: `type Wide = "${"x".repeat(70_000)}";` },
+        ],
+        entrypoint: "fixture",
+        exportName: "Added",
+        importSpecifier: "openclaw/plugin-sdk/fixture",
+      },
+    ],
+  });
+  expect(text).toContain("summary truncated");
+  expect(text).toContain("type Added = Wide;");
+});
+
 it("bounds reports by UTF-8 bytes without splitting multibyte text", () => {
   const diff: PluginSdkApiDiff = {
     digest: "a".repeat(64),

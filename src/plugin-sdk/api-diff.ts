@@ -398,11 +398,32 @@ function collectDeclarationReportChanges(
   }
   return [...grouped.values()].toSorted(
     (left, right) =>
-      Number(left.before === null) - Number(right.before === null) ||
       compareText(left.name, right.name) ||
       compareText(left.before ?? "", right.before ?? "") ||
       compareText(left.after ?? "", right.after ?? ""),
   );
+}
+
+function appendDeclarationChanges(
+  lines: string[],
+  title: string,
+  changes: readonly PluginSdkApiDeclarationChange[],
+  limit: number,
+): void {
+  if (!changes.length) {
+    return;
+  }
+  lines.push("", `## ${title} (${changes.length})`);
+  for (const change of changes.slice(0, limit)) {
+    lines.push("", `- \`${change.name}\``);
+    if (change.before !== null) {
+      appendText(lines, "before", change.before);
+    }
+    appendText(lines, "after", change.after);
+  }
+  if (changes.length > limit) {
+    lines.push("", `… ${changes.length - limit} more reachable declarations`);
+  }
 }
 
 export function formatPluginSdkApiDiffReport(params: {
@@ -456,26 +477,18 @@ export function formatPluginSdkApiDiffReport(params: {
     );
   }
   const reachable = collectDeclarationReportChanges(diff.exports);
-  if (reachable.length > 0) {
-    lines.push("", `## Reachable declarations changed (${reachable.length})`);
-    lines.push(
-      "",
-      "Review existing adapter and input types for compatibility, even when no export was removed.",
-    );
-    for (const change of reachable.slice(0, REPORT_ITEM_LIMIT)) {
-      lines.push("", `- \`${change.name}\``);
-      appendText(lines, "before", change.before);
-      appendText(lines, "after", change.after);
-    }
-    if (reachable.length > REPORT_ITEM_LIMIT) {
-      lines.push("", `… ${reachable.length - REPORT_ITEM_LIMIT} more reachable declarations`);
-    }
-  }
-
+  const existing = reachable.filter((change) => change.before !== null);
+  appendDeclarationChanges(lines, "Reachable declarations changed", existing, REPORT_ITEM_LIMIT);
   appendExportChanges(
     lines,
     "Exports added",
     diff.exports.filter((change) => change.change === "added"),
+  );
+  appendDeclarationChanges(
+    lines,
+    "Reachable declarations added",
+    reachable.filter((change) => change.before === null),
+    Math.max(0, REPORT_ITEM_LIMIT - existing.length),
   );
 
   const report = `${lines.join("\n")}\n`;
