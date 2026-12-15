@@ -91,6 +91,7 @@ type SessionIngestionScan = {
   status: "absent" | "excluded" | "unavailable" | "unchanged" | "scanned";
   candidates: SessionIngestionCandidate[];
   fileState?: SessionIngestionFileState;
+  snapshotMatched?: boolean;
   legacyMatch?: { firstLine: number; count: number };
   scannedEndIndex: number;
 };
@@ -425,13 +426,19 @@ export async function scanSessionIngestionSource(params: {
     }
     scan = rescan;
   }
+  const backfillContentLine =
+    previousSnapshotMatches && params.previous?.backfillContentLine !== undefined
+      ? Math.min(summary.lineCount, params.previous.backfillContentLine)
+      : undefined;
   return {
     status: "scanned",
     candidates: scan.candidates,
     fileState: {
       ...terminalState,
       lastContentLine: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+      ...(backfillContentLine !== undefined ? { backfillContentLine } : {}),
     },
+    ...(previousSnapshotMatches ? { snapshotMatched: true } : {}),
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
     scannedEndIndex: scan.scannedEndIndex,
   };

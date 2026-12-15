@@ -63,6 +63,7 @@ type SessionBackfillScan = {
   stateKey: string;
   revision: string;
   fileState: SessionIngestionFileState;
+  snapshotMatched: boolean;
   endIndex: number;
   legacyMatch?: { firstLine: number; count: number };
   byTime: Map<string, SessionBackfillCandidate>;
@@ -158,17 +159,18 @@ async function collectSessionBackfillCandidates(params: {
     const sourceKey = JSON.stringify([source.stateKey, source.absolutePath]);
     const revision = JSON.stringify([source.contentRevision, source.buildOptions, source.scope]);
     const checkpoint = params.files[source.stateKey];
+    const backfillCursor = checkpoint?.backfillContentLine ?? 0;
     let pending = params.drain?.scans?.get(sourceKey);
     if (
       !pending ||
       !source.contentRevision ||
       pending.revision !== revision ||
       pending.fileState.contentHash !== checkpoint?.contentHash ||
-      pending.fileState.lastContentLine !== checkpoint.lastContentLine
+      pending.fileState.lastContentLine !== backfillCursor
     ) {
       const scan = await scanSessionIngestionSource({
         source,
-        previous: params.files[source.stateKey],
+        previous: checkpoint ? { ...checkpoint, lastContentLine: backfillCursor } : undefined,
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
@@ -210,6 +212,7 @@ async function collectSessionBackfillCandidates(params: {
         stateKey: source.stateKey,
         revision,
         fileState: scan.fileState,
+        snapshotMatched: scan.snapshotMatched === true,
         endIndex,
         legacyMatch,
         byLine,
@@ -504,11 +507,19 @@ async function executeSessionBackfillBatchCore(
       scan.byLine.delete(hash);
     }
     hasMore ||= scan.byTime.size > 0;
+    const nextBackfillLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
+    const previousLine = scan.snapshotMatched
+      ? (state.files[scan.stateKey]?.lastContentLine ?? 0)
+      : 0;
     scan.fileState = {
       ...scan.fileState,
-      lastContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
+      lastContentLine: nextBackfillLine,
     };
-    nextFiles[scan.stateKey] = scan.fileState;
+    nextFiles[scan.stateKey] = {
+      ...scan.fileState,
+      lastContentLine: Math.min(scan.fileState.lineCount, Math.max(previousLine, nextBackfillLine)),
+      backfillContentLine: nextBackfillLine,
+    };
   }
   const continuation = { advanced: Boolean(params.apply) && candidateCount > 0, hasMore };
   let writtenDiaryEntries = 0;

@@ -207,4 +207,26 @@ describe("session ingestion", () => {
       );
     },
   );
+
+  it("preserves backfillContentLine on appended snapshots and clears it after rewrite", async () => {
+    const { archiveFile, scan } = await createArchive();
+    const first = messageRecord("message-1", "Alpha durable note.", "2026-04-05T18:00:00.000Z");
+    const second = messageRecord("message-2", "Bravo durable note.", "2026-04-06T18:00:00.000Z");
+    await fs.writeFile(archiveFile, JSON.stringify(first) + "\n");
+    const initial = { ...checkpoint(await scan()), backfillContentLine: 1 };
+
+    await fs.writeFile(archiveFile, `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
+    const appended = await scan({ previous: initial });
+    expect(appended.snapshotMatched).toBe(true);
+    expect(appended.fileState?.backfillContentLine).toBe(1);
+    expect(appended.fileState?.lastContentLine).toBe(2);
+
+    await fs.writeFile(
+      archiveFile,
+      JSON.stringify(messageRecord("message-1", "Rewritten durable note.")) + "\n",
+    );
+    const rewritten = await scan({ previous: appended.fileState });
+    expect(rewritten.snapshotMatched).toBeUndefined();
+    expect(rewritten.fileState?.backfillContentLine).toBeUndefined();
+  });
 });

@@ -12,6 +12,7 @@ import {
   captureRuntimeConfigAsyncReader,
   clearConfigCache,
   clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -28,6 +29,7 @@ import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
 } from "./dreaming-state.js";
+import { runDreamingSweepPhases } from "./dreaming-sweep-phases.js";
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
@@ -776,5 +778,64 @@ describe("runSessionBackfill", () => {
       completeCoverage: true,
       rewoundCandidates: 0,
     });
+  });
+
+  it("recovers older canonical messages skipped by a Dreaming sweep without duplicating recent ones", async () => {
+    const workspaceDir = await createIsolatedWorkspace("dreaming-then-backfill-");
+    await seedCanonicalTranscript("history-session", [
+      ownerMessage("Keep offline router backups for twelve months.", "2026-10-05T10:00:00.000Z"),
+      ownerMessage("Replace the garage battery before winter.", "2026-12-04T10:00:00.000Z"),
+    ]);
+
+    const dreaming = {
+      enabled: true,
+      timezone: "UTC",
+      phases: { light: { enabled: true, lookbackDays: 7, limit: 20 } },
+    };
+    const cfg = {
+      agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } },
+      plugins: { entries: { "memory-core": { config: { dreaming } } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
+    await runDreamingSweepPhases({
+      agentId: "main",
+      workspaceDir,
+      cfg,
+      pluginConfig: { dreaming },
+      nowMs: Date.parse("2026-12-05T12:00:00.000Z"),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+
+    const afterSweep = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    const [stateKey, sweepFile] = Object.entries(afterSweep.files)[0] ?? [];
+    expect(stateKey).toBeDefined();
+    expect(sweepFile?.lastContentLine).toBe(sweepFile?.lineCount);
+    expect(sweepFile?.backfillContentLine).toBeUndefined();
+
+    const preview = await runBackfill(workspaceDir, { from: "2026-10-05", to: "2026-10-05" });
+    expect(preview.candidateCount).toBe(1);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+
+    const applied = await runBackfill(workspaceDir, {
+      from: "2026-10-05",
+      to: "2026-10-05",
+      apply: true,
+    });
+    expect(applied.candidateCount).toBe(1);
+    expect(applied.stagedEntries).toBe(1);
+
+    const afterPartial = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    expect(afterPartial.files[stateKey!]?.lastContentLine).toBe(sweepFile!.lineCount);
+    expect(afterPartial.files[stateKey!]?.backfillContentLine).toBeGreaterThanOrEqual(1);
+    expect(afterPartial.files[stateKey!]?.backfillContentLine).toBeLessThan(sweepFile!.lineCount);
+
+    const second = await runBackfill(workspaceDir, { apply: true });
+    expect(second.candidateCount).toBe(0);
+    expect(second.stagedEntries).toBe(0);
+
+    const afterFull = await dreamingTestState.readSessionIngestionState(workspaceDir);
+    expect(afterFull.files[stateKey!]?.backfillContentLine).toBe(sweepFile!.lineCount);
+    expect(afterFull.files[stateKey!]?.lastContentLine).toBe(sweepFile!.lineCount);
   });
 });

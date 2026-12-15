@@ -68,6 +68,7 @@ export type SessionIngestionFileState = {
   lineCount: number;
   entryIdsHash?: string;
   lastContentLine: number;
+  backfillContentLine?: number;
   excludedReason?: string;
 };
 
@@ -156,11 +157,19 @@ export async function readSessionIngestionState(
     const lineCount = asNonNegativeFiniteNumber(Math.floor(Number(file.lineCount))) ?? 0;
     const lastContentLine =
       asNonNegativeFiniteNumber(Math.floor(Number(file.lastContentLine))) ?? 0;
+    const backfillContentLine =
+      file.backfillContentLine === undefined
+        ? undefined
+        : Math.min(
+            lineCount,
+            asNonNegativeFiniteNumber(Math.floor(Number(file.backfillContentLine))) ?? 0,
+          );
     return {
       contentHash: typeof file.contentHash === "string" ? file.contentHash.trim() : "",
       ...(typeof file.entryIdsHash === "string" ? { entryIdsHash: file.entryIdsHash } : {}),
       lineCount,
       lastContentLine: Math.min(lineCount, lastContentLine),
+      ...(backfillContentLine !== undefined ? { backfillContentLine } : {}),
       ...(typeof file.excludedReason === "string" && file.excludedReason.trim()
         ? { excludedReason: file.excludedReason.trim() }
         : {}),
