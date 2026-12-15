@@ -17,7 +17,8 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 Local CLI processes use the native agent's permissions. A chat that requires
 sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
 selection can retain workspace, permission, and optional sandbox restrictions by
-disabling native tools and using OpenClaw's guarded tools. Otherwise, an administrator
+disabling native file and command tools and using OpenClaw's guarded tools instead.
+Otherwise, an administrator
 can choose **Continue for this session** to use the native runtime's permissions;
 OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
 this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
@@ -267,8 +268,12 @@ execution environment needs a task admitted for that scope.
 - Managed isolation stays in force: Claude settings, hooks, plugins, slash
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
-- Restricted senders, delegated execution, turns with an explicit tool cap, and
-  `tools.fs.workspaceOnly` still receive no native execution tools. Read-only
+- Restricted senders, delegated execution, turns with an explicit tool cap,
+  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` still
+  receive no native execution tools. Optional sandboxed Claude turns can retain
+  only the server-side `WebSearch`, subject to the search policy below; native
+  file, shell, and orchestration tools remain excluded. Required sandboxes still
+  cannot launch a host CLI. Read-only
   discovery can remain available for their authorized MCP tools. A capped turn in a
   session that keeps native tools therefore launches with different tool definitions.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`

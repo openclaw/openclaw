@@ -12,6 +12,7 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { isClaudeServerSideTool } from "./prepare-claude.js";
 import type { RunCliAgentParams } from "./types.js";
 
 export async function resolveCliRuntimeToolPolicy(input: {
@@ -136,6 +137,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params.sessionEntry?.execHost !== "node" &&
     params.cliToolAvailability === undefined &&
     exec.host !== "node";
+  const canKeepSandboxServerTools =
+    !input.isSideQuestion &&
+    sandbox?.sandboxed &&
+    !sandbox.sandboxRequired &&
+    exec.host !== "sandbox" &&
+    exec.host !== "node" &&
+    (params.sessionEntry?.permissionMode === undefined ||
+      params.sessionEntry.permissionMode === "full");
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
@@ -164,13 +173,13 @@ export async function resolveCliRuntimeToolPolicy(input: {
       !senderRestricted &&
       !delegatedExecution &&
       !workspaceOnly &&
-      !mediatedExecution
-        ? [
-            ...(input.resolveManagedNativeTools?.({
+      (!mediatedExecution || canKeepSandboxServerTools)
+        ? (
+            input.resolveManagedNativeTools?.({
               config: params.config,
               agentId: input.policyAgentId,
-            }) ?? []),
-          ]
+            }) ?? []
+          ).filter((name) => !mediatedExecution || isClaudeServerSideTool(input.backendId, name))
         : [];
     const exactWorkspaceTools =
       (workspaceOnly || mediatedExecution) &&
