@@ -55,7 +55,11 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   }
   const stderr =
     typeof result.stderr === "string" ? result.stderr : Buffer.from(result.stderr).toString("utf8");
+  const missingObject = /^fatal: object ([a-f0-9]{40}(?:[a-f0-9]{24})?) not found$/imu.exec(
+    stderr,
+  )?.[1];
   if (
+    !missingObject &&
     !/which is in the commit graph file but not in the object database|trying to write ref '[^']+' with nonexistent object/iu.test(
       stderr,
     )
@@ -154,6 +158,20 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
     for (const field of worktrees) {
       if (field.startsWith("branch ")) {
         protect(field.slice(7));
+      }
+    }
+    if (missingObject) {
+      const oid = missingObject.toLowerCase();
+      if (![...refs.values()].includes(oid) && !worktrees.includes(`HEAD ${oid}`)) {
+        return result;
+      }
+      // Older Git reports only an object ID; confirm a missing local tip before any repair writes.
+      const object = await run(
+        ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        `${oid}\n`,
+      );
+      if (object.trim() !== `${oid} missing`) {
+        return result;
       }
     }
     const remoteRefs = new Set<string>();
