@@ -10,6 +10,7 @@ import {
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
+import { markChannelSourceCommitted } from "../../plugin-sdk/channel-replay-guard.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -367,6 +368,13 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     state.getDispatchReplyOperation()?.sourceReplyDelivered ||
     state.getObservedReplyDelivery() ||
     state.turnLedger.hasObservedDelivery();
+  // Core keeps its claim once a reply is queued. A channel keeps its replay
+  // claim only when the turn already did something that must not run again.
+  const hasCommittedEffects = () =>
+    state.inboundDedupeEffectsStarted ||
+    explicitCommandTurnCtx ||
+    Boolean(state.turnAdoptionState?.adopted) ||
+    hasObservedReplyDelivery();
   const canReplayQuestion = (delivered: boolean) =>
     ctx.InboundEventKind === "user_request" &&
     !explicitCommandTurnCtx &&
@@ -383,25 +391,23 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     ) {
       return;
     }
-    // A silent broadcast participant settles its own turn. Another participant may still need a retry.
-    const participantOnly =
-      sourceSignal &&
-      !sourceSignal.aborted &&
-      !lifecycle &&
-      !state.inboundDedupeReplayUnsafe &&
-      canReplayQuestion(hasObservedReplyDelivery());
-    inboundDedupeClaim.commit?.(participantOnly ? undefined : sourceSignal);
+    if (inboundDedupeClaim.status === "claimed" && hasCommittedEffects()) {
+      markChannelSourceCommitted();
+    }
+    inboundDedupeClaim.commit?.();
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
-      inboundDedupeClaim.commit(sourceSignal);
+      markChannelSourceCommitted();
+      inboundDedupeClaim.commit();
     };
     const onSettled = lifecycle.onSettled;
     lifecycle.onSettled = () => {
-      inboundDedupeClaim.commit(sourceSignal);
+      markChannelSourceCommitted();
+      inboundDedupeClaim.commit();
       return onSettled?.();
     };
     const onAbandoned = lifecycle.onAbandoned;

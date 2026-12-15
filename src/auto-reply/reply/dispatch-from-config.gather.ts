@@ -144,20 +144,24 @@ export async function gatherDispatchRequest(
   const replyOperationRunState: ReplyOperationRunState =
     resolveReplyOperationRunState(normalizedParams.replyOptions) ?? {};
   let replayUnsafeActivity = false;
+  let effectsStartedActivity = false;
+  // An input accepted into a running turn, or skipped because its fate in that
+  // turn cannot be known, must not be replayed as a fresh turn.
+  const hasNonReplayableAdmission = (admission: ReplyOperationRunState["admission"]) =>
+    (admission?.status === "accepted" && admission.mode === "steer") ||
+    (admission?.status === "skipped" &&
+      (admission.reason === "question-response-indeterminate" ||
+        admission.reason === "collaborative-steering-disabled"));
   const state = {
     params: normalizedParams,
     turnAdoption,
     messageAuditTerminal,
     allowInboundHandlers: !params.replyOptions?.internalEventExecution,
     get inboundDedupeReplayUnsafe() {
-      const admission = replyOperationRunState.admission;
-      return (
-        replayUnsafeActivity ||
-        (admission?.status === "accepted" && admission.mode === "steer") ||
-        (admission?.status === "skipped" &&
-          (admission.reason === "question-response-indeterminate" ||
-            admission.reason === "collaborative-steering-disabled"))
-      );
+      return replayUnsafeActivity || hasNonReplayableAdmission(replyOperationRunState.admission);
+    },
+    get inboundDedupeEffectsStarted() {
+      return effectsStartedActivity || hasNonReplayableAdmission(replyOperationRunState.admission);
     },
     turnAdoptionState: turnAdoptionLifecycle ? turnAdoptionState : undefined,
   };
@@ -354,6 +358,10 @@ export async function gatherDispatchRequest(
 
   const markInboundDedupeReplayUnsafe = () => {
     replayUnsafeActivity = true;
+  };
+  const markInboundDedupeEffectsStarted = () => {
+    replayUnsafeActivity = true;
+    effectsStartedActivity = true;
   };
 
   const boundAcpDispatchSessionKey = state.allowInboundHandlers
@@ -619,6 +627,7 @@ export async function gatherDispatchRequest(
     markProcessing: () => messageLifecycle.markProcessing(),
     markIdle: (reason: string) => messageLifecycle.markIdle(reason),
     markInboundDedupeReplayUnsafe,
+    markInboundDedupeEffectsStarted,
     acpDispatchSessionKey,
     dispatchKind,
     markProgress,

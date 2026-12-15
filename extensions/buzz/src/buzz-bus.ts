@@ -558,13 +558,17 @@ export async function startBuzzBus(options: {
                   assertCurrent();
                   await options.onMessage(message, bus, roomSignal, assertCurrent);
                 };
-                const result = await replayGuard.processGuarded(event, deliver);
+                const result = await replayGuard.processGuarded(event, deliver, {
+                  onError: "source-committed",
+                });
                 if (reservation && result.kind === "inflight") {
                   try {
                     await result.pending;
                   } catch (error) {
                     if (error instanceof BuzzRoomArchivedError && !roomSignal.aborted) {
-                      await replayGuard.processGuarded(event, deliver);
+                      await replayGuard.processGuarded(event, deliver, {
+                        onError: "source-committed",
+                      });
                     }
                   }
                 }

@@ -3,7 +3,6 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveGlobalDedupeCache } from "../../infra/dedupe.js";
-import { recordCommittedChannelSource } from "../../plugin-sdk/channel-replay-guard.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -27,7 +26,7 @@ const inboundDedupeInFlight = resolveGlobalSingleton(
 
 type InboundDedupeClaimResult =
   | { status: "invalid" | "duplicate" | "inflight"; commit?: never; release?: never }
-  | { status: "claimed"; commit: (sourceSignal?: AbortSignal) => void; release: () => void };
+  | { status: "claimed"; commit: () => void; release: () => void };
 
 function resolveInboundDedupeSessionScope(ctx: MsgContext): string {
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
@@ -84,12 +83,9 @@ export function claimInboundDedupe(
   inboundDedupeInFlight.set(key, owner);
   return {
     status: "claimed",
-    commit: (sourceSignal) => {
+    commit: () => {
       if (inboundDedupeInFlight.get(key) === owner) {
         inboundDedupeCache.check(key, undefined, owner);
-        if (sourceSignal) {
-          recordCommittedChannelSource(sourceSignal);
-        }
         inboundDedupeInFlight.delete(key);
       }
     },

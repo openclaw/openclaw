@@ -1,7 +1,57 @@
 import { randomUUID } from "node:crypto";
+import {
+  buildChannelInboundEventContext,
+  runPreparedInboundReply,
+} from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createPluginRuntimeMock,
+  markChannelSourceCommitted,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createBuzzRelayFixture, useBuzzRelayTestHarness } from "./buzz-relay.test-harness.js";
+import { handleBuzzInbound } from "./inbound.js";
+import { setBuzzRuntime } from "./runtime.js";
+import type { ResolvedBuzzAccount } from "./types.js";
+
+const replayGuardCalls = vi.hoisted(
+  () => [] as Array<{ eventId: string; options: unknown; kind: string }>,
+);
+
+vi.mock("openclaw/plugin-sdk/persistent-dedupe", async (importOriginal) => {
+  type PersistentDedupe = typeof import("openclaw/plugin-sdk/persistent-dedupe");
+  type Guard = ReturnType<PersistentDedupe["createChannelReplayGuard"]>;
+  const actual = await importOriginal<PersistentDedupe>();
+  return {
+    ...actual,
+    createChannelReplayGuard: (
+      params: Parameters<PersistentDedupe["createChannelReplayGuard"]>[0],
+    ) => {
+      const guard = actual.createChannelReplayGuard(params);
+      const processGuarded = guard.processGuarded.bind(guard);
+      return Object.assign(guard, {
+        processGuarded: async (
+          event: { id: string },
+          process: () => Promise<unknown>,
+          options?: Parameters<Guard["processGuarded"]>[2],
+        ) => {
+          const call = { eventId: event.id, options, kind: "pending" };
+          replayGuardCalls.push(call);
+          try {
+            const result = await processGuarded(event, process, options);
+            call.kind = result.kind;
+            return result;
+          } catch (error) {
+            call.kind = "failed";
+            throw error;
+          }
+        },
+      });
+    },
+  };
+});
 
 type BuzzRelayFixture = Awaited<ReturnType<typeof createBuzzRelayFixture>>;
 let fixture: BuzzRelayFixture;
@@ -10,6 +60,10 @@ const { messages, fatal, startBus } = useBuzzRelayTestHarness((relay) => {
   fixture = relay;
   skipped = seedSkippedRoom();
   return { channelIds: [skipped.roomId, fixture.roomId] };
+});
+
+beforeEach(() => {
+  replayGuardCalls.length = 0;
 });
 
 function seedSkippedRoom() {
@@ -990,4 +1044,176 @@ it("fails startup when the bot is only a member in every active configured room"
   publishBotRole(fixture.roomId, "member", initial.created_at + 1);
   await expect(startBus({ channelIds: [fixture.roomId] })).rejects.toThrow("Bot role");
   expect(roomSubscriptionIds(fixture.roomId)).toEqual([]);
+});
+
+it("keeps a failed turn's replay claim only after its source committed", async () => {
+  const { roomId } = fixture;
+  const started = createDeferred();
+  const release = createDeferred();
+  const bus = await startBus({
+    since: () => skipped.createdAt,
+    onMessage: async (message, _bus, _signal, assertCurrent) => {
+      started.resolve();
+      await release.promise;
+      assertCurrent();
+      messages.push(message.text);
+    },
+  });
+  const question = fixture.sendMessage("question", skipped.createdAt + 1);
+  await started.promise;
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  replayGuardCalls.length = 0;
+  try {
+    // The replay arrives while the archived turn still holds the event claim.
+    await restoreDirectoryRoom(bus, roomId);
+    await vi.waitFor(() =>
+      expect(replayGuardCalls.map((call) => call.eventId)).toEqual([question.id]),
+    );
+  } finally {
+    release.resolve();
+  }
+  await vi.waitFor(() => expect(messages).toEqual(["question"]));
+  expect(replayGuardCalls.map((call) => [call.eventId, call.kind])).toEqual([
+    [question.id, "inflight"],
+    [question.id, "processed"],
+  ]);
+  expect(replayGuardCalls.map((call) => call.options)).toEqual([
+    { onError: "source-committed" },
+    { onError: "source-committed" },
+  ]);
+  expect(fatal).toEqual([]);
+});
+
+type InboundTurnPlan = Parameters<
+  ReturnType<typeof createPluginRuntimeMock>["channel"]["inbound"]["dispatch"]
+>[0];
+type InboundTurnResult = {
+  queuedFinal: boolean;
+  counts: { tool: number; block: number; final: number };
+};
+
+// The extension test project cannot run the host reply dispatcher, so a turn is
+// a mocked dispatch behind the real Buzz inbound handler.
+async function startRestoredTurnBus(turns: (plan: InboundTurnPlan) => Promise<InboundTurnResult>) {
+  const runtime = createPluginRuntimeMock();
+  setBuzzRuntime(runtime);
+  const recordInboundSession = vi.fn(async () => undefined);
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementation(async (plan) =>
+    runPreparedInboundReply({
+      ...plan,
+      routeSessionKey: plan.route.sessionKey,
+      storePath: "/unused/buzz-restored-turn",
+      recordInboundSession,
+      runDispatch: async () => await turns(plan),
+    }),
+  );
+  const account: ResolvedBuzzAccount = {
+    accountId: "default",
+    name: "OpenClaw",
+    enabled: true,
+    configured: true,
+    relayUrl: fixture.relayUrl,
+    privateKey: fixture.botPrivateKey,
+    authTag: "",
+    publicKey: fixture.botPublicKey,
+    config: { groupPolicy: "open", groups: { [fixture.roomId]: { requireMention: false } } },
+  };
+  const historyMap = new Map<string, HistoryEntry[]>();
+  return startBus({
+    since: () => skipped.createdAt,
+    onMessage: (message, bus, signal, assertCurrent) =>
+      handleBuzzInbound({
+        account,
+        cfg: {} satisfies OpenClawConfig,
+        bus,
+        message,
+        signal,
+        assertCurrent,
+        historyMap,
+        buildContext: buildChannelInboundEventContext,
+      }),
+  });
+}
+
+function botReplies() {
+  return fixture.received
+    .filter((event) => event.pubkey === fixture.botPublicKey && event.kind === 9)
+    .map((event) => event.content);
+}
+
+async function restoreAfterReplayWindow(bus: Awaited<ReturnType<typeof startBus>>) {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 21 * 60_000);
+  await restoreDirectoryRoom(bus, fixture.roomId);
+}
+
+it("answers a question once when archiving interrupts its reply before publication", async () => {
+  const { roomId } = fixture;
+  const replyQueued = createDeferred();
+  const turnSettled = createDeferred();
+  let turn = 0;
+  const turns = vi.fn(async (plan: InboundTurnPlan): Promise<InboundTurnResult> => {
+    turn += 1;
+    if (turn === 1) {
+      // The final reply waits in the dispatcher. No tool ran and nothing was published.
+      replyQueued.resolve();
+      await turnSettled.promise;
+      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+    }
+    await plan.delivery.deliver({ text: "answer" }, { kind: "final" });
+    return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+  });
+  const bus = await startRestoredTurnBus((plan) => turns(plan));
+  const question = fixture.sendMessage("question", skipped.createdAt + 1);
+  await replyQueued.promise;
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  turnSettled.resolve();
+  await vi.waitFor(() =>
+    expect(replayGuardCalls.map((call) => [call.eventId, call.kind])).toEqual([
+      [question.id, "failed"],
+    ]),
+  );
+
+  await restoreAfterReplayWindow(bus);
+  await vi.waitFor(() =>
+    expect(replayGuardCalls.map((call) => call.kind)).toEqual(["failed", "processed"]),
+  );
+  expect(turns).toHaveBeenCalledTimes(2);
+  expect(botReplies()).toEqual(["answer"]);
+  expect(fatal).toEqual([]);
+});
+
+it("does not replay a turn whose tool ran before an unrelated error during archive", async () => {
+  const { roomId } = fixture;
+  const toolStarted = createDeferred();
+  const turnSettled = createDeferred();
+  const turns = vi.fn(async (_plan: InboundTurnPlan): Promise<InboundTurnResult> => {
+    toolStarted.resolve();
+    await turnSettled.promise;
+    // The host dispatcher marks the source once a tool has run. The turn then
+    // unwinds with its own error instead of the room's abort reason.
+    markChannelSourceCommitted();
+    throw new Error("resolver failed");
+  });
+  const bus = await startRestoredTurnBus((plan) => turns(plan));
+  const question = fixture.sendMessage("question", skipped.createdAt + 1);
+  await toolStarted.promise;
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  turnSettled.resolve();
+  await vi.waitFor(() =>
+    expect(replayGuardCalls.map((call) => [call.eventId, call.kind])).toEqual([
+      [question.id, "failed"],
+    ]),
+  );
+
+  await restoreAfterReplayWindow(bus);
+  await vi.waitFor(() =>
+    expect(replayGuardCalls.map((call) => call.kind)).toEqual(["failed", "duplicate"]),
+  );
+  expect(turns).toHaveBeenCalledOnce();
+  expect(botReplies()).toEqual([]);
+  expect(fatal).toEqual([]);
 });

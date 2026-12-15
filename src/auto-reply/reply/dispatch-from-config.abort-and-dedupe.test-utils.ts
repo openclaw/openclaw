@@ -50,6 +50,7 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -1189,12 +1190,14 @@ describe("dispatchReplyFromConfig", () => {
 
   it.each([
     "none",
+    "queued",
     "observed",
     "operation",
     "tool",
     "silent-tool",
     "silent",
     "reset",
+    "error",
     "tool-error",
   ])("keeps channel replay aligned with canceled inbound dispatch (%s)", async (delivery) => {
     setNoAbort();
@@ -1203,6 +1206,10 @@ describe("dispatchReplyFromConfig", () => {
       ? { agents: { defaults: { silentReply: { group: "allow" } } } }
       : emptyConfig;
     const reset = delivery === "reset";
+    const queued = delivery === "queued";
+    const failed = delivery === "error" || delivery === "tool-error";
+    const toolStarted =
+      delivery === "tool" || delivery === "silent-tool" || delivery === "tool-error";
     const body = reset ? "/new summarize this room" : "retry me";
     const ctx = buildTestCtx({
       SessionKey: silent ? "agent:main:whatsapp:group:1" : "agent:main:whatsapp:direct:1",
@@ -1216,54 +1223,104 @@ describe("dispatchReplyFromConfig", () => {
     });
     const source = new AbortController();
     const archived = new Error("archived");
+    const failure = new Error("participant failed");
+    const toolStarts = vi.fn();
+    // A queued reply waits in the dispatcher until the channel publishes it.
+    const publishStarted = createDeferred();
+    const publishing = createDeferred();
+    const waitingDispatcher = queued
+      ? createReplyDispatcher({
+          deliver: async () => {
+            publishStarted.resolve();
+            await publishing.promise;
+            source.signal.throwIfAborted();
+          },
+        })
+      : undefined;
+    if (waitingDispatcher) {
+      vi.spyOn(waitingDispatcher, "sendFinalReply");
+    }
     const guard = createChannelReplayGuard<string>({
       dedupe: { ttlMs: 86_400_000, memoryMaxSize: 10 },
       buildReplayKey: (id) => id,
     });
-    const turn = guard.processGuarded(delivery, async () => {
-      const dispatch = dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher: createDispatcher(),
-        replyOptions: { abortSignal: source.signal },
-        replyResolver: async (_ctx, options) => {
-          if (delivery === "tool-error") {
-            options?.onToolExecutionStarted?.();
-            throw new Error("participant failed after tool start");
-          }
-          if (delivery === "observed") {
-            await options?.onObservedReplyDelivery?.();
-          } else if (delivery === "operation") {
-            readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
-          } else if (delivery === "tool" || delivery === "silent-tool") {
-            options?.onToolExecutionStarted?.();
-          }
-          if (!silent) {
+    try {
+      const turn = guard.processGuarded(
+        delivery,
+        async () => {
+          const dispatch = dispatchReplyFromConfig({
+            ctx,
+            cfg,
+            dispatcher: waitingDispatcher ?? createDispatcher(),
+            replyOptions: { abortSignal: source.signal },
+            replyResolver: async (_ctx, options) => {
+              if (toolStarted) {
+                toolStarts();
+                options?.onToolExecutionStarted?.();
+              }
+              if (delivery === "observed") {
+                await options?.onObservedReplyDelivery?.();
+              } else if (delivery === "operation") {
+                readReplySourceInput(options)?.claim?.operation?.markSourceReplyDelivered();
+              }
+              if (failed) {
+                throw failure;
+              }
+              if (!silent && !queued) {
+                source.abort(archived);
+              }
+              return queued ? { text: "answer" } : undefined;
+            },
+          });
+          if (queued) {
+            // The room is archived while the queued reply still waits to be
+            // published, so the channel's abort check stops the publication.
+            await publishStarted.promise;
             source.abort(archived);
+            publishing.resolve();
           }
-          return undefined;
+          if (failed) {
+            // The room is archived while the resolver's own failure is still
+            // propagating, so the channel rethrows that failure, not the abort.
+            await expect(dispatch).rejects.toBe(failure);
+            source.abort(archived);
+            throw failure;
+          }
+          const result = await dispatch;
+          if (waitingDispatcher) {
+            expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledOnce();
+            expect(vi.mocked(waitingDispatcher.sendFinalReply)).toHaveBeenCalledWith({
+              text: "answer",
+            });
+          } else {
+            expect(result.queuedFinal).toBe(false);
+          }
+          expect(result.observedReplyDelivery === true).toBe(
+            delivery === "observed" || delivery === "operation",
+          );
+          // Nothing reached the channel, so the channel rethrows the room abort.
+          source.abort(archived);
+          source.signal.throwIfAborted();
         },
-      });
-      if (delivery === "tool-error") {
-        await expect(dispatch).rejects.toThrow("participant failed after tool start");
-      } else {
-        const result = await dispatch;
-        expect(result.queuedFinal).toBe(false);
-        expect(result.observedReplyDelivery === true).toBe(
-          delivery === "observed" || delivery === "operation",
-        );
+        { onError: "source-committed" },
+      );
+      await expect(turn).rejects.toBe(failed ? failure : archived);
+      // Core keeps its claim once a reply is queued. The channel keeps its
+      // replay claim only for a turn that already had effects.
+      const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
+      const coreReleased = delivery === "none" || delivery === "error";
+      const channelReplayable = coreReleased || delivery === "silent" || queued;
+      expect(restored.kind).toBe(channelReplayable ? "claimed" : "duplicate");
+      expect(toolStarts).toHaveBeenCalledTimes(toolStarted ? 1 : 0);
+      const replyResolver = vi.fn(async () => ({ text: "retried" }));
+      await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
+      expect(replyResolver).toHaveBeenCalledTimes(coreReleased ? 1 : 0);
+    } finally {
+      publishing.resolve();
+      if (waitingDispatcher) {
+        await settleReplyDispatcher({ dispatcher: waitingDispatcher }).catch(() => undefined);
       }
-      source.abort(archived);
-      source.signal.throwIfAborted();
-    });
-    await expect(turn).rejects.toBe(archived);
-    const restored = await guard.claim(delivery, { now: Date.now() + 21 * 60_000 });
-    expect(restored.kind).toBe(
-      delivery === "none" || delivery === "silent" ? "claimed" : "duplicate",
-    );
-    const replyResolver = vi.fn(async () => ({ text: "retried" }));
-    await dispatchTwiceWithFreshDispatchers({ ctx, cfg, replyResolver });
-    expect(replyResolver).toHaveBeenCalledTimes(delivery === "none" ? 1 : 0);
+    }
   });
 
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {
