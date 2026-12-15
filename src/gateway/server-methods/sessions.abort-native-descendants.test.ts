@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -21,12 +20,9 @@ import {
   releaseSessionControllerClaim,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../../sessions/session-lifecycle-admission.test-support.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
-import * as sessionUtils from "../session-utils.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun, invokeChatAbortHandler } from "./chat.abort.test-helpers.js";
 import {
@@ -67,8 +63,8 @@ function installHarness(hook: DescendantCancellation) {
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-async function seedYieldedParent() {
-  await seedYieldedSession(fixture.stateDir, sessionKey, sessionId, runId, lifecycleRevision);
+async function seedYieldedParent(parentRunId = runId) {
+  await seedYieldedSession(fixture.stateDir, sessionKey, sessionId, parentRunId, lifecycleRevision);
   expect(loadSessionEntry(target)?.status).toBeUndefined();
 }
 
@@ -141,6 +137,26 @@ it.each([
   expect(cancel).toHaveBeenCalledOnce();
 });
 
+it("session Stop does not select another chat that shares its transcript id", async () => {
+  await writeSubagentSessionEntry({
+    stateDir: fixture.stateDir,
+    ...target,
+    defaultSessionId: sessionId,
+    lifecycleRevision,
+  });
+  const context = abortContext();
+  const other = createActiveRun("agent:main:sharing-chat", {
+    runId: "sharing-run",
+    sessionId,
+    agentId: "main",
+  });
+  rpcSourceTesting.set("sharing-run", other);
+  const respond = vi.fn<RespondFn>();
+  await stopSession(sessionKey, respond, context, {}, { connect: { scopes: ["operator.admin"] } });
+  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+  expect(other.input.abortSignal.aborted).toBe(false);
+});
+
 it.each(["reserved", "indexed"] as const)(
   "exact %s Stop rejects foreign requesters before native cancellation",
   async (route) => {
@@ -162,50 +178,26 @@ it.each(["reserved", "indexed"] as const)(
   },
 );
 
-it.each(["reserved", "indexed"] as const)(
-  "exact %s Stop rejects a retargeted source during lifecycle preparation",
-  async (route) => {
-    await seedYieldedParent();
-    const context = abortContext();
-    const parent = parentRun(route, { controlUiVisible: false });
-    const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
-    installHarness((_params, run) => run(cancel));
-    const read = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
-    const reader = vi
-      .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
-      .mockImplementation(async (params) => {
-        const result = await read(params);
-        if (params.key === sessionKey) {
-          setRpcSourceIdentityForTest(parent, { sessionId: "retargeted-session" });
-        }
-        return result;
-      });
-    try {
-      await expect(
-        chatAbort(context, {
-          request: { sessionKey: "agent:main:other-conversation", runId },
-        }),
-      ).rejects.toThrow("Run changed before cancellation; retry Stop.");
-      expect(parent.input.abortSignal.aborted).toBe(false);
-      expect(cancel).not.toHaveBeenCalled();
-    } finally {
-      reader.mockRestore();
-    }
-  },
-);
-
 it.each([
   "cancelled",
   "natural success",
   "new run",
   "new revision",
+  "compacted transcript",
   "failed settlement",
   "partial settlement",
   "retired owner",
 ] as const)(
   "registered sessions.abort preserves the %s outcome of a native-only yielded parent",
   async (race) => {
-    await seedYieldedParent();
+    const parkedRunId = `yielded-${race.replaceAll(" ", "-")}`;
+    const parkedRequester = {
+      ...target,
+      sessionId,
+      lifecycleRevision,
+      requesterTurnRunId: parkedRunId,
+    };
+    await seedYieldedParent(parkedRunId);
     const entered = createDeferred();
     const settled = createDeferred();
     const cancel = vi.fn(async () => {
@@ -221,31 +213,33 @@ it.each([
             ...(race === "partial settlement"
               ? { errors: [new Error("Sibling cancellation failed")] }
               : {}),
-            cancelledRequesters: [requester],
+            cancelledRequesters: [parkedRequester],
           };
     });
     installHarness(async (params, run) => {
       expect(params).toMatchObject({ ...target, sessionId, lifecycleRevision });
       const result = await run(cancel);
       if (race === "retired owner") {
-        // Registry retirement cannot revoke cancellation that already settled.
         setActivePluginRegistry(createEmptyPluginRegistry());
       }
       return result;
     });
     const respond = vi.fn<RespondFn>();
-    const stop = Promise.resolve(stopSession(sessionKey, respond));
+    const context = abortContext();
+    const stop = Promise.resolve(stopSession(sessionKey, respond, context));
     try {
       await awaitGateBeforeSettlement(entered.promise, stop, "Stop skipped its registered harness");
       expect(respond).not.toHaveBeenCalled();
       const before = expectDefined(loadSessionEntry(target), "yielded requester");
       if (race === "new revision") {
         await replaceSessionEntry(target, { ...before, lifecycleRevision: "replacement" });
+      } else if (race === "compacted transcript") {
+        await replaceSessionEntry(target, { ...before, sessionId: "compacted-successor" });
       } else if (race === "new run" || race === "natural success") {
         await persistGatewaySessionLifecycleEvent({
           ...target,
           event: {
-            runId: race === "new run" ? "replacement-run" : runId,
+            runId: race === "new run" ? "replacement-run" : parkedRunId,
             sessionId,
             lifecycleGeneration: getAgentEventLifecycleGeneration(),
             ts: Date.now(),
@@ -267,11 +261,28 @@ it.each([
       expect(cancel).toHaveBeenCalledOnce();
       const failures = ["failed settlement", "partial settlement"];
       expect(respond.mock.calls[0]?.[0]).toBe(!failures.includes(race));
+      const terminal = expect.objectContaining({
+        sessionKey,
+        runId: parkedRunId,
+        state: "aborted",
+      });
       if (race === "cancelled" || race === "partial settlement" || race === "retired owner") {
-        expectCancelledSession(loadSessionEntry(target), runId, { sessionId });
+        expect(context.broadcast).toHaveBeenCalledWith("chat", terminal, expect.anything());
+        expectCancelledSession(loadSessionEntry(target), parkedRunId, { sessionId });
         expect(loadSessionEntry(target)?.lifecycleRunId).toBeUndefined();
       } else {
+        if (race === "new run" || race === "compacted transcript") {
+          expect(context.broadcast).toHaveBeenCalledWith("chat", terminal, expect.anything());
+        } else {
+          expect(context.broadcast).not.toHaveBeenCalledWith("chat", terminal, expect.anything());
+        }
         expect(loadSessionEntry(target)).toEqual(expected);
+      }
+      if (race === "new revision" || race === "compacted transcript") {
+        await expect(waitForAgentJob({ runId: parkedRunId, timeoutMs: 0 })).resolves.toMatchObject({
+          status: "error",
+          stopReason: "rpc",
+        });
       }
     } finally {
       settled.resolve();
@@ -280,7 +291,7 @@ it.each([
   },
 );
 
-it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
+it.each(["completed", "replaced", "queued successor"] as const)(
   "exact sessions.abort fences the %s outcome during native preparation",
   async (ending) => {
     await writeSubagentSessionEntry({
@@ -307,26 +318,22 @@ it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
     try {
       await awaitGateBeforeSettlement(entered.promise, stop, "Stop skipped native preparation");
       expect(respond).not.toHaveBeenCalled();
-      if (ending === "retargeted") {
-        setRpcSourceIdentityForTest(parent, { sessionId: "replacement-session" });
-      } else {
-        const claim = parent.input.claim;
-        claim?.operation?.complete();
-        if (claim) {
-          releaseSessionControllerClaim(claim);
-        }
-        retireSessionControllerInput(parent.input);
-        rpcSourceTesting.deleteExpected(runId, parent);
-        await parent.input.settlement.promise;
-        if (ending === "replaced" || ending === "queued successor") {
-          successor = createActiveRun(sessionKey, {
-            runId,
-            sessionId,
-            agentId: "main",
-            queued: ending === "queued successor",
-          });
-          rpcSourceTesting.set(runId, successor);
-        }
+      const claim = parent.input.claim;
+      claim?.operation?.complete();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+      }
+      retireSessionControllerInput(parent.input);
+      rpcSourceTesting.deleteExpected(runId, parent);
+      await parent.input.settlement.promise;
+      if (ending === "replaced" || ending === "queued successor") {
+        successor = createActiveRun(sessionKey, {
+          runId,
+          sessionId,
+          agentId: "main",
+          queued: ending === "queued successor",
+        });
+        rpcSourceTesting.set(runId, successor);
       }
       const session = loadSessionEntry(target);
       resume.resolve();

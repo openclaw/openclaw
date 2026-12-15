@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { list as listTar } from "tar/raw";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
+import { resolveNpmRunner } from "../npm-runner.mts";
 import { collectNpmPackInventory } from "./npm-pack-inventory.mts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
@@ -10,26 +13,66 @@ import {
   installedPackagePath,
   validateBundledPackageName,
 } from "./package-installed-dependencies.mts";
+import { DEFAULT_PACKAGE_PACK_TIMEOUT_MS } from "./packed-openclaw-tarballs.mts";
 import { isRecord } from "./record-shared.mjs";
 
 const PNPM_STORE = "node_modules/.pnpm";
+
+export async function withNpmPackSource<T>(
+  sourceDir: string,
+  pack: (directory: string) => Promise<T> | T,
+  {
+    timeoutMs = DEFAULT_PACKAGE_PACK_TIMEOUT_MS,
+    bundleOwners,
+  }: { timeoutMs?: number; bundleOwners?: ReadonlyMap<string, string> } = {},
+): Promise<T> {
+  const manifest: unknown = JSON.parse(
+    await fs.readFile(path.join(sourceDir, "package.json"), "utf8"),
+  );
+  if (listBundleDependencies(manifest).length === 0) {
+    return pack(sourceDir);
+  }
+
+  const require = createRequire(import.meta.url);
+  const npmRequire = createRequire(
+    resolveNpmRunner().packageJsonPath ?? require.resolve("npm/package.json"),
+  );
+  const Arborist: new (options: { path: string }) => { loadActual(): Promise<unknown> } =
+    npmRequire("@npmcli/arborist");
+  const packlist: (tree: unknown) => Promise<string[]> = npmRequire("npm-packlist");
+  const files = await packlist(await new Arborist({ path: sourceDir }).loadActual());
+
+  const stage = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-npm-pack-"));
+  try {
+    for (const file of files) {
+      if (path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) {
+        throw new Error(`npm pack entry is outside the package: ${file}`);
+      }
+      const destination = path.join(stage, file);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.copyFile(path.join(sourceDir, file), destination, fs.constants.COPYFILE_FICLONE);
+    }
+    await materializeMissingBundledDependencies(sourceDir, stage, timeoutMs, bundleOwners);
+    return await pack(stage);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
+}
 
 export async function hasMissingBundledDependencies(tarballPath: string): Promise<boolean> {
   const entries = new Set<string>();
   const manifest: Buffer[] = [];
   await listTar({
     file: tarballPath,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       entries.add(entry.path);
       if (entry.path === "package/package.json") {
-        entry.on("data", (chunk: Buffer) => {
-          manifest.push(chunk);
-        });
+        for await (const chunk of entry.body) {
+          manifest.push(Buffer.from(chunk));
+        }
       }
-      entry.resume();
     },
   });
-  // A linked bundle's dependencies packed at their pnpm store path cannot resolve after install.
   return (
     [...entries].some((entry) => entry.startsWith(`package/${PNPM_STORE}/`)) ||
     listBundleDependencies(JSON.parse(Buffer.concat(manifest).toString("utf8"))).some(
@@ -47,8 +90,6 @@ async function lstatIfPresent(target: string) {
   });
 }
 
-// npm packs a linked bundle's dependencies under its pnpm store entry, where the relocated
-// bundle cannot resolve them. Bundles whose dependencies the root installs leave no such entry.
 async function hasStorePlacedDependencies(
   sourceDir: string,
   packedRoot: string,
@@ -99,7 +140,6 @@ async function stagePackage(
   const owned = await fs.lstat(destination);
   try {
     for (const entry of await fs.readdir(source)) {
-      // Installed dependencies are resolved separately; src/node_modules can be package code.
       if (entry === "node_modules") {
         continue;
       }
@@ -115,7 +155,6 @@ async function stagePackage(
         },
       });
     }
-    // Inventory only our disposable copy: it temporarily strips lifecycle scripts.
     const { files } = collectNpmPackInventory(destination, { timeoutMs });
     const retained = new Set(files);
     for (const file of files) {
@@ -137,7 +176,6 @@ async function stagePackage(
     }
     const staged = new Map(ancestors).set(destination, source);
     for (const dependency of await installedPackageDependencies(source, packageJson)) {
-      // A cycle can use an already staged ancestor through ordinary Node resolution.
       if (hasInstalledPackageAncestor(destination, dependency, staged)) {
         continue;
       }
@@ -171,7 +209,6 @@ async function stagePackage(
   }
 }
 
-// Complete only the private extracted archive. Source links and shared stores stay untouched.
 export async function materializeMissingBundledDependencies(
   sourceDir: string,
   packedRoot: string,
@@ -202,7 +239,6 @@ export async function materializeMissingBundledDependencies(
       if (!owner && !(await hasStorePlacedDependencies(sourceDir, packedRoot, name))) {
         continue;
       }
-      // npm may have packed a same-version root copy instead of the plugin's patched bytes.
       await fs.rm(destination, { recursive: true });
     }
     const packagePath = owner

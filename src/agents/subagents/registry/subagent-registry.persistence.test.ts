@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { announceSpy, createSubagentPersistenceRuntime, useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../../config/config.js";
@@ -31,11 +31,10 @@ import {
   listSubagentRunsForRequester,
   resetSubagentRegistryForTests,
   resumeSubagentRun,
-  testing,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-function makeRun(runId: string, overrides: Partial<SubagentRunFixture> = {}): SubagentRunRecord {
+function makeRun(runId: string, overrides: Partial<SubagentRunFixture>): SubagentRunRecord {
   return createCanonicalSubagentRunFixture({
     runId,
     childSessionKey: `agent:main:subagent:${runId}`,
@@ -163,7 +162,6 @@ describe("subagent registry persistence", () => {
       let timing: Promise<void> | undefined;
       try {
         await entered.promise;
-        // Start the real timing writer before destructive ownership is acquired.
         timing = persistSubagentSessionTiming(run, { sessionEntryCurrent: current.entryCurrent });
         await runSessionMutation({
           scope: storePath,
@@ -227,9 +225,12 @@ describe("subagent registry persistence", () => {
     },
   );
 
-  it("reloads waitable swarm collector completions after a gateway restart until retention expires", async () => {
+  it("restores waitable collector results and sweeps overdue sessions on startup", async () => {
     setRuntimeConfigSnapshot({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 1 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 1 } },
+        entries: { main: {}, worker: {} },
+      },
     });
     const completedAt = Date.now();
     const run = makeRun("run-swarm-restart", {
@@ -316,14 +317,20 @@ describe("subagent registry persistence", () => {
       pending: [],
     });
 
+    await resetSubagentRegistryForTests({ persist: false });
     vi.mocked(callGateway).mockClear();
     const clock = vi.spyOn(Date, "now").mockReturnValue(completedAt + 60_001);
     try {
-      await testing.sweepOnceForTests();
+      await activateSubagentRegistry(gateway.resolveGatewayContext);
+      await vi.waitFor(
+        () => {
+          expect(listSubagentRunsForRequester("agent:main:main")).toEqual([]);
+        },
+        { timeout: 5_000 },
+      );
     } finally {
       clock.mockRestore();
     }
-    // Retained cleanup owns only the recorded child incarnation, not execution replay.
     expect(callGateway).toHaveBeenCalledExactlyOnceWith({
       method: "sessions.delete",
       params: {
@@ -337,7 +344,6 @@ describe("subagent registry persistence", () => {
       timeoutMs: 10_000,
       assertDispatchCurrent: expect.any(Function),
     });
-    expect(listSubagentRunsForRequester("agent:main:main")).toEqual([]);
     expect(readPersistedRun(run.runId)).toBeUndefined();
   });
 

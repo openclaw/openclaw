@@ -1,4 +1,3 @@
-// Tests node process runner lifecycle and captured output.
 import { spawnSync as realSpawnSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fsSync from "node:fs";
@@ -90,7 +89,6 @@ describe("run-node script", () => {
       spawn,
       runRuntimePostBuild: skipRuntimePostBuild,
     });
-    // Lifecycle listeners attach in the spawn call stack, after async build/postbuild work.
     await Promise.race([childSpawned, outcome]);
     try {
       expect(child.listenerCount("exit")).toBe(1);
@@ -155,8 +153,6 @@ describe("run-node script", () => {
           "status",
         ],
       ]);
-      // The canonical profile owns metadata and both stamps; the local runner
-      // only invokes postbuild directly on its separate metadata-only path.
       expect(runRuntimePostBuild).not.toHaveBeenCalled();
       expect(fsSync.existsSync(lockDir)).toBe(false);
       expect(fakeProcess.listenerCount("exit")).toBe(0);
@@ -305,6 +301,38 @@ describe("run-node script", () => {
       } else {
         expect(runRuntimePostBuild).not.toHaveBeenCalled();
       }
+    },
+  );
+
+  it.for(["EACCES", "EROFS", "ENOSPC"])(
+    "preserves the source artifact failure before starting the CLI (%s)",
+    async (code, { tmp }) => {
+      const cause = Object.assign(new Error("fixture mkdir failure"), { code });
+      const spawn = vi.fn(() => createExitedProcess(0));
+      const result = runNodeCommand(tmp, {
+        args: ["users", "list", "--json"],
+        env: { OPENCLAW_FORCE_BUILD: "1", OPENCLAW_RUN_NODE_OUTPUT_LOG: "" },
+        fs: {
+          ...fsSync,
+          mkdirSync(dir) {
+            expect(dir).toBe(path.join(tmp, ".artifacts"));
+            throw cause;
+          },
+        },
+        spawn,
+      });
+      if (code === "ENOSPC") {
+        await expect(result).rejects.toBe(cause);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          code,
+          message: expect.stringContaining(`Cannot prepare source-runner artifacts (${code})`),
+        });
+        await expect(result).rejects.toSatisfy(
+          (error: unknown) => error instanceof Error && error.cause === cause,
+        );
+      }
+      expect(spawn).not.toHaveBeenCalled();
     },
   );
 
@@ -631,7 +659,6 @@ describe("run-node script", () => {
         OPENCLAW_VITEST_RUNTIME: "node",
       };
       await fs.writeFile(resolvePath(tmp, ROOT_SRC), "export const value = 2;\n");
-      // The first launcher's build signed these dirty inputs.
       writeBuildStamp({ cwd: tmp, inputSignature: resolveRunNodeInputSignature(deps, "build") });
       writeRuntimePostBuildStamp({
         cwd: tmp,

@@ -3,7 +3,6 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-/** Read-only owner-native outbound message lifecycle queries for run inspection. */
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
@@ -235,7 +234,6 @@ function hasTerminalCursor(
   return Boolean(executeSqliteQueryTakeFirstSync(db, query));
 }
 
-/** Count retained owner-native outbound lifecycle records for one run. */
 export function countOutboundMessageAuditEventsForRunInDatabase(
   db: EngineConnection,
   params: {
@@ -267,7 +265,6 @@ export function countOutboundMessageAuditEventsForRunInDatabase(
   return terminalCount + countOutboundMessageProgressForRunInDatabase(db, params);
 }
 
-/** Page retained owner-native outbound lifecycle records in decision order. */
 export function pageOutboundMessageAuditEventsForRunInDatabase(
   db: EngineConnection,
   params: {

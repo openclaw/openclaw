@@ -19,9 +19,10 @@ it("renders a full footer from a reply usage snapshot", async () => {
     contextUsedTokens: 204000,
     usage: { input: 204000, output: 15, cacheRead: 0, cacheWrite: 0, total: 204015 },
     turnUsd: 0.03771985,
+    durationMs: 45_000,
   };
   const text =
-    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}";
+    "{model.display_name}|{model.reasoning}|{state.fast_mode}|{model.is_fallback}|{context.pct_used}|{context.max_tokens}|{cost.turn_usd}|{timing.duration_ms|durms}";
   const line = await resolveResponseUsageLine({
     preparePricing: () => captureModelCostPricing({}, "/synthetic/usage-contract-agent"),
     config: {
@@ -36,7 +37,7 @@ it("renders a full footer from a reply usage snapshot", async () => {
     usage: replyUsageState.usage,
     replyUsageState,
   });
-  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985");
+  expect(line).toBe("claude-opus-4-6|medium|false|false|75|272000|0.03771985|45s");
 });
 const usageLine = "Usage: 12 in / 3 out";
 

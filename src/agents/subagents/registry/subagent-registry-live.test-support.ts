@@ -105,7 +105,6 @@ export function useSubagentRegistryFixture(options: { reuseDatabaseWorkers?: boo
         deleteOwnedWindows: true,
       }));
       if (removals.length) {
-        // Reused identities must lose their old transcript windows as well as their entries.
         await applySessionEntryLifecycleMutation({ ...target, removals, skipMaintenance: true });
       }
     }
@@ -129,7 +128,6 @@ export function useSubagentRegistryFixture(options: { reuseDatabaseWorkers?: boo
   });
 
   beforeEach(async () => {
-    // Retained stores still belong to the previous case until its cleanup succeeds.
     if (tempStateDir !== null) {
       throw new Error("Previous registry fixture cleanup is incomplete");
     }
@@ -158,7 +156,6 @@ export function useSubagentRegistryFixture(options: { reuseDatabaseWorkers?: boo
       }
     };
     await collectFailure(() => settle(false));
-    // Preserve stores and their environment while detached delivery still owns them.
     if (getActiveGatewayRootWorkCount() === 0) {
       await collectFailure(async () => {
         await resetSubagentRegistryForTests({ persist: options.reuseDatabaseWorkers === true });
@@ -169,7 +166,6 @@ export function useSubagentRegistryFixture(options: { reuseDatabaseWorkers?: boo
         }
         clearRuntimeConfigSnapshot();
         if (tempStateDir && !options.reuseDatabaseWorkers) {
-          // Resource cleanup finished; removal failure must not retain a retired owner.
           const stateDir = tempStateDir;
           await collectFailure(() =>
             fs.rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),

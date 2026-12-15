@@ -26,7 +26,6 @@ vi.mock("../../gateway/model-auth-refresh.js", () => ({
 }));
 
 const { handleLoginCommand } = await import("./commands-login.js");
-// Cold handler imports are setup work, not part of the login authorization deadline.
 await import("./commands-core.js");
 await import("./commands-handlers.runtime.js");
 
@@ -257,6 +256,27 @@ it("cancels pending provider login with the initiating chat turn", async () => {
   await runLogin({ opts: options });
   expect(providerSignal?.aborted).toBe(true);
   expect(options.onBlockReply).not.toHaveBeenCalled();
+});
+
+it("adopts its ingress claim before waiting for provider sign-in", async () => {
+  const events: string[] = [];
+  runModelsAuthLoginFlowMock.mockImplementationOnce(async () => {
+    events.push("login");
+    return loginResult("openai:owner");
+  });
+  await runLogin({
+    opts: {
+      ...blockReplyOpts(),
+      turnAdoptionLifecycle: {
+        onAdopted: () => {
+          events.push("adopted");
+        },
+        onAbandoned: () => {},
+        onSettled: () => {},
+      },
+    },
+  });
+  expect(events).toEqual(["adopted", "login"]);
 });
 
 it.each(["dispatcher-less", "public", "owner-less"] as const)(

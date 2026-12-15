@@ -10,12 +10,16 @@ import {
   resolveConfigWidePluginMetadataSnapshot,
   resolveConfigWidePluginMetadataSnapshotAsync,
 } from "../config/io.plugin-metadata.js";
+import { defaultPayload } from "../infra/gateway-state-owner-record.js";
+import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
+import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { migrateLegacyConfigMachineState } from "../infra/state-migrations.config-machine-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import * as machineState from "../state/config-machine-state.js";
 import { StateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -315,6 +319,34 @@ it("preserves database-family bytes during ambient artifact-preserving async ins
   expect(familyHashes(databasePath)).toEqual(before);
 });
 
+it("reads newly committed plugin metadata in the owning Gateway without a startup inspection", async () => {
+  const env = environment();
+  const databasePath = await seed(env, index());
+  const owner = acquireGatewayStateOwner({
+    databasePath,
+    payload: { ...defaultPayload(databasePath), role: "gateway" },
+  });
+  const inspection = vi.spyOn(sqliteInspection, "runSqliteReadOnlyOperation");
+  try {
+    for (const message of ["first commit", "second commit"]) {
+      writeConfigMachineState(
+        "plugins.installedIndex",
+        { revision: 1, index: index(message) },
+        { env },
+      );
+      await withoutMainThreadSql(async () => {
+        const loaded = await withLiveStateReads(() =>
+          withPluginCache(createPluginCache(), () => readPersistedInstalledPluginIndex({ env })),
+        );
+        expect(loaded?.diagnostics).toEqual([{ level: "warn", message }]);
+      });
+    }
+    expect(inspection).not.toHaveBeenCalled();
+  } finally {
+    owner.release();
+  }
+});
+
 it("reads committed live startup metadata without space for a database snapshot", async () => {
   const env = environment();
   const databasePath = await seed(env, index());
@@ -427,7 +459,6 @@ it("reads committed live startup metadata without space for a database snapshot"
     ).rejects.toBeInstanceOf(SqliteSchemaVersionError);
   } finally {
     if (writer.connected) {
-      // Child-owned disconnect preserves Node's process-and-pipes close event.
       writer.send("close");
     }
     const [code] = await closed;
@@ -560,7 +591,6 @@ it("keeps captured async policy and inventory in pinned roots after a concurrent
   const reading = withPluginInstallRoots(resolvePluginInstallRoots(env), inspect);
   try {
     await Promise.race([captured.promise, reading]);
-    // This writer runs outside the suspended inspection's async context.
     writeConfigMachineState("plugins.bundledDiscovery", "allowlist", { env });
     writeConfigMachineState(
       "plugins.installedIndex",
@@ -575,7 +605,6 @@ it("keeps captured async policy and inventory in pinned roots after a concurrent
       diagnostics: [{ level: "warn", message: "captured ledger" }],
     });
     expect(bundledDiscovery.readBundledDiscoveryModeMemoized(env)).toBe("allowlist");
-    // An escaped descendant cannot replace its closed snapshot with live policy.
     writeConfigMachineState("plugins.bundledDiscovery", "compat", { env });
     afterCleanup.resolve();
     await expect(descendant).rejects.toThrow(StateDatabaseReadAdmissionInvalidatedError);

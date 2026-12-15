@@ -1,5 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/bench-dynamic-validators.mts <jit|aot> [iterations] [warmup] [fixture]
-// Compare five interleaved fresh baseline/candidate processes per fixture; the default runs all fixtures.
 import type { JsonSchemaType } from "@modelcontextprotocol/client";
 
 type Input = Record<string, unknown>;
@@ -23,14 +21,12 @@ if (
 if (fixture && !names.includes(fixture)) {
   throw new Error(`Unknown fixture: ${fixture}`);
 }
-// This proof entry supplies the same build facts as the standalone compiler bootstrap.
 Reflect.set(globalThis, "__openclawStandaloneBuildInfo", {
   mode: profile,
   openclaw: { version: "validator-benchmark" },
   bun: { version: "validator-benchmark" },
 });
 if (profile === "aot") {
-  // Match the standalone bootstrap when comparing the previous TypeBox fallback.
   const { Settings } = await import("typebox/system");
   Settings.Set({ useAcceleration: false });
 }

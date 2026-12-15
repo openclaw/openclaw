@@ -3,7 +3,6 @@ import type { SessionPatch, SessionPatchResult } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 
-/** Translate a committed patch receipt into the row fields its write confirmed. */
 export function projectSessionPatchRowFields(
   patch: SessionPatch,
   result: SessionPatchResult,
@@ -51,6 +50,7 @@ export function projectSessionPatchRowFields(
     "icon",
     "color",
     "category",
+    "snoozedUntil",
     "boardPresentation",
     "boardFace",
   ] as const) {

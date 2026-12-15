@@ -1,6 +1,6 @@
 ---
 title: Native local personal identity proposal
-summary: "Proposal for verified personal admission in a local native app without changing shared or device identity."
+summary: "Not planned: proposal for verified personal admission in a local native app over loopback. Use a saved Tailscale Serve Gateway instead."
 read_when:
   - Reviewing native personal identity and local Primary adoption
   - Designing device-bound continuation of verified Gateway admission
@@ -8,9 +8,23 @@ read_when:
 
 # Native local personal identity proposal
 
-**Status: contributor proposal for Core review, not an implemented or accepted authentication contract.**
+**Status: not planned.** This proposal is kept as a record. It is not an implemented or accepted authentication contract, and it defines no usable endpoint, credential format, or configuration option.
 Part of [native personal identity umbrella #162164](https://github.com/openclaw/openclaw/issues/162164).
-This document changes no runtime behavior and defines no usable endpoint, credential format, or configuration option.
+
+## Outcome
+
+Personal identity in native apps shipped without a new credential:
+
+- iOS ([#163765](https://github.com/openclaw/openclaw/pull/163765)), Windows Companion ([openclaw-windows-node#1989](https://github.com/openclaw/openclaw-windows-node/pull/1989)) and the macOS app for saved Gateways ([#210053](https://github.com/openclaw/openclaw/pull/210053)) have a per-Gateway **Sign in with my Tailscale account** setting. It is off by default. When it is on, chat and the embedded Dashboard stop sending the Gateway's shared token, so the Gateway's existing Tailscale Serve admission (`tailscale whois`) identifies the person. A refusal is shown as-is; the app never retries with the shared secret.
+- A paired device that connects through Tailscale Serve already keeps the verified person ([#209538](https://github.com/openclaw/openclaw/pull/209538)).
+
+The device-bound continuation credential and loopback TLS pinning proposed below are not planned. They add a new issuer, credential store, revocation policy, and certificate-rotation path to identify a person on the machine's own local connection, and that local connection also carries the node, Talk, and local Gateway lifecycle.
+
+To get personal identity on a Mac's own Gateway today, enable Tailscale Serve for it, add the Mac's own Serve URL (`https://<host>.ts.net`) as a saved Gateway, and turn on **Sign in with my Tailscale account** for that entry. The local Primary connection keeps using loopback and the shared owner.
+
+Revisit this only if people who cannot use the saved-Gateway route need personal identity on the local Primary connection.
+
+The original proposal follows.
 
 ## User problem and intended outcome
 

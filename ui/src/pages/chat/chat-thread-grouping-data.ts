@@ -20,6 +20,7 @@ import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
   assistantGroupIsIndependentBoundary,
   assistantMessageIsAutomationResult,
+  assistantMessageIsDeliveredSend,
   chatItemStartsDisplayTurn,
   chatItemStartsUserTurn,
   hasForwardedSource,
@@ -29,6 +30,7 @@ import {
 } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
+import { extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 type GroupingPreparation = {
   resolveMessageDisplayMarkdown: typeof import("../../lib/chat/message-display.ts").resolveMessageDisplayMarkdown;
@@ -44,23 +46,16 @@ type ReplyState = {
   turnSource?: MessageGroup["replyTurnSource"];
 };
 
-/** Transcript facts that outlive the rendered subset of rows. */
 export type ReplyAttributionContext = {
-  /** Every transcript row, including those a search hides from `items`. */
   items?: ChatItem[];
-  /** People the session row lists, keyed by `sessionParticipantIdentityKey`. */
   people?: readonly string[];
-  /** Key of the signed-in viewer, who authors local user messages without a sender. */
   localPerson?: string;
-  /** Receives the transcript-wide attribution facts. */
   facts?: ReplyAttributionFacts;
 };
 
 export type ReplyAttributionFacts = {
   people?: ReadonlySet<string>;
-  /** Prompts per persisted user-turn run; a repeated run has no single prompt. */
   prompts?: ReadonlyMap<string, number>;
-  /** Runs whose shown replies answer the prompt that started them. */
   currentReplies?: ReadonlySet<string>;
 };
 
@@ -69,7 +64,6 @@ const groupedSegments = new WeakMap<
   { inputs: unknown[]; items: Array<ChatItem | MessageGroup> }
 >();
 
-/** Search hides rows, not turns: a row after a hidden turn start never joins the group before it. */
 function rowsAfterHiddenTurns(items: ChatItem[], context: ChatItem[]): Set<string> {
   const visible = new Set(items.map((item) => item.key));
   const rows = new Set<string>();
@@ -125,7 +119,6 @@ function groupChatItems(
           );
     if (grouped !== cached?.items) {
       const segment = { inputs, items: grouped };
-      // Hidden or retained source objects must not keep overlapping old snapshots alive.
       for (const item of source) {
         const message = asRecord(item.message);
         if (message) {
@@ -138,7 +131,6 @@ function groupChatItems(
         }
       }
     }
-    // Attribution is transcript-wide and must never annotate cached local groups.
     for (const item of grouped) {
       result.push(item.kind === "group" ? { ...item } : item);
     }
@@ -157,8 +149,6 @@ function groupChatItems(
     ) {
       const normalized = normalizeMessage(previous.message);
       const role = normalizeRoleForGrouping(normalized.role);
-      // A visible non-user row guarantees a grouping and duplicate boundary.
-      // Keep hidden rows and consecutive inputs together for the canonical grouper.
       if (
         role !== "user" &&
         (role !== "assistant" ||
@@ -196,22 +186,14 @@ export function groupPreparedChatMessages(
   const context = replyContext.items
     ? groupChatItems(replyContext.items, preparation, visibleReasoning, undefined, showReasoning)
     : result;
-  /**
-   * Reply context comes from the full transcript, not the rendered rows: search
-   * renders a subset that can drop the other speaker or the prompt a reply answers.
-   */
   const { people: sessionPeople, localPerson } = replyContext;
   const people = new Set(sessionPeople);
   const untypedSenders: SenderIdentity[] = [];
-  // reply_to_current names the prompt that started the run. Only the persisted
-  // user-turn run identity resolves it; an ambiguous owner stays unresolved.
   const runPrompts = new Map<string, MessageGroup["messages"][number] | null>();
   const promptCounts = new Map<string, number>();
   const stateBefore = new Map<string, ReplyState>();
   let state: ReplyState = {};
   for (const item of context) {
-    // System notices and projected/forwarded inputs own turns too. Clear the
-    // previous prompt before recording reply state for their output.
     if (chatItemStartsUserTurn(item) && !(item.kind === "group" && item.role === "user")) {
       state = {};
     }
@@ -232,8 +214,6 @@ export function groupPreparedChatMessages(
           promptCounts.set(runId, (promptCounts.get(runId) ?? 0) + 1);
         }
       }
-      // A local message carries no sender metadata: its author is the signed-in
-      // viewer, one person for counting, never a name for this message.
       if (item.sender?.identity) {
         people.add(sessionParticipantIdentityKey(item.sender.identity));
       } else if (item.sender) {
@@ -241,25 +221,15 @@ export function groupPreparedChatMessages(
       } else if (!item.senderSession && localPerson) {
         people.add(localPerson);
       }
-      // A sender-less user group clears attribution: no chip is safer than
-      // mislabeling the reply as addressed to the previous participant.
       const last = item.messages.at(-1);
       state = { sender: item.sender, message: item.sender ? last : undefined, turnSource: last };
     } else if (
       item.role === "assistant" &&
       (hasForwardedSource(item) || assistantGroupIsIndependentBoundary(item))
     ) {
-      // Forwarded input starts a turn without a local human reply recipient.
       state = {};
     }
   }
-  // Untyped senders resolve after every typed person is known, so order never splits one.
-  /**
-   * Keys a sender without a typed identity by its id alone; names change, ids do
-   * not. The Gateway stores a profile user's id as `senderId` (typed identities
-   * persist only when their id equals it), so an untyped id that matches a
-   * counted profile is that person. Any other untyped id is its own person.
-   */
   for (const sender of untypedSenders) {
     if (!sender.id) {
       people.add(JSON.stringify(["sender-label", sender.username ?? sender.name ?? ""]));
@@ -272,15 +242,12 @@ export function groupPreparedChatMessages(
         : JSON.stringify(["sender", sender.id]),
     );
   }
-  // Automatic attribution is only useful when several people share the thread.
   const shared = people.size >= 2;
   const currentReplies = new Set<string>();
   if (replyContext.facts) {
     Object.assign(replyContext.facts, { people, prompts: promptCounts, currentReplies });
   }
 
-  // Rows outside the context (live output) take the state of the next row that
-  // has one, or the transcript end.
   const states: ReplyState[] = [];
   let next: ReplyState = state;
   for (let index = result.length - 1; index >= 0; index -= 1) {
@@ -301,7 +268,6 @@ export function groupPreparedChatMessages(
       item.replyPreviousMessageId = previousMessageId;
     }
     if (item.kind === "group") {
-      // Excerpts are redundant only when their source is in the displayed projection.
       if (item.role === "user" || item.role === "assistant") {
         for (const source of item.messages) {
           if (source.hasVisibleContent) {
@@ -309,14 +275,14 @@ export function groupPreparedChatMessages(
           }
         }
       }
-      // Every strip follows the thread: an unattributed source is "You" only in 1:1.
       if (shared) {
         item.replyShared = true;
       }
       if (
         item.role !== "assistant" ||
         hasForwardedSource(item) ||
-        assistantGroupIsIndependentBoundary(item)
+        assistantGroupIsIndependentBoundary(item) ||
+        item.messages.some((source) => assistantMessageIsDeliveredSend(source.message))
       ) {
         continue;
       }
@@ -333,7 +299,6 @@ export function groupPreparedChatMessages(
       if (currentSource) {
         item.replyCurrentSource = currentSource;
       }
-      // A completion receipt keeps its place in the turn without answering the prompt.
       if (
         shared &&
         item.messages.every((entry) => messageSubagentCompletions(entry.message).length > 0)
@@ -392,7 +357,8 @@ function groupChatItemSegment(
   let currentUserTurnIdentity: string | null = null;
   let currentReplyTargetKey: string | null = null;
 
-  for (const prepared of prepareMessagesForGrouping(items)) {
+  const preparedItems = prepareMessagesForGrouping(items);
+  for (const [index, prepared] of preparedItems.entries()) {
     if (prepared.kind !== "message") {
       if (currentGroup) {
         result.push(currentGroup);
@@ -420,13 +386,9 @@ function groupChatItemSegment(
           Boolean(normalized.senderSession),
         )) &&
       Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim());
-    // Saved reasoning stays visible until its live owner retires the receipts.
-    // Mixed answers retain assistant ownership; forwarded narration needs an
-    // explicit answer before gaining its own display-turn boundary.
-    // Classify after content projection; prepared outcomes may outlive their blocks.
     const visibleContent = resolveMessageVisibleContent(item.message, normalized);
     const hasPreparedActivity =
-      normalizedRole === "assistant" &&
+      (normalizedRole === "assistant" || record?.customType === "subagent-delivery-failed") &&
       visibleContent === "none" &&
       preparation.hasVisiblePreparedActivity(item.message);
     const role =
@@ -446,8 +408,6 @@ function groupChatItemSegment(
         visibleContent === "non-text" ||
         Boolean(preparation.resolveMessageDisplayMarkdown(item.message, normalized).trim()),
     };
-    // Projection can remove the last tool block, leaving only hidden thinking.
-    // Keep recorded interruptions/errors, which have their own visible outcome.
     if (
       role === "assistant" &&
       !source.hasVisibleContent &&
@@ -463,9 +423,6 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    // Independent sends own separate elapsed boundaries; consecutive steers
-    // before any output keep their target run's original start. Do not stamp
-    // user runIds onto groups: reply-less activity pooling uses that field.
     const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
     const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
     const replyTargetKey =
@@ -483,10 +440,21 @@ function groupChatItemSegment(
         currentGroup.visibleContent,
       ) !== preparation.assistantMessageKind(item.message, visibleContent);
 
+    const next = preparedItems[index + 1];
+    const nextMessage = next?.kind === "message" ? next : undefined;
+    const view = nextMessage?.normalized.content[0];
+    const startsViewActivity =
+      role === "tool" &&
+      view?.type === "plugin_view" &&
+      extractToolMessageRefs(item.message).some(
+        (ref) =>
+          ref.id === view.toolCallId && ref.runId === transcriptRunId(nextMessage?.item.message),
+      );
+
     if (
       !currentGroup ||
+      startsViewActivity ||
       startsProjectedTurn ||
-      // Each automation input owns a turn, including old rows without a projected marker.
       Boolean(
         readAutomationRun(item.message) ||
         readAutomationRun(currentGroup.messages[0]?.message) ||
@@ -519,6 +487,7 @@ function groupChatItemSegment(
       currentGroup = {
         kind: "group",
         key: `group:${role}:${item.key}`,
+        ...(startsViewActivity ? { startsActivityGroup: true as const } : {}),
         role,
         senderLabel,
         ...(normalized.senderSession ? { senderSession: normalized.senderSession } : {}),

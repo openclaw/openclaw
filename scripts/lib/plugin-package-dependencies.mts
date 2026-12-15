@@ -1,4 +1,3 @@
-// Collects runtime dependency specs from bundled plugin packages.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +8,6 @@ type RuntimeDependencyPackageJson = {
   optionalDependencies?: Record<string, unknown>;
 };
 
-/** Collect dependencies and optionalDependencies needed at plugin runtime. */
 export function collectRuntimeDependencySpecs(packageJson: RuntimeDependencyPackageJson = {}) {
   return new Map(
     [
@@ -21,7 +19,6 @@ export function collectRuntimeDependencySpecs(packageJson: RuntimeDependencyPack
   );
 }
 
-/** Extract an npm package name from a bare module specifier. */
 export function packageNameFromSpecifier(specifier: string) {
   if (
     typeof specifier !== "string" ||
@@ -80,7 +77,6 @@ function readPluginPackages(bundledPluginsDir: string, { ref }: PackageSourceOpt
     }));
 }
 
-/** Collect runtime dependency specs across bundled plugin packages and note conflicts. */
 export function collectBundledPluginPackageDependencySpecs(
   bundledPluginsDir: string,
   options: PackageSourceOptions = {},
@@ -91,8 +87,6 @@ export function collectBundledPluginPackageDependencySpecs(
   >();
 
   for (const { pluginId, packageJson } of readPluginPackages(bundledPluginsDir, options)) {
-    // External official plugins own isolated npm projects, so their dependency
-    // specs do not need to match packages bundled into the root distribution.
     if (packageJson.openclaw?.build?.bundledDist === false) {
       continue;
     }

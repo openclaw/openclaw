@@ -1,16 +1,3 @@
-/**
- * Microsoft Teams owner preparation benchmark; no Gateway, network, or disk writes.
- * Run this same script against each source checkout with dependencies installed:
- * node --import ./scripts/tsx.mjs scripts/perf/msteams-json-clone-measure.ts --root <checkout>
- * Or --bundle <file.mjs>: bundle exports from src/plugin-sdk/runtime-store.ts,
- * pending-uploads-fs.ts, polls.ts and src/plugin-state/plugin-store-validation.ts.
- * Add --allocations for a separate sampled-allocation pass (including collected objects).
- * Defaults to 2,000 operations per scenario; override with --iterations <count>.
- * The synthetic store uses the real synchronous JSON validator/serializer and
- * detached reads, excluding worker/SQLite latency. Counts are collected separately
- * from timing; redundant serialization bytes are bytes copied before store admission.
- * Upload counts include only chunk rows, excluding retained metadata normalization.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -68,7 +55,6 @@ function openStore({ namespace }: { namespace: string }) {
   };
   return {
     async register(key: string, value: unknown) {
-      // Match the production register owner's capture before its first await.
       const json = serializePluginStoreJson({
         value,
         label: "benchmark value",
@@ -98,7 +84,6 @@ function openStore({ namespace }: { namespace: string }) {
   };
 }
 
-// Seed the named runtime slot with only the capabilities exercised by these owners.
 const runtime = {
   state: {
     resolveStateDir: () => path.join(root, ".local", "msteams-json-clone-measure"),

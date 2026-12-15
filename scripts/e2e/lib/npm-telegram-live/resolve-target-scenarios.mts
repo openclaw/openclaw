@@ -38,8 +38,6 @@ function resolveFrozenTelegramCommandScenario(sourceRoot: string): string | unde
   if (!hasExplicitDenial) {
     return undefined;
   }
-  // Target source selects a known contract; only trusted tooling supplies executable YAML.
-  // Retire this projection when no supported frozen release returns explicit denials.
   const trusted = readFileSync(path.join(TRUSTED_ROOT, REPEATED_COMMAND_SCENARIO), "utf8");
   if (trusted.split(SILENT_DENIAL).length !== 2 || trusted.includes(EXPLICIT_DENIAL)) {
     throw new Error("trusted Telegram repeated-command denial action changed");
@@ -49,8 +47,6 @@ function resolveFrozenTelegramCommandScenario(sourceRoot: string): string | unde
 
 function resolveFrozenTelegramContextScenario(sourceRoot: string): string | undefined {
   const report = readSource(sourceRoot, "src/auto-reply/reply/commands-context-report.ts");
-  // Only the known legacy default selects list. Current targets must still
-  // prove the bare command's card; never select a fixture based on a live reply.
   if (!report?.includes('if (!sub || sub === "help") {')) {
     return undefined;
   }

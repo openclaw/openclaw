@@ -1,6 +1,5 @@
 import { expect, vi } from "vitest";
 
-// Load one native migration graph before the suite and after resetModules.
 export async function importStateMigrationFixtureGraph() {
   const sessionMeta = await import("../acp/runtime/session-meta-readonly.js");
   const agentScope = await import("../agents/agent-scope.js");

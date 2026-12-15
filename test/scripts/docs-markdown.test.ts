@@ -26,6 +26,24 @@ function expectVisible(document: ReturnType<typeof parseDocsDocument>, line?: nu
 }
 
 describe("docs Markdown rendering", () => {
+  it("makes preserved source fragments real targets without replacing localized IDs", () => {
+    const outline =
+      '---\nx-i18n:\n  source_headings: ["## Modes", "## Modes", "### Search"]\n---\n';
+    const { html, document } = render(
+      outline + '## 模式\n\n## 设置\n\n### 查找\n\n<a id="search" />',
+    );
+    expect(render(outline + "## 模式\n\n### 设置\n\n## 查找").html).not.toMatch(
+      /id="(?:modes(?:-[12])?|search)"/,
+    );
+    expect(html).toMatch(
+      /<h2 [^>]*id="%E6%A8%A1%E5%BC%8F"[^>]*>[^]*?<span id="modes"[^>]*><\/span>[^]*?模式<\/h2>/,
+    );
+    expect(html).toContain('<span id="modes-1"');
+    expect(document.ids.filter((id: string) => id === "search")).toHaveLength(1);
+    expect(html).not.toContain('<span id="search"');
+    expect(render(outline + "## 模式").document.ids).not.toContain("modes");
+  });
+
   it("preserves nested fence indentation with CRLF", () => {
     const body = '{\n  "features": {\n    "example": "<Tab title=\\"literal\\">"\n  }\n}';
     const yaml = "app:\n  scopes:\n    - chat:write\n  description: |\n    Nested content";
@@ -61,6 +79,49 @@ describe("docs Markdown rendering", () => {
     );
 
     expect(document.ids).toEqual(ids);
+  });
+
+  it("counts duplicate accordion IDs after joining apostrophe suffixes", () => {
+    const accordions = ["Can't find a user's key", "Cant find a users key"].map(
+      (title) => `<Accordion title="${title}">Details</Accordion>`,
+    );
+    expect(parseDocsDocument(accordions.join("\n\n")).ids).toEqual([
+      "cant-find-a-users-key",
+      "cant-find-a-users-key-1",
+    ]);
+  });
+
+  it("keeps authored IDs and omits ambiguous heading aliases", () => {
+    const document = parseDocsDocument(
+      [
+        '<a id="setup"></a>',
+        "## Setup!",
+        "## Gateway!",
+        '<Accordion id="gateway" title="More">',
+        "## Retry!",
+        "</Accordion>",
+        "## Retry?",
+        "## Cache!",
+      ].join("\n\n"),
+    );
+    const aliases = document.tokens
+      .filter((token) => token.type === "heading_open" && token.meta?.anchorAlias)
+      .map((token) => [token.attrGet("id"), token.meta?.anchorAlias]);
+
+    expect(document.ids.toSorted((left, right) => left.localeCompare(right, "en"))).toEqual([
+      "cache",
+      "cache!",
+      "gateway",
+      "gateway!",
+      "retry!",
+      "retry%3F",
+      "setup",
+      "setup!",
+    ]);
+    expect(document.collisions).toEqual(
+      ["setup", "gateway", "retry"].map((id) => ({ id, reason: "compatibility alias collision" })),
+    );
+    expect(aliases).toEqual([["cache!", "cache"]]);
   });
 
   it.each(["html", "jsx"])("keeps quoted list fences after multiline %s", (kind) => {

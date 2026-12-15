@@ -10,7 +10,6 @@ import {
 const CODEX_TURN_ABORT_MARKER_START = "<turn_aborted>";
 const CODEX_TURN_ABORT_MARKER_END = "</turn_aborted>";
 
-/** Tracks actual native items for explicit terminal-tool batching. */
 export function updateActiveTurnItemIds(
   notification: CodexServerNotification,
   activeItemIds: Set<string>,
@@ -70,7 +69,6 @@ export function isTerminalTurnStatus(status: string | undefined): boolean {
   return status === "completed" || status === "interrupted" || status === "failed";
 }
 
-/** Detects Codex's interrupted-turn marker, not user-authored copies of it. */
 export function isCodexTurnAbortMarkerNotification(
   notification: CodexServerNotification,
   options: { currentPromptText?: string } = {},
@@ -105,7 +103,6 @@ export function readCodexNotificationItem(
     : undefined;
 }
 
-/** Reads the stable call id from a model-emitted raw tool item. */
 export function readRawResponseToolCallId(
   notification: CodexServerNotification,
 ): string | undefined {

@@ -1,11 +1,3 @@
-/**
- * Owner microbenchmark for cron source-kind checks and progress diff-stat equality.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/source-kind-progress-equality-measure.ts
- * Add --allocations for a separate sampled-allocation pass (includes collected objects).
- * --cron-owner /absolute/base.ts and --progress-owner /absolute/base.ts load saved
- * base owner sources through the same import graph, without a second installation.
- * Run base/candidate in alternating order; fixtures/imports/warmup are not measured.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";

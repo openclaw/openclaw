@@ -1,4 +1,3 @@
-// Codex tests cover plugin thread config plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CodexAppInventoryCache,
@@ -723,8 +722,6 @@ describe("Codex plugin thread config", () => {
           return {
             config: {
               apps: {
-                // Managed defaults can outlive a tool or remain after a local
-                // null/delete. Neither state may make the whole app disappear.
                 linear: appConfig,
               },
             },
@@ -2105,7 +2102,6 @@ describe("Codex plugin thread config", () => {
       { apps: { calendar: { tools: { read: { enabled: true } } } } },
       { apps: { calendar: { tools: { ["__proto__"]: { approval_mode: "auto" } } } } },
     );
-    // Only own properties reach the native JSON request.
     const wireConfig = JSON.stringify(config);
     expect(JSON.parse(wireConfig)).toEqual({
       apps: {
@@ -2506,7 +2502,6 @@ function createReadyCalendarRequest() {
     throw new Error(`unexpected request ${method}`);
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("missing configured plugins", () => {
   it.each([
@@ -2550,7 +2545,6 @@ describe("missing configured plugins", () => {
         marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
         destructiveApprovalMode: "ask",
       });
-      // Even an app display name matching the missing entry follows account policy.
       expect(result.policyContext.apps["account-app"]).toMatchObject({
         source: "account",
         allowDestructiveActions: true,

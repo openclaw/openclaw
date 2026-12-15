@@ -3,7 +3,6 @@ import { ClawHubDownloadabilitySchema, ClawHubSelectedReleaseSchema } from "./cl
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Skill registry detail, latest version, metadata, and owner info. */
 const SkillRegistrySetupSchema = Type.Array(
   closedObject({
     key: NonEmptyString,

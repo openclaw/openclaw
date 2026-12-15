@@ -33,7 +33,6 @@ function createBasetenThinkingWrapper(
 ): ProviderWrapStreamFnContext["streamFn"] {
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
-    // Standalone completions use dispatch aliases; the source API owns wire policy.
     if (model.provider !== "baseten" || (ctx.sourceApi ?? model.api) !== "openai-completions") {
       return underlying(model, context, options);
     }
@@ -58,7 +57,6 @@ function createBasetenThinkingWrapper(
       options?.reasoning ??
       (ctx.thinkingLevel === "adaptive" ? "max" : ctx.thinkingLevel) ??
       (optIn ? "off" : undefined);
-    // Resolve before serialization so scalar effort agrees with the opt-in toggle.
     return streamWithPayloadPatch(
       underlying,
       model,
@@ -70,14 +68,11 @@ function createBasetenThinkingWrapper(
           normalizedModelId === "deepseek-ai/deepseek-v4-pro" ||
           normalizedModelId === "deepseek-ai/deepseek-v4-pro-0813"
         ) {
-          // DeepSeek defaults on; only explicit off may remove required replay metadata.
           normalizeOpenAICompatibleReasoningReplay(payload, {
             thinkingEnabled: thinkingLevel !== "off",
             stripAssistantMessagesOnly: true,
             replaceNullReasoningContent: true,
           });
-          // The current Pro endpoint requires this envelope whenever scalar effort is present,
-          // and rejects an enabled envelope next to effort "none".
           if (
             normalizedModelId === "deepseek-ai/deepseek-v4-pro-0813" &&
             payload.reasoning_effort !== undefined

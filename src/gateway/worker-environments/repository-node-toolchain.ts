@@ -1,7 +1,6 @@
 import { NODE_TOOLCHAIN_INSTALL_SH } from "./node-toolchain.js";
 import { REPOSITORY_NODE_REQUIREMENT_SOURCE } from "./repository-node-requirement.generated.js";
 
-/** Runs inside the supported bootstrap Node, before any repository setup command. */
 export const PREPARE_REPOSITORY_NODE_JS = `async (workspaceDir, homeDir, machineHome, reusePrepared = false) => {
   if (process.platform !== "linux" || !["x64", "arm64"].includes(process.arch)) return;
   const fs = require("node:fs");

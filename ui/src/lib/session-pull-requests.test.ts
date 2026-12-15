@@ -195,7 +195,6 @@ describe("session pull request snapshot store", () => {
       taskPullRequests: [retained],
       taskPullRequestCount: 1,
     });
-    // Passive state chips keep richer retained details until the verified state changes.
     const chip = (state: string) => ({ ...task(1), pullRequest: { ...task(1), state } });
     for (const [state, expected] of [
       ["open", retained],

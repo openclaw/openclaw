@@ -38,7 +38,6 @@ export default definePluginEntry({
         if (context.agentId !== workspace.agentId) {
           return undefined;
         }
-        // File Transfer owns the binding, including after its service reloads.
         const config = api.runtime.config.current();
         const workspaces = asOptionalRecord(
           config.plugins?.entries?.["file-transfer"]?.config?.workspaces,
@@ -59,6 +58,7 @@ export default definePluginEntry({
     }
     const unregister = registerSandboxBackend("openshell", {
       factory: createOpenShellSandboxBackendFactory({
+        config: api.config,
         pluginConfig,
       }),
       manager: createOpenShellSandboxBackendManager({
@@ -66,7 +66,6 @@ export default definePluginEntry({
       }),
       resolveWorkdir: () => pluginConfig.remoteWorkspaceDir,
     });
-    // Eager CLI registrations must retire even if Gateway services never start.
     api.lifecycle.registerRuntimeLifecycle({
       id: "openshell-sandbox-cleanup",
       cleanup: ({ reason, sessionKey, runId }) => {

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import {
@@ -28,13 +29,58 @@ export function registerAlreadyCurrentUpdateTests() {
     it.each([
       {
         name: "a change despite a runtime security warning",
-        result: pluginResult({ changed: true }),
+        result: pluginResult({
+          changed: true,
+          reloadTargets: collectPluginReloadTargets(
+            {},
+            { example: { source: "git", gitCommit: "a" } },
+          ),
+        }),
         changed: true,
         detail: undefined,
         exitCode: 0,
       },
       {
-        // The existing updater's warning result is a note, not a failed step.
+        name: "a timestamp-only rewrite without requesting a restart",
+        result: pluginResult({
+          changed: false,
+          reloadTargets: collectPluginReloadTargets(
+            { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-28" } },
+            { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-29" } },
+          ),
+        }),
+        changed: false,
+        detail: undefined,
+        exitCode: 0,
+      },
+      {
+        name: "a switch to a bundled plugin after removing its install record",
+        result: pluginResult({
+          changed: true,
+          reloadTargets: collectPluginReloadTargets(
+            { example: { source: "git", gitCommit: "a" } },
+            {},
+          ),
+          sync: {
+            changed: true,
+            switchedToBundled: ["example"],
+            switchedToNpm: [],
+            warnings: [],
+            errors: [],
+          },
+        }),
+        changed: true,
+        detail: undefined,
+        exitCode: 0,
+      },
+      ...["an OpenClaw peer-link repair", "a stale npm-over-bundled removal"].map((name) => ({
+        name,
+        result: pluginResult({ changed: true, reloadTargets: [] }),
+        changed: true,
+        detail: undefined,
+        exitCode: 0,
+      })),
+      {
         name: "a warning note",
         result: pluginResult({
           status: "warning",
@@ -54,7 +100,7 @@ export function registerAlreadyCurrentUpdateTests() {
         name: "a required plugin failure without replacing the current core",
         result: pluginResult({ status: "error", reason: "fixture plugin update failed" }),
         changed: false,
-        detail: "fixture plugin update failed\nRun `openclaw plugins update --all` to retry.",
+        detail: "fixture plugin update failed",
         exitCode: 0,
       },
       {
@@ -62,15 +108,13 @@ export function registerAlreadyCurrentUpdateTests() {
         result: pluginResult({ status: "error" }),
         changed: false,
         detail:
-          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.\nRun `openclaw plugins update --all` to retry.",
+          "OpenClaw refused shared state schema mutation because another Gateway owns that state directory.",
         exitCode: 1,
       },
     ])("still maintains plugins with the serving code and records $name", async (expected) => {
       const { checkout, sha } = await repository();
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-      // The serving build was made from the target commit.
       vi.stubEnv("GIT_COMMIT", sha);
-      // The serving release's own `update plugins`: records its argv and prints its result.
       await fs.writeFile(
         path.join(checkout, "openclaw.mjs"),
         [
@@ -116,6 +160,12 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
+        if (expected.result.status === "error") {
+          expect(record?.origin.nextAction).toBeUndefined();
+          expect(plugins?.failureFacts).toContainEqual(
+            expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
+          );
+        }
       } finally {
         await closeOpenClawStateDatabaseAsync();
         closeOpenClawStateDatabaseForTest();

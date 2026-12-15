@@ -71,6 +71,7 @@ type PlacementStartupEntry = {
   readonly attachments: ChatAttachment[];
   readonly persistRecovery: boolean;
   readonly createdAt: number;
+  readonly attemptStartedAt: number;
   readonly scope: GatewayConnectionScope;
   readonly retainsConnection: () => boolean;
   readonly abort: AbortController;
@@ -212,7 +213,6 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "started") {
-          // An ACK owns delivery even if a new hello arrives before this continuation.
           const submission = buildInitialChatSubmission(
             entry.owner.sessionKey,
             {
@@ -244,7 +244,7 @@ export default function createApplicationPlacementStartupRuntime(
       });
   };
 
-  const start = (input: PlacementStartupInput) => {
+  const start = (input: PlacementStartupInput, attemptStartedAt = input.createdAt) => {
     if (input.recovery.phase === "creating") {
       return;
     }
@@ -282,12 +282,17 @@ export default function createApplicationPlacementStartupRuntime(
               recovery: input.recovery,
             },
       owner,
-      // Status reads must not rescan payloads or mint new attachment identities.
       attachments:
         input.displayAttachments ?? restoreChatApiAttachments(input.recovery.attachments),
       persistRecovery: input.persistRecovery,
       createdAt:
         existing?.owner.messageId === owner.messageId ? existing.createdAt : input.createdAt,
+      attemptStartedAt:
+        input.mode === "retry"
+          ? Date.now()
+          : existing?.owner.messageId === owner.messageId
+            ? existing.attemptStartedAt
+            : attemptStartedAt,
       scope,
       retainsConnection: capturePlacementStartupConnection(params.gateway, owner),
       abort: new AbortController(),
@@ -304,7 +309,10 @@ export default function createApplicationPlacementStartupRuntime(
     recovery: SessionPlacementRecovery,
     mode: SessionPlacementStartMode,
   ) =>
-    start({ recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt });
+    start(
+      { recovery, persistRecovery: entry.persistRecovery, mode, createdAt: entry.createdAt },
+      entry.attemptStartedAt,
+    );
 
   const handleGatewaySnapshot = (
     snapshot: ApplicationPlacementStartupDependencies["gateway"]["snapshot"],
@@ -321,9 +329,6 @@ export default function createApplicationPlacementStartupRuntime(
     if (!snapshot.client?.recoveryScopeReady || !snapshot.client.recoveryScope) {
       return;
     }
-    // Replace lifecycle bindings only after the same credential scope is validated.
-    // Attempted input reuses its key; the Gateway owns duplicate admission.
-    // Unsent incognito starts still belong to their interrupted dispatch's cleanup.
     for (const entry of entries.values()) {
       if (
         entry.work.kind !== "cancelled" &&
@@ -396,7 +401,7 @@ export default function createApplicationPlacementStartupRuntime(
         targetKind: entry.work.recovery.target.kind,
         phase,
         ...(startStatus ? { startStatus } : {}),
-        startedAt: entry.createdAt,
+        startedAt: entry.attemptStartedAt,
         initialTurn: buildPlacementStartupInitialTurn({
           recovery: entry.work.recovery,
           attachments: entry.attachments,
@@ -437,7 +442,6 @@ export default function createApplicationPlacementStartupRuntime(
         error,
         entry.persistRecovery,
       );
-      // Replace the owner before Stop leaves the browser; late active dispatch replies lose send authority.
       entry.work = { kind: "paused", recovery };
       retireEntry(entry, false);
       restartEntry(entry, recovery, "recover");
@@ -453,8 +457,6 @@ export default function createApplicationPlacementStartupRuntime(
         phase: "dispatching",
         messageId: reason === "rejected" ? generateUUID() : submission.messageId,
       };
-      // Rotate a known failed attempt atomically with its durable ownership.
-      // Late completion of the old key cannot retire or replace this attempt.
       if (
         entry.persistRecovery &&
         !writeSessionPlacementRecoveryIfAvailable(recovery, submission.messageId)

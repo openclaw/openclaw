@@ -18,7 +18,6 @@ function socketOwner(socketPath: string): number {
   ) {
     throw new Error("Signal socketPath must be a normalized absolute path without NUL bytes");
   }
-  // Keep within the smaller sockaddr_un limit used by supported POSIX hosts.
   if (Buffer.byteLength(socketPath) > 103) {
     throw new Error("Signal socketPath must be at most 103 UTF-8 bytes");
   }
@@ -71,8 +70,6 @@ async function validateDirectories(
     if (stat.uid !== uid && stat.uid !== 0) {
       throw new Error("Signal socketPath ancestors must belong to the current user or root");
     }
-    // A root-owned sticky temporary directory protects the user's private child from
-    // replacement by another uid. Other writable ancestors cannot preserve ownership.
     if ((stat.mode & 0o022) !== 0 && !(stat.uid === 0 && (stat.mode & 0o1000) !== 0)) {
       throw new Error("Signal socketPath ancestors must not be writable by other users");
     }
@@ -90,7 +87,6 @@ async function validateDirectories(
   }
 }
 
-/** Validate the OS-user boundary before every connection, not only at startup. */
 async function validateSignalSocketPath(socketPath: string): Promise<void> {
   const uid = socketOwner(socketPath);
   await validateDirectories(path.dirname(socketPath), uid, true, true);
@@ -136,7 +132,6 @@ async function isStaleSocket(socketPath: string, abortSignal?: AbortSignal): Pro
   });
 }
 
-/** Recover crash leftovers without unlinking a live or replaced endpoint. */
 export async function prepareSignalSocketPath(
   socketPath: string,
   abortSignal?: AbortSignal,
@@ -170,8 +165,6 @@ export async function prepareSignalSocketPath(
       existing.uid === uid &&
       (await isStaleSocket(socketPath, abortSignal))
     ) {
-      // The private directory excludes other OS users. Revalidate after the awaited probe
-      // so a concurrent same-owner daemon replacement is never deliberately removed.
       await validateSignalSocketPath(socketPath);
       const current = await lstat(socketPath);
       abortSignal?.throwIfAborted();
@@ -196,9 +189,7 @@ export async function prepareSignalSocketPath(
         if (stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === uid) {
           await rmdir(parent);
         }
-      } catch {
-        // Only remove the newly created directory when it is still empty and owned by this user.
-      }
+      } catch {}
     }
     throw error;
   }

@@ -1,4 +1,3 @@
-// Codex tests cover attempt startup plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,6 +74,8 @@ async function startIsolatedPairedAttempt(params: {
   sessionId: string;
   runtime: NonNullable<Parameters<typeof startCodexAttemptThread>[0]["runtime"]>;
   paths?: AttemptPaths;
+  signal?: AbortSignal;
+  abortSignal?: AbortSignal;
 }) {
   const paths = params.paths ?? createAttemptPaths(tempRoots);
   const sandbox = {
@@ -89,7 +90,7 @@ async function startIsolatedPairedAttempt(params: {
     placementSessionId: params.sessionId,
     placementOwnerEpoch: 1,
   };
-  const run = startThreadWithHarness(5_000, new AbortController().signal, {
+  const run = startThreadWithHarness(5_000, params.signal, {
     harness: params.harness,
     paths,
     skipStartSpy: true,
@@ -98,6 +99,7 @@ async function startIsolatedPairedAttempt(params: {
     attemptClientFactory: () => createIsolatedCodexAppServerClient,
     buildAttemptParams: () => ({
       ...createAttemptParams(paths),
+      abortSignal: params.abortSignal,
       sessionId: params.sessionId,
       sessionKey: `agent:agent-1:${params.sessionId}`,
     }),
@@ -118,7 +120,6 @@ async function startIsolatedPairedAttempt(params: {
 
 const threadStartResult = (threadId = "thread-1") => createThreadStartResult(threadId, "/repo");
 
-/** Binds the session to a retired owner whose native writer another session's lease keeps alive. */
 async function bindToRetiredLeasedOwner() {
   const paths = createAttemptPaths(tempRoots);
   const respond = async (method: string) => {
@@ -159,14 +160,11 @@ async function bindToRetiredLeasedOwner() {
       sessionKey: "agent:agent-1:session-1",
     }),
   ).toMatchObject({ threadId: bound.thread.threadId });
-  // Keep the native thread loaded: a passive notLoaded read would permit handoff
-  // before process exit, even without a thread/closed receipt.
   bound.turnRoute.release();
   bound.releaseSharedClientLease();
   const releaseOwnerPeer = retainSharedCodexAppServerClientIfCurrent(owner.client);
   expect(releaseOwnerPeer).toBeTypeOf("function");
   retireSharedCodexAppServerClientIfCurrent(owner.client);
-  // A handoff observes the owner's physical exit only after releasing its retain.
   const exitWaitStarted = createDeferred<void>();
   const addTransportExitHandler = owner.client.addTransportExitHandler.bind(owner.client);
   vi.spyOn(owner.client, "addTransportExitHandler").mockImplementation((handler) => {
@@ -191,7 +189,6 @@ describe("startCodexAttemptThread", () => {
     vi.stubEnv("OPENAI_API_KEY", "");
     stubCodexInferenceTransportEnv();
     await clearSharedCodexAppServerClientAndWait();
-    // Direct runtime tests supply the plugin root normally owned by loader registration.
     setManagedCodexPluginRoot(fileURLToPath(new URL("../../", import.meta.url)));
     defaultCodexPluginMetadataCache.clear();
     resetCodexTestBindingStore();
@@ -363,7 +360,6 @@ describe("startCodexAttemptThread", () => {
     await fixture.exitWaitStarted;
     stop.abort();
 
-    // The stop settles while another lease still keeps the owner's native writer alive.
     expect(isCodexAppServerStartupError(await stopped, "aborted")).toBe(true);
     expect(fixture.owner.process.exitCode).toBeNull();
     expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
@@ -372,7 +368,6 @@ describe("startCodexAttemptThread", () => {
     const successor = fixture.startOn(fixture.healthy);
     fixture.releaseOwnerPeer();
     const resumed = await successor;
-    // The successor reuses the same client and writes only after the owner exits.
     expect(resumed.client).toBe(fixture.healthy.client);
     expect(resumed.thread.threadId).toBe("bound-thread");
     expect(fixture.ownerExitCodesAtResume).toEqual([0]);
@@ -421,7 +416,6 @@ describe("startCodexAttemptThread", () => {
         expect(fixture.owner.process.exitCode).toBeNull();
         expect(readHarnessRequestMethods(fixture.healthy)).not.toContain("thread/resume");
       } finally {
-        // A handoff still waiting past its budget could now resume on real exit.
         fixture.releaseOwnerPeer();
       }
       expect(isCodexAppServerStartupError(await timedOut, "timed_out")).toBe(true);
@@ -443,7 +437,6 @@ describe("startCodexAttemptThread", () => {
   ])(
     "records the blocked $method before timeout cleanup (logger throws=$loggerThrows)",
     async (blocked) => {
-      // Keep transport exit and worker I/O live while the startup clock is frozen.
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const harness = createAttemptClientHarness();
       const paths = createAttemptPaths(tempRoots);
@@ -504,7 +497,6 @@ describe("startCodexAttemptThread", () => {
   );
 
   it("bounds initialize and closes the transport with stderr=true", async () => {
-    // Transport exit uses setImmediate; advance the deadline without freezing its delivery.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const harness = createClientHarness({ autoEmitExit: false });
     try {
@@ -513,7 +505,6 @@ describe("startCodexAttemptThread", () => {
           harness.process.emit("exit", null, signal);
         }
       });
-      // Retain the original subprocess test's budgets for the fixture that refuses EOF.
       const requestTimeoutMs = 2_000;
       const initializeTimeoutPluginConfig = {
         ...pluginConfig,
@@ -655,6 +646,8 @@ describe("startCodexAttemptThread", () => {
   it("closes each paired-node environment and client without interrupting an overlapping sibling", async () => {
     const first = createAttemptClientHarness();
     const second = createAttemptClientHarness();
+    const permissionChange = new AbortController();
+    const upstreamStop = new AbortController();
     const runtime = createPairedAttemptRuntime();
     const firstPaths = createAttemptPaths(tempRoots);
     const secondPaths = createAttemptPaths(tempRoots);
@@ -674,12 +667,14 @@ describe("startCodexAttemptThread", () => {
         sessionId: "overlap-1",
         runtime: runtime.runtime,
         paths: firstPaths,
+        signal: permissionChange.signal,
       }),
       startIsolatedPairedAttempt({
         harness: second,
         sessionId: "overlap-2",
         runtime: runtime.runtime,
         paths: secondPaths,
+        abortSignal: upstreamStop.signal,
       }),
     ]);
 
@@ -689,6 +684,12 @@ describe("startCodexAttemptThread", () => {
     expect(start).toHaveBeenCalledTimes(2);
     const firstChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-1");
     const secondChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-2");
+    const channelSignal = (sessionId: string) =>
+      runtime.openDuplex.mock.calls.find(
+        ([request]) => (request.params as { sessionId: string }).sessionId === sessionId,
+      )?.[0].signal;
+    permissionChange.abort("permission-change");
+    expect(channelSignal("overlap-1")?.aborted).toBe(false);
     await releaseCodexSandboxExecServerEnvironment(
       firstAttempt.sandbox,
       firstAttempt.result.sandboxEnvironment,
@@ -698,6 +699,8 @@ describe("startCodexAttemptThread", () => {
     expect(second.process.stdin.destroyed).toBe(false);
     expect(firstChannel?.close).toHaveBeenCalledOnce();
     expect(secondChannel?.close).not.toHaveBeenCalled();
+    upstreamStop.abort("explicit-stop");
+    expect(channelSignal("overlap-2")?.aborted).toBe(true);
     await releaseCodexSandboxExecServerEnvironment(
       secondAttempt.sandbox,
       secondAttempt.result.sandboxEnvironment,
@@ -724,7 +727,7 @@ describe("startCodexAttemptThread", () => {
     });
 
     await expect(run).rejects.toThrow("environment registration failed");
-    expect(sandboxExecServerRegistry.servers.has(sandbox.runtimeId)).toBe(false);
+    expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false);
     expect(
       readHarnessMessages(harness.writes).some((entry) => entry.method === "thread/start"),
     ).toBe(false);
