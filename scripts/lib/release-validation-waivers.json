@@ -125,6 +125,62 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-32 (node)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.12-beta.2; this job failed only on decision-inference.google.integration (Google deadline), and the release owner verifies each FRV that no non-Google case failed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-17 (node)",
+      "step": "Run Node test shard",
+      "reason": "Tooling failure only. Operator-approved historical recovery only: FRV 49429330756/1, child 49430169540/1, job 152153504009."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "CI summary only for shard job 152153504009. Operator-approved historical recovery only: FRV 49429330756/1, child 49430169540/1, job 152180791540."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 3/4)",
+      "step": "Run repo E2E suite",
+      "reason": "Tooling failure only. Operator-approved historical recovery only: FRV 49429330756/1, child 49430202107/1, job 152157754537."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Tooling failure only. Operator-approved historical recovery only: FRV 49429330756/1, child 49430202107/1, job 152154931585."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "Tooling failure only. Operator-approved historical recovery only: FRV 49429330756/1, child 49430202107/1, job 152154932104."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Repo/live summary only for jobs 152157754537, 152154931585 and 152154932104. Operator-approved historical recovery only: FRV 49429330756/1, child 49430202107/1, job 152195570819."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "f8b770ff82fe333ac406bc0520ca064b275d4bfe",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Audited peak RSS only. Operator-approved historical recovery only: FRV 49429330756/1, child 49430211851/1, job 152153516672."
     }
   ]
 }
