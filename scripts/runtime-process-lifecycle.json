@@ -403,6 +403,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "updateLocalArchiveRead": {
+    "stagedArchiveManifest": {
+      "owner": "src/update/target.ts",
+      "start": "lazy",
+      "retire": "One subprocess per local archive target resolution. It exits as soon as it has written the manifest, and the resolver awaits that reply. Over budget the resolver kills it and unreferences it rather than joining, because an in-flight filesystem call cannot be cancelled and would otherwise hold the update process open. Peak RSS scales with the archive's own byte count rather than with the manifest's position in it, because the reader admits the whole archive before locating the entry; admission is capped at 256 MiB and a larger archive fails the read.",
+      "memory": { "scope": "process-rss", "expectedMiB": 384 }
+    }
+  },
   "workerNativeLifecycle": {
     "defaultSource": {
       "owner": "src/infra/worker-native-lifecycle.ts",

@@ -202,6 +202,33 @@ describe("local package archives", () => {
     expect(await fs.readdir(staging)).toEqual(["openclaw-2027.1.2.tgz"]);
   });
 
+  it("falls back to packing when the local archive is missing", async () => {
+    // The worker reports a missing source the same way it reports a bad archive: exit 1. The
+    // resolver must read that as "not a local archive" and hand off to `npm pack` rather than
+    // surfacing the worker's failure as an update error.
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const packed = path.join(staging, "openclaw-2027.1.2.tgz");
+    packNpmSpecToArchive.mockImplementation(async () => {
+      await fs.copyFile(
+        await writeArchive("packed.tgz", "package", { name: "openclaw", version: "2027.1.2" }),
+        packed,
+      );
+      return { ok: true, archivePath: packed, metadata: {} };
+    });
+
+    const target = await resolveTarget({
+      kind: "package",
+      channel: "stable",
+      tag: `file:${path.join(root, "absent.tgz")}`,
+      staging,
+    });
+
+    expect(packNpmSpecToArchive).toHaveBeenCalledTimes(1);
+    expect(target).toMatchObject({ archivePath: packed, version: "2027.1.2" });
+    expect(await fs.readdir(staging)).toEqual(["openclaw-2027.1.2.tgz"]);
+  });
+
   it("reads the version of a file: archive in place when nothing is staged", async () => {
     const archive = await writeArchive("openclaw.tgz", "package", {
       name: "openclaw",

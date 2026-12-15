@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { Socket } from "node:net";
 import path from "node:path";
-import process from "node:process";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
@@ -10,9 +9,9 @@ import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
-import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
@@ -167,136 +166,89 @@ const PACKAGE_MANIFEST_ENTRY = "package/package.json";
 const PACKAGE_MANIFEST_MAX_BYTES = 1024 * 1024;
 const LOCAL_ARCHIVE_TIMEOUT_MESSAGE =
   "Reading the local update archive exceeded the update timeout; try again or raise the update timeout.";
-// npm pack always writes comma-free names such as `openclaw-2027.1.2.tgz`; the
-// staged copy must stay installable under the same lifecycle allowlist rules.
+// npm's lifecycle allowlist rejects the comma in a name like `openclaw,preview.tgz`.
 const STAGED_ARCHIVE_NAME = "openclaw.tgz";
 
-type LocalArchiveReadReply =
-  | { kind: "manifest"; manifestBase64: string }
-  | { kind: "missing" }
-  | { kind: "error"; message: string };
-
-function parseLocalArchiveReply(raw: string): LocalArchiveReadReply | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== "object" || parsed === null) {
-    return undefined;
-  }
-  const reply = parsed as Partial<LocalArchiveReadReply>;
-  if (reply.kind === "manifest" && typeof reply.manifestBase64 === "string") {
-    return { kind: "manifest", manifestBase64: reply.manifestBase64 };
-  }
-  if (reply.kind === "missing") {
-    return { kind: "missing" };
-  }
-  if (reply.kind === "error") {
-    return { kind: "error", message: String(reply.message ?? "unknown error") };
-  }
-  return undefined;
-}
-
-function startLocalArchiveWorker(params: {
-  source: string;
-  archivePath: string;
-  staged: boolean;
-}): { reply: Promise<LocalArchiveReadReply>; abandon: () => void } {
-  const request = JSON.stringify({
-    source: params.source,
-    archivePath: params.archivePath,
-    staged: params.staged,
-    entryPath: PACKAGE_MANIFEST_ENTRY,
-    maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
-  });
-  const { moduleUrl } = captureRuntimeWorkerSource(
-    resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateLocalArchiveRead),
-  );
-  const child = spawn(process.execPath, [...resolveRuntimeWorkerArgv(moduleUrl), request], {
-    stdio: ["ignore", "pipe", "ignore"],
-    windowsHide: true,
-  });
-  // The worker holds the event loop open while its reply is still owed: unref'ing up front
-  // would let a caller with nothing else pending exit before the manifest arrives.
-  const reply = new Promise<LocalArchiveReadReply>((resolve) => {
-    const chunks: Buffer[] = [];
-    let settled = false;
-    const finish = (value: LocalArchiveReadReply) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve(value);
-    };
-    const failed = {
-      kind: "error" as const,
-      message: "The local archive reader could not be started.",
-    };
-    child.stdout?.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-    child.on("error", () => finish(failed));
-    child.on("close", () => {
-      finish(parseLocalArchiveReply(Buffer.concat(chunks).toString("utf8")) ?? failed);
-    });
-  });
-  return {
-    reply,
-    // Node cannot cancel a filesystem call once it is in flight, and the process cannot
-    // exit while one is pending: `process.exit()` waits for it too. When the budget runs
-    // out the worker is dropped out of the event loop instead of being awaited, so an
-    // update on a mount that never answers terminates at the budget instead of when the
-    // mount finally replies. A worker blocked in the kernel cannot be reaped any earlier,
-    // which is why awaiting its exit is not an option. `unref` is the load-bearing part,
-    // not the signal: measured 2139 ms versus 12322 ms for a detached-but-referenced child.
-    abandon: () => {
-      child.kill("SIGKILL");
-      child.unref();
-      if (child.stdout instanceof Socket) {
-        child.stdout.unref();
-      }
-    },
-  };
-}
+type PackageArchive = { archivePath: string; manifestBytes: Buffer };
 
 async function readLocalPackageArchive(
   spec: string,
   stagingDir: string | undefined,
   deadlineMs: number,
-): Promise<{ archivePath: string; manifestBytes: Buffer } | null> {
+): Promise<PackageArchive | null> {
   const source = spec.startsWith("file:") ? spec.slice(5) : spec;
   if (!path.isAbsolute(source) || !/\.(?:tgz|tar\.gz)$/iu.test(source)) {
     return null;
   }
   const archivePath = stagingDir ? path.join(stagingDir, STAGED_ARCHIVE_NAME) : source;
-  const worker = startLocalArchiveWorker({
-    source,
-    archivePath,
-    staged: stagingDir !== undefined,
+  const { moduleUrl } = captureRuntimeWorkerSource(
+    resolveRuntimeProcessEntrypointUrl("updateLocalArchiveRead"),
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      ...resolveRuntimeWorkerArgv(moduleUrl),
+      source,
+      archivePath,
+      PACKAGE_MANIFEST_ENTRY,
+      String(PACKAGE_MANIFEST_MAX_BYTES),
+    ],
+    { stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+  );
+  const chunks: Buffer[] = [];
+  // Resolving twice is a no-op, so a spawn failure needs no settled guard.
+  const reply = new Promise<Buffer | null>((resolve) => {
+    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => resolve(code === 0 ? Buffer.concat(chunks) : null));
   });
-  const local = await awaitWithinDeadline(() => worker.reply, deadlineMs);
-  if (local === ABSOLUTE_DEADLINE_EXPIRED) {
-    worker.abandon();
+  const read = await awaitWithinDeadline(() => reply, deadlineMs);
+  if (read === ABSOLUTE_DEADLINE_EXPIRED || read === null) {
+    const timedOut = read === ABSOLUTE_DEADLINE_EXPIRED;
+    if (timedOut) {
+      // An in-flight filesystem call cannot be cancelled and holds this process until the mount
+      // answers, so both handles are unreferenced rather than awaited. Measured on a real held
+      // lookup: child.unref() alone still exits at 12252ms; unreferencing stdout too, 2104ms.
+      child.kill("SIGKILL");
+      child.unref();
+      if (child.stdout instanceof Socket) {
+        child.stdout.unref();
+      }
+    }
+    // The source is only ever read in place, so removing it is never an option.
     if (stagingDir) {
       await fs.rm(archivePath, { force: true });
     }
-    throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
-  }
-  if (local.kind === "missing") {
-    return null;
-  }
-  if (local.kind === "error") {
-    if (stagingDir) {
-      await fs.rm(archivePath, { force: true });
-    }
-    if (Date.now() >= deadlineMs) {
+    if (timedOut || Date.now() >= deadlineMs) {
       throw new Error(LOCAL_ARCHIVE_TIMEOUT_MESSAGE);
     }
     return null;
   }
-  return { archivePath, manifestBytes: Buffer.from(local.manifestBase64, "base64") };
+  return { archivePath, manifestBytes: read };
+}
+
+/** Packs a registry spec with `npm pack` and reads its manifest within the update deadline. */
+async function packSpecToArchive(
+  spec: string,
+  cwd: string,
+  deadlineMs: number,
+): Promise<PackageArchive> {
+  const timeoutMs = Math.max(1, deadlineMs - Date.now());
+  const packed = await packNpmSpecToArchive({
+    spec,
+    cwd,
+    timeoutMs,
+    workTimeoutMs: timeoutMs,
+  });
+  if (!packed.ok) {
+    throw new Error(packed.error);
+  }
+  return {
+    archivePath: packed.archivePath,
+    manifestBytes: await readArchiveEntry(packed.archivePath, PACKAGE_MANIFEST_ENTRY, {
+      maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
+    }),
+  };
 }
 
 export async function resolveTarget(params: {
@@ -324,32 +276,9 @@ export async function resolveTarget(params: {
       }
       const deadline = Date.now() + timeoutMs;
       const readTarget = async (cwd: string): Promise<UpdateTarget> => {
-        const local = await readLocalPackageArchive(
-          spec,
-          params.staging ? cwd : undefined,
-          deadline,
-        );
-        let archivePath: string;
-        let manifestBytes: Buffer;
-        if (local) {
-          archivePath = local.archivePath;
-          manifestBytes = local.manifestBytes;
-        } else {
-          const remainingMs = Math.max(1, deadline - Date.now());
-          const packed = await packNpmSpecToArchive({
-            spec,
-            cwd,
-            timeoutMs: remainingMs,
-            workTimeoutMs: remainingMs,
-          });
-          if (!packed.ok) {
-            throw new Error(packed.error);
-          }
-          archivePath = packed.archivePath;
-          manifestBytes = await readArchiveEntry(archivePath, PACKAGE_MANIFEST_ENTRY, {
-            maxBytes: PACKAGE_MANIFEST_MAX_BYTES,
-          });
-        }
+        const { archivePath, manifestBytes } =
+          (await readLocalPackageArchive(spec, params.staging ? cwd : undefined, deadline)) ??
+          (await packSpecToArchive(spec, cwd, deadline));
         const manifest: { name?: string; version?: string; engines?: { node?: string } } =
           JSON.parse(manifestBytes.toString("utf8"));
         if (manifest.name !== "openclaw" || !manifest.version) {
