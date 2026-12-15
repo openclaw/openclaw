@@ -119,12 +119,6 @@ function notifyPluginApprovalResolution(
 
 const ONE_CALL_PLUGIN_APPROVAL_DECISIONS = ["allow-once", "deny"] as const;
 
-/**
- * Decisions a hook approval offers. The host never persists a hook approval, and
- * `onResolution` is the only way the plugin learns which decision was chosen. A
- * hook that names no decisions and has no `onResolution` therefore cannot honor
- * a standing grant, so it offers the one-call decisions only.
- */
 function resolveRequestedPluginApprovalDecisions(
   approval: PluginApprovalRequest,
 ): PluginApprovalRequest["allowedDecisions"] {
