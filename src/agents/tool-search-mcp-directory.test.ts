@@ -76,6 +76,21 @@ function apply(
 }
 
 describe("MCP directory in the system prompt", () => {
+  it("keeps signed MCP calls discoverable without recommending refused controls", () => {
+    const { catalogRef, config, directory } = apply([
+      nativeTool("fixture"),
+      mcpTool("world", "lookup", "Look up an item."),
+    ]);
+    const restricted = buildToolSchemaDirectoryPrompt(
+      { config, catalogRef },
+      { controlNames: new Set(["dispatch_action"]) },
+    );
+    expect(restricted).toContain("mcp:world:world__lookup");
+    expect(restricted).toContain("dispatch_action");
+    expect(restricted).not.toMatch(/tool_search|tool_describe/);
+    expect(mcpDirectory(config, catalogRef)).toBe(directory);
+  });
+
   it("keeps listed MCP identifiers resolvable after same-named client tools join", async () => {
     const { directory, catalogRef, config } = apply([
       nativeTool("native_helper"),

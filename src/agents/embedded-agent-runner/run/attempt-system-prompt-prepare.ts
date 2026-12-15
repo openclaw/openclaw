@@ -176,7 +176,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     model: attempt.model,
     runtimeHandle: params.setup.getProviderRuntimeHandle(),
   });
-  const resolveToolSchemaDirectoryPrompt = () =>
+  const resolveToolSchemaDirectoryPrompt = (tools: PromptTools) =>
     params.toolSchemaDirectoryPrompt?.() ??
     (params.codeModeActive
       ? buildCodeModeCatalogPrompt(
@@ -202,6 +202,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
               catalogRef: params.toolSearchCatalogRef,
             },
             {
+              controlNames: new Set(tools.map((tool) => tool.name)),
               contextTokenBudget: attempt.contextTokenBudget,
               usageRanking: params.getUsageRanking?.(),
             },
@@ -398,10 +399,11 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
+  let promptCapabilities = new Set(initialCapabilities);
   phases.mark("attempt.system-prompt.transcript-inputs");
   const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
   const toolSchemaDirectoryPrompt = initialInputs.catalogReachable
-    ? resolveToolSchemaDirectoryPrompt()
+    ? resolveToolSchemaDirectoryPrompt(initialPromptTools)
     : undefined;
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
@@ -520,11 +522,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    get promptCapabilities(): ReadonlySet<string> {
+      return promptCapabilities;
+    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
-          messageToolAvailable: params.capabilityToolNames.has("message"),
+          messageToolAvailable: promptCapabilities.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
@@ -575,7 +580,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       const reportTools = [...effectiveTools];
       const refreshedToolSchemaDirectoryPrompt = inputs.catalogReachable
-        ? resolveToolSchemaDirectoryPrompt()
+        ? resolveToolSchemaDirectoryPrompt(tools)
         : undefined;
       const sandboxInfoPreparation = resolveSandboxInfo();
       const promise = (async () => {
@@ -604,6 +609,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           }
           assertPreparationCurrent();
           currentWatchedSessions = refreshedWatchedSessions;
+          promptCapabilities = new Set(capabilities);
           runGrantedToolsListed =
             !params.codeModeActive && refreshedToolSchemaDirectoryPrompt !== undefined;
           const systemPrompt = nextSystemPrompt.refreshSystemPrompt(

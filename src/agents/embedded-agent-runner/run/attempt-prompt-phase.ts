@@ -186,7 +186,9 @@ export async function runEmbeddedAttemptPromptPhase(
           : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
-      capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
+      capabilityToolNames:
+        prepared.systemPrompt.promptCapabilities ??
+        prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
       messages: activeSession.messages,
       ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,

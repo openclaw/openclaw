@@ -134,8 +134,19 @@ it("does not recommend a deferred skill through a refused dispatcher", async () 
   );
   const hidden = (await prepared.prepareToolPrompt!(restricted))(original);
   expect(hidden).not.toContain("skills_read");
+  expect(prepared.promptCapabilities?.has("skills_read")).toBe(false);
   expect(hidden).not.toContain("Call dispatch_action");
   expect((await prepared.prepareToolPrompt!(surface.tools))(hidden)).toBe(original);
+  expect(prepared.promptCapabilities?.has("skills_read")).toBe(true);
+});
+
+it("keeps direct directory calls when discovery controls are refused", async () => {
+  const { surface, prepared } = await promptFixture(false, "directory", true);
+  const restricted = surface.tools.map((tool) => markAgentToolExecutionUnavailable({ ...tool }));
+  const prompt = (await prepared.prepareToolPrompt!(restricted))(prepared.systemPromptText);
+  expect(prompt).toContain("Call a unique name directly.");
+  expect(prompt).toContain("`skills_read`");
+  expect(prompt).not.toMatch(/dispatch_action|tool_describe|tool_search/);
 });
 
 it.each(["tools", "directory"] as const)(

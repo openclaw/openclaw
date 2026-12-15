@@ -15,6 +15,8 @@ import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
+  TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type CatalogVisibilityOptions,
   type ToolSearchConfig,
@@ -81,6 +83,7 @@ export function applyToolSchemaDirectoryCatalog(params: {
 export function buildToolSchemaDirectoryPrompt(
   ctx: ToolSearchToolContext,
   options?: CatalogVisibilityOptions & {
+    controlNames?: ReadonlySet<string>;
     contextTokenBudget?: number;
     usageRanking?: ToolUsageRankingSnapshot;
   },
@@ -100,8 +103,13 @@ export function buildToolSchemaDirectoryPrompt(
     : undefined;
   const cacheKey = `${config.mode}:${options?.includeMcp === false ? "without-mcp" : "all"}:${maxChars}:${usageRanking ? JSON.stringify(usageRanking) : ""}`;
   const { prompts: cachedPrompts } = getToolSearchCatalogDescriptors(catalog.entries);
+  const controls = options?.controlNames ?? TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES;
+  if (config.mode === "tools" && !controls.has(TOOL_CALL_RAW_TOOL_NAME)) {
+    return "";
+  }
   const restricted =
     options?.allowedIds ||
+    [...TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES].some((name) => !controls.has(name)) ||
     catalog.entries.some((entry) => !isAgentToolExecutionAvailable(entry.tool));
   const cachedPrompt = restricted ? undefined : cachedPrompts.get(cacheKey);
   if (cachedPrompt !== undefined) {
@@ -110,13 +118,14 @@ export function buildToolSchemaDirectoryPrompt(
   const native = formatToolSearchCatalogDirectory(
     visibleCatalogEntries(catalog, options),
     config.mode,
+    controls,
     maxChars,
     usageRanking,
   );
   const mcp =
     config.mode === "tools" && options?.includeMcp !== false && !options?.allowedIds
       ? restricted
-        ? formatMcpToolDirectory(catalog.entries, usageRanking)
+        ? formatMcpToolDirectory(catalog.entries, usageRanking, controls)
         : buildMcpToolSearchDirectory(catalog, usageRanking)
       : "";
   const prompt = mcp ? `${native}\n\n${mcp}` : native;
@@ -239,6 +248,7 @@ function formatToolDirectoryRow(row: ToolDirectoryRow, descriptionMaxChars: numb
 function formatToolSearchCatalogDirectory(
   entries: ToolSearchCatalogEntry[],
   mode: ToolSearchMode,
+  controls: ReadonlySet<string>,
   maxChars: number,
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
@@ -271,10 +281,21 @@ function formatToolSearchCatalogDirectory(
   const call =
     mode === "tools"
       ? "Call dispatch_action with the name in id and all parameters in args."
-      : "Call a unique name directly, or dispatch_action with its id and args.";
-  const guidance = `${call} tool_search gives input signatures and finds MCP/client tools; tool_describe gives full schemas.`;
+      : controls.has(TOOL_CALL_RAW_TOOL_NAME)
+        ? "Call a unique name directly, or dispatch_action with its id and args."
+        : "Call a unique name directly.";
+  const search = controls.has(TOOL_SEARCH_RAW_TOOL_NAME);
+  const help = [
+    search && "tool_search gives input signatures and finds MCP/client tools",
+    controls.has(TOOL_DESCRIBE_RAW_TOOL_NAME) && "tool_describe gives full schemas",
+  ]
+    .filter(Boolean)
+    .join("; ");
+  const guidance = help ? `${call} ${help}.` : call;
   const footerForCount = (included: number) =>
-    total > included ? `${total - included} more found by tool_search. ${guidance}` : guidance;
+    search && total > included
+      ? `${total - included} more found by tool_search. ${guidance}`
+      : guidance;
   const heading = "Deferred tools:";
   const overheadChars = (included: number) => heading.length + footerForCount(included).length + 2;
   let lines = rows.map((row) => row.line);
@@ -300,6 +321,7 @@ function formatToolSearchCatalogDirectory(
 type McpDirectoryRow = ToolDirectoryRow & { id: string; input?: string };
 type McpDirectoryServer = { name: string; rows: McpDirectoryRow[]; unlisted: number };
 type McpDirectoryLayout = {
+  controls?: ReadonlySet<string>;
   expanded: (server: McpDirectoryServer) => boolean;
   listed?: (row: McpDirectoryRow) => boolean;
   signed?: (row: McpDirectoryRow) => boolean;
@@ -390,13 +412,23 @@ function renderMcpToolDirectory(
     omitted = true;
     rows.push(`- ${hiddenServers} more servers: ${hiddenTools} tools, names omitted`);
   }
-  if (omitted) {
+  const controls = layout.controls ?? TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES;
+  const search = controls.has(TOOL_SEARCH_RAW_TOOL_NAME);
+  const describe = controls.has(TOOL_DESCRIBE_RAW_TOOL_NAME);
+  if (omitted && search) {
     rows.push("Use tool_search to find tools whose names are omitted.");
   }
   const heading = [
-    withInput > 0 ? MCP_TOOL_DIRECTORY_CALL_WITH_INPUT : MCP_TOOL_DIRECTORY_DESCRIBE_FIRST,
-    withInput > 0 && withoutInput > 0 ? MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT : "",
-    guided ? MCP_TOOL_DIRECTORY_GUIDED : "",
+    withInput > 0
+      ? search
+        ? MCP_TOOL_DIRECTORY_CALL_WITH_INPUT
+        : "Deferred MCP tools. Call dispatch_action with a listed name as id and args matching its listed input."
+      : describe
+        ? MCP_TOOL_DIRECTORY_DESCRIBE_FIRST
+        : "Deferred MCP tool schemas.",
+    withInput > 0 && withoutInput > 0 && describe ? MCP_TOOL_DIRECTORY_CALL_WITHOUT_INPUT : "",
+    guided && describe ? MCP_TOOL_DIRECTORY_GUIDED : "",
+    !describe && (guided || withoutInput > 0) ? "Only call tools with a listed input." : "",
     MCP_TOOL_DIRECTORY_UNTRUSTED,
   ]
     .filter(Boolean)
@@ -414,6 +446,7 @@ const none = () => false;
 function formatMcpToolDirectory(
   entries: readonly ToolSearchCatalogEntry[],
   usageRanking?: ToolUsageRankingSnapshot,
+  controls?: ReadonlySet<string>,
 ): string {
   const byServer = new Map<string, McpDirectoryServer>();
   for (const entry of entries) {
@@ -450,19 +483,32 @@ function formatMcpToolDirectory(
     ...server,
     rows: server.rows.toSorted((a, b) => compare(a.label, b.label)),
   })).toSorted((a, b) => compare(a.name, b.name));
-  const full = renderMcpToolDirectory(servers, { expanded: all, signed: all, described: all });
+  const full = renderMcpToolDirectory(servers, {
+    controls,
+    expanded: all,
+    signed: all,
+    described: all,
+  });
   if (fitsMcpToolDirectory(full)) {
     return full;
   }
-  const names = renderMcpToolDirectory(servers, { expanded: all, described: none });
+  const names = renderMcpToolDirectory(servers, { controls, expanded: all, described: none });
   const ranked = usageRanking
-    ? formatUsageRankedMcpToolDirectory(servers, usageRanking, fitsMcpToolDirectory(names))
+    ? formatUsageRankedMcpToolDirectory(
+        servers,
+        usageRanking,
+        fitsMcpToolDirectory(names),
+        controls,
+      )
     : undefined;
   if (ranked !== undefined) {
     return ranked;
   }
   if (fitsMcpToolDirectory(names)) {
-    return renderMcpToolDirectory(servers, withInputs(servers, { expanded: all, described: none }));
+    return renderMcpToolDirectory(
+      servers,
+      withInputs(servers, { controls, expanded: all, described: none }),
+    );
   }
   const expanded = new Set<McpDirectoryServer>();
   const isExpanded = (server: McpDirectoryServer) => expanded.has(server);
@@ -473,7 +519,7 @@ function formatMcpToolDirectory(
     expanded.add(server);
     if (
       !fitsMcpToolDirectory(
-        renderMcpToolDirectory(servers, { expanded: isExpanded, described: none }),
+        renderMcpToolDirectory(servers, { controls, expanded: isExpanded, described: none }),
       )
     ) {
       expanded.delete(server);
@@ -481,7 +527,7 @@ function formatMcpToolDirectory(
     }
   }
   for (let hidden = 0; hidden <= servers.length; hidden += 1) {
-    const layout = { expanded: isExpanded, described: none, hiddenServers: hidden };
+    const layout = { controls, expanded: isExpanded, described: none, hiddenServers: hidden };
     if (
       fitsMcpToolDirectory(renderMcpToolDirectory(servers, layout)) ||
       hidden === servers.length
@@ -539,13 +585,15 @@ function formatUsageRankedMcpToolDirectory(
   servers: readonly McpDirectoryServer[],
   usageRanking: ToolUsageRankingSnapshot,
   namesFit: boolean,
+  controls?: ReadonlySet<string>,
 ): string | undefined {
   const rows = servers.flatMap((server) => server.rows);
   const selected = new Set<string>();
   const isSelected = (row: McpDirectoryRow) => selected.has(row.id);
   const layout: McpDirectoryLayout = namesFit
-    ? { expanded: all, signed: isSelected, described: isSelected }
+    ? { controls, expanded: all, signed: isSelected, described: isSelected }
     : {
+        controls,
         expanded: (server) => server.rows.some(isSelected),
         listed: isSelected,
         described: none,
