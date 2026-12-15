@@ -337,7 +337,7 @@ function createPluginHandler(
   });
   const supportsMediaPayload =
     outbound?.sendPayloadGroupsMedia === true &&
-    (!queuedDelivery ||
+    ((!queuedDelivery && outbound.sendPayloadGroupsMediaWithoutDurablePayload === true) ||
       ((durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
         true &&
         supportsUnknownSendKind("payload")));

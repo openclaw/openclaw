@@ -212,12 +212,7 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       }
       return replyToIdByPart.get(index);
     };
-    const sendPart = (
-      text: string,
-      index: number,
-      mediaUrl?: string,
-      missingAttachmentNotice?: boolean,
-    ) =>
+    const sendPart = (text: string, index: number, mediaUrl?: string) =>
       send(to, text, {
         ...sendOptions,
         ...(mediaUrl !== undefined ? { mediaUrl } : {}),
@@ -225,15 +220,13 @@ export const matrixOutbound: ChannelOutboundAdapter = {
         deliveryPartIndex: index,
         deliveryPartCount: urls.length || 1,
         extraContent: index === 0 ? resolveMatrixExtraContent(payload) : undefined,
-        ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
       });
     if (urls.length > 0) {
       const outcome = await sendMatrixAttachmentSequence({
         text: payloadText,
         mediaUrls: urls,
         missingAttachmentFallback: deliveryQueueId === undefined && queuedDelivery !== true,
-        send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
-          sendPart(text, index, mediaUrl, missingAttachmentNotice),
+        send: ({ index, text, mediaUrl }) => sendPart(text, index, mediaUrl),
       });
       const receipt = createMessageReceiptFromOutboundResults({ results: outcome.accepted });
       receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));

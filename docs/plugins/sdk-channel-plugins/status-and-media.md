@@ -119,7 +119,11 @@ intentionally rejects sandbox paths. The old
 Set `outbound.sendPayloadGroupsMedia: true` only when the payload sender owns
 multi-attachment grouping. Core then preserves a multi-media list for that
 sender when its durable payload and reconciliation capabilities permit it.
-Without this explicit opt-in, ordinary attachments keep per-item delivery.
+A sender that also owns grouping for non-queued delivery without durable
+payload capability must additionally set
+`outbound.sendPayloadGroupsMediaWithoutDurablePayload: true`; queued delivery
+still requires the durable payload capability. Without these explicit opt-ins,
+ordinary attachments keep per-item delivery.
 
 Grouped senders must check the outbound context's `signal` before each physical
 send and after awaited preparation, and retain the platform-dispatch and

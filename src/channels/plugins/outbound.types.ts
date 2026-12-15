@@ -129,6 +129,7 @@ export type ChannelOutboundAdapter = {
   ) => ReadonlyArray<ReplyPayload | null>;
   sendTextOnlyErrorPayloads?: boolean;
   sendPayloadGroupsMedia?: boolean;
+  sendPayloadGroupsMediaWithoutDurablePayload?: boolean;
   shouldSkipPlainTextSanitization?: (params: { payload: ReplyPayload }) => boolean;
   resolveEffectiveTextChunkLimit?: (params: {
     cfg: OpenClawConfig;

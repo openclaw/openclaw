@@ -94,7 +94,6 @@ export type MatrixSendOpts = {
   queuedDelivery?: boolean;
   deliveryPartIndex?: number;
   deliveryPartCount?: number;
-  partialDelivery?: "missing-attachment";
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
   signal?: AbortSignal;

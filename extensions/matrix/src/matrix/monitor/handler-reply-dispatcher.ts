@@ -270,7 +270,7 @@ export function createMatrixReplyDispatcher(config: {
       text: visibleText ?? "",
       mediaUrls: targets,
       textAlreadyVisible: options?.textAlreadyVisible,
-      send: ({ index, text, mediaUrl, missingAttachmentNotice }) =>
+      send: ({ index, text, mediaUrl }) =>
         sendMessageMatrix(roomId, text, {
           client,
           cfg,
@@ -288,7 +288,6 @@ export function createMatrixReplyDispatcher(config: {
           accountId,
           extraContent: index === 0 ? extraContent : undefined,
           onDeliveryResult,
-          ...(missingAttachmentNotice ? { partialDelivery: "missing-attachment" as const } : {}),
         }),
     });
     for (const result of outcome.accepted) {
