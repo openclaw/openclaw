@@ -148,13 +148,32 @@ describe("talk.catalog handler", () => {
     const context = { getRuntimeConfig: () => config };
     let savedKey = false;
     let keySelected = true;
+    let otherProfile = false;
+    const slow = createDeferred<boolean>();
+    const reader = vi
+      .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockImplementation(() => () => ({
+        version: 1,
+        profiles: {
+          ...(savedKey
+            ? { "deepgram:key": { type: "api_key" as const, provider: "deepgram", key: "fixture" } }
+            : {}),
+          ...(otherProfile
+            ? { "other:key": { type: "api_key" as const, provider: "other", key: "fixture" } }
+            : {}),
+        },
+        order: { deepgram: [keySelected ? "deepgram:key" : "deepgram:other"] },
+      }));
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {
         id: "deepgram",
         label: "Deepgram",
-        isConfigured: ({ cfg }) =>
-          Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
-          (savedKey && keySelected && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
+        isConfigured: () => false,
+        isConfiguredAsync: async ({ cfg }) =>
+          otherProfile
+            ? slow.promise
+            : Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
+              (savedKey && keySelected && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
         createSession: () => {
           throw new Error("unexpected session");
         },
@@ -198,6 +217,8 @@ describe("talk.catalog handler", () => {
       savedKey = false;
       revision.mockReturnValue(4);
       const warm = await check(false);
+      otherProfile = true;
+      revision.mockReturnValue(5);
       globalRevision.mockReturnValue(1);
       config = {
         ...config,
@@ -207,8 +228,17 @@ describe("talk.catalog handler", () => {
           },
         },
       };
-      expect(await check(false)).toBe(warm);
+      const respond = vi.fn();
+      const pending = callTalkHandler("talk.catalog", { params: {}, config, context, respond });
+      try {
+        await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+        expect(mockCallArg(respond, 0, 1)).toBe(warm);
+      } finally {
+        slow.resolve(false);
+        await pending;
+      }
     } finally {
+      reader.mockRestore();
       globalRevision.mockRestore();
       revision.mockRestore();
     }
