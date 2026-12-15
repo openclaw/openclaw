@@ -332,4 +332,27 @@ describe("Codex side-question app consent", () => {
       .map(([id]) => id);
     expect(enabledApps).toEqual(testCase.expectedApps);
   });
+
+  it("skips app discovery when the saved grant is empty", async () => {
+    const client = createFakeClient();
+    getSharedCodexAppServerClientMock.mockResolvedValue(client);
+    readCodexAppServerBindingMock.mockReturnValue({
+      ...readCodexAppServerBindingMock(),
+      pluginAppPolicyContext: { fingerprint: "saved-empty", apps: {}, pluginAppIds: {} },
+    });
+
+    await expect(
+      runCodexAppServerSideQuestion(sideParams(), {
+        pluginConfig: { codexPlugins: { enabled: true, allow_all_plugins: true } },
+      }),
+    ).resolves.toEqual({ text: "Side answer." });
+
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("plugin/installed");
+    expect(methods).not.toContain("app/installed");
+    const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1];
+    expect(fork).toMatchObject({
+      config: { "features.apps": false, apps: { _default: { enabled: false } } },
+    });
+  });
 });
