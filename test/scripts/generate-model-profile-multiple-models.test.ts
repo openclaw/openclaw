@@ -132,6 +132,8 @@ it.each([
   { providerCatalogEntry: " ./catalog.ts " },
   { providerCatalogEntry: true },
   { providerCatalogEntry: undefined, id: "  " },
+  { providerCatalogEntry: undefined, id: " fixture " },
+  { id: " fixture " },
   { providerCatalogEntry: undefined, providers: "fixture" },
   { providerCatalogEntry: undefined, providers: ["other"] },
 ])("rejects an invalid catalog owner or declaration %j", async (overrides) => {
@@ -141,6 +143,28 @@ it.each([
     "Invalid profile-to-manifest default association: " + groupSource,
   );
 });
+
+it.each([
+  [" fixture ", "first"],
+  ["fixture", " first "],
+])(
+  "rejects a padded provider or model even when the raw row matches %j/%j",
+  async (provider, model) => {
+    const manifest = fixture();
+    const catalog = { models: [{ id: model }] };
+    files.set(
+      new URL(manifestPath, root).href,
+      JSON.stringify({
+        ...manifest,
+        providers: [provider],
+        modelCatalog: { providers: { [provider]: catalog } },
+      }),
+    );
+    await expect(
+      generateModelProfileModules([[group[0], group[1], { provider, model }]]),
+    ).rejects.toThrow("Invalid profile-to-manifest default association: " + groupSource);
+  },
+);
 
 it("preserves exact manifest bytes when every associated row is already current", async () => {
   fixture();

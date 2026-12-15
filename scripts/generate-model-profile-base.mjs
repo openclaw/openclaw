@@ -304,16 +304,15 @@ export async function generateModelProfileModules(sources = profileSources) {
     const original = outputs.get(manifestPath) ?? readFileSync(new URL(manifestPath, root), "utf8");
     const manifest = JSON.parse(original);
     const { providerCatalogEntry } = manifest;
+    const keys = [manifest.id, provider, ...models];
+    if (providerCatalogEntry !== undefined) {
+      keys.push(providerCatalogEntry);
+    }
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
       !defaultThinkingLevel ||
-      typeof manifest.id !== "string" ||
-      !manifest.id.trim() ||
-      (providerCatalogEntry !== undefined &&
-        (typeof providerCatalogEntry !== "string" ||
-          !providerCatalogEntry ||
-          providerCatalogEntry.trim() !== providerCatalogEntry)) ||
+      keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
       !Array.isArray(manifest.providers) ||
       !manifest.providers.includes(provider)
     ) {
