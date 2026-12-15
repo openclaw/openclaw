@@ -785,6 +785,8 @@ extension OpenClawChatViewModel {
             (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
         let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
         let content = receivedContent ?? words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
+        guard !content.isEmpty || self.runStarted(run) else { return }
         var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
@@ -817,6 +819,12 @@ extension OpenClawChatViewModel {
             return
         }
         self.appendTerminalReply(message, runId: run)
+    }
+
+    private func runStarted(_ run: String) -> Bool {
+        self.liveRunStateStorage[run] != nil || self.streamingAssistantRunID == run ||
+            self.activeSessionRunIDs.contains(run) || self.turnToolCallsById.values.contains { $0.runID == run } ||
+            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
     /// A stop carries its run's whole text, so a stopped reply shows only what no earlier row of the run

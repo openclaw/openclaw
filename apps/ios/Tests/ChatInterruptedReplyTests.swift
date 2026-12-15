@@ -266,6 +266,21 @@ final class ChatInterruptedReplyTests: XCTestCase {
         XCTAssertEqual(interrupted.first?.content.compactMap(\.type), ["text", "canvas"], line: line)
     }
 
+    func testWithdrawnQueuedInputIsNotMarkedInterrupted() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("active")
+        let delta = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"active","state":"delta","message":{"role":"assistant","content":"Working"}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(delta))
+        let withdrawn = OpenClawChatEventPayload(
+            runId: "queued", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
+        await model.handleTransportEvent(.chat(withdrawn))?.value
+        XCTAssertTrue(model.transcriptMessages.filter(\.isInterruptedReply).isEmpty)
+        XCTAssertEqual(model.streamingAssistantText, "Working")
+    }
+
     func testLegacySessionStreamKeepsTheStopNotice() async throws {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
         defer { model.detachTransport() }
@@ -285,6 +300,11 @@ final class ChatInterruptedReplyTests: XCTestCase {
         """#)
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
         defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let started = try JSONDecoder().decode(OpenClawAgentEventPayload.self, from: Data(#"""
+        {"runId":"r","seq":1,"stream":"lifecycle","data":{"phase":"start"}}
+        """#.utf8))
+        model.handleTransportEvent(.agent(started))
         let abort = OpenClawChatEventPayload(
             runId: "r", sessionKey: "main", state: "aborted", message: nil, errorMessage: nil)
         await model.handleTransportEvent(.chat(abort))?.value
