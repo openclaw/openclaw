@@ -31,6 +31,7 @@ import { updateSessionControllerSourcePolicy } from "../../sessions/session-cont
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { hasControlCommand } from "../command-detection.js";
+import { readChannelCommandSource } from "../command-source.js";
 import {
   isExplicitFollowupCommandTurn,
   isNativeCommandTurn,
@@ -672,7 +673,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             if (latest === undefined) {
               return undefined;
             }
-            const raw = sessionCtx.RawBody?.trim() ?? "";
+            const raw = (
+              readChannelCommandSource(sessionCtx)?.text ??
+              sessionCtx.RawBody ??
+              ""
+            ).trim();
             const outputs = sessionCtx.MediaUnderstanding ?? [];
             const render = (body: string) =>
               normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));

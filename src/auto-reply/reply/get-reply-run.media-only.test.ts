@@ -1030,22 +1030,38 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it.each([
-    ["", "A new caption", ""],
-    ["An old caption", "", ""],
-    ["See https://example.com/page", "Explain https://example.com/page", "Prepared page"],
+    ["", "A new caption", "", ""],
+    ["", "Caption after description", "", "A lighthouse"],
+    ["An old caption", "", "", ""],
+    ["See https://example.com/page", "Explain https://example.com/page", "Prepared page", ""],
   ])(
     "refreshes a queued Telegram photo caption from '%s' to '%s'",
-    async (initial, latest, page) => {
+    async (initial, latest, page, description) => {
       resetFollowupTurnTestState();
       const key = "agent:default:telegram:direct:123";
       const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
       let caption = initial;
       const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
+      const original = description ? "[Image]\nDescription:\nA lighthouse" : withPage(initial);
+      const saved = description
+        ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
+        : withPage(latest);
       await runPrepared({
-        ...turn(withPage(initial), {
+        ...turn(original, {
           ...createProviderSurface("telegram"),
           ChatType: "direct",
-          RawBody: initial,
+          RawBody: description ? "[Telegram Ada] " : initial,
+          ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
+          MediaUnderstanding: description
+            ? [
+                {
+                  kind: "image.description",
+                  attachmentIndex: 0,
+                  provider: "test",
+                  text: description,
+                },
+              ]
+            : undefined,
           LinkUnderstanding: page ? [page] : undefined,
           media,
         }),
@@ -1076,7 +1092,7 @@ describe("runPreparedReply media-only handling", () => {
       });
       await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
       expect(failure).toBeUndefined();
-      const expected = withPage(latest) || "[User sent media without caption]";
+      const expected = saved || "[User sent media without caption]";
       expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           commandBody: expect.stringContaining(expected),
@@ -1084,7 +1100,7 @@ describe("runPreparedReply media-only handling", () => {
         }),
       );
       expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
-        content: withPage(latest),
+        content: saved,
         __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
       });
     },
