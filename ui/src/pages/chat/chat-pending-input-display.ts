@@ -10,6 +10,8 @@ import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildMessageItems, isPendingSendMessage } from "./chat-thread-item-identity.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
+import { selectChatInputDisplay } from "./history-merge.ts";
 import type { PendingInputStatus } from "./system-notice-kinds.ts";
 
 type PendingInputPreparation = {
@@ -168,9 +170,21 @@ type PendingInput = ChatPendingInputsPage["items"][number];
 export type PendingSteer = PendingInput & { sendNow?: true };
 const sendableSteers = new WeakMap<PendingInput, PendingSteer>();
 
-export function createPendingSteerLookup(inputs: ChatPendingInputsPage["items"] | undefined) {
+export function createPendingSteerLookup(
+  inputs: ChatPendingInputsPage["items"] | undefined,
+  messages: readonly unknown[] = [],
+) {
+  if (!inputs?.length) {
+    return undefined;
+  }
   const pendingSteers = new Map<string, PendingSteer>();
-  const steers = (inputs ?? []).filter((input) => input.steerNow && input.runId);
+  const { pendingInputs } = selectChatInputDisplay(
+    messages,
+    [],
+    inputs,
+    (message) => readPendingSendStatus(message)?.state === "sending",
+  );
+  const steers = pendingInputs.filter((input) => input.steerNow && input.runId);
   const sendable = steers.reduce<PendingInput | undefined>(
     (latest, input) =>
       input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)

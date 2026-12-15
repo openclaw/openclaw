@@ -141,11 +141,12 @@ describe("grouped chat rendering", () => {
       runId: `run-${id}`,
       acceptedAt,
     });
-    const lookup = createPendingSteerLookup([
+    const inputs = [
       input("a", 1, "available"),
       input("b", 2, "available"),
       input("c", 3, "blocked"),
-    ]);
+    ];
+    let lookup = createPendingSteerLookup(inputs);
     const row = (id: string) => {
       const steer = lookup?.({
         role: "user",
@@ -158,6 +159,12 @@ describe("grouped chat rendering", () => {
     expect(row("a")).toBeUndefined();
     expect(row("b")).toBe(true);
     expect(row("c")).toBeUndefined();
+    lookup = createPendingSteerLookup(inputs, [
+      createUserMessage("Delivered", {
+        __openclaw: { idempotencyKey: "run-b:user", seq: 3, steerTargetRunId: "active-run" },
+      }),
+    ]);
+    expect(row("a")).toBe(true);
   });
   function applyNotice(
     host: ReturnType<typeof createHost>,
