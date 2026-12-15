@@ -678,6 +678,10 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         process.env.OPENCLAW_CONFIG_READONLY,
       ];
     });
+    const expectOriginalLauncher = async () => {
+      expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+      expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    };
     const writeLauncher = (text: string) =>
       fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content: text }));
     await writeLauncher(content.replace(savedHome, checkout));
@@ -706,8 +710,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
     expect(log).toHaveBeenCalledWith(expect.stringContaining(path.dirname(runtimePath)));
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/disabled.*PATH.*retry/iu));
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expectOriginalLauncher();
     await fs.unlink(runtimePath);
     await fs.link(installerNode, runtimePath);
     running = true;
@@ -716,8 +719,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       code: "ENOENT",
     });
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/stop.*gateway.*disabled.*retry/iu));
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expectOriginalLauncher();
     running = false;
     await fs.writeFile(doctorProof + ".fail", "");
     await writeLauncher(withState(state + path.sep));
@@ -728,8 +730,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect
       .soft(JSON.parse(await fs.readFile(doctorProof, "utf8")))
       .toMatchObject({ readOnly: "1", state, config });
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expectOriginalLauncher();
     await fs.unlink(doctorProof + ".fail");
     await fs.unlink(doctorProof);
     candidate = path.join(root, "Claw!Lab");
@@ -737,15 +738,13 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     await fs.copyFile(path.join(checkout, "openclaw.mjs"), path.join(candidate, "openclaw.mjs"));
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/exclamation mark/iu);
     await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expectOriginalLauncher();
     candidate = checkout;
     const sibling = { ...selected, taskPath: "OpenClaw Node", actions: [] };
     native.list.mockReturnValueOnce([sibling]);
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
     await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await expectOriginalLauncher();
     native.list.mockReturnValueOnce([]).mockReturnValueOnce([sibling]);
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
     expect
