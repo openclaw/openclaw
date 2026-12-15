@@ -431,21 +431,37 @@ export async function deliverLateExecCompletion(
     }
   };
   const settle = async () => {
-    try {
-      await updateLateExecCompletion(
-        observed,
-        () => ({ runId: correction!.runId, settled: true }),
-        assertCurrent,
-      );
-    } catch (error) {
-      if (!hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
+    let reconcile = false;
+    let reported = false;
+    while (isCurrent()) {
+      assertSubagentRegistryWriteSourceCurrent(context);
+      try {
+        if (reconcile) {
+          await restoreSubagentRunsFromDisk({
+            runs: subagentRuns,
+            context,
+            assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
+          });
+          reconcile = false;
+          continue;
+        }
+        await updateLateExecCompletion(
+          observed,
+          () => ({ runId: correction!.runId, settled: true }),
+          assertCurrent,
+        );
+        return;
+      } catch (error) {
+        reconcile ||= hasSqliteWorkerOutcomeUnknown(error);
+        if (!reported) {
+          reported = true;
+          subagentRegistryLog.warn("late task retirement is pending", {
+            runId: observed.runId,
+            error,
+          });
+        }
       }
-      await restoreSubagentRunsFromDisk({
-        runs: subagentRuns,
-        context,
-        assertCurrent: () => assertSubagentRegistryWriteSourceCurrent(context),
-      });
+      await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
     }
   };
   try {

@@ -79,6 +79,15 @@ describe("late command completion", () => {
   ): command is { type: "subagents.persistChanges"; input: SubagentRegistryWrite } =>
     command.type === "subagents.persistChanges";
 
+  const isRetirementWrite = (
+    command: Parameters<Parameters<typeof withUnreadableReceipt>[4]>[0],
+    runId: string,
+  ) =>
+    isRegistryWrite(command) &&
+    command.input.values.some(
+      (row) => row.run_id === runId && rowToSubagentRunRecord(row)?.lateExecCompletion?.settled,
+    );
+
   async function setup(consumed = true, roleBound = false) {
     const person = roleBound
       ? ensureProfileForEmail("late-result-role@example.test")
@@ -384,16 +393,7 @@ describe("late command completion", () => {
                 context,
                 operation,
                 options,
-                (command) => {
-                  if (!isRegistryWrite(command) || receiptLost) {
-                    return false;
-                  }
-                  return command.input.values.some(
-                    (row) =>
-                      row.run_id === f.run.runId &&
-                      rowToSubagentRunRecord(row)?.lateExecCompletion?.settled === true,
-                  );
-                },
+                (command) => !receiptLost && isRetirementWrite(command, f.run.runId),
                 () => {
                   receiptLost = true;
                 },
@@ -494,9 +494,23 @@ describe("late command completion", () => {
           assertCurrent() {},
         }),
       ).rejects.toMatchObject({ refusal });
+      let failedRetirement = false;
+      if (refusal === "role-denies") {
+        sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
+          if (!failedRetirement && isRetirementWrite(command, f.run.runId)) {
+            failedRetirement = true;
+            throw new Error("First correction retirement write unavailable");
+          }
+          return scope.execute(command, options);
+        });
+      }
       await f.deliver();
+      expect(failedRetirement).toBe(refusal === "role-denies");
       expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
       restoreAccess();
+      await closeOpenClawStateDatabaseAsync();
+      subagentRuns.clear();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
       expect(f.persisted().execution).toEqual(f.original.execution);
