@@ -6,6 +6,7 @@ import {
 } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type {
+  EmbeddedModelProfile,
   ModelProfileContext,
   NonChatOrMixedContext,
   PreparedModelProfile,
@@ -30,6 +31,7 @@ import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
@@ -52,6 +54,7 @@ const hostBindings: readonly HostBinding[] = [
   [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
   [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
   [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
+  [QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE, { canonicalModelId: "glm-5" }],
   [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
 ];
@@ -106,7 +109,7 @@ export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
@@ -141,4 +144,5 @@ export function resolveBuiltInModelProfile(
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
+export const BASE_CODE_MODE_PROFILE = builtInBase.codeMode;
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;

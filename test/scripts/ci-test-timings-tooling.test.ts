@@ -85,6 +85,17 @@ it("collects complete direct-target walls without creating compact measurements"
   expect(result.runtimePlacementTimings.github).toEqual([]);
 });
 
+it("keeps buffered direct-target walls above their reported runtime", () => {
+  const start = Date.parse("2026-09-20T01:00:00Z");
+  const text = directTargetLog(70)
+    .replace("in 68s", "in 68.85s")
+    .replace(/2026-09-20T[\d:.]+Z/gu, (timestamp) =>
+      new Date(start + Math.round((Date.parse(timestamp) - start) / 500)).toISOString(),
+    );
+  const result = refitTestTimings([run(1, text, true, "direct"), run(2, text, true, "direct")]);
+  expect(result.timings.toolingFileSeconds.github).toEqual({ [file]: 69 });
+});
+
 it.each<[string, (text: string) => string]>([
   [
     "duplicate targets",
@@ -121,6 +132,8 @@ it.each<[string, (text: string) => string]>([
     ),
   ],
   ["multiple configs", replace("passed 1 Vitest shard", "passed 2 Vitest shards")],
+  ["malformed duration", replace("in 38s", "in 3.8.0s")],
+  ["nonfinite duration", replace("in 38s", `in ${"9".repeat(400)}s`)],
   ["failed", replace("end (exit 0)", "end (exit 1)")],
   ["unfinished", replace(/^.+end \(exit 0\)\n/mu, "")],
   [

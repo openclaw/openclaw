@@ -39,6 +39,55 @@ const sole = <T>(items: T[]): T => {
 };
 afterEach(() => vi.restoreAllMocks());
 
+it("bounds stripe scans per plan and refreshes in-place observations", async () => {
+  const owner = "agentic-commands-agent-channel";
+  const files = ["agent-one", "agent-two", "agent-three", "agent-four"].map(commandFile);
+  let scans = 0;
+  const observations: Record<string, number> = { [owner]: 2000 };
+  const timings = new Proxy(observations, {
+    ownKeys(target) {
+      scans++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    () => timings,
+    async ({ createNodeTestShardBundles: create }) => {
+      const plan = () => create({ ...planOptions, runnerBackend: "github" });
+      const first = plan();
+      expect(first).toHaveLength(4);
+      expect(scans).toBeLessThanOrEqual(10);
+      const coldScans = scans;
+      scans = 0;
+      expect(plan()).toEqual(first);
+      expect(scans).toBe(coldScans);
+
+      const groups = first.flatMap((job) => job.groups);
+      for (const [index, seconds] of [500, 700].entries()) {
+        const key = groups[index]!.timing_key!;
+        observations[key.replace(/#generation-[a-f0-9]{12}/u, "#generation-000000000000")] =
+          seconds;
+      }
+      const prices = (jobs: ReturnType<typeof plan>) =>
+        groups
+          .slice(0, 2)
+          .map(
+            (group) =>
+              jobs.find((job) =>
+                job.groups.some((entry) =>
+                  entry.includePatterns?.includes(group.includePatterns![0]!),
+                ),
+              )!.predictedTestSeconds,
+          );
+      expect(prices(plan())).toEqual([500, 700]);
+      observations[groups[0]!.timing_key!] = 300;
+      expect(prices(plan())).toEqual([300, 700]);
+    },
+  );
+});
+
 const commandGroups = (job: CompactNodeTestShard) =>
   job.groups.filter((group) => group.configs.includes(commandsConfig));
 const ownerName = (name: string) => name.replace(/-hosted-\d+$/u, "");
