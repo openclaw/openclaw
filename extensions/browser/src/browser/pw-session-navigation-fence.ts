@@ -121,13 +121,15 @@ let backstopIssueLogged = false;
 
 const handledKey = (event: PausedRequest) => `${event.frameId ?? ""} ${event.request.url}`;
 
+// Browsers reached through the extension relay expose no browser-level Fetch domain.
+const isBackstopUnsupported = (error: unknown) => String(error).includes("wasn't found");
+
 function reportBackstopIssue(error: unknown) {
   if (backstopIssueLogged) {
     return;
   }
   backstopIssueLogged = true;
-  // Browsers reached through the extension relay expose no browser-level Fetch domain.
-  if (String(error).includes("wasn't found")) {
+  if (isBackstopUnsupported(error)) {
     log.debug("Browser-level document interception is unavailable; tab interception applies.");
   } else {
     log.warn(
@@ -138,30 +140,42 @@ function reportBackstopIssue(error: unknown) {
 
 // The backstop is optional and shared by every tab on the Browser, so an unanswered startup
 // command must not hold up tab fencing: after the navigation timeout, tabs continue without it
-// and a session that starts late is detached.
+// and a session that starts late is detached. The next fenced tab retries a failed startup,
+// except on browsers without a browser-level Fetch domain.
 function startBackstop(browser: Browser): Promise<Backstop | undefined> {
   let expired = false;
-  return raceWithTimeout(
-    openBackstop(browser, () => expired),
+  let unsupported = false;
+  const fail = (error: unknown) => {
+    unsupported = isBackstopUnsupported(error);
+    reportBackstopIssue(error);
+    return undefined;
+  };
+  const started: Promise<Backstop | undefined> = raceWithTimeout(
+    openBackstop(browser, () => expired, fail),
     resolveBrowserNavigationTimeoutMs(),
     () => {
       expired = true;
-      reportBackstopIssue(new Error("Browser-level document interception did not start in time"));
-      return undefined;
+      return fail(new Error("Browser-level document interception did not start in time"));
     },
-  );
+  ).then((backstop) => {
+    if (!backstop && !unsupported && backstops.get(browser) === started) {
+      backstops.delete(browser);
+    }
+    return backstop;
+  });
+  return started;
 }
 
 async function openBackstop(
   browser: Browser,
   expired: () => boolean,
+  fail: (error: unknown) => undefined,
 ): Promise<Backstop | undefined> {
   let session: CDPSession;
   try {
     session = await browser.newBrowserCDPSession();
   } catch (error) {
-    reportBackstopIssue(error);
-    return undefined;
+    return fail(error);
   }
   const backstop: Backstop = {
     tabs: new Set(),
@@ -207,9 +221,8 @@ async function openBackstop(
     }
     return backstop;
   } catch (error) {
-    reportBackstopIssue(error);
     void session.detach().catch(() => {});
-    return undefined;
+    return fail(error);
   }
 }
 
@@ -739,6 +752,9 @@ export async function installNavigationAuthorityFence(
   const assertCurrent = policy.assertNavigationCurrent ?? (() => {});
   let tab = tabFences.get(page);
   if (!tab) {
+    // Attach to the page first: a page that closes during setup must not leave a browser-level
+    // session behind with no tab to release it.
+    const session = await page.context().newCDPSession(page);
     const browser = page.context().browser();
     let backstop = browser ? backstops.get(browser) : undefined;
     if (browser && !backstop) {
@@ -746,7 +762,6 @@ export async function installNavigationAuthorityFence(
       backstops.set(browser, backstop);
     }
     const started = await backstop;
-    const session = await page.context().newCDPSession(page);
     tab = tabFences.get(page);
     if (tab) {
       void session.detach().catch(() => {});

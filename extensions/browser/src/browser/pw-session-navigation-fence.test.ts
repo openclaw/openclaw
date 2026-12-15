@@ -294,6 +294,44 @@ describe("navigation authority fence lifecycle", () => {
       expect(await second.dispose()).toBeUndefined();
     });
 
+    it("leaves no browser-level session behind when the page closes during its first setup", async () => {
+      const browser = browserSession();
+      const page = Object.assign(new EventEmitter(), {
+        context: () => ({
+          browser: () => ({ newBrowserCDPSession: async () => browser.session }),
+          newCDPSession: async () => {
+            throw new Error("Target page, context or browser has been closed");
+          },
+        }),
+        isClosed: () => true,
+      });
+      await expect(
+        installNavigationAuthorityFence(page as unknown as Page, {}, () => {}),
+      ).rejects.toThrow("has been closed");
+      const enabled = browser.send.mock.calls.some(([method]) => method === "Fetch.enable");
+      expect(enabled && browser.detach.mock.calls.length === 0).toBe(false);
+    });
+
+    it("retries a failed browser-level startup for the next fenced tab", async () => {
+      const retried = browserSession();
+      let opened = 0;
+      const browser = {
+        newBrowserCDPSession: async () => {
+          opened += 1;
+          if (opened === 1) {
+            throw new Error("Target closed");
+          }
+          return retried.session;
+        },
+      };
+      const first = await fence({ browser });
+      expect(await first.dispose()).toBeUndefined();
+      const second = await fence({ browser });
+      expect(opened).toBe(2);
+      expect(retried.send).toHaveBeenCalledWith("Fetch.enable", expect.anything());
+      expect(await second.dispose()).toBeUndefined();
+    });
+
     it("fences the tab without the browser-level session when its startup never answers", async () => {
       vi.useFakeTimers();
       let answerEnable = () => {};
