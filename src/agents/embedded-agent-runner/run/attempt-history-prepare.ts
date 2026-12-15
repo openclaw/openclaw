@@ -48,6 +48,7 @@ import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
+import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   bindToolResultPromptProjectionKeys,
@@ -485,6 +486,9 @@ export async function prepareEmbeddedAttemptHistory(
             `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );
         } else if (view.idle) {
+          if (!cacheReadFork) {
+            declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+          }
           log.info(
             `idle return view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} messages omitted`,
           );

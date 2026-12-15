@@ -2560,6 +2560,16 @@ describe("keep-warm eligibility", () => {
           promptCacheKeepWarmState.held.clear();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
+          // Another value under the key (a plugin projection from before it was reserved) is
+          // never held.
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: { idleSummary: { count: 1 } },
+              row: sessionRow,
+            }),
+          ).toBeUndefined();
           const restored = expectDefined(
             restoreHeldIdleSummary({
               key,

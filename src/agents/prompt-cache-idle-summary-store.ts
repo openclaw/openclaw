@@ -56,6 +56,20 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
   return idle.row ? write(idle.row, { idleSummary: undefined }) : Promise.resolve();
 }
 
+// A row written before the key was reserved may hold another value under it; that one stays put.
+function isStoredIdleSummary(value: unknown): value is SessionIdleSummary {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const { source, route, result } = value as Partial<Record<keyof SessionIdleSummary, unknown>>;
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    typeof (route as { provider?: unknown } | null)?.provider === "string" &&
+    typeof (result as { summary?: unknown } | null)?.summary === "string"
+  );
+}
+
 /**
  * The summary held for this session, restored from its row when the Gateway restarted since
  * keep-warm made it. Callers still check it against the transcript before reading it.
@@ -63,14 +77,14 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry: Pick<SessionEntry, "idleSummary"> | undefined;
+  entry: { idleSummary?: unknown } | undefined;
   row: SessionRow;
 }): PromptCacheIdleCompaction | undefined {
   const { held } = promptCacheKeepWarmState;
   const { key, target, entry, row } = params;
   const current = held.get(key, target);
   const stored = entry?.idleSummary;
-  if (current || !stored || !target) {
+  if (current || !target || !isStoredIdleSummary(stored)) {
     return current;
   }
   // The request boundary checks it against the transcript and settings before applying it, and
