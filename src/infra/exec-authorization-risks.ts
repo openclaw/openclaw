@@ -1,5 +1,3 @@
-// Classifies command-explainer risks into exec authorization outcomes: prompt-only,
-// non-reusable, or unanalyzable plans that fall back to the whole command.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { CommandExplanation, CommandRisk, CommandStep } from "./command-explainer/types.js";
 
@@ -57,8 +55,6 @@ export function stepReasons(
   return uniqueStrings(reasons);
 }
 
-// `$[...]` is legacy Bash arithmetic: like `$((...))`, it re-evaluates its decoded text, so
-// array subscripts built from ANSI-C escapes can run command substitution.
 function isShellExpansionDynamicArgument(risk: CommandRisk): boolean {
   return (
     risk.kind === "dynamic-argument" &&

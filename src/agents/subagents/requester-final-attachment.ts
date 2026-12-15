@@ -23,7 +23,7 @@ type RequesterFinalAttachment = {
   lifecycleGeneration: string;
   expiresAt: number;
   append: (text: string) => boolean;
-  batch?: RequesterFinalAttachmentBatch;
+  batch?: RequesterFinalAttachmentBatch & { pendingRunIds: Set<string> };
 };
 
 type RequesterFinalAttachmentState = {
@@ -49,6 +49,7 @@ function getCurrentAttachment(
     Partial<RequesterFinalAttachmentBatch> & {
       requesterSessionId?: string;
     },
+  partition = false,
 ): RequesterFinalAttachment | undefined {
   const key = ownerKey(params.requesterAgentId, params.requesterSessionKey);
   const attachment = state.byOwner.get(key);
@@ -62,12 +63,16 @@ function getCurrentAttachment(
     state.byOwner.delete(key);
     return undefined;
   }
+  const batch = attachment.batch;
   if (
     (params.requesterSessionId !== undefined &&
       attachment.requesterSessionId !== params.requesterSessionId) ||
     (params.batchRunIds !== undefined &&
-      (!attachment.batch ||
-        !sameRunIds(attachment.batch.batchRunIds, params.batchRunIds.toSorted()))) ||
+      (!batch ||
+        !(partition
+          ? params.batchRunIds.length > 0 &&
+            params.batchRunIds.every((runId) => batch.pendingRunIds.has(runId))
+          : sameRunIds(batch.batchRunIds, params.batchRunIds.toSorted())))) ||
     (params.rearmGeneration !== undefined &&
       attachment.batch?.rearmGeneration !== params.rearmGeneration)
   ) {
@@ -124,6 +129,7 @@ export function promoteRequesterFinalAttachment(
   }
   attachment.batch = {
     batchRunIds: params.batchRunIds.toSorted(),
+    pendingRunIds: new Set(params.batchRunIds),
     rearmGeneration: params.rearmGeneration,
   };
   return true;
@@ -136,11 +142,10 @@ export function transferRequesterFinalAttachment(
       requesterTurnRunId: string;
     },
 ): boolean {
-  const attachment = getCurrentAttachment(params);
+  const attachment = getCurrentAttachment(params, true);
   if (!attachment) {
     return false;
   }
-  // Keep this batch until its successor either finishes or durably promotes the next one.
   attachment.requesterTurnRunId = params.requesterTurnRunId;
   return true;
 }
@@ -159,7 +164,6 @@ export function revokeRequesterFinalAttachment(
   return true;
 }
 
-/** A settled yield batch either attaches its visible final or releases the attachment. */
 export function finalizeRequesterFinalAttachment(params: {
   requesterAgentId?: string;
   requesterSessionKey: string;
@@ -187,24 +191,28 @@ export function finalizeRequesterFinalAttachment(params: {
     rearmGeneration,
   };
   const text = params.finalAssistantVisibleText?.trim();
+  const attachment = getCurrentAttachment(
+    {
+      ...owner,
+      requesterSessionId: params.requesterSessionId,
+    },
+    true,
+  );
+  if (!attachment?.batch) {
+    return;
+  }
+  for (const runId of params.batchRunIds) {
+    attachment.batch.pendingRunIds.delete(runId);
+  }
+  if (attachment.batch.pendingRunIds.size === 0) {
+    state.byOwner.delete(ownerKey(requesterAgentId, params.requesterSessionKey));
+  }
   if (!params.delivered || !params.requesterSessionId || !text) {
-    revokeRequesterFinalAttachment(owner);
     return;
   }
-  const attachment = getCurrentAttachment({
-    ...owner,
-    requesterSessionId: params.requesterSessionId,
-  });
-  if (!attachment) {
-    return;
-  }
-  // Claim before invoking provider code so replay and callback failure cannot double-append.
-  state.byOwner.delete(ownerKey(requesterAgentId, params.requesterSessionKey));
   try {
     attachment.append(text);
-  } catch {
-    // A failed append still consumes this final attachment.
-  }
+  } catch {}
 }
 
 registerAgentEventLifecycleRotationHandler("requester-final-attachments", () => {

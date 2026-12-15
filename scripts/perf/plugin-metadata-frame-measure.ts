@@ -1,8 +1,3 @@
-// Owner microbenchmark: 40 synthetic plugins, published Gateway inventory, external-auth reads.
-// Run each revision in an isolated OPENCLAW_STATE_DIR on the approved benchmark host:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-metadata-frame-measure.ts timing 4000
-// Repeat with allocation, alternating revisions. Sampling includes collected objects;
-// CPU/GC timing is a separate untraced pass. This does not measure Gateway/RPC latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -18,6 +13,7 @@ import { resolveInstalledPluginIndexPolicyHash } from "../../src/plugins/install
 import { finalizePluginMetadataSnapshot } from "../../src/plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import { createProviderExternalAuthResolver } from "../../src/plugins/provider-external-auth-core.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -60,12 +56,7 @@ const observer = new PerformanceObserver((list) => {
 });
 try {
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

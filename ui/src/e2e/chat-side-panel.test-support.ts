@@ -64,6 +64,19 @@ export async function dockChatSidePanel(
   await page.locator(`.sidebar-region--${dock}`).waitFor();
 }
 
+export async function waitForPanelGeometry(page: Page): Promise<void> {
+  await page.locator(".sidebar-region").evaluate(async (element) => {
+    const animations = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation.playState === "running" &&
+          Number.isFinite(animation.effect?.getComputedTiming().endTime),
+      );
+    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
+  });
+}
+
 export async function activateChatHeaderPanelAction(page: Page, label: string): Promise<void> {
   await selectChatLayoutAction(page, label === "Desktop" ? "Toggle desktop panel" : label);
 }

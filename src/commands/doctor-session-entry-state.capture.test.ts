@@ -22,7 +22,6 @@ import {
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import * as entryRepairs from "./doctor/shared/session-entry-rewrite.js";
 
-// Doctor inspections under an update's migration capture, while it holds schema custody.
 let state: OpenClawTestState;
 
 beforeEach(async () => {
@@ -43,7 +42,6 @@ const seedEntry = (key: string, fields: Record<string, unknown>) =>
 
 it("closes a captured journal inspection reader before removing its private snapshot", async () => {
   const legacy = seedEntry("captured-inspection", { pendingFinalDelivery: true });
-  // A rollback journal still requires private recovery, even under stopped-writer custody.
   const sidecars = ["-wal", "-shm"].map((suffix) => {
     const file = `${legacy.databasePath}${suffix}`;
     return { file, bytes: fs.readFileSync(file) };
@@ -141,7 +139,6 @@ it.each(["drained", "wal"])(
       signal: new AbortController().signal,
       warn: () => {},
     })!;
-    // A private image costs the whole family, which a full disk during activation cannot spare.
     const privateCopy = vi.spyOn(snapshotSource, "startSqliteReadOnlyLocationAsync");
     await withMaintenance(async (authority) => {
       const scope = createOpenClawDatabaseMaintenanceScope({
@@ -181,7 +178,6 @@ it("refuses an in-place captured inspection when the source changes during the r
     });
     try {
       await capture.admit();
-      // An immutable open cannot see a writer, so the changed file must invalidate the read.
       const changed = new Date(Date.now() + 60_000);
       await expect(
         scope.run(() =>

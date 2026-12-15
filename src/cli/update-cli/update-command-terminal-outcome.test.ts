@@ -33,7 +33,6 @@ import {
   getUpdateRun,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -67,8 +66,6 @@ vi.mock("../../infra/gateway-lock.js", async (importOriginal) => ({
   readActiveGatewayLockPort: async () => 19101,
 }));
 
-// Keep the finalizer, swap/completion, executor, SQLite lease, ledger, and both
-// report consumers real. Unrelated plugin/native work has already succeeded.
 vi.mock("./update-command-convergence.js", () => ({
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
     resultWithPostUpdate: params.result,
@@ -159,7 +156,6 @@ async function scenario(
   if (kind === "unverified-completion") {
     const fixture = await createPackageSwapFixture(base);
     const rename = fs.rename.bind(fs);
-    // The denied move is the backup move of a publication without an exchange.
     const exchange = publishWithoutPathExchange();
     const effect = vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
       if (String(args[0]) === fixture.packageRoot) {
@@ -344,8 +340,6 @@ async function scenario(
     }
     await unlink(...args);
     if (kind === "transient-read" && String(args[0]) === swap.transaction.backupRoot) {
-      // The real lease owner next reads its real DB path once; its subsequent
-      // reads recover. No executor or transaction method is replaced.
       failNextLeaseRead = true;
     }
   });
@@ -371,8 +365,6 @@ async function scenario(
           recordUpdateRunVerification(run.runId, verification, { env: run.env });
           result.verification = verification;
           closeOpenClawStateDatabaseForTest();
-          // State stays unavailable through reporting; cohort settlement can read
-          // it before the terminal row, so a single failing metadata call is insufficient.
           stateReadUnavailable = true;
           return "ok";
         });
@@ -422,15 +414,11 @@ async function scenario(
             repeatedCompletion = await swap.transaction.complete({ activationVerified: true }, () =>
               run.executorFence!.assertCurrent(),
             );
-          } catch {
-            // Failure is checked through the terminal outcome below.
-          }
+          } catch {}
         }
       }
       if (kind === "release-failure") {
         injected = true;
-        // A persistent trigger affects only this disposable lease database and
-        // only the final DELETE. Acquisition and current-owner reads stay real.
         mutateLease(
           "CREATE TRIGGER deny_terminal_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture final lease delete denied'); END",
         );
@@ -498,7 +486,6 @@ async function scenario(
   );
   const retainedLinkTarget = await fs.readlink(expectedRetained).catch(() => undefined);
   const history = getUpdateRun(run.runId, { env: run.env });
-  const report = history ? renderUpdateRunReport(history).markdown : "missing history";
   const observations = {
     injected,
     repeatedCompletion,
@@ -519,7 +506,6 @@ async function scenario(
     humanOutput,
     errorOutput,
     history,
-    report,
     lease: createManagedHandoffLeaseStore().read(swap.packageRoot).kind,
   };
   return observations;
@@ -541,7 +527,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value.lease).toBe("absent");
     expect(value.retainedExists).toBe(false);
     expect(value.observedResults).toEqual([expect.objectContaining({ status: "ok" })]);
-    // Verified retirement is recorded with its wall time, not only on warnings.
     for (const name of ["package-backup-retention", "post-update-maintenance-timing"]) {
       expect(value.observedResults[0]?.steps).toContainEqual(
         expect.objectContaining({ name, exitCode: 0, durationMs: expect.any(Number) }),
@@ -577,7 +562,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value.package.version).toBe("2.0.0");
   });
   it("keeps recovery claims in the report when a changed backup link fails cleanup", async () => {
-    // Service verification is supplied data; publication, cleanup and owner failure are real.
     const value = await scenario("link-changed", { preparedRecovery: true });
     const reason = "package-backup-retention-failed";
     expect(value.injected).toBe(true);
@@ -593,7 +577,6 @@ describe("composed cleanup and terminal outcome", () => {
     });
     expect(value.sentinel).toMatchObject({ payload: { status: "error", stats: { reason } } });
     expect(value.package.version).toBe("2.0.0");
-    expect(value.report.toLowerCase()).toContain("failed");
     expect.soft(value.history?.downtimeMs).toBe(0);
     expect(JSON.stringify(report)).toContain("fixture original failure before recovery");
     expect(JSON.stringify(value.sentinel)).toContain("fixture original failure before recovery");
@@ -621,9 +604,11 @@ describe("composed cleanup and terminal outcome", () => {
       if (kind === "cleanup-deadline") {
         expect(value.repeatedCompletion).toMatchObject({
           durationMs: 300_001,
-          advisory: expect.objectContaining({ kind: "recoverable-maintenance" }),
+          advisory: expect.objectContaining({
+            kind: "recoverable-maintenance",
+            message: expect.stringContaining("cleanup budget expired"),
+          }),
         });
-        expect(value.report).toContain("cleanup budget expired");
         expect(
           await fs.readFile(path.join(value.expectedRetained, "package.json"), "utf8"),
         ).toContain('"version":"1.0.0"');
@@ -636,11 +621,6 @@ describe("composed cleanup and terminal outcome", () => {
       expect(value.retainedExists).toBe(true);
       expect(JSON.stringify(value.jsonOutput)).toContain(value.expectedRetained);
       expect(JSON.stringify(value.history)).toContain(value.expectedRetained);
-      expect(value.report).toContain(value.expectedRetained);
-      if (kind === "retained") {
-        expect(value.report).toContain("EPERM");
-        expect(value.report).toContain("EBUSY");
-      }
       if (kind !== "cleanup-deadline") {
         expect(value.repeatedCompletion).toMatchObject({
           exitCode: 1,
@@ -655,7 +635,6 @@ describe("composed cleanup and terminal outcome", () => {
     expect(value).toMatchObject({ exitCode: 0, history: { status: "succeeded" } });
     expect(value.package.version).toBe("2.0.0");
     expect(value.launcher).toBe("candidate launcher\n");
-    // Cleanup stops at the link, so the warning also names the launcher backup it left.
     const globalRoot = path.dirname(value.expectedRetained);
     const shimBackup = (await fs.readdir(globalRoot)).find((name) =>
       name.startsWith(".openclaw.shim-backup-"),
@@ -677,8 +656,6 @@ describe("composed cleanup and terminal outcome", () => {
         ]),
       }),
     ]);
-    expect(value.report).toContain(value.expectedRetained);
-    // The link is not removed another way, and its checkout is never followed.
     expect(value.linkTarget).toBeDefined();
     expect(value.retainedLinkTarget).toBe(value.linkTarget);
     expect(

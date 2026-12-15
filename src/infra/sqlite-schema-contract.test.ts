@@ -5,6 +5,10 @@ import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it } from "vitest";
 import { readSqliteSchemaCatalog } from "../../scripts/lib/sqlite-schema-catalog.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { AGENT_SCHEMA_COMPATIBILITY } from "../state/openclaw-agent-db-schema-compatibility.js";
+import { AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS } from "../state/openclaw-agent-schema-history.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../state/openclaw-agent-session-transcript-archive-schema.js";
 import {
   observeMainThreadReads,
   observeMainThreadSql,
@@ -94,6 +98,21 @@ it("ignores unloaded unrelated vector tables but requires facts for declared vir
   }
 });
 
+it("accepts either reported type of the FTS5 table-name column", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec("CREATE VIRTUAL TABLE search USING fts5(body)");
+  const catalog = readSqliteSchemaCatalog(database);
+  const tables = catalog.tables.map((table) => ({
+    ...table,
+    columns: table.columns.map((column) =>
+      column.hidden === 1 && column.name === "search"
+        ? { ...column, type: column.type === "" ? "BLOB" : "" }
+        : column,
+    ),
+  }));
+  expect(collectSqliteSchemaIssues(database, { ...catalog, tables })).toEqual([]);
+});
+
 it("includes virtual column facts when a shared reader reaches a later declared fragment", () => {
   const ordinary = "CREATE TABLE records (id INTEGER PRIMARY KEY);";
   const virtual = "CREATE VIRTUAL TABLE record_search USING fts5(body);";
@@ -129,6 +148,27 @@ it("excludes named expected indexes without accepting unexpected actual uniquene
   } finally {
     database.close();
   }
+});
+
+it("keeps same-version agent contracts compatible with and without the cleanup mark table", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  const previous = {
+    ...AGENT_SCHEMA_COMPATIBILITY,
+    allowedMissingTables: AGENT_SCHEMA_COMPATIBILITY.allowedMissingTables.filter(
+      (table) => table !== SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+    ),
+  };
+  expect(
+    collectSqliteSchemaIssues(database, AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS, previous),
+  ).toEqual([]);
+  database.exec(`DROP TABLE ${SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE}`);
+  expect(
+    collectSqliteSchemaIssues(database, OPENCLAW_AGENT_SCHEMA_SQL, AGENT_SCHEMA_COMPATIBILITY),
+  ).toEqual([]);
+  expect(collectSqliteSchemaIssues(database, OPENCLAW_AGENT_SCHEMA_SQL, previous)).toMatchObject([
+    { objectName: SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE },
+  ]);
 });
 
 describe("assertSqliteSchemaContains", () => {
@@ -184,14 +224,12 @@ describe("assertSqliteSchemaContains", () => {
     ).replace("session_entry_snapshots_after_insert", "MixedCaseSnapshotInsert");
     const database = createDatabase(schema);
     try {
-      // Warm only the expected contract; every inspection must reread the actual catalog.
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec("PRAGMA trusted_schema=OFF;");
       const reads = observeMainThreadReads();
       const inspect = () => {
         reads.clear();
         const issues = collectSqliteSchemaIssues(database, schema);
-        // Five metadata queries plus the PRAGMA that pins the read snapshot.
         expect(reads.count()).toBe(6);
         return issues.map(({ code, objectName }) => ({ code, objectName }));
       };
@@ -243,7 +281,6 @@ describe("assertSqliteSchemaContains", () => {
     `;
     const database = createDatabase(schema);
     try {
-      // The primary key has no sqlite_schema index row; its terms must still match.
       expect(collectSqliteSchemaIssues(database, schema)).toEqual([]);
       database.exec('DROP INDEX "expression index";');
       database.exec(
@@ -436,7 +473,12 @@ describe("assertSqliteSchemaContains", () => {
     }
   });
 
-  it.each(["TEXT"])("accepts a compatible future additive %s column only when enabled", (type) => {
+  it.each([
+    "TEXT",
+    "TEXT DEFAULT NULL",
+    "TEXT CHECK (future_note IS NULL OR future_note IN ('read', 'suggest', 'send'))",
+    "TEXT CHECK (future_note IN ('read', 'suggest', 'send'))",
+  ])("accepts a compatible future additive %s column only when enabled", (type) => {
     const database = createDatabase(CANONICAL_SCHEMA);
     try {
       database.exec(`ALTER TABLE compatible_columns ADD COLUMN future_note ${type};`);
@@ -454,21 +496,25 @@ describe("assertSqliteSchemaContains", () => {
     }
   });
 
-  it.each(["TEXT DEFAULT NULL"])(
-    "rejects a future additive column declared as %s",
-    (declaration) => {
-      const database = createDatabase(schemaWithFutureColumn(declaration));
-      try {
-        expect(() =>
-          assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA, {
-            allowCompatibleAdditiveColumns: true,
-          }),
-        ).toThrow("column definitions differ for compatible_columns");
-      } finally {
-        database.close();
-      }
-    },
-  );
+  it.each([
+    "TEXT NOT NULL",
+    "TEXT DEFAULT 'read'",
+    "TEXT CHECK (future_note IS NOT NULL)",
+    "TEXT UNIQUE",
+    "TEXT REFERENCES parents(id)",
+    "TEXT GENERATED ALWAYS AS ('read') VIRTUAL",
+  ])("rejects a future additive column declared as %s", (declaration) => {
+    const database = createDatabase(schemaWithFutureColumn(declaration));
+    try {
+      expect(() =>
+        assertSqliteSchemaContains(database, "test database", CANONICAL_SCHEMA, {
+          allowCompatibleAdditiveColumns: true,
+        }),
+      ).toThrow("column definitions differ for compatible_columns");
+    } finally {
+      database.close();
+    }
+  });
 
   it("keeps allowlisted missing additive columns compatible in the upgrade direction", () => {
     const futureSchema = CANONICAL_SCHEMA.replace(

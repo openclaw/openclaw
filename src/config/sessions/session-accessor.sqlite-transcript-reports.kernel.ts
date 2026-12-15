@@ -43,7 +43,6 @@ export function prepareTranscriptReportSelection(
   );
 }
 
-/** The producer has settled; only its committed answer may replace the buffered fallback. */
 export function appendAbortedSessionTranscriptPartialInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
@@ -72,7 +71,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   ) {
     return { skipped: true };
   }
-  // Deferred Gateway settlement has no model writer context; recheck durable custody here.
   if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
@@ -94,7 +92,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
     throw new Error("Aborted assistant partial was not appended");
   }
   if (append.appended) {
-    // Appending can update transcript-owned entry fields; retain the authoritative row.
     const current = readSessionEntryRow(database, resolved.sessionKey)?.entry;
     if (!current || current.sessionId !== resolved.sessionId) {
       throw new SessionTranscriptWriterClaimReboundError();
@@ -104,7 +101,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
       resolved.sessionKey,
       {
         ...current,
-        // The fallback and its unavailable usage are one committed observation.
         ...projectSessionUsageSnapshot(
           normalizeUsage(asOptionalRecord(preparedMessage.persistedMessage.usage)),
           undefined,
@@ -123,7 +119,6 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   };
 }
 
-/** Serialize the final envelope here so user-owned toJSON methods run once before transfer. */
 export function prepareCustomTranscriptReport(
   selected: CustomMessageReportAppend,
   appendParentId: string | null,
@@ -148,9 +143,9 @@ export function appendSelectedTranscriptReportInTransaction(
   report: SelectedTranscriptReport,
   projection?: { scheduleProjectionReconcile: false; onProjectionReconcileNeeded: () => void },
   preparedMessage?: PreparedTranscriptMessageAppend<AssistantMessage & { responseId: string }>,
-): void {
+) {
   if (report.kind === "assistant") {
-    appendTranscriptMessageInTransaction(
+    return appendTranscriptMessageInTransaction(
       database,
       resolved,
       {
@@ -160,8 +155,7 @@ export function appendSelectedTranscriptReportInTransaction(
       },
       preparedMessage,
       projection,
-    );
-    return;
+    )?.result;
   }
   ensureTranscriptHeader(database, resolved, undefined, projection);
   const event: unknown = JSON.parse(report.eventJson);
@@ -172,4 +166,5 @@ export function appendSelectedTranscriptReportInTransaction(
   if (!appended) {
     throw new Error("Session transcript report was not appended");
   }
+  return undefined;
 }

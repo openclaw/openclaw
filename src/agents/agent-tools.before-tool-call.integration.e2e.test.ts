@@ -1,8 +1,3 @@
-/**
- * End-to-end coverage for before_tool_call hook integration.
- * Exercises runtime wrapping, client-tool adaptation, code-mode params, and
- * adjusted parameter handoff across the tool boundary.
- */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +39,7 @@ import { runWithToolExecutionValidation } from "./agent-tools.execution-validati
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { CODE_MODE_EXEC_TOOL_NAME, createCodeModeTools } from "./code-mode.js";
-import type { ExtensionContext } from "./sessions/index.js";
+import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } from "./tool-search.js";
 import { setToolTerminalPresentation } from "./tool-terminal-presentation.js";
@@ -1021,7 +1016,6 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           parameters: {},
           execute: vi.fn(() => plainExecution.promise),
         }),
-        // Tool-owned preparation can carry private, non-JSON execution state.
         finalizeBeforeToolCallParams: () => ({
           content: Array.from({ length: 16_384 }, (_, index) => index),
           privateCallback: () => undefined,
@@ -1388,4 +1382,3 @@ describe("before_tool_call adapter and client tool integration", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -46,7 +46,7 @@ describe("stageAndEnqueueOutboundDelivery", () => {
     storage.loadPendingDelivery.mockResolvedValue(null);
   });
 
-  it("restores first custody including absence of a generation binding", () => {
+  it("restores first custody including absent generation and cron receipt bindings", () => {
     const params = {
       cfg: {},
       channel: "matrix" as const,
@@ -60,24 +60,43 @@ describe("stageAndEnqueueOutboundDelivery", () => {
       to: "original",
       preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
     };
+    const nativeReceipt = {
+      receiptId: "original-owner",
+      storeKey: "original-store",
+      jobId: "original-job",
+      startedAtMs: 1,
+    };
     const generation = chatRef({
       agentId: "main",
       storePath: "/synthetic/agent.sqlite",
       sessionKey: "agent:main:test",
     });
     expect(
-      restoreQueuedDeliveryCustody({ ...params, sessionGeneration: generation }, entry),
+      restoreQueuedDeliveryCustody(
+        {
+          ...params,
+          sessionGeneration: generation,
+          cronRunReceipt: { ...nativeReceipt, receiptId: "new-caller" },
+        },
+        entry,
+      ),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: undefined,
+      cronRunReceipt: undefined,
     });
     expect(
-      restoreQueuedDeliveryCustody(params, { ...entry, sessionGeneration: generation }),
+      restoreQueuedDeliveryCustody(params, {
+        ...entry,
+        sessionGeneration: generation,
+        cronRunReceipt: nativeReceipt,
+      }),
     ).toMatchObject({
       to: entry.to,
       payloads,
       sessionGeneration: generation,
+      cronRunReceipt: nativeReceipt,
     });
   });
 

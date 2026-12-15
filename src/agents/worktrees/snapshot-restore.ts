@@ -9,7 +9,11 @@ import { estimateWorktreeCheckoutTransitionBytes, requireAllocationSpace } from 
 import { materializeManagedWorktree } from "./checkout-materialize.js";
 import { usesSourceOnlyWorktreeGit } from "./checkout-policy.js";
 import { addManagedWorktree } from "./checkout.js";
-import { hasWorktreeUnknownOutcome, WorktreeRecordNotFoundError } from "./errors.js";
+import {
+  hasWorktreeUnknownOutcome,
+  WorktreeRecordNotFoundError,
+  WorktreeRestoreError,
+} from "./errors.js";
 import {
   requireGit,
   worktreePathExists,
@@ -22,10 +26,10 @@ import { releasePendingWorktree, reservePendingWorktree } from "./pending-slots.
 import { restoreProvisionedFiles } from "./provisioned-files.js";
 import { SNAPSHOT_CHUNK_BYTES } from "./provisioned-snapshot.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
+import { retireMissingRegistryWorktree } from "./registry-retirement.js";
 import {
   createWorktreeRemovalClaimsGuard,
   getRegistryWorktreeProvisionedState,
-  updateRegistryWorktree,
 } from "./registry.js";
 import {
   assertExactStateOwner,
@@ -33,14 +37,14 @@ import {
   restoreRetiredExactWorktree,
   requireExactWorktreeRepository,
 } from "./removal-git.js";
-import { resolveRepository, type ResolvedRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository, type ResolvedRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
-import {
-  abortWorktreeRemoval,
-  claimWorktreeRemoval,
-  finalizeWorktreeRemoval,
-} from "./run-lease.js";
+import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import { removeFailedWorktree, withWorktreeSources } from "./service-preparation.js";
+import {
+  recoverSessionWorktreeRecord,
+  type SessionWorktreeRecoveryTarget,
+} from "./session-recovery.js";
 import {
   exactStateRetirementSchema,
   type ExactStateRetirement,
@@ -52,22 +56,25 @@ import {
   readExactRestoreReceipt,
   restoreExactSnapshotFallback,
 } from "./snapshot-restore-exact.js";
+import { finishRestoredSnapshot, settleRestoredProjection } from "./snapshot-restore-settlement.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-export function requireManagedWorktreeRestoreRecord(
+function requireManagedWorktreeRestoreRecord(
   id: string,
   record: ManagedWorktreeRecord | undefined,
 ): ManagedWorktreeRecord {
-  if (!record || (record.removedAt !== undefined && !record.snapshotRef)) {
+  if (!record) {
     throw new WorktreeRecordNotFoundError(`worktree ${id} is not restorable`);
   }
   return record;
 }
 
-type RestoreInput = {
+export type WorktreeRestoreRequest = {
   id: string;
   recoverExactState?: ExactStateRetirement;
-} & WorktreeAllocationGuard;
+  sessionRecovery?: SessionWorktreeRecoveryTarget;
+};
+type RestoreInput = WorktreeRestoreRequest & WorktreeAllocationGuard;
 type RestoreDependencies = {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -82,40 +89,61 @@ type RestoreContext = Omit<RestoreDependencies, "admitCapacity"> & {
   pendingId?: string;
 };
 
-async function settleRestoredProjection(
-  worktree: ManagedWorktreeRecord,
-  env: NodeJS.ProcessEnv,
-  assertCurrent: WorktreeAllocationGuard["commitGuard"],
-  workerAuthority: WorktreeAllocationGuard["workerAuthority"],
-  phase: "restoreSnapshot" | "finishRestore" = "restoreSnapshot",
-) {
-  const { withSettledLocalWorkspace } =
-    await import("../../gateway/worker-environments/local-workspace-projection.js");
-  await withSettledLocalWorkspace(
-    { worktree, env, assertCurrent, workerAuthority, [phase]: true },
-    async () => {},
-  );
-}
-
-/** Restore retains its canonical source and borrowed Git objects through native settlement. */
 export async function restoreManagedWorktreeSnapshot(
   input: RestoreInput,
   dependencies: RestoreDependencies,
 ): Promise<ManagedWorktreeRecord> {
   const { env } = dependencies;
   const registryContext = captureWorktreeRunEndContext(env);
-  const accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
-  // Queued removal can rebind the record before checkout custody admits us.
-  const preparedRecord = requireManagedWorktreeRestoreRecord(
-    input.id,
-    await readRegistryWorktree(registryContext, input.id),
-  );
-  const assertRecordCurrent = accept(preparedRecord);
+  let accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner");
+  let existingRecord = await readRegistryWorktree(registryContext, input.id);
+  if (
+    !existingRecord &&
+    input.sessionRecovery?.binding.id === input.id &&
+    !input.recoverExactState
+  ) {
+    input.commitGuard();
+    existingRecord = await recoverSessionWorktreeRecord(
+      input.sessionRecovery,
+      env,
+      input,
+      true,
+      dependencies.getConfig?.().worktreeRoot,
+    );
+    accept = captureWorktreeRegistryReadGuard(registryContext, "exact-owner", existingRecord);
+  }
+  let preparedRecord = requireManagedWorktreeRestoreRecord(input.id, existingRecord);
+  let assertRecordCurrent = accept(preparedRecord);
   input.commitGuard();
+  if (
+    preparedRecord.removedAt === undefined &&
+    !input.recoverExactState &&
+    !preparedRecord.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")
+  ) {
+    if (await worktreePathExists(preparedRecord.path)) {
+      return preparedRecord;
+    }
+    preparedRecord = requireManagedWorktreeRestoreRecord(
+      input.id,
+      (await retireMissingRegistryWorktree(env, preparedRecord, Date.now(), input.commitGuard))
+        .record,
+    );
+    if (preparedRecord.removedAt === undefined) {
+      throw new WorktreeRestoreError(
+        "conflict",
+        "Worktree recovery is held by its local workspace projection; snapshot preserved",
+      );
+    }
+    assertRecordCurrent = captureWorktreeRegistryReadGuard(
+      registryContext,
+      "exact-owner",
+      preparedRecord,
+    )(preparedRecord);
+  }
   if (!(await worktreePathExists(preparedRecord.repoRoot))) {
     throw new Error(`source repository no longer exists: ${preparedRecord.repoRoot}`);
   }
-  const repository = await resolveRepository(preparedRecord.repoRoot);
+  const repository = await resolveRegisteredRepository(preparedRecord.repoRoot);
   return await withWorktreeSources(env, async (retainRepository) => {
     const retainSources = await retainRepository({
       ...input,
@@ -152,7 +180,6 @@ export async function restoreManagedWorktreeSnapshot(
       requireSpace: (target, sourceRepository, bytes) =>
         requireAllocationSpace(input, env, target, sourceRepository, bytes),
     };
-    // An unfinished retirement still has a live row: retain its removal claim during recovery.
     const record = preparedRecord;
     input.commitGuard();
     assertRecordCurrent();
@@ -210,7 +237,6 @@ export async function restoreManagedWorktreeSnapshot(
   });
 }
 
-/** Capture and restoration share the same versioned snapshot and native retention owner. */
 async function restoreSnapshot(
   input: RestoreInput,
   context: RestoreContext,
@@ -276,8 +302,6 @@ async function restoreSnapshot(
     }
     await requireExactWorktreeRepository(live, live.path, options);
     await clearCompletedExactRestoreReceipt(live, options);
-    // Exact restore publishes this live row only after all recovery cleanup.
-    // A lost acknowledgement after receipt deletion is therefore a completed retry.
     params.commitGuard?.();
     return live;
   }
@@ -285,8 +309,6 @@ async function restoreSnapshot(
     const expected = exactStateRetirementSchema.parse(params.recoverExactState);
     assertExactStateOwner({ ...record, removedAt: undefined }, expected);
     if (record.removedAt === undefined) {
-      // A matching original incarnation may already be back after an interrupted
-      // recovery. The native restore owner below validates identity and registration.
       const pending = await runGit(
         record.repoRoot,
         ["rev-parse", "--verify", "--quiet", `refs/openclaw/removals/${record.id}^{commit}`],
@@ -333,23 +355,21 @@ async function restoreSnapshot(
       params.commitGuard?.();
       assertSnapshotCurrent();
       assertExactStateOwner(record, expected);
-      // This is only a local restore plan. A failed recovery must not start an
-      // expiration deadline or finalize an unfinished registry lifecycle.
       record = { ...record, removedAt: Date.now() };
     }
   }
-  if (!record?.snapshotRef || record.removedAt === undefined) {
+  if (record.removedAt === undefined) {
     throw new Error(`worktree ${params.id} is not restorable`);
   }
   const admitCapacity = async (requiredPaths: readonly string[]) => {
-    // Incomplete retirement recovery can still own a live row already counted
-    // by admission. Only removed records need another fleet slot.
     await context.admitCapacity(requiredPaths, capacityAdmitted);
     params.commitGuard?.();
     capacityAdmitted = true;
   };
   await requireSpace(record.path, repository);
-  const provisionedState = await getRegistryWorktreeProvisionedState(env, record.id);
+  const provisionedState = record.snapshotRef
+    ? await getRegistryWorktreeProvisionedState(env, record.id)
+    : [];
   params.commitGuard?.();
   if (provisionedState === undefined) {
     throw new Error(`worktree ${record.id} snapshot lacks provisioned file metadata`);
@@ -374,17 +394,34 @@ async function restoreSnapshot(
     signal: params.signal,
     rollbackGuard: params.rollbackGuard,
   };
-  const snapshot = await requireGit(
+  const branchRef = `refs/heads/${record.branch}`;
+  const retainedBranch =
+    !record.snapshotRef &&
+    (await runGit(record.repoRoot, ["show-ref", "--verify", "--quiet", branchRef], gitOptions));
+  if (retainedBranch && retainedBranch.code !== 0 && retainedBranch.code !== 1) {
+    throw commandError("git show-ref retained worktree branch", retainedBranch);
+  }
+  const targetRef =
+    record.snapshotRef ??
+    (retainedBranch && retainedBranch.code === 0 ? branchRef : record.baseRef);
+  const snapshotResult = await runGit(
     record.repoRoot,
-    ["rev-parse", "--verify", `${record.snapshotRef}^{commit}`],
+    ["rev-parse", "--verify", `${targetRef}^{commit}`],
     gitOptions,
   );
-  const exact = await readExactStateSnapshot(
-    record.repoRoot,
-    snapshot,
-    record.snapshotRef,
-    gitOptions,
-  );
+  if (snapshotResult.code !== 0) {
+    throw new WorktreeRestoreError(
+      record.snapshotRef ? "snapshot-invalid" : "base-invalid",
+      record.snapshotRef
+        ? "Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying"
+        : "Recorded branch and base are unavailable; restore the source repository or start a new conversation",
+      { cause: commandError("git rev-parse restore target", snapshotResult) },
+    );
+  }
+  const snapshot = snapshotResult.stdout.trim();
+  const exact = record.snapshotRef
+    ? await readExactStateSnapshot(record.repoRoot, snapshot, record.snapshotRef, gitOptions)
+    : undefined;
   if (
     exact &&
     (exact.branch !== record.branch ||
@@ -394,7 +431,10 @@ async function restoreSnapshot(
         gitOptions,
       )) !== exact.branchHead)
   ) {
-    throw new Error("Recorded branch changed after exact-state retirement; snapshot preserved");
+    throw new WorktreeRestoreError(
+      "conflict",
+      "Recorded branch changed after exact-state retirement; snapshot preserved",
+    );
   }
   if (exact) {
     const restoreRecord = record;
@@ -482,7 +522,10 @@ async function restoreSnapshot(
   try {
     parent = await requireGit(
       record.repoRoot,
-      ["rev-parse", worktreeSnapshotBase(record.snapshotRef!, snapshot)],
+      [
+        "rev-parse",
+        record.snapshotRef ? worktreeSnapshotBase(record.snapshotRef, snapshot) : snapshot,
+      ],
       gitOptions,
     );
   } catch (error) {
@@ -494,7 +537,6 @@ async function restoreSnapshot(
     if (shallow.code !== 0 || shallow.stdout.trim() !== "true") {
       throw error;
     }
-    // Origin cannot deepen a local-only snapshot that a later fetch made shallow.
     throw new Error(
       `Cannot restore snapshot ${snapshot} in ${record.repoRoot}: shallow clone boundary; run \`git fetch --unshallow\` in ${record.repoRoot}. If the snapshot remains shallow, recover its parent from the original repository before retrying.`,
       { cause: error },
@@ -506,14 +548,25 @@ async function restoreSnapshot(
       assertCurrent: params.commitGuard,
     });
   const target = await lstatIfExists(record.path, "ENOENT");
-  const registrations = await listGitWorktrees(record.repoRoot, gitOptions);
+  let registrations = await listGitWorktrees(record.repoRoot, gitOptions);
+  const missingRegistration = registrations.find((entry) => entry.path === record.path);
+  if (
+    !target &&
+    missingRegistration &&
+    !missingRegistration.lockedReason &&
+    missingRegistration.branch === `refs/heads/${record.branch}`
+  ) {
+    await requireGit(record.repoRoot, ["worktree", "remove", "--", record.path], gitOptions);
+    registrations = registrations.filter((entry) => entry !== missingRegistration);
+  }
   if (
     (target && (!target.isDirectory() || (await fs.readdir(record.path)).length > 0)) ||
     registrations.some(
       (entry) => entry.path === record.path || entry.branch === `refs/heads/${record.branch}`,
     )
   ) {
-    throw new Error(
+    throw new WorktreeRestoreError(
+      "conflict",
       "Worktree restore destination or branch is occupied; existing checkouts preserved",
     );
   }
@@ -533,7 +586,8 @@ async function restoreSnapshot(
           gitOptions,
         )) !== parent
       ) {
-        throw new Error(
+        throw new WorktreeRestoreError(
+          "conflict",
           "Recorded branch moved after worktree removal; branch and existing checkouts preserved",
         );
       }
@@ -567,9 +621,6 @@ async function restoreSnapshot(
   }
   let restoredProvisionedPaths: string[];
   try {
-    // Reuse the original source template. Git replaces only snapshot differences,
-    // then resets the index so saved additions are untracked and edits unstaged.
-    // The synthetic snapshot never becomes the branch's HEAD or a cached template.
     const materializationBytes = added.templateCloned ? changedBytes : targetBytes;
     const checkoutOptions = {
       ...gitOptions,
@@ -634,87 +685,4 @@ async function restoreSnapshot(
     restoredProvisionedPaths,
     onFinalized,
   );
-}
-
-async function finishRestoredSnapshot(
-  params: { id: string } & WorktreeAllocationGuard,
-  context: Pick<RestoreContext, "env" | "recoveryClaim" | "pendingId">,
-  record: ManagedWorktreeRecord,
-  restoredProvisionedPaths: string[],
-  onFinalized: () => void,
-  exact = false,
-) {
-  const { env } = context;
-  const gitOptions = {
-    signal: params.signal,
-    beforeRun: params.commitGuard,
-    killProcessTree: true,
-  };
-  params.commitGuard?.();
-  // Advance past the stored stamp even within the same millisecond: stale
-  // cleanup writes fence on the activity stamp they observed, so a restore
-  // must never revive the row with an identical value.
-  const lastActiveAt = Math.max(Date.now(), record.lastActiveAt + 1);
-  const restored = { ...record, lastActiveAt };
-  delete restored.removedAt;
-  delete restored.runEndCleanup;
-  const finishRecovery = async () => {
-    params.commitGuard?.();
-    await requireGit(
-      record.repoRoot,
-      ["update-ref", "-d", `refs/openclaw/removals/${record.id}`],
-      gitOptions,
-    );
-    await settleRestoredProjection(
-      restored,
-      env,
-      params.commitGuard,
-      params.workerAuthority,
-      "finishRestore",
-    );
-  };
-  // Settle old leases while the row still refuses new runs. Revival must not race this await.
-  if (!context.recoveryClaim) {
-    await finalizeWorktreeRemoval(
-      env,
-      { worktreeId: params.id, lastActiveAt: record.lastActiveAt, removedAt: record.removedAt },
-      params.workerAuthority,
-    );
-  }
-  // Exact recovery keeps the row removed until every idempotent cleanup step
-  // completes. A live-row retry must never delete leases from a newly admitted run.
-  if (exact) {
-    await finishRecovery();
-  }
-  await updateRegistryWorktree(
-    env,
-    params.id,
-    {
-      removedAt: undefined,
-      lastActiveAt,
-      provisionedPaths: restoredProvisionedPaths,
-      // The recorded cleanup outcome described the removed lifecycle; a restored
-      // checkout starts a new one, so a stale removed-lossless must not show on
-      // a live row until the next run-end cleanup records fresh truth.
-      runEndCleanup: undefined,
-    },
-    {
-      assertCurrent: params.commitGuard,
-      workerAuthority: exact
-        ? params.workerAuthority
-        : {
-            ...params.workerAuthority,
-            predicates: [
-              ...(params.workerAuthority.predicates ?? []),
-              { kind: "exact-snapshot", record },
-            ],
-          },
-      pendingId: context.pendingId,
-    },
-  );
-  onFinalized();
-  if (!exact) {
-    await finishRecovery();
-  }
-  return restored;
 }

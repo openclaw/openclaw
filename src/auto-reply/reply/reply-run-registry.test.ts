@@ -301,7 +301,6 @@ it(
       await vi.advanceTimersByTimeAsync(100);
       await expect(ownerWait).resolves.toBe(false);
       expect(settled).not.toHaveBeenCalled();
-      // Completion clears the slot, but delivery still delays queued follow-ups.
       operation.completeWithAfterClearBarrier(delivery.promise);
       expect(() =>
         createTestReplyOperation({ sessionId: "successor", turnKind: "queued_followup" }),
@@ -479,7 +478,6 @@ it.each([
         later.updateSessionId("rotated-session");
         later.complete();
       } else {
-        // Unbound metadata cannot manufacture a foreign physical session.
         expect(() => makeOperation(laterStore)).toThrow();
       }
       expect(afterClear).not.toHaveBeenCalled();
@@ -681,8 +679,6 @@ it(
 it("keeps run_stalled attribution and ownership when cancel re-enters abortByUser", () => {
   const operation = createTestReplyOperation();
   attachBackend(operation, {
-    // Mirrors the run loop's abort handler: backend cancellation propagates
-    // synchronously back into a user-shaped abort on the same operation.
     cancel: () => {
       operation.abortByUser();
     },
@@ -1130,4 +1126,3 @@ it("keeps an invoked queue authoritative when the owner clears synchronously", a
 
 registerReplyOperationCompletionCases();
 registerReplyOperationRekeyCases();
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

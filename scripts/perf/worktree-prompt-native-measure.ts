@@ -1,11 +1,3 @@
-// Native owner proof (macOS/APFS):
-// node --import ./scripts/tsx.mjs scripts/perf/worktree-prompt-native-measure.ts --root .local/prompt-native --setup
-// node --import ./scripts/tsx.mjs scripts/perf/worktree-prompt-native-measure.ts --root .local/prompt-native [--base-file <saved-checkout.ts>]
-// Counterbalance five pairs: real Git/APFS/index work, fresh destinations, one
-// owned 3,000-file template. One adapter skips template database acquisition and
-// validation. Readiness includes the same prompt read/hash; completion waits for
-// index work. CPU excludes Git/clone children. Synthetic harness owns allocation.
-// Caller sizing/admission callbacks are fixed; hydration and reservations are excluded.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";

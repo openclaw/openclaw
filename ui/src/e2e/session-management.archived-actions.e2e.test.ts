@@ -19,7 +19,6 @@ import * as support from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI archived session actions",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
 });
 const options = createControlUiE2eContextOptions();

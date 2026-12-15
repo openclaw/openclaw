@@ -1,16 +1,3 @@
-/**
- * Profile avatar owner retention and warm-read probe using synthetic SQLite state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/profile-avatar-retention-measure.ts
- *   [--owner /absolute/saved/user-profiles-avatar.ts] [--iterations 3000]
- *   [--allocations] [--snapshot .local/avatar.heapsnapshot]
- *
- * Forty 512 KiB uploads overflow the 16 MiB cache while callers keep currency
- * closures. Eight evicted payloads must become collectible; the other 32 remain
- * warm. Time/allocation cover only warm owner calls, not setup or heap capture.
- * Alternate base/candidate timing passes and separate sampled-allocation passes.
- * Acceptance: identical bytes/current checks, 4 MiB less retained backing storage,
- * preserved warm payload identity. This is owner proof, not whole-Gateway throughput proof.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -19,7 +6,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -78,7 +65,6 @@ try {
     assert.equal(result.bytes.byteLength, payloadBytes);
     assert.equal(result.bytes[0], index);
     retained.push({
-      // Retain the currency closure without retaining its prepared receiver.
       isCurrent: prepared.isCurrent.bind(undefined),
       ref: new WeakRef(result.bytes),
       backingBytes: result.bytes.buffer.byteLength,
@@ -116,12 +102,7 @@ try {
     writeHeapSnapshot(values.snapshot);
   }
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const cpu = process.threadCpuUsage();

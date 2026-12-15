@@ -135,7 +135,6 @@ describe("node worker reboot recovery", () => {
       await using f = fixture("node-worker-reboot-", "reboot-launch");
       const { store, claim, owner, capacity } = f;
       const turns = new NodeWorkerTurnStore(f.journal);
-      // Reused PID/start ticks must not defeat boot identity; no real process is killed.
       const boot = vi.spyOn(processIdentity, "getNodeWorkerBootIdentity").mockReturnValue(recorded);
       const { snapshots } = f;
       const recover = f.recover();

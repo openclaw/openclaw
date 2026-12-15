@@ -14,20 +14,12 @@ export function tokenizeFtsQuery(raw: string, includeLeadingMarks = false): stri
 function simpleCaseFold(character: string): string {
   const upper = character.toUpperCase();
   const folded = Array.from(upper).length === 1 ? upper.toLowerCase() : character.toLowerCase();
-  // SQLite folds one code point to one code point. Full case expansions such
-  // as Greek dialytika/tonos must not erase a distinct canonical query form.
   return Array.from(folded).length === 1 ? folded : character;
 }
 
-// Match sqlite3Fts5UnicodeIsdiacritic in SQLite ext/fts5/fts5_unicode2.c.
-// Other Unicode 6.1 marks are separators: dropping them can discard a necessary
-// canonical alternative even though MATCH succeeds without finding a row.
 const UNICODE61_DIACRITIC =
   /[\u0300-\u0304\u0306-\u030c\u030f\u0311\u031b\u0323-\u0328\u032d\u032e\u0330\u0331]/u;
 
-// Unicode 6.1 M categories from SQLite ext/fts5/fts5_unicode2.c. Newer marks
-// are token characters to unicode61, so JavaScript Unicode categories cannot
-// decide which canonical query alternatives are equivalent.
 const UNICODE61_MARK = new RegExp(
   "[\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1-\u05c2\u05c4-\u05c5\u05c7\u0610-\u061a" +
     "\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7-\u06e8\u06ea-\u06ed\u0711\u0730-\u074a" +
@@ -118,7 +110,6 @@ export function buildMatchQueryFromTerms(
   const clauses: TextQuery[] = uniqueStrings(terms).map((term) => {
     const forms = canonicalTermForms(term, canonicalTokenizer);
     const alternatives: TextQuery[] = forms.map((text) => ({ kind: "term", text }));
-    // Alternatives belong to each word: one document can mix NFC and NFD words.
     return alternatives.length === 1 ? alternatives[0]! : { kind: "any", clauses: alternatives };
   });
   return { kind: matchAny ? "any" : "all", clauses };
@@ -139,8 +130,6 @@ export function planKeywordSearch(params: {
     params.ftsTokenizer === "trigram" && params.includeLeadingMarks,
   );
   if (params.matchAny) {
-    // Retain the existing six-term language expansion without double-counting
-    // terms already present in a different case or canonical spelling.
     const key = (term: string) => Array.from(term.normalize("NFC"), simpleCaseFold).join("");
     const seen = new Set(tokens.map(key));
     const expanded = extractKeywords(params.query.normalize("NFC"), params).slice(0, 6);
@@ -159,8 +148,6 @@ export function planKeywordSearch(params: {
   const substringTerms: string[] = [];
   for (const token of tokens) {
     const forms = canonicalTermForms(token, canonicalTokenizer);
-    // MATCH cannot find fewer than three code points. A decomposed spelling
-    // must not hide a short composed form from the normalized substring owner.
     if (forms.some((form) => Array.from(form).length < 3)) {
       substringTerms.push(token);
     } else {

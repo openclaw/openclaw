@@ -1,4 +1,3 @@
-/** Read-only source and SQLite readers for session migration. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,9 +33,12 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
+import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
+import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
@@ -78,7 +80,6 @@ type TranscriptEventCountResult =
 const JSONL_READ_CHUNK_BYTES = 64 * 1024;
 const MAX_LEGACY_COMPACTION_TARGETS = 100_000;
 
-/** Validate an unregistered primary without retaining transcript payloads in memory. */
 export function readLegacyPrimaryTranscriptIdentity(
   filePath: string,
   originalPath: string,
@@ -105,7 +106,6 @@ export function readLegacyPrimaryTranscriptIdentity(
       ) {
         return undefined;
       }
-      // Shared aliases retained by an earlier migration are not unregistered primaries.
       if (id !== filenameId && retainedSharedAliasIds?.has(id)) {
         return undefined;
       }
@@ -177,12 +177,8 @@ export function createTranscriptEventReader(
   originalSourcePath = transcriptPath,
 ): (append: (event: TranscriptEvent) => void) => () => void {
   return (append) => {
-    // Production import owns the process-wide Gateway/SQLite-maintenance lock
-    // through commit and archive. Fingerprints catch non-cooperating external edits.
     const plan = planTranscriptImport(transcriptPath, allowMalformedPrefix);
     assertTranscriptFileUnchanged(transcriptPath, sourceFingerprint);
-    // V1 compactions refer to original row indexes. Hash the original source path
-    // so archive verification reproduces import IDs without retaining the transcript.
     const idPrefix = createHash("sha256")
       .update(originalSourcePath)
       .update("\0")
@@ -219,7 +215,6 @@ export function createTranscriptEventReader(
         recognizedEvent = event;
       } else {
         const classified = classifySessionFileEntry(event, plan.sourceVersion);
-        // Runtime retains normalized opaque rows; import preserves their loaded bytes.
         recognizedEvent = classified.recognized ? classified.entry : undefined;
       }
 
@@ -299,8 +294,6 @@ function planTranscriptImport(
     if (plan.headerIndex < 0 && isRecord(event) && event.type === "session") {
       plan.headerIndex = originalIndex;
       plan.sourceVersion = typeof event.version === "number" ? event.version : 1;
-      // Only v1 needs future row indexes before migration. Newer files validate
-      // the same target limit while streaming, before any canonical write.
       if (plan.sourceVersion >= 2) {
         return plan;
       }
@@ -348,7 +341,6 @@ function* iterateTranscriptEvents(
     if (!allowMalformedPrefix || error instanceof TranscriptImportLimitError) {
       throw error;
     }
-    // The caller records the malformed transcript issue; keep the readable prefix.
   }
 }
 
@@ -364,73 +356,102 @@ export function readSqliteEntryCount(target: SessionStoreTarget): number {
   return result.ok ? (result.value ?? 0) : 0;
 }
 
+export function readSessionImportValidationSnapshot(
+  target: SessionStoreTarget,
+  env: NodeJS.ProcessEnv,
+): ReadOnlySqliteValidationSnapshotResult {
+  if (!getDatabaseEngineInput("agent")) {
+    return readOnlySqliteValidationSnapshot(target, env);
+  }
+  try {
+    const result = withOpenClawAgentDatabaseReadOnly(
+      ({ db }) => readSessionValidationRows(db),
+      resolveTargetSqliteOptions(target, env),
+    );
+    return { ok: true, snapshot: result.found ? result.value : emptySessionValidationSnapshot() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 export function readOnlySqliteValidationSnapshot(
   target: SessionStoreTarget,
+  env?: NodeJS.ProcessEnv,
 ): ReadOnlySqliteValidationSnapshotResult {
-  const empty: ReadOnlySqliteValidationSnapshot = {
+  const result = readSessionDatabase(
+    resolveTargetSqlitePath(target, env),
+    readSessionValidationRows,
+  );
+  return result.ok
+    ? { ok: true, snapshot: result.value ?? emptySessionValidationSnapshot() }
+    : result;
+}
+
+function emptySessionValidationSnapshot(): ReadOnlySqliteValidationSnapshot {
+  return {
     sessionIdsBySessionKey: new Map(),
     sessionKeysBySessionId: new Map(),
     transcriptEventCountsBySessionId: new Map(),
     archivedSessionIds: new Set(),
   };
-  const result = readSessionDatabase(resolveTargetSqlitePath(target), (database) => {
-    const projection = resolveSessionIdentityProjection(database);
-    const sessionIdsBySessionKey = new Map<string, string>();
-    if (projection) {
-      const statement = database.prepare(
-        `SELECT session_key, ${projection.sessionIdColumn} AS session_id
-               FROM ${projection.source}
-              ORDER BY session_key`,
-      );
-      // SAFETY: the selected SQLite columns have stable TEXT identities.
-      for (const row of statement.iterate() as Iterable<SessionIdentityRow>) {
-        sessionIdsBySessionKey.set(row.session_key, row.session_id);
+}
+
+function readSessionValidationRows(database: EngineConnection): ReadOnlySqliteValidationSnapshot {
+  const projection = resolveSessionIdentityProjection(database);
+  const sessionIdsBySessionKey = new Map<string, string>();
+  if (projection) {
+    const statement = database.prepare(
+      `SELECT session_key, ${projection.sessionIdColumn} AS session_id
+             FROM ${projection.source}
+            ORDER BY session_key`,
+    );
+    // SAFETY: the selected SQLite columns have stable TEXT identities.
+    for (const row of statement.iterate() as Iterable<SessionIdentityRow>) {
+      sessionIdsBySessionKey.set(row.session_key, row.session_id);
+    }
+  }
+  const sessionKeysBySessionId = new Map<string, string>();
+  if (tableExists(database, "session_windows")) {
+    for (const row of database
+      .prepare("SELECT session_id, session_key FROM session_windows")
+      .iterate()) {
+      if (typeof row.session_id === "string" && typeof row.session_key === "string") {
+        sessionKeysBySessionId.set(row.session_id, row.session_key);
       }
     }
-    const sessionKeysBySessionId = new Map<string, string>();
-    if (tableExists(database, "session_windows")) {
-      for (const row of database
-        .prepare("SELECT session_id, session_key FROM session_windows")
-        .iterate()) {
-        if (typeof row.session_id === "string" && typeof row.session_key === "string") {
-          sessionKeysBySessionId.set(row.session_id, row.session_key);
-        }
+  }
+  const transcriptEventCountsBySessionId = new Map<string, number>();
+  if (tableExists(database, "transcript_events")) {
+    const statement = database.prepare(
+      "SELECT session_id, COUNT(*) AS count FROM transcript_events GROUP BY session_id ORDER BY session_id",
+    );
+    for (const row of statement.iterate()) {
+      if (typeof row.session_id === "string" && typeof row.count === "number") {
+        transcriptEventCountsBySessionId.set(row.session_id, row.count);
       }
     }
-    const transcriptEventCountsBySessionId = new Map<string, number>();
-    if (tableExists(database, "transcript_events")) {
-      const statement = database.prepare(
-        "SELECT session_id, COUNT(*) AS count FROM transcript_events GROUP BY session_id ORDER BY session_id",
-      );
-      for (const row of statement.iterate()) {
-        if (typeof row.session_id === "string" && typeof row.count === "number") {
-          transcriptEventCountsBySessionId.set(row.session_id, row.count);
-        }
+  }
+  const archivedSessionIds = new Set<string>();
+  const query = getSessionKysely(database);
+  for (const table of [
+    "session_transcript_archives",
+    "session_transcript_cold_archives",
+  ] as const) {
+    if (tableExists(database, table)) {
+      for (const row of executeSqliteQuerySync(
+        database,
+        query.selectFrom(table).select("session_id"),
+      ).rows) {
+        archivedSessionIds.add(row.session_id);
       }
     }
-    const archivedSessionIds = new Set<string>();
-    const query = getSessionKysely(database);
-    for (const table of [
-      "session_transcript_archives",
-      "session_transcript_cold_archives",
-    ] as const) {
-      if (tableExists(database, table)) {
-        for (const row of executeSqliteQuerySync(
-          database,
-          query.selectFrom(table).select("session_id"),
-        ).rows) {
-          archivedSessionIds.add(row.session_id);
-        }
-      }
-    }
-    return {
-      sessionIdsBySessionKey,
-      sessionKeysBySessionId,
-      transcriptEventCountsBySessionId,
-      archivedSessionIds,
-    };
-  });
-  return result.ok ? { ok: true, snapshot: result.value ?? empty } : result;
+  }
+  return {
+    sessionIdsBySessionKey,
+    sessionKeysBySessionId,
+    transcriptEventCountsBySessionId,
+    archivedSessionIds,
+  };
 }
 
 export function scanReadOnlySqliteActiveTranscriptFiles(
@@ -476,7 +497,7 @@ function readSessionDatabase<T>(
   }
 }
 
-function resolveSessionIdentityProjection(database: DatabaseSync) {
+function resolveSessionIdentityProjection(database: EngineConnection) {
   if (tableExists(database, "session_nodes")) {
     return {
       sessionIdColumn: "current_session_id",
@@ -496,7 +517,6 @@ export function readOnlySqliteDbStats(target: SessionStoreTarget): ReadOnlySqlit
     let totalRow: { row_bytes?: unknown } | undefined;
     let largestRows: Array<{ events?: unknown; row_bytes?: unknown; session_id?: unknown }> = [];
     if (hasTranscriptEvents) {
-      // Logical payload bytes exclude JSONL separators; identity rows retain the database's encoding.
       const eventBytes = tableHasColumn(database, "transcript_events", "event_zstd")
         ? transcriptEventReadBytesSql().compile(getSessionKysely(database)).sql
         : "octet_length(event_json)";
@@ -565,11 +585,6 @@ export function resolveTargetSqlitePath(
   return resolveOpenClawAgentSqlitePath(resolveTargetSqliteOptions(target, env));
 }
 
-/**
- * Projects each caller's ordered targets onto existing physical databases.
- * Keep target selection with the caller: canonical repair selects owners,
- * while ordinary row repairs enumerate candidates. First physical path wins.
- */
 export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
@@ -623,8 +638,6 @@ function* iterateJsonlLinesSync(filePath: string): Generator<string> {
         break;
       }
       const parts = decoder.decode(buffer.subarray(0, bytesRead), { stream: true }).split("\n");
-      // Only the first complete line can span chunks. Keep unterminated giant
-      // records fragmented until a newline arrives instead of repeatedly joining them.
       if (parts.length > 1 && fragments.length > 0) {
         fragments.push(parts[0]!);
         parts[0] = fragments.join("");

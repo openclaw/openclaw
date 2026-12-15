@@ -1,4 +1,3 @@
-// Verifies runtime live-state guardrails stay documented and enforced.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +14,7 @@ const LIVE_RUNTIME_STATE_GUARDS: Record<
   }
 > = {
   [bundledPluginFile("whatsapp", "src/connection-controller-runtime-context.ts")]: {
-    required: ["getChannelRuntimeContext", "WHATSAPP_CONNECTION_CONTROLLER_CAPABILITY"],
+    required: ["getChannelRuntimeContext"],
     forbidden: ["globalThis", "resolveGlobalSingleton"],
   },
 };

@@ -60,7 +60,6 @@ export function createWorkerPlacementRedispatch(params: {
     const machineClass =
       typeof profileSnapshot.machineClass === "string" ? profileSnapshot.machineClass : undefined;
     const os = typeof profileSnapshot.os === "string" ? profileSnapshot.os : undefined;
-    // Direct publication recovery carries its own live caller, without a chat turn.
     const readNativeCredential =
       suppliedCredential ??
       repositoryChatDispatchCredentialReader(
@@ -88,6 +87,7 @@ export function createWorkerPlacementRedispatch(params: {
           ? { deviceId: nodeDeviceId }
           : {}),
         inheritedProfile: { providerId, profileSnapshot },
+        reusePreparedSetup: true,
       },
       undefined,
       assertCurrent,

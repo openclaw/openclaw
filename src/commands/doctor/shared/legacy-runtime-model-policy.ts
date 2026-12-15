@@ -8,12 +8,11 @@ import {
 } from "../../../config/model-policy-allowlist-migration.js";
 import { parseModelPolicyWildcardRef } from "../../../config/model-policy-ref.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { DoctorMaintenancePending } from "../../doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "../../doctor-prompter.js";
 import { isRecord } from "./legacy-config-record-shared.js";
 
 export function collectLegacyDefaultModelAllowRefs(raw: Record<string, unknown>): string[] | null {
-  // Marker seeding at the config write boundary ships atomically with metadata-only
-  // model maps. Therefore an unmarked map is legacy even if a general write version advanced.
   const defaults = getRecord(getRecord(raw.agents)?.defaults);
   return computeModelPolicyAllowlist({ root: raw, defaults });
 }
@@ -51,7 +50,6 @@ type ModelAllowlistWildcardOffer = {
   after: string[];
 };
 
-/** The narrowest segment wildcard covering an exact ref, e.g. clawrouter/anthropic/*. */
 function familyWildcard(ref: string): string | null {
   if (parseModelPolicyWildcardRef(ref)) {
     return null;
@@ -73,7 +71,6 @@ function wildcardOffer(
   }
   const before = allow.filter((ref): ref is string => typeof ref === "string");
   const refs = new Set(before.map((ref) => ref.trim()));
-  // Only the copied shape qualifies; a list that differs from the model map was written by hand.
   if (
     before.length !== allow.length ||
     refs.size !== modelKeys.size ||
@@ -92,7 +89,6 @@ function wildcardOffer(
   return { before, after: [...after] };
 }
 
-/** Exact-ref allowlists that mirror agents.defaults.models, the shape the legacy migration copied. */
 function collectModelAllowlistWildcardOffers(cfg: OpenClawConfig): ModelAllowlistWildcardOffer[] {
   const modelKeys = new Set(
     Object.keys(cfg.agents?.defaults?.models ?? {})
@@ -138,20 +134,29 @@ function applyModelAllowlistWildcardOffers(
   return { ...cfg, agents };
 }
 
-/**
- * Offer provider wildcards for a copied exact-ref allowlist. A handcrafted list can match the
- * copied shape, so only an operator at a terminal may accept; the default keeps the list.
- */
+function collectPromptableModelAllowlistWildcardOffers(params: {
+  cfg: OpenClawConfig;
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}) {
+  const { repairMode } = params.prompter;
+  return !repairMode.canPrompt || repairMode.updateInProgress
+    ? []
+    : collectModelAllowlistWildcardOffers(params.cfg);
+}
+
+export function checkModelAllowlistWildcardsPending(params: {
+  cfg: OpenClawConfig;
+  prompter: Pick<DoctorPrompter, "repairMode">;
+}): DoctorMaintenancePending {
+  return collectPromptableModelAllowlistWildcardOffers(params).length > 0 ? "work" : "none";
+}
+
 export async function maybeOfferModelAllowlistWildcards(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;
 }): Promise<{ config: OpenClawConfig; changes: string[] }> {
   const unchanged = { config: params.cfg, changes: [] };
-  const { repairMode } = params.prompter;
-  if (!repairMode.canPrompt || repairMode.updateInProgress) {
-    return unchanged;
-  }
-  const offers = collectModelAllowlistWildcardOffers(params.cfg);
+  const offers = collectPromptableModelAllowlistWildcardOffers(params);
   if (offers.length === 0) {
     return unchanged;
   }
@@ -174,7 +179,6 @@ export async function maybeOfferModelAllowlistWildcards(params: {
   if (!accepted) {
     return unchanged;
   }
-  // The config writer prints these once the write commits.
   return {
     config: applyModelAllowlistWildcardOffers(params.cfg, offers),
     changes: offers.map(
@@ -184,7 +188,6 @@ export async function maybeOfferModelAllowlistWildcards(params: {
   };
 }
 
-/** Add runtime policy unless the model entry already selects an explicit non-auto runtime. */
 export function modelEntryWithRuntimePolicy(
   entry: unknown,
   runtime: string,

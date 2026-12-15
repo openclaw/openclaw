@@ -1,8 +1,7 @@
-// Provider auth result helpers normalize credential checks into stable setup/status results.
 import { asDateTimestampMs } from "../../packages/normalization-core/src/number-coercion.js";
 import { buildAuthProfileId } from "../agents/auth-profiles/identity.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
@@ -38,8 +37,6 @@ function normalizeProviderAuthConfigPatchModelRefs(patch: AuthConfigPatch): Auth
   let next = patch;
   const defaults = patch.agents?.defaults;
   if (defaults) {
-    // OAuth helpers can be called by provider setup code before config writes, so normalize
-    // legacy model refs here instead of letting retired ids leak into persisted defaults.
     let nextDefaults = defaults;
     if (defaults.model !== undefined) {
       const model = normalizeAgentModelSelectionForConfig(defaults.model);
@@ -72,8 +69,6 @@ function normalizeProviderAuthConfigPatchModelRefs(patch: AuthConfigPatch): Auth
   let mutated = false;
   const nextProviders = { ...providers };
   for (const [provider, providerConfig] of Object.entries(providers)) {
-    // Provider catalogs embedded in auth patches need the same id normalization as top-level
-    // agent defaults, otherwise setup can write a mixed old/new provider catalog.
     const normalized = normalizeProviderConfigModelIdsForAuthResult(provider, providerConfig);
     if (normalized === providerConfig) {
       continue;
@@ -93,36 +88,18 @@ function normalizeProviderAuthConfigPatchModelRefs(patch: AuthConfigPatch): Auth
     : next;
 }
 
-/**
- * Builds the standard auth result payload for OAuth-style provider login flows.
- *
- * The helper emits both the credential profile and the config patch expected by setup callers,
- * while normalizing model refs so OAuth imports do not persist retired catalog ids.
- */
 export function buildOauthProviderAuthResult(params: {
-  /** Provider id stored on the auth profile credential and profile id. */
   providerId: string;
-  /** Default model ref to seed into config when no explicit patch is supplied. */
   defaultModel: string;
-  /** OAuth access token persisted in the generated auth profile. */
   access: string;
-  /** Optional OAuth refresh token persisted when present. */
   refresh?: string | null;
-  /** Optional expiry timestamp or date-like value normalized to Date-safe milliseconds. */
   expires?: number | null;
-  /** Account email used for credential metadata and default profile naming. */
   email?: string | null;
-  /** Human-readable account label stored in credential metadata. */
   displayName?: string | null;
-  /** Explicit profile name used when deriving the auth profile id. */
   profileName?: string | null;
-  /** Optional prefix added to the generated auth profile id. */
   profilePrefix?: string;
-  /** Provider-specific credential fields merged into the OAuth credential. */
   credentialExtra?: Record<string, unknown>;
-  /** Explicit config patch to emit after model-ref normalization. */
   configPatch?: AuthConfigPatch;
-  /** Optional setup notes forwarded to provider login callers. */
   notes?: string[];
 }): ProviderAuthResult {
   const email = params.email ?? undefined;

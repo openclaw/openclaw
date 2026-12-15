@@ -201,7 +201,6 @@ describe("Copilot canonical session persistence", () => {
         config: { tools: { toolSearch: false } },
         disableTools: false,
         hostCapabilities: createCopilotTestHostCapabilities(() => [sourceTool]),
-        // Raw prompts omit SDK tools; this fixture exercises the ordinary tool bridge.
         promptMode: "minimal",
       } satisfies AgentHarnessAttemptParamsV2 & Pick<AttemptParamsLike, "auth">;
       const pending = copilot.runCopilotAttempt(params, { pool }).finally(() => {
@@ -250,7 +249,6 @@ describe("Copilot canonical session persistence", () => {
         expect(session.abort).toHaveBeenCalledTimes(outcome === "rollback" ? 1 : 0);
         expect(session.disconnect).toHaveBeenCalledOnce();
         expect(pool.release).toHaveBeenCalledOnce();
-        // Host admission composes cancellation; the caller signal need not retain identity.
         expect(toolSignal.aborted).toBe(false);
         const cancellation = new Error("caller cancelled the fixture");
         controller.abort(cancellation);
@@ -309,7 +307,6 @@ describe("Copilot canonical session persistence", () => {
       if (phase === "retry" || phase === "resume") {
         expect(result.replayMetadata.replaySafe).toBe(true);
       }
-      // Adopt the host identity on every continuation, but resume the SDK checkpoint from retry.
       sessionId = result.sessionIdUsed;
       if (phase === "retry") {
         initialReplayState = {

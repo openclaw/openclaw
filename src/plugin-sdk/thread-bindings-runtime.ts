@@ -1,7 +1,3 @@
-// Narrow thread-binding lifecycle helpers for extensions that need binding
-// expiry and session-binding record types without loading the full
-// conversation-runtime surface.
-
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { resolveThreadBindingConversationIdFromBindingId } from "../channels/thread-binding-id.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */

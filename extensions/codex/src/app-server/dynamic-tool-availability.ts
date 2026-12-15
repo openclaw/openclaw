@@ -3,6 +3,7 @@ import {
   finalizeAgentToolAvailability,
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { readToolExecutionRefusal } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   projectCodexDynamicTools,
   type CodexDynamicToolSchemaQuarantine,
@@ -10,7 +11,10 @@ import {
 } from "./dynamic-tool-catalog.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 
-/** Prepare the actual executable set, then reproject only changed owner definitions. */
+export function isCodexDynamicToolCallable(tool: Pick<AnyAgentTool, "execute">): boolean {
+  return readToolExecutionRefusal(tool.execute)?.pureGate !== true;
+}
+
 export function finalizeCodexToolAvailability(
   entries: readonly ProjectedCodexDynamicTool<AnyAgentTool>[],
   acceptedSpecs?: readonly CodexDynamicToolSpec[],
@@ -58,8 +62,6 @@ export function finalizeCodexToolAvailability(
     if (matching.length === candidates.length || matching.length === 0) {
       return { tools: matching, quarantinedTools, preparedNames };
     }
-    // Removing an incompatible executor can change a dependent owner's contract.
-    // Reprepare only the surviving cohort; every retry removes at least one tool.
     candidates = matching;
   }
 }

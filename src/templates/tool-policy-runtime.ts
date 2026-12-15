@@ -90,7 +90,6 @@ function applyPreparedTemplateToolPolicyConsent(
 
 type TemplateConsentMatch = "current" | "legacy" | "changed";
 
-/** Compare live agent config with the digest its legacy install record consented to. */
 export function matchTemplateConsent(
   candidate: TemplateToolPolicyCandidate,
   record: { schemaVersion: string; agentConfigDigest: string },
@@ -108,7 +107,6 @@ export function matchTemplateConsent(
     : "changed";
 }
 
-/** Bind a captured construction config to the owner's prepared provenance facts. */
 export function prepareCapturedTemplateToolPolicyConsent(
   config: OpenClawConfig,
   stateOptions: OpenClawStateDatabaseOptions,
@@ -177,9 +175,10 @@ class TemplateToolProfileConsentError extends Error {
 
 class TemplateToolProfileConsentStateError extends Error {
   constructor(agentId: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
     super(
-      `Cannot verify the installed tool authority for Template-managed agent ${JSON.stringify(agentId)}. ` +
-        "Repair the OpenClaw state database before running it.",
+      `Cannot verify the installed tool authority for Template-managed agent ${JSON.stringify(agentId)}: ` +
+        `${reason} Repair the OpenClaw state database before running it.`,
       { cause },
     );
     this.name = "TemplateToolProfileConsentStateError";

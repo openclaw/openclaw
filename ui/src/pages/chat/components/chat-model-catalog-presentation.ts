@@ -19,8 +19,6 @@ export function normalizeChatModelProviderGroupId(provider: string): string {
 export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
   const qualified = new Map<string, ModelCatalogEntry[]>();
   const ids = new Map<string, ModelCatalogEntry[]>();
-  // Keep source order and duplicate rows: display metadata prefers the first
-  // canonical entry, while a raw id is unambiguous only with exactly one row.
   for (const entry of catalog) {
     const id = entry.id.trim().toLowerCase();
     const key = `${normalizeChatModelProviderId(entry.provider)}/${id}`;
@@ -100,7 +98,6 @@ export function resolveChatModelPickerLabel(
   return runtimeIds.has("openclaw") && runtimeIds.has("codex") ? `${label} codex` : label;
 }
 
-/** The saved composer remains readable while the live catalog is being admitted. */
 export function resolveChatModelSnapshot(
   saved: ChatComposerSnapshot | undefined,
   sessionKey: string,

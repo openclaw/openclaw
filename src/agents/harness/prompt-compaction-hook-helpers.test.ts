@@ -13,7 +13,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { enqueuePluginNextTurnInjection } from "../../plugins/host-hook-state.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
@@ -76,7 +76,6 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         });
       const first = await build();
       expect(first.prompt.match(/queued workflow context/g)).toHaveLength(1);
-      // A failed attempt ends before its retry; the retry must still see the drained note.
       await awaitAgentHarnessAgentEndHook({
         event: { runId: "harness-injection-run", messages: [], success: false },
         ctx: { runId: "harness-injection-run", sessionKey, agentId: "main" },
@@ -185,7 +184,6 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     expect(messages[0]!.content[0]!.arguments.nested.value).toBe("original");
   });
   it("re-runs authorized enrichment for each fallback candidate of one turn", async () => {
-    // Synthetic stand-in for a recall owner that checks live eligibility per model.
     const eligibleModels = new Set(["primary", "fallback"]);
     const seen: unknown[] = [];
     installHooks(
@@ -209,7 +207,6 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     const prompts = await withAgentPromptProjects(async () => {
       const primary = (await build("primary", "resumed")).prompt;
       const fallback = (await build("fallback", "invalidated")).prompt;
-      // Eligibility revoked between attempts: the next candidate gets no enrichment.
       eligibleModels.clear();
       return [primary, fallback, (await build("fallback", "invalidated")).prompt];
     });

@@ -1,6 +1,9 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { runLocalAgentCommand } from "../agents/agent-command-local.js";
 import { agentCommandFromSystem } from "../agents/agent-command.js";
+import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
+import { preparePublishedModelRuntimeChoice } from "../agents/model-runtime-choice.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { withLocalGatewayRequestScope } from "../gateway/local-request-context.js";
@@ -15,7 +18,6 @@ import { TemplateAddMutationError } from "../templates/add.js";
 import { TEMPLATE_AGENT_OPENING_MESSAGE } from "../templates/conversation.js";
 import { createDefaultDeps } from "./deps.js";
 
-/** Offline custody stays with the CLI; session and model effects keep their ordinary owners. */
 export function createLocalTemplateConversationAdapters(params: {
   agentId: string;
   assertCurrent: () => void;
@@ -26,6 +28,8 @@ export function createLocalTemplateConversationAdapters(params: {
   "prepareAgentSession" | "waitForAgentRuntime" | "onAgentReady" | "onSetupEvent"
 > {
   const deps = createDefaultDeps();
+  let openingReady = false;
+  let openingFailure: { error: unknown } | undefined;
   const withSessionOwner = async <T>(run: (options: GatewayRequestHandlerOptions) => Promise<T>) =>
     withLocalGatewayRequestScope({ deps, getRuntimeConfig }, async () => {
       params.assertCurrent();
@@ -100,8 +104,6 @@ export function createLocalTemplateConversationAdapters(params: {
       }),
     waitForAgentRuntime: async () => {
       params.assertCurrent();
-      // Offline has no Gateway reload. Join the ordinary local runtime owner
-      // without calling a model; config presence alone is not runtime readiness.
       return await runLocalAgentCommand({
         opts: {
           agentId: params.agentId,
@@ -114,14 +116,57 @@ export function createLocalTemplateConversationAdapters(params: {
         },
         runtime: withoutRuntimeOutput(params.runtime),
         deps,
-        run: async () => {
+        run: async ({ cfg, workspaceDir, commandRuntimeContext }) => {
+          params.assertCurrent();
+          const selection = {
+            cfg,
+            agentId: params.agentId,
+            manifestPlugins: commandRuntimeContext?.pluginGeneration.pluginMetadataSnapshot,
+          };
+          try {
+            const primary = resolveDefaultModelForAgent(selection);
+            if (primary) {
+              for (const candidate of resolveModelCandidateChain({
+                ...selection,
+                ...primary,
+                requestedRouteResolution: "resolved",
+              })) {
+                const choice = await preparePublishedModelRuntimeChoice({
+                  cfg,
+                  agentId: params.agentId,
+                  workspaceDir,
+                  provider: candidate.provider,
+                  model: candidate.model,
+                  useConfiguredRuntime: true,
+                  prepareNativeCatalog: (operation) => operation(),
+                });
+                if (choice.kind === "ready") {
+                  openingReady = true;
+                  break;
+                }
+              }
+            }
+          } catch (error) {
+            openingFailure = { error };
+          }
           params.assertCurrent();
           return "applied" as const;
         },
       });
     },
-    onAgentReady: async ({ sessionKey }) =>
-      runVisibleTurn(TEMPLATE_AGENT_OPENING_MESSAGE, sessionKey, "opening"),
+    onAgentReady: async ({ sessionKey }) => {
+      params.assertCurrent();
+      if (openingFailure) {
+        throw openingFailure.error;
+      }
+      if (!openingReady) {
+        params.runtime.error(
+          "Opening greeting skipped: no usable model or sign-in is available. Configure a model in Settings → Models, then open this agent's chat.",
+        );
+        return;
+      }
+      await runVisibleTurn(TEMPLATE_AGENT_OPENING_MESSAGE, sessionKey, "opening");
+    },
     onSetupEvent: async (event) => {
       await withSessionOwner(async (options) =>
         publishTemplateInstallEvent(options.context, event, params.assertCurrent),

@@ -1,11 +1,10 @@
-/** Prepares secrets runtime snapshots from config, auth stores, plugins, and env. */
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   loadAuthProfileStoreForRuntimeAsync,
   loadAuthProfileStoreWithoutExternalProfilesAsync,
 } from "../agents/auth-profiles.js";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import {
   getRuntimeAuthProfileStoreCredentialsRevision,
   getRuntimeAuthProfileStoreSnapshotsRevision,
@@ -33,14 +32,17 @@ import { isRecord, resolveUserPath } from "../utils.js";
 import { secretRefKey } from "./ref-contract.js";
 import { listAuthProfileSecretOwnerIds } from "./runtime-auth-profile-owner.js";
 import { loadAdmittedAuthStores } from "./runtime-auth-store-admission.js";
+import type { ChannelContractInspection } from "./runtime-config-collectors-channels.js";
 import type { DegradedSecretOwner } from "./runtime-degraded-state.js";
 import {
   canUseSecretsRuntimeFastPath,
   collectCandidateAgentDirs,
   createEmptyRuntimeWebToolsMetadata,
+  hasRuntimeWebToolConfigSurface,
   mergeSecretsRuntimeEnv,
   resolveRefreshAgentDirs,
 } from "./runtime-fast-path.js";
+import { hasPluginConfigValues } from "./runtime-secret-scan.js";
 import type { SecretResolverWarning } from "./runtime-shared.js";
 import {
   activateProviderAuthRuntimeSnapshot,
@@ -91,11 +93,14 @@ async function resolveLoadablePluginOrigins(params: {
 
 function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
   const entries = config.plugins?.entries;
-  if (isRecord(entries) && Object.keys(entries).length > 0) {
+  if (isRecord(entries) && Object.values(entries).some(hasPluginConfigValues)) {
     return true;
   }
   const channels = config.channels;
   if (isRecord(channels) && Object.keys(channels).some((channelId) => channelId !== "defaults")) {
+    return true;
+  }
+  if (hasRuntimeWebToolConfigSurface(config)) {
     return true;
   }
   const providers = config.secrets?.providers;
@@ -110,28 +115,37 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
   );
 }
 
-/** Prepares a secrets runtime snapshot and records refresh context for later activation. */
-export async function prepareSecretsRuntimeSnapshot(params: {
+type PrepareSecretsRuntimeSnapshotParams = {
   config: OpenClawConfig;
-  /** Optional assignment projection; resolver/plugin policy still uses the full config. */
+  inspectChannelContracts?: ChannelContractInspection;
   assignmentConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   agentDirs?: string[];
-  /** Caller-owned dirs retained across refreshes, distinct from the current config roster. */
   explicitAgentDirs?: readonly string[] | null;
-  /** Skip config and web-tool refs when only auth-profile stores need materialization. */
   includeConfigRefs?: boolean;
   includeAuthStoreRefs?: boolean;
   loadAuthStore?: (agentDir?: string) => AuthProfileStore | Promise<AuthProfileStore>;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins" | "manifestRegistry">;
-  /** Isolate known non-Gateway owners and retain unchanged last-known-good values when possible. */
   allowUnavailableSecretOwners?: boolean;
-  /** Ref keys whose owners must become cold rather than retain last-known-good values. */
   forceColdRefKeys?: ReadonlySet<string>;
-  /** Test override for discovered loadable plugins and their origins. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
-}): Promise<PreparedSecretsRuntimeSnapshot> {
+};
+
+export async function prepareSecretsRuntimeSnapshot(
+  params: PrepareSecretsRuntimeSnapshotParams,
+): Promise<PreparedSecretsRuntimeSnapshot> {
+  if (!params.inspectChannelContracts) {
+    return prepareSnapshot(params);
+  }
+  const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
+  await using cache = createPluginCache();
+  return await withPluginCache(cache, () => prepareSnapshot(params));
+}
+
+async function prepareSnapshot(
+  params: PrepareSecretsRuntimeSnapshotParams,
+): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
   const displaySnapshot =
@@ -154,8 +168,6 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     return displaySnapshot;
   }
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
-  // Capture before store reads. A live mutation during preparation must advance past
-  // this watermark, or activation could overwrite it with the prepared candidate.
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
   const sourceConfig = cloneConfigWithResolutionFacts(params.config);
   const assignmentSourceConfig = cloneConfigWithResolutionFacts(
@@ -212,7 +224,7 @@ export async function prepareSecretsRuntimeSnapshot(params: {
       includeConfigRefs,
       includeAuthStoreRefs,
       loadAuthStore: fastPathLoadAuthStore,
-      loadablePluginOrigins: params.loadablePluginOrigins ?? new Map<string, PluginOrigin>(),
+      loadablePluginOrigins: params.loadablePluginOrigins,
       ...(manifestRegistry ? { manifestRegistry } : {}),
     });
     return snapshot;
@@ -227,18 +239,25 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   const { listSecretAssignmentOwners, resolveAndApplySecretAssignments } =
     await loadRuntimeOwnerAssignmentHelpers();
   let manifestRegistry = params.manifestRegistry ?? params.pluginMetadataSnapshot?.manifestRegistry;
-  if (!manifestRegistry && shouldLoadPluginMetadataForSecrets(sourceConfig)) {
-    const { resolveConfigWidePluginManifestRegistry } = await loadRuntimeManifestHelpers();
-    manifestRegistry = resolveConfigWidePluginManifestRegistry({
-      config: sourceConfig,
-      env: runtimeEnv,
-    });
+  if (
+    !manifestRegistry &&
+    (shouldLoadPluginMetadataForSecrets(sourceConfig) ||
+      (params.assignmentConfig && shouldLoadPluginMetadataForSecrets(assignmentSourceConfig)))
+  ) {
+    const { resolveConfigWidePluginMetadataSnapshotAsync } = await loadRuntimeManifestHelpers();
+    manifestRegistry = (
+      await resolveConfigWidePluginMetadataSnapshotAsync({
+        config: sourceConfig,
+        env: runtimeEnv,
+        ...(params.inspectChannelContracts ? { allowCurrent: false } : {}),
+      })
+    ).manifestRegistry;
   }
   const loadablePluginOrigins =
     params.loadablePluginOrigins ??
     (manifestRegistry
       ? await resolveLoadablePluginOrigins({ plugins: manifestRegistry })
-      : new Map<string, PluginOrigin>());
+      : undefined);
   const context = createResolverContext({
     sourceConfig,
     env: runtimeEnv,
@@ -249,6 +268,7 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     await collectConfigAssignments({
       config: resolvedConfig,
       context,
+      inspectChannelContracts: params.inspectChannelContracts,
       loadablePluginOrigins,
     });
   }
@@ -341,12 +361,10 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   return snapshot;
 }
 
-/** Activates a prepared secrets runtime snapshot for fast runtime lookup. */
 export function activateSecretsRuntimeSnapshot(snapshot: PreparedSecretsRuntimeSnapshot): void {
   activateSecretsRuntimeSnapshotState(createSecretsRuntimeSnapshotActivation(snapshot));
 }
 
-/** Activates resolved runtime bytes while retaining the distinct raw config source. */
 export function activateSecretsRuntimeSnapshotWithSource(
   snapshot: PreparedSecretsRuntimeSnapshot,
   runtimeSourceConfig: OpenClawConfig,
@@ -357,7 +375,6 @@ export function activateSecretsRuntimeSnapshotWithSource(
   });
 }
 
-/** Compare-and-activate boundary for snapshots prepared from process-wide runtime state. */
 export function activateSecretsRuntimeSnapshotIfCurrent(
   snapshot: PreparedSecretsRuntimeSnapshot,
   expectedRevision: number,
@@ -371,7 +388,6 @@ export function activateSecretsRuntimeSnapshotIfCurrent(
   });
 }
 
-/** Prepares the exact rollback successor before the activation owner publishes it. */
 export function prepareSecretsRuntimeSnapshotRestore(
   snapshot: PreparedSecretsRuntimeSnapshot,
   expectedRevision: number,
@@ -446,14 +462,12 @@ async function prepareActiveSecretsRuntimeRefresh(
   };
 }
 
-/** Prepares a config-write refresh candidate tied to the current runtime revision. */
 export async function preflightActiveSecretsRuntimeSnapshotRefresh(
   params: RuntimeConfigSnapshotRefreshParams,
 ): Promise<unknown> {
   return await prepareActiveSecretsRuntimeRefresh(params.sourceConfig, params.includeAuthStoreRefs);
 }
 
-/** Publishes a config-write refresh after retrying any candidate invalidated while preparing. */
 export async function refreshActiveSecretsRuntimeSnapshotForConfig(
   params: RuntimeConfigSnapshotRefreshParams & { runtimeSourceConfig?: OpenClawConfig },
 ): Promise<boolean> {
@@ -476,7 +490,6 @@ export async function refreshActiveSecretsRuntimeSnapshotForConfig(
     if (oneShotSkipAuthStoreRefs) {
       graftActiveSecretsRuntimeAuthState(candidate.snapshot);
     }
-    // Preparation may yield; keep the admitting write owner at the activation boundary.
     params.assertCurrent?.();
     if (
       activateSecretsRuntimeSnapshotIfCurrent(candidate.snapshot, candidate.expectedRevision, {
@@ -565,8 +578,6 @@ function mergeProviderAuthOwners(
   const belongsToProviderAuth = (owner: OwnerIdentity, authProfileOwnerIds: ReadonlySet<string>) =>
     owner.ownerKind === "provider" ||
     (owner.ownerKind === "account" && authProfileOwnerIds.has(owner.ownerId));
-  // This refresh publishes provider and account state only. Keep transport-owned refs pinned
-  // to their active snapshot so later failures compare against the values actually in use.
   const merge = <T extends OwnerIdentity>(current: T[] = [], next: T[] = []): T[] => [
     ...current.filter((owner) => !belongsToProviderAuth(owner, activeAuthProfileOwnerIds)),
     ...next.filter((owner) => belongsToProviderAuth(owner, candidateAuthProfileOwnerIds)),
@@ -586,7 +597,6 @@ function createSecretsRuntimeSnapshotActivation(snapshot: PreparedSecretsRuntime
       explicitAgentDirs: null,
       includeAuthStoreRefs: snapshot.authStores.length > 0,
       loadAuthStore: loadSecretsRuntimeAuthStore,
-      loadablePluginOrigins: new Map<string, PluginOrigin>(),
     } satisfies SecretsRuntimeRefreshContext);
 
   return {
@@ -599,7 +609,6 @@ function createSecretsRuntimeSnapshotActivation(snapshot: PreparedSecretsRuntime
   };
 }
 
-/** Refresh provider credentials without republishing transport-owned config. */
 export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolean> {
   for (;;) {
     const activeSnapshot = getActiveSecretsRuntimeSnapshotState();
@@ -643,8 +652,6 @@ export async function refreshActiveProviderAuthRuntimeSnapshot(): Promise<boolea
       ],
       ...mergeProviderAuthOwners(activeSnapshot, candidate.snapshot),
     };
-    // The revision check and activation are synchronous. A queued auth refresh must retry
-    // against gateway runtime mutations that landed after its pinned config read.
     const activateSnapshotIfCurrent = () => {
       if (getRuntimeConfigSnapshotMetadata()?.revision !== runtimeMetadata.revision) {
         return false;

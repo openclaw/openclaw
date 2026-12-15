@@ -189,6 +189,11 @@ describe("memory forget", () => {
           }
         });
         vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+          if (readbackBlocked && args[0] === memoryPath) {
+            throw Object.assign(new Error("synthetic unavailable rename readback"), {
+              code: "EIO",
+            });
+          }
           const handle = await open(...args);
           if (
             fileFailure.startsWith("close") &&

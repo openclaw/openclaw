@@ -1,4 +1,3 @@
-// Real audio workers share the invocation's compiled graph with the other subprocess fixtures.
 export const discordAudioTestEntrypoints = {
   lifecycle: {
     currentModuleUrl: import.meta.url,

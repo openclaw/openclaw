@@ -69,6 +69,9 @@ describe("diagnostic error metadata", () => {
   it("classifies low-cardinality transport failure kinds without exposing messages", () => {
     expect(diagnosticErrorFailureKind(new Error("terminated"))).toBe("terminated");
     expect(
+      diagnosticErrorFailureKind({ message: "terminated", code: "UND_ERR_BODY_TIMEOUT" }),
+    ).toBe("timeout");
+    expect(
       diagnosticErrorFailureKind(Object.assign(new Error("fetch failed"), { code: "ECONNRESET" })),
     ).toBe("connection_reset");
     expect(

@@ -56,7 +56,6 @@ export function createNativeGitHubReadFixture(branch: string, sourceHead: string
   const thread = {
     id: "thread-1",
     isResolved: false,
-    isOutdated: false,
     comments: connection([finding]),
   };
   const graph = {
@@ -112,8 +111,6 @@ export function createNativeGitHubReadFixture(branch: string, sourceHead: string
         selected === graph
           ? { nodes: (variables.ids ?? []).map(lookup), repository: { pullRequest: graph } }
           : { node: selected };
-      // Outer and nested comments have independent cursors. Only the selected
-      // owner (or the query's sole check rollup) receives the requested page.
       return respond({ data }, function (this: unknown, key, value: unknown) {
         const first =
           (this === selected || key === "contexts") &&

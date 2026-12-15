@@ -83,7 +83,6 @@ describe("Gateway isolated task quota recovery", () => {
 
       await advanceClock();
       const beforeRecovery = provider.requests.length;
-      // The isolated caller must recover the block without an intervening ordinary turn.
       expectIsolatedSuccess(await invokeIsolated(fixture), evidence());
       const recoveryRequests = provider.requests.slice(beforeRecovery);
       expect(

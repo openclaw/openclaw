@@ -31,56 +31,34 @@ export type ChannelOutboundPayloadContext = ChannelOutboundContext & {
 };
 
 export type ChannelPresentationCapabilities = {
-  /** Whether the channel accepts structured presentation payloads at all. */
   supported?: boolean;
-  /** Whether the channel can render button action blocks natively. */
   buttons?: boolean;
-  /** Whether the channel can render select/menu blocks natively. */
   selects?: boolean;
-  /** Whether the channel can render low-emphasis context blocks natively. */
   context?: boolean;
-  /** Whether the channel can render divider blocks natively. */
   divider?: boolean;
-  /** Whether the channel can render chart blocks natively. */
   charts?: boolean;
-  /** Whether the channel can render table blocks natively. */
   tables?: boolean;
-  /** Per-channel limits used to adapt portable presentation blocks before rendering. */
+  titleLinks?: boolean;
   limits?: {
     actions?: {
-      /** Maximum total button/select actions in one message. */
       maxActions?: number;
-      /** Maximum buttons per rendered action row. */
       maxActionsPerRow?: number;
-      /** Maximum action rows in one message. */
       maxRows?: number;
-      /** Maximum user-visible button label length. */
       maxLabelLength?: number;
-      /** Maximum callback/action value size in UTF-8 bytes. */
       maxValueBytes?: number;
-      /** Whether action styles such as primary or danger are preserved. */
       supportsStyles?: boolean;
-      /** Whether disabled button state is preserved. */
       supportsDisabled?: boolean;
-      /** Whether priority/layout hints affect native rendering. */
       supportsLayoutHints?: boolean;
     };
     selects?: {
-      /** Maximum options in one select/menu block. */
       maxOptions?: number;
-      /** Maximum user-visible option label length. */
       maxLabelLength?: number;
-      /** Maximum option callback value size in UTF-8 bytes. */
       maxValueBytes?: number;
     };
     text?: {
-      /** Maximum text length for title, text, and context blocks. */
       maxLength?: number;
-      /** Unit used by maxLength. Defaults to Unicode code points. */
       encoding?: "characters" | "utf8-bytes" | "utf16-units";
-      /** Markdown dialect understood by rendered text blocks. */
       markdownDialect?: "plain" | "markdown" | "html" | "slack-mrkdwn" | "discord-markdown";
-      /** Whether the channel can edit presentation text in-place. */
       supportsEdit?: boolean;
     };
   };
@@ -130,15 +108,9 @@ export type ChannelOutboundAdapter = {
   chunker?: ((text: string, limit: number, ctx?: ChannelOutboundChunkContext) => string[]) | null;
   chunkerMode?: "text" | "markdown";
   chunkedTextFormatting?: OutboundDeliveryFormattingOptions;
-  /** Lift remote Markdown image syntax in text into outbound media attachments. */
   extractMarkdownImages?: boolean;
-  /** Preserve model-authored Markdown details blocks for a native channel renderer. */
   preserveMarkdownDetails?: (params: { cfg: OpenClawConfig; accountId?: string | null }) => boolean;
   textChunkLimit?: number;
-  /**
-   * Reserve the exact provider id used by the next single-message send.
-   * Presence opts the channel into conversations_turn reply correlation.
-   */
   prepareConversationTurnMessageId?: (
     params: Pick<ChannelOutboundContext, "cfg" | "to" | "text" | "accountId" | "threadId">,
   ) => string;
@@ -152,15 +124,10 @@ export type ChannelOutboundAdapter = {
   supportsPollDurationSeconds?: boolean;
   supportsAnonymousPolls?: boolean;
   normalizePayload?: (params: ChannelOutboundNormalizePayloadParams) => ReplyPayload | null;
-  /** Normalize an ordered batch in place. Return one entry per input; null suppresses that send. */
   normalizePayloadBatch?: (
     params: ChannelOutboundNormalizePayloadBatchParams,
   ) => ReadonlyArray<ReplyPayload | null>;
   sendTextOnlyErrorPayloads?: boolean;
-  /**
-   * Route ordinary multi-media payloads intact to sendPayload for native grouping.
-   * The adapter must check cancellation and revalidate authority before every physical send.
-   */
   sendPayloadGroupsMedia?: boolean;
   shouldSkipPlainTextSanitization?: (params: { payload: ReplyPayload }) => boolean;
   resolveEffectiveTextChunkLimit?: (params: {
@@ -187,29 +154,19 @@ export type ChannelOutboundAdapter = {
     payload: ReplyPayload;
     results: readonly OutboundDeliveryResult[];
   }) => Promise<void> | void;
-  /** Adopt a provider-created thread for later payloads in the same durable batch. */
   adoptTargetFromDelivery?: (params: {
     cfg: OpenClawConfig;
     target: ChannelOutboundTargetRef;
     result: OutboundDeliveryResult;
   }) => { threadId: string | number } | null | undefined;
-  /** Channel-advertised presentation features and limits used by core adaptation. */
   presentationCapabilities?: ChannelPresentationCapabilities;
-  /**
-   * Account- and formatting-aware capability resolution; takes precedence over
-   * the static declaration. Formatting is the delivery's outbound formatting
-   * options, so capabilities that only apply to one text funnel (for example
-   * rich tables on the markdown path) can turn off for HTML-mode sends.
-   */
   resolvePresentationCapabilities?: (
     params: Pick<ChannelOutboundContext, "cfg" | "accountId" | "formatting">,
   ) => ChannelPresentationCapabilities;
   deliveryCapabilities?: ChannelDeliveryCapabilities;
-  /** Render an adapted portable presentation into channel-native payload data. */
   renderPresentation?: (params: {
     payload: ReplyPayload;
     presentation: MessagePresentation;
-    /** Normalized original for readable fallbacks; native rendering uses presentation. */
     sourcePresentation?: MessagePresentation;
     ctx: ChannelOutboundPayloadContext;
   }) => Promise<ReplyPayload | null> | ReplyPayload | null;

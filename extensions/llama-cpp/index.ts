@@ -9,6 +9,7 @@ import {
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { LLAMA_CPP_PROVIDER_ID } from "./src/defaults.js";
 import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
+import { registerLlamaAppProvider } from "./src/llama-app-provider.js";
 import { registerLlamaCppProvider } from "./src/managed-provider.js";
 import {
   LLAMA_CPP_MEDIA_MAX_BYTES,
@@ -28,10 +29,8 @@ export default definePluginEntry({
     const mediaProvider = createLlamaCppMediaProvider();
     api.registerEmbeddingProvider(llamaCppEmbeddingProviderAdapter);
     api.registerMediaUnderstandingProvider(mediaProvider);
-    /** Maps explicit task intent onto the same provider hook used by normal image understanding. */
     api.registerTool(
       (ctx) => {
-        // Plugin tool context has no sandbox filesystem bridge; host reads cannot stand in for it.
         if (ctx.sandboxed || !mediaProvider.describeImage) {
           return null;
         }
@@ -192,5 +191,6 @@ export default definePluginEntry({
       { name: "local_image" },
     );
     registerLlamaCppProvider(api, mediaProvider);
+    registerLlamaAppProvider(api);
   },
 });

@@ -1,11 +1,3 @@
-/**
- * Host dispatch cost, excluding SQL and worker result decoding.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-worker-dispatch-measure.ts
- * Run unchanged on base/candidate in alternating order. Prepared jobs carry the
- * eight-family SQLite selection. A real worker drains transport;
- * this isolates dispatch and does not claim Gateway throughput or job frequency.
- * Five untraced CPU passes and a separate allocation pass, 10,000 jobs each.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Session } from "node:inspector/promises";
@@ -18,6 +10,7 @@ import { createSqliteDatabaseAdmissionCursor } from "../../src/infra/sqlite-data
 import { dispatchSqliteWorkerJob } from "../../src/infra/sqlite-worker-broker-reply.js";
 import type { Job, Slot } from "../../src/infra/sqlite-worker-broker.types.js";
 import { SqliteWorkerSlotCustody } from "../../src/infra/sqlite-worker-request-custody.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const iterations = 10_000;
 const gc = global.gc;
@@ -101,12 +94,7 @@ try {
   }
   const jobs = prepare(iterations);
   gc();
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 512,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 512);
   await run(jobs);
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   await drain();

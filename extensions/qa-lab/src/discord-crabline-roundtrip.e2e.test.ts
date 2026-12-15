@@ -210,8 +210,6 @@ describe("Discord Crabline real-plugin roundtrip", () => {
         ),
       ).toBe(false);
 
-      // The suite returns only after Gateway, WebSocket, HTTP, recorder, and temporary runtime
-      // owners have all completed their ordered cleanup.
       await expect(fs.readFile(recorderPath, "utf8")).resolves.toContain(EXPECTED_MARKER);
     },
     180_000,

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { maybeRepairGroupAllowFromFallback } from "./allowfrom-fallback-migration.js";
 
@@ -16,21 +16,64 @@ function expectUnchanged(channels: OpenClawConfig["channels"]) {
   expect(migrate(channels)).toEqual({ config: { channels }, changes: [] });
 }
 
-it.each([
-  [
-    "authored lists and inherited channel lists",
-    {
-      telegram: {
-        groupPolicy: "allowlist",
-        groupAllowFrom: [],
-        allowFrom: ["123"],
-        accounts: {
-          inherited: { allowFrom: ["456"] },
-          explicit: { groupAllowFrom: [], allowFrom: ["789"] },
+const channelDm = ["channel-dm"];
+const accountDm = ["account-dm"];
+const channelGroup = ["channel-group"];
+const accountGroup = ["account-group"];
+const presenceCases = [
+  ["absent/absent", undefined, undefined, channelDm, accountDm, 2],
+  ["absent/empty", undefined, [], channelDm, [], 1],
+  ["absent/authored", undefined, accountGroup, channelDm, accountGroup, 1],
+  ["empty/absent", [], undefined, [], undefined, 0],
+  ["empty/empty", [], [], [], [], 0],
+  ["empty/authored", [], accountGroup, [], accountGroup, 0],
+  ["authored/absent", channelGroup, undefined, channelGroup, undefined, 0],
+  ["authored/empty", channelGroup, [], channelGroup, [], 0],
+  ["authored/authored", channelGroup, accountGroup, channelGroup, accountGroup, 0],
+] as const;
+
+function presenceConfig(
+  channel: "telegram" | "signal",
+  channelList: readonly string[] | undefined,
+  accountList: readonly string[] | undefined,
+): OpenClawConfig["channels"] {
+  return {
+    [channel]: {
+      groupPolicy: "allowlist",
+      allowFrom: [...channelDm],
+      ...(channelList === undefined ? {} : { groupAllowFrom: [...channelList] }),
+      accounts: {
+        work: {
+          allowFrom: [...accountDm],
+          ...(accountList === undefined ? {} : { groupAllowFrom: [...accountList] }),
         },
       },
     },
-  ],
+  };
+}
+
+describe.each(["telegram", "signal"] as const)("authored group-list presence for %s", (channel) => {
+  it.each(presenceCases)(
+    "preserves %s",
+    (_name, beforeChannel, beforeAccount, afterChannel, afterAccount, changes) => {
+      const channels = presenceConfig(channel, beforeChannel, beforeAccount);
+      const original = structuredClone(channels);
+      const expected = { channels: presenceConfig(channel, afterChannel, afterAccount) };
+
+      const result = migrate(channels);
+
+      expect(result.config).toStrictEqual(expected);
+      expect(result.changes).toHaveLength(changes);
+      expect(maybeRepairGroupAllowFromFallback(result.config)).toStrictEqual({
+        config: expected,
+        changes: [],
+      });
+      expect(channels).toStrictEqual(original);
+    },
+  );
+});
+
+it.each([
   [
     "disabled scopes and unsupported fallback",
     {

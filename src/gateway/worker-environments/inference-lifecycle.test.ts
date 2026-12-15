@@ -123,7 +123,6 @@ describe("worker inference manager", () => {
               throw failure;
             }
           }
-          // The known refusal comes from the manager's actual pre-commit guard.
           assertCurrent?.();
           return input.outcome;
         });
@@ -287,7 +286,11 @@ describe("worker inference manager", () => {
               handler: (options) =>
                 handleChatAbortRequestWithLifecycle({
                   ...options,
-                  hasCurrentClientAuthority: () => current,
+                  sessionMutationCommitGuard: () => {
+                    if (!current) {
+                      throw new Error("Gateway requester authority changed");
+                    }
+                  },
                 }),
               context,
               request: { sessionKey: key, ...(explicit ? { runId: REQUEST.runId } : {}) },

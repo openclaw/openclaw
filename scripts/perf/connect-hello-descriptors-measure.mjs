@@ -1,15 +1,3 @@
-/**
- * OPENCLAW_STATE_DIR=$PWD/.local/hello-owner node --import ./scripts/tsx.mjs --expose-gc \
- *   scripts/perf/connect-hello-descriptors-measure.mjs BASE_REF [CALLS=3000] [PAIRS=5] \
- *   [WORKLOAD=all|hello|descriptors|tabs|widgets|readers] [CANDIDATE_REF=WORKTREE]
- * Exact owner modules share unchanged dependencies; temporary modules are removed
- * on exit. Forty synthetic plugins advertise tabs, widgets, and link readers via
- * real registry/config/scope projection code. No built-in prototypes are modified.
- * Counterbalanced untraced CPU and separate inclusive allocation passes report
- * section bytes, host load, GC, RSS/heap, and source hashes as JSONL.
- * Wire equivalence/input preservation cover read/admin/no scopes and UI config
- * changes. These owner measurements do not establish full connect latency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

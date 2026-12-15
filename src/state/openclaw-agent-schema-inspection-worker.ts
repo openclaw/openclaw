@@ -12,7 +12,7 @@ import {
   getDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
-import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import {
   getOrLoadSqliteDatabaseAdmissionForPath,
   prepareSqliteDatabaseAdmission,
@@ -37,10 +37,12 @@ import type {
   AgentSchemaInspection,
   AgentSchemaInspectionInput,
 } from "./openclaw-agent-schema-inspection.js";
+import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import type {
   StateSchemaInspection,
   StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
+import { startStateDatabaseCheck } from "./state-database-check-progress.js";
 
 type ReaderProcess = {
   child: ReturnType<typeof fork>;
@@ -79,10 +81,14 @@ function readCachedSqliteAgentStartupInspection(
     metadata?.agentId === validation.agentId &&
     (input.agentId === undefined || input.agentId === validation.agentId) &&
     metadata.role === "agent" &&
-    metadata.schemaVersion === input.supportedVersion
+    metadata.schemaVersion === input.supportedVersion &&
+    (metadata.minReader ?? metadata.schemaVersion) <= input.supportedVersion
   ) {
     return {
       version: input.supportedVersion,
+      ...(metadata.minReader !== undefined && metadata.minReader !== metadata.schemaVersion
+        ? { minReader: metadata.minReader }
+        : {}),
       integrityGateOutcome: "cached",
       agentSchemaMeta: metadata,
     };
@@ -96,7 +102,6 @@ function retireReader(reader: ReaderProcess): void {
   }
   reader.retired = true;
   if (reader.child.connected) {
-    // Child-initiated IPC shutdown preserves the parent's close event on Node 26.
     reader.child.send({ type: "close" }, (error) => {
       if (error) {
         reader.child.kill("SIGKILL");
@@ -105,8 +110,31 @@ function retireReader(reader: ReaderProcess): void {
   }
 }
 
-/** One scheduler slot reuses imports and canonical schema contracts, never database reads. */
-export function createAgentSchemaInspectionWorker() {
+export function prestartGatewayStateSchemaReader(env: NodeJS.ProcessEnv) {
+  if (getDatabaseEngineInput("state") || !existsSync(resolveOpenClawStateSqlitePath(env))) {
+    return undefined;
+  }
+  let available: ReturnType<typeof createAgentSchemaInspectionWorker> | undefined =
+    createAgentSchemaInspectionWorker({ preloadStateSchema: true });
+  try {
+    available.prestart();
+  } catch {
+    return undefined;
+  }
+  const take = () => {
+    const reader = available;
+    available = undefined;
+    return reader;
+  };
+  return {
+    take,
+    async [Symbol.asyncDispose]() {
+      await take()?.[Symbol.asyncDispose]();
+    },
+  };
+}
+
+export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema?: boolean }) {
   let reader: ReaderProcess | undefined;
   let disposed = false;
   let busy = false;
@@ -119,7 +147,8 @@ export function createAgentSchemaInspectionWorker() {
   const startReader = (timeoutMs: number): ReaderProcess => {
     const entry = resolveRuntimeProcessEntrypointUrl("agentSchemaInspection");
     assertChildRuntimeAvailable();
-    const child = fork(entry, [], {
+    const child = fork(entry, options?.preloadStateSchema ? ["--preload-state-schema"] : [], {
+      env: resolveRuntimeWorkerEnv(entry, process.env),
       execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -195,7 +224,6 @@ export function createAgentSchemaInspectionWorker() {
         let postgresAgentId: string | undefined;
         const selection = getDatabaseEngineSelection();
         if (schemaOnly && selection?.postgres) {
-          // Update admission includes retained stores that can differ from the selected engine.
           if (!existsSync(snapshotPath ?? input.pathname)) {
             return null;
           }
@@ -209,12 +237,10 @@ export function createAgentSchemaInspectionWorker() {
           signal?.throwIfAborted();
           if (physical.engine === "sqlite") {
             if (postgresAgent && !snapshotPath) {
-              // The caller assumed PostgreSQL; defer to its artifact-preserving SQLite copy.
               return null;
             }
             postgresAgent = false;
           } else {
-            // Admission reads the server version; a runtime open could demand migration custody.
             const { withPostgresStoreMetadata } =
               await import("../infra/database-engine/postgres-store-metadata.js");
             const result = await withPostgresStoreMetadata(
@@ -224,8 +250,10 @@ export function createAgentSchemaInspectionWorker() {
                 if (metadata.store !== "agent") {
                   throw new Error("PostgreSQL agent inspection requires an agent store.");
                 }
+                const floor =
+                  metadata.minReader !== metadata.version ? { minReader: metadata.minReader } : {};
                 if (!input.inspectOwnership) {
-                  return { version: metadata.version };
+                  return { version: metadata.version, ...floor };
                 }
                 const { rows } = await client.query<{
                   agent_id: string | null;
@@ -236,11 +264,13 @@ export function createAgentSchemaInspectionWorker() {
                 const row = rows[0];
                 return {
                   version: metadata.version,
+                  ...floor,
                   agentSchemaMeta: row
                     ? {
                         agentId: normalizeNullableString(row.agent_id),
                         role: row.role,
                         schemaVersion: row.schema_version,
+                        ...floor,
                       }
                     : null,
                 };
@@ -318,6 +348,7 @@ export function createAgentSchemaInspectionWorker() {
         const requestId = ++sequence;
         const response = createDeferredCore<AgentSchemaInspection | StateSchemaInspection | null>();
         let failure: Error | undefined;
+        let stopIntegrityProgress: (() => void) | undefined;
         const kill = () => {
           active.retired = true;
           active.child.kill("SIGKILL");
@@ -333,9 +364,12 @@ export function createAgentSchemaInspectionWorker() {
           if (message.requestId !== requestId) {
             failure = new Error("Invalid agent schema inspection response");
             kill();
+          } else if ("stateIntegrityCheck" in message) {
+            if (kind === "state" && active.child.pid !== undefined) {
+              stopIntegrityProgress ??= startStateDatabaseCheck(input.pathname, active.child.pid);
+            }
           } else if (!message.ok) {
             failure = restoreAgentSchemaInspectionError(message.error);
-            // Failed native close can retain a handle and its lease until child exit.
             retireReader(active);
           } else {
             if (kind === "state") {
@@ -417,7 +451,6 @@ export function createAgentSchemaInspectionWorker() {
               input: {
                 ...input,
                 ...(postgresAgentId ? { agentId: postgresAgentId } : {}),
-                // Advanced IPC cannot clone the Windows case-insensitive env Proxy.
                 ...("env" in input && input.env ? { env: { ...input.env } } : {}),
               },
               snapshot,
@@ -446,6 +479,7 @@ export function createAgentSchemaInspectionWorker() {
           return result;
         } finally {
           clearTimeout(timeout);
+          stopIntegrityProgress?.();
           active.child.off("message", onMessage);
           active.child.off("close", onClose);
           signal?.removeEventListener("abort", onAbort);
@@ -457,7 +491,6 @@ export function createAgentSchemaInspectionWorker() {
     },
   };
   return {
-    /** Load the isolated reader while startup discovers its targets; no database is opened. */
     prestart(callerSignal?: AbortSignal): void {
       const signal = resolveSqliteInspectionSignal(callerSignal);
       signal?.throwIfAborted();
@@ -467,7 +500,6 @@ export function createAgentSchemaInspectionWorker() {
       if (reader) {
         return;
       }
-      // An unused reader has no work to settle. Inspection installs its full budget below.
       const active = (reader = startReader(0));
       const onAbort = () => {
         active.retired = true;

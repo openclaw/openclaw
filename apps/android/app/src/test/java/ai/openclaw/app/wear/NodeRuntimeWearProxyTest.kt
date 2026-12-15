@@ -1,34 +1,41 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.app.GatewayWireRequest
+import ai.openclaw.app.GatewayWireTestServer
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gatewayRegistryEntry
+import ai.openclaw.wear.shared.WearDecodeResult
+import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
+import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRpcMethod
+import ai.openclaw.wear.shared.wearSha256Hex
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,8 +45,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
-import java.net.InetAddress
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -49,6 +56,57 @@ private const val WEAR_SESSIONS_SEARCH = "wear-runtime-proof"
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class NodeRuntimeWearProxyTest {
+  @Test
+  fun selectionFromThePreviousGatewayIsNeverResolvedOnTheFocusedGateway() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val first = NodeRuntimeWearGateway()
+      val second = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-scope-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      listOf(first, second).forEach { gateway ->
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+        prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      }
+      prefs.gatewayRegistry.setActive(first.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      try {
+        runtime.connect(first.endpoint)
+        awaitPhoneSessionsReady(runtime, first.endpoint)
+        val firstStatus = checkNotNull(runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.ProxyStatus)).result).jsonObject
+        val firstRoute = firstStatus.getValue("gatewayRoute").jsonPrimitive.content
+        val lookupCapabilities = firstStatus.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(WearProxyCapability.ScopedSessionSelectionLookup.wireValue in lookupCapabilities)
+        assertFalse(WearProxyCapability.SessionSelectionLookup.wireValue in lookupCapabilities)
+        runtime.switchToGateway(second.endpoint.stableId)
+        awaitPhoneSessionsReady(runtime, second.endpoint)
+        val secondRoute = wearSha256Hex(second.endpoint.stableId)
+        first.wearCalls.clear()
+
+        // The Watch asked about its first-Gateway chat before it learned about the switch.
+        for (expectedRoute in listOf(firstRoute, null)) {
+          second.wearCalls.clear()
+          val stale = runtime.handleWearProxyRequest("watch-1", sessionsRequest("agent:main:wear-first-only", expectedRoute))
+          val staleResult = checkNotNull(stale.result).jsonObject
+          assertEquals(secondRoute, staleResult.getValue("gatewayRoute").jsonPrimitive.content)
+          assertFalse("selectedSessionValid" in staleResult)
+          assertEquals(listOf("sessions.list"), second.wearCalls.map { (method) -> method })
+          assertTrue(first.wearCalls.isEmpty())
+        }
+
+        // The same-Gateway off-page check still reaches the focused Gateway.
+        second.wearCalls.clear()
+        assertTrue(runtime.handleWearProxyRequest("watch-1", sessionsRequest("agent:main:wear-second-deep", secondRoute)).ok)
+        assertEquals(listOf("sessions.list", "sessions.resolve"), second.wearCalls.map { (method) -> method })
+        val lookupParams = second.wearCalls.last().second
+        assertEquals("agent:main:wear-second-deep", lookupParams.getValue("key").jsonPrimitive.content)
+        assertTrue(first.wearCalls.isEmpty())
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        first.close()
+        second.close()
+      }
+    }
+
   @Test
   fun wearRequestsRecoverOnlyAfterThePhoneOperatorSessionIsReady() =
     runBlocking {
@@ -186,6 +244,88 @@ class NodeRuntimeWearProxyTest {
       }
     }
 
+  @Test
+  @Config(application = NodeApp::class)
+  fun watchSendUsesTheNotifyingGatewayWithoutChangingPhoneFocus() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication() as NodeApp
+      val origin = NodeRuntimeWearGateway()
+      val other = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-route-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      listOf(origin, other).forEach { gateway ->
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+        prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      }
+      prefs.gatewayRegistry.setActive(origin.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      val capturedEvent = CompletableDeferred<WearMessage.Event>()
+      val bridgeJob = SupervisorJob()
+      val bridge =
+        WearProxyBridge(
+          scope = CoroutineScope(bridgeJob + Dispatchers.Default),
+          sender =
+            WearMessageSender { _, path, bytes ->
+              if (path == WearProtocol.EVENT_PATH) {
+                val event = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Event
+                if (event.event == WearEventType.Chat) capturedEvent.complete(event)
+              }
+            },
+          peerResolver = WearPeerResolver { setOf("watch-1") },
+          handleRequest = runtime::handleWearProxyRequest,
+        )
+      val bridgeField = NodeApp::class.java.getDeclaredField("wearProxyBridge\$delegate").apply { isAccessible = true }
+      val previousBridge = bridgeField.get(app)
+      bridgeField.set(app, lazyOf(bridge))
+      try {
+        runtime.connect(origin.endpoint)
+        awaitPhoneSessionsReady(runtime, origin.endpoint)
+        origin.publishNotification()
+        val notification = checkNotNull(withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { capturedEvent.await() }.payload).jsonObject
+        assertEquals(wearSha256Hex(origin.endpoint.stableId), notification["gatewayRoute"]?.jsonPrimitive?.content)
+        val send =
+          request(WearRpcMethod.ChatSend).copy(
+            params =
+              buildJsonObject {
+                put("sessionKey", "agent:main:main") // Deliberately valid on both Gateways.
+                put("message", "Draft from the first Gateway")
+                put("idempotencyKey", "wear-origin-send")
+                notification["gatewayRoute"]?.let { put("gatewayRoute", it) }
+              },
+          )
+        runtime.switchToGateway(other.endpoint.stableId)
+        awaitPhoneSessionsReady(runtime, other.endpoint)
+        val secondary = ReflectionHelpers.getField<Map<String, Any>>(runtime, "secondaryOperatorSessions")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) {
+          while (secondary[origin.endpoint.stableId]?.let { ReflectionHelpers.getField<GatewaySession>(it, "session").isReady() } != true) delay(10)
+        }
+
+        assertTrue(runtime.handleWearProxyRequest("watch-1", send).ok)
+        assertEquals(emptyList<JsonObject>(), other.wearSends.toList())
+        assertEquals(
+          listOf(
+            buildJsonObject {
+              put("sessionKey", "agent:main:main")
+              put("message", "Draft from the first Gateway")
+              put("idempotencyKey", "wear-origin-send")
+              put("deliver", false)
+            },
+          ),
+          origin.wearSends.toList(),
+        )
+        assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        runtime.setGatewayConnectionEnabled(origin.endpoint.stableId, false)
+        assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+        assertEquals(1, origin.wearSends.size)
+        assertTrue(other.wearSends.isEmpty())
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        bridgeJob.cancelAndJoin()
+        bridgeField.set(app, previousBridge)
+        origin.close()
+        other.close()
+      }
+    }
+
   private suspend fun awaitOperatorReady(
     runtime: NodeRuntime,
     endpoint: GatewayEndpoint,
@@ -242,38 +382,40 @@ class NodeRuntimeWearProxyTest {
       params = buildJsonObject {},
     )
 
-  private fun sessionsRequest(): WearMessage.Request =
+  private fun sessionsRequest(
+    selectedSessionKey: String? = null,
+    gatewayRoute: String? = null,
+  ): WearMessage.Request =
     WearMessage.Request(
       requestId = UUID.randomUUID().toString(),
       method = WearRpcMethod.SessionsList,
-      params = buildJsonObject { put("search", WEAR_SESSIONS_SEARCH) },
+      params =
+        buildJsonObject {
+          put("search", WEAR_SESSIONS_SEARCH)
+          selectedSessionKey?.let { put("selectedSessionKey", it) }
+          gatewayRoute?.let { put("gatewayRoute", it) }
+        },
     )
 }
 
 private class NodeRuntimeWearGateway : AutoCloseable {
-  private val json = Json { ignoreUnknownKeys = true }
-  private val server = MockWebServer()
   private val operatorHelloGate = GatewayHelloGate()
   private val nodeHelloGate = GatewayHelloGate()
 
   @Volatile var rejectOperatorProtocol = false
   val wearSessionsRequests = AtomicInteger()
+  val wearSends = CopyOnWriteArrayList<JsonObject>()
   val wearModelRequest = AtomicReference<JsonObject?>()
-  val endpoint: GatewayEndpoint
+  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val endpoint get() = server.endpoint
+  private val operatorRequest = AtomicReference<GatewayWireRequest>()
 
-  init {
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse =
-          if (request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-            MockResponse().withWebSocketUpgrade(listener())
-          } else {
-            MockResponse().setResponseCode(404)
-          }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+  fun publishNotification() {
+    check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":{"state":"final","sessionKey":"agent:main:main","runId":"wear-notify","message":{"id":"notification-a","role":"assistant","content":"Reply from A"}}}"""))
   }
+
+  /** Watch-originated roster calls, identified by the Watch search or a selection lookup. */
+  val wearCalls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
 
   fun holdOperatorHellos() {
     operatorHelloGate.hold()
@@ -288,83 +430,80 @@ private class NodeRuntimeWearGateway : AutoCloseable {
   }
 
   fun releaseOperatorHellos() {
-    operatorHelloGate.release { socket, id -> sendHello(socket, id, role = "operator") }
+    operatorHelloGate.release { request -> sendHello(request, role = "operator") }
   }
 
   fun releaseNodeHellos() {
-    nodeHelloGate.release { socket, id -> sendHello(socket, id, role = "node") }
+    nodeHelloGate.release { request -> sendHello(request, role = "node") }
   }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send(
-          """{"type":"event","event":"connect.challenge","payload":{"nonce":"wear-runtime-proof","ts":1700000000123}}""",
-        )
-      }
-
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val id = checkNotNull(frame["id"]?.jsonPrimitive?.content)
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-        if (method == "connect") {
-          val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
-          val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
-          if (gate.capture(webSocket, id)) return
-          sendHello(webSocket, id, role)
-          return
-        }
-        val payload =
-          if (method == "agents.list") {
-            """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-          } else if (method == "sessions.list") {
-            if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
-              wearSessionsRequests.incrementAndGet()
-            }
-            """{"sessions":[]}"""
-          } else if (method == "models.list" && params["sessionKey"]?.jsonPrimitive?.content == "agent:main:watch-catalog") {
-            wearModelRequest.set(params)
-            """{"models":[{"id":"watch","provider":"fixture","name":"Watch","available":true},{"id":"native","provider":"fixture","name":"Native"},{"id":"refused","provider":"fixture","name":"Refused","available":false},{"id":"automatic","provider":"fixture","name":"Automatic","available":true,"manualSelectionAllowed":false}],"refreshFailed":true}"""
-          } else {
-            "{}"
-          }
-        webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":$payload}""")
-      }
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val method = request.method
+    val params = request.params
+    if (method == "connect") {
+      val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
+      if (role == "operator") operatorRequest.set(request)
+      val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
+      if (!gate.capture(request)) sendHello(request, role)
+      return {}
     }
+    if (params["key"]?.jsonPrimitive?.content?.startsWith("agent:main:wear-") == true || params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) wearCalls += method to params
+    val payload =
+      if (method == "agents.list") {
+        """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+      } else if (method == "chat.send") {
+        wearSends += params
+        "{}"
+      } else if (method == "sessions.list") {
+        if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
+          wearSessionsRequests.incrementAndGet()
+        }
+        """{"sessions":[]}"""
+      } else if (method == "models.list" && params["sessionKey"]?.jsonPrimitive?.content == "agent:main:watch-catalog") {
+        wearModelRequest.set(params)
+        """{"models":[{"id":"watch","provider":"fixture","name":"Watch","available":true},{"id":"native","provider":"fixture","name":"Native"},{"id":"refused","provider":"fixture","name":"Refused","available":false},{"id":"automatic","provider":"fixture","name":"Automatic","available":true,"manualSelectionAllowed":false}],"refreshFailed":true}"""
+      } else {
+        "{}"
+      }
+    return { request.reply(payload) }
+  }
 
   private fun sendHello(
-    webSocket: WebSocket,
-    id: String,
+    request: GatewayWireRequest,
     role: String,
   ) {
     if (role == "operator" && rejectOperatorProtocol) {
-      webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"INVALID_REQUEST","message":"Versions differ","details":{"code":"PROTOCOL_MISMATCH","clientMinProtocol":4,"clientMaxProtocol":4,"expectedProtocol":5,"minimumProbeProtocol":4}}}""")
+      request.reject(
+        ErrorShape(
+          "INVALID_REQUEST",
+          "Versions differ",
+          GatewayErrorDetails(
+            "PROTOCOL_MISMATCH",
+            false,
+            null,
+            clientMinProtocol = 4,
+            clientMaxProtocol = 4,
+            expectedProtocol = 5,
+            minimumProbeProtocol = 4,
+          ),
+        ),
+      )
       return
     }
     val scopes = if (role == "operator") """["operator.read","operator.write","operator.admin"]""" else "[]"
-    webSocket.send(
-      """{"type":"res","id":"$id","ok":true,"payload":{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}}""",
+    request.reply(
+      """{"type":"hello-ok","protocol":3,"server":{"host":"wear-runtime","version":"proof"},"features":{"methods":["agents.list","sessions.list","models.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""",
     )
   }
 
-  override fun close() {
-    server.shutdown()
-  }
+  override fun close() = runBlocking { server.close() }
 }
 
 private class GatewayHelloGate {
   private val lock = Any()
   private var held = false
   private var observed = CompletableDeferred<Unit>()
-  private val pending = mutableListOf<Pair<WebSocket, String>>()
+  private val pending = mutableListOf<GatewayWireRequest>()
 
   fun hold() {
     synchronized(lock) {
@@ -382,23 +521,20 @@ private class GatewayHelloGate {
     }
   }
 
-  fun capture(
-    webSocket: WebSocket,
-    id: String,
-  ): Boolean =
+  fun capture(request: GatewayWireRequest): Boolean =
     synchronized(lock) {
       if (!held) return@synchronized false
-      pending += webSocket to id
+      pending += request
       observed.complete(Unit)
       true
     }
 
-  fun release(sendHello: (WebSocket, String) -> Unit) {
+  fun release(sendHello: (GatewayWireRequest) -> Unit) {
     val captured =
       synchronized(lock) {
         held = false
         pending.toList().also { pending.clear() }
       }
-    captured.forEach { (socket, id) -> sendHello(socket, id) }
+    captured.forEach(sendHello)
   }
 }

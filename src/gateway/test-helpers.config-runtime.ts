@@ -117,7 +117,14 @@ export function loadGatewayTestConfig(): OpenClawConfig {
   }).config;
 }
 
-/** Creates gateway-test overrides without importing the facade that re-exports mocked IO. */
+export function writeGatewayTestConfig(configPath: string, config: Record<string, unknown>) {
+  return writeJsonAtomic(configPath, config, {
+    durable: false,
+    trailingNewline: true,
+    dirMode: "preserve",
+  });
+}
+
 export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): GatewayConfigOverrides {
   const readConfigFileSnapshot = async (): Promise<ConfigFileSnapshot> => {
     const configPath = resolveConfigPath();
@@ -166,7 +173,7 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
   const writeConfigFile = vi.fn(
     async (cfg: Record<string, unknown>, options?: ConfigWriteOptions) => {
       const configPath = resolveConfigPath();
-      await writeJsonAtomic(configPath, cfg, { durable: false, trailingNewline: true });
+      await writeGatewayTestConfig(configPath, cfg);
       const config = loadGatewayTestConfig();
       await finalizeRuntimeSnapshotWrite({
         nextSourceConfig: config,
@@ -247,7 +254,6 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
   };
 }
 
-/** Writes raw HTTP fixture config without applying runtime snapshots or defaults. */
 export async function writeGatewayConfig(config: Record<string, unknown>) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (!configPath) {

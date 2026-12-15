@@ -71,7 +71,7 @@ describe("heartbeat recovery after exec preparation", () => {
   });
 
   it.each(["future", "expired", "absent"] as const)(
-    "rechecks a %s command deadline at queued recovery dispatch",
+    "rechecks the %s command deadline at queued recovery dispatch",
     async (deadlineState) => {
       const sessionId = `exec-preparation-${deadlineState}`;
       const ref = { sessionId, sessionKey: `agent:main:${sessionId}`, runId: sessionId };
@@ -122,7 +122,6 @@ describe("heartbeat recovery after exec preparation", () => {
       try {
         await preparing.promise;
         await waitForDiagnosticEventsDrained();
-        // Recheck the exact owner after preparation publishes its enforced deadline.
         vi.setSystemTime(Date.now() + 930_000);
         expect(operation.watchdog.decide().action).toBe("stop");
 
@@ -132,23 +131,25 @@ describe("heartbeat recovery after exec preparation", () => {
         await vi.advanceTimersByTimeAsync(0);
         await waitForDiagnosticEventsDrained();
         const deadline = getDiagnosticSessionActivitySnapshot(ref).activeToolDeadlineAtMs;
-        if (deadlineState !== "absent") {
+        if (deadlineState === "absent") {
+          expect(deadline).toBeUndefined();
+        } else {
           expect(deadline).toBe(Date.now() + 1_400_000 + 900_000);
         }
         if (deadlineState === "expired") {
           vi.setSystemTime(deadline! + 1);
         }
         const outcome = await recoverStuckDiagnosticSession({ ...ref, operation, ageMs: 930_000 });
-        if (deadlineState === "future") {
+        if (deadlineState === "expired") {
+          expect(outcome).toMatchObject({ status: "failed", action: "none" });
+          expect(abort).toHaveBeenCalledOnce();
+        } else {
           expect(outcome).toMatchObject({ status: "skipped", action: "observe_only" });
           expect(abort).not.toHaveBeenCalled();
           completed.resolve({ code: 0, signal: null });
           await expect(execution).resolves.toMatchObject({
             result: { details: { status: "completed" } },
           });
-        } else {
-          expect(outcome).toMatchObject({ status: "failed", action: "none" });
-          expect(abort).toHaveBeenCalledOnce();
         }
       } finally {
         preparation.resolve({});

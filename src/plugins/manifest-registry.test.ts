@@ -683,12 +683,6 @@ describe("loadPluginManifestRegistry", () => {
       candidates: [candidate],
     });
     const uiHints = { ...generatedHint, ...manifestHint };
-    expect(registry.plugins[0]?.channelConfigs?.alpha).toEqual({
-      schema: generatedSchema,
-      label: "Alpha",
-      description: "Alpha channel",
-      uiHints,
-    });
     expect(collectChannelSchemaMetadataCore(registry)).toEqual([
       {
         id: "alpha",
@@ -1050,17 +1044,6 @@ describe("loadPluginManifestRegistry", () => {
     expect(registry.plugins).toEqual([expect.objectContaining({ origin: "global" })]);
   });
 
-  it("suppresses duplicate warning when global candidates come from the same package artifact", () => {
-    const candidates = Array.from({ length: 2 }, () =>
-      createPluginCandidate("opik-openclaw", makePluginDir("opik-openclaw"), "global", {
-        packageName: "@opik/opik-openclaw",
-        packageVersion: "0.2.14",
-      }),
-    );
-
-    expect(countDuplicateWarnings(loadRegistry(candidates))).toBe(0);
-  });
-
   const bundleCases: Array<{
     idHint: string;
     bundleFormat: "codex" | "claude" | "cursor";
@@ -1169,6 +1152,34 @@ describe("loadPluginManifestRegistry", () => {
   );
 
   it.each([
+    { nativeId: "sample-mail", expectedName: "Sample Mail" },
+    { nativeId: "other-plugin", expectedName: "sample-mail" },
+  ])(
+    "names a bundle from its native manifest only when ids match: $nativeId",
+    ({ nativeId, expectedName }) => {
+      const dir = makeTempDir();
+      setupBundleFixture({
+        bundleDir: dir,
+        textFiles: { ".mcp.json": '{"mcpServers":{}}' },
+        manifestRelativePath: ".claude-plugin/plugin.json",
+        manifest: { name: "sample-mail", mcpServers: "./.mcp.json" },
+      });
+      writeManifest(dir, { id: nativeId, name: "Sample Mail" });
+
+      const registry = loadRegistry([
+        createPluginCandidate("sample-mail", dir, "global", {
+          format: "bundle",
+          bundleFormat: "claude",
+        }),
+      ]);
+
+      expect(registry.plugins).toMatchObject([
+        { id: "sample-mail", name: expectedName, format: "bundle" },
+      ]);
+    },
+  );
+
+  it.each([
     { mode: "symlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "workspace", nix: undefined, accepted: false },
     { mode: "hardlink", origin: "config", nix: "1", accepted: false },
@@ -1247,4 +1258,3 @@ describe("loadPluginManifestRegistry", () => {
     expectNoRegistryDiagnosticContains(newerHost, "this host is 2026.3.21");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

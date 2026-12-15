@@ -29,7 +29,6 @@ const FEISHU_USER_LOOKUP_UNAUTHORIZED_CODE = 41050;
 const SENDER_NAME_TTL_MS = 10 * 60 * 1000;
 const SENDER_NAME_NEGATIVE_TTL_MS = 30 * 60 * 1000;
 const SENDER_NAME_CACHE_MAX_SIZE = 500;
-// Process-local deadlines use elapsed time, never persisted epochs.
 const senderNameCache = new Map<string, SenderNameCacheEntry>();
 
 function extractPermissionError(feishuErr: FeishuApiError | null): FeishuPermissionError | null {
@@ -113,8 +112,6 @@ export async function resolveFeishuSenderName(params: {
       return { permissionError: permErr };
     }
     if (feishuErr?.code === FEISHU_USER_LOOKUP_UNAUTHORIZED_CODE) {
-      // 41050 means this app cannot see the user. Cache the account-scoped miss
-      // so later messages avoid repeating the same failing API request and SDK log.
       writeSenderNameCache(cacheKey, {
         kind: "unavailable",
         expireAt: performance.now() + SENDER_NAME_NEGATIVE_TTL_MS,

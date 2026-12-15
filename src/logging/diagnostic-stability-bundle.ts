@@ -21,6 +21,7 @@ import { readMemoryUsage } from "./diagnostic-memory-bundle.js";
 import {
   assignOptionalFields,
   readCodeString,
+  readNumberMap,
   readObject,
   readOptionalCodeString,
   readOptionalNumber,
@@ -237,8 +238,6 @@ function readProcessBuildIdentity(source: Record<string, unknown>) {
     DiagnosticStabilityBundle["process"],
     "openclawVersion" | "buildId" | "commit"
   > = {};
-  // Preserve SemVer metadata and generated build IDs without importing paths,
-  // terminal controls, or unbounded strings from externally supplied bundles.
   for (const [field, pattern] of [
     ["openclawVersion", /^[A-Za-z0-9.+_-]{1,256}$/u],
     ["buildId", /^[A-Za-z0-9._-]{1,96}$/u],
@@ -443,18 +442,6 @@ function readBundleEvidence(value: unknown): DiagnosticStabilityBundleEvidence |
   return memoryPressure || shutdown
     ? { ...(memoryPressure ? { memoryPressure } : {}), ...(shutdown ? { shutdown } : {}) }
     : undefined;
-}
-
-function readNumberMap(value: unknown, label: string): Record<string, number> {
-  const source = readObject(value, label);
-  const result: Record<string, number> = {};
-  for (const [key, entry] of Object.entries(source)) {
-    if (!SAFE_REASON_CODE.test(key)) {
-      continue;
-    }
-    result[key] = readRequiredNumber(entry, `${label}.${key}`);
-  }
-  return result;
 }
 
 function readMemorySummary(
@@ -781,13 +768,9 @@ function pruneOldBundles(dir: string, retainedFile: string): void {
     for (const entry of entries.slice(DIAGNOSTIC_STABILITY_BUNDLE_RETENTION - 1)) {
       try {
         fs.unlinkSync(entry.path);
-      } catch {
-        // Retention cleanup must not block failure handling.
-      }
+      } catch {}
     }
-  } catch {
-    // Retention cleanup must not block failure handling.
-  }
+  } catch {}
 }
 
 export function writeDiagnosticStabilityBundleForFailureSync(
@@ -821,8 +804,6 @@ export function writeDiagnosticStabilityBundleForFailureSync(
         arch: process.arch,
         node: process.versions.node,
         uptimeMs: Math.round(process.uptime() * 1000),
-        // These values were captured when the runtime loaded, before an updater
-        // could replace the installation that this failing process still runs.
         ...readProcessBuildIdentity({
           openclawVersion: VERSION,
           buildId: resolveRuntimeServiceBuildId(),
@@ -843,6 +824,7 @@ export function writeDiagnosticStabilityBundleForFailureSync(
       `${BUNDLE_PREFIX}${formatDiagnosticFilenameTimestamp(now)}-${process.pid}-${normalizedReason}${BUNDLE_SUFFIX}`,
     );
     replaceFileAtomicSync({
+      allowDrvfsRenameRecovery: true,
       filePath: file,
       content: `${JSON.stringify(bundle, null, 2)}\n`,
       dirMode: 0o700,
@@ -875,5 +857,3 @@ export function uninstallDiagnosticStabilityFatalHook(): void {
   setFatalErrorHook(undefined);
   fatalHookInstalled = false;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,7 +1,6 @@
 # Cron reaper runtime proof
 
-This standalone harness supplies runtime evidence for
-[openclaw/openclaw#142591](https://github.com/openclaw/openclaw/pull/142591), without
+This standalone harness measures cron session discovery and pruning without
 changing the reaper or using production state.
 
 ## Run

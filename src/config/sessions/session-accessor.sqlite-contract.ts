@@ -64,7 +64,6 @@ export type SessionTranscriptBoundedActiveContext = {
   totalEvents: number;
   transcriptMutationAt: number | null;
   truncated: boolean;
-  /** Every indexed active entry is present, without a read fence or byte/event omission. */
   completeActivePath?: true;
 };
 
@@ -75,7 +74,6 @@ export type CanonicalSessionValidationResult = {
   oversizedRows: number;
 };
 
-/** Worker operation facts; no Worker object or plan payload is retained. */
 export type SqliteSessionReclamationDiagnostics = {
   kind?:
     | "archive-publish-prepare"
@@ -93,12 +91,12 @@ export type SqliteSessionReclamationDiagnostics = {
     | "maintenance-pages"
     | "cold-batch"
     | "cold-maintain"
+    | "cold-detach"
     | "cold-sweep"
     | "cold-restore";
   workerThreadId?: number;
 };
 
-/** One validated request owns this record until its observed release event. */
 export type SqliteSessionReclamationAdmissionDiagnostics = {
   admissionId: number;
   releaseCause?: "preliminary-release" | "worker-release" | "worker-exit";
@@ -109,7 +107,6 @@ export type SqliteSessionDatabaseAdmissionDiagnostics = {
   admissionMs?: number;
 };
 
-/** One cleanup attempt owns these numeric observations; no row or transcript is retained. */
 export type SqliteSessionArtifactPreparationDiagnostics =
   SqliteSessionDatabaseAdmissionDiagnostics & {
     nodeInventoryMs?: number;
@@ -126,7 +123,6 @@ export type SqliteSessionArtifactPreparationDiagnostics =
     completed?: boolean;
   };
 
-/** One pruning attempt retains only aggregate stage observations. */
 export type SqliteSessionArchivePruningDiagnostics = {
   highWaterBytes?: number;
   trigger: "initial" | "after-eviction" | "final";
@@ -161,15 +157,10 @@ export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics 
 
 export type SessionTranscriptInstance = SessionEntrySummary & {
   agentId: string;
-  /** Stable transcript identity, including rotated history for one logical session key. */
   sessionId: string;
-  /** True when this transcript instance was owned by an ACP runtime. */
   acpOwned: boolean;
-  /** True when exclusion-sensitive session ownership was captured for this transcript id. */
   provenanceKnown: boolean;
-  /** Activity timestamp for this transcript instance, not the current logical session row. */
   updatedAtMs: number;
-  /** Recorded source facts; coarse historical trust classes cannot identify an exact hook source. */
   sourceMetadata: {
     createdAt: number;
     channel: string | null;
@@ -180,7 +171,6 @@ export type SessionTranscriptInstance = SessionEntrySummary & {
 };
 
 export type SessionTranscriptInstanceListOptions = {
-  /** Include empty and internal windows when inspecting recorded source metadata. */
   includeAllWindows?: boolean;
   sessionId?: string;
   sessionIds?: readonly string[];
@@ -188,9 +178,7 @@ export type SessionTranscriptInstanceListOptions = {
 
 export type TranscriptEventAppendOptions = {
   appendIntent?: "active-branch";
-  /** Synchronous authority check run inside the append transaction. */
   beforeCommitInTransaction?: () => void;
-  /** Reject the append when the transcript changed since the caller loaded it. */
   expectedMutationAt?: number | null;
 };
 

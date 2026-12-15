@@ -14,7 +14,6 @@ import type {
   OpenClawDatabaseSchemaPreflight,
 } from "./openclaw-database-preflight.types.js";
 
-// Slow disks keep their full inspection budget without holding the Gateway listener.
 const AGENT_DATABASE_STARTUP_WAIT_MS = 5_000;
 
 /** First real path and agent id wins. A missing path stays on the normal inspection path. */
@@ -61,6 +60,9 @@ export async function acquireAgentDatabaseSnapshotSlot(signal?: AbortSignal): Pr
         signal.addEventListener("abort", onAbort, { once: true });
       }
     });
+    if (signal?.aborted && agentDatabaseSnapshotSlotsInUse < AGENT_DATABASE_PREFLIGHT_CONCURRENCY) {
+      agentDatabaseSnapshotSlotWaiters.shift()?.();
+    }
     signal?.throwIfAborted();
   }
   agentDatabaseSnapshotSlotsInUse += 1;
@@ -88,7 +90,6 @@ export async function preflightAgentDatabasesBounded<T>(
   startup?: {
     signal: AbortSignal;
     canDefer: (target: T) => boolean;
-    /** Clean-closed stores admit in-process; unsealed ones need a cold reader process. */
     cleanClose?: (target: T) => boolean;
     /** Real path plus agent id. The first copy keeps its list position. */
     claimKey?: (target: T) => string | undefined;
@@ -398,8 +399,6 @@ export async function preflightAgentDatabasesBounded<T>(
     clearTimeout(timer);
   }
 
-  // Workers are fully joined before propagating failure or cancellation so
-  // every started database close and snapshot cleanup has completed.
   for (let index = 0; index < targets.length; index += 1) {
     if (failures.has(index) && (!deferred.has(index) || deferredRefusals.length === 0)) {
       throw failures.get(index);
@@ -407,7 +406,6 @@ export async function preflightAgentDatabasesBounded<T>(
   }
   inspectionSignal?.throwIfAborted();
 
-  // Preserve serial-result ordering even when inspections finish out of order.
   for (const [index, inspection] of inspections.entries()) {
     if (inspection === undefined || deferred.has(index)) {
       continue;

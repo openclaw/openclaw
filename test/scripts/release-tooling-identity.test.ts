@@ -178,12 +178,7 @@ describe("release tooling identity", () => {
     const manifestPath = join(manifestDir, "full-release-validation-manifest.json");
     writeFileSync(
       manifestPath,
-      JSON.stringify({
-        runId: RUN_ID,
-        runAttempt: 1,
-        targetSha: SHA,
-        sourceAdmission: { qualificationAdmission: {} },
-      }),
+      JSON.stringify({ runId: RUN_ID, runAttempt: 1, targetSha: SHA, receiptRecovery: {} }),
     );
     const result = spawnSync(
       process.execPath,
@@ -828,7 +823,6 @@ describe("npm qualification", () => {
       };
       const root = tempDirs.make("qualified-npm-preflight-");
       const outputDir = join(root, "qualified");
-      // Byte assertions must not consume the fixture's transfer deadline.
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
       onTestFinished(() => clock.mockRestore());
       const downloadOptions = {

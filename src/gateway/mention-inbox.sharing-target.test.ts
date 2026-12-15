@@ -6,6 +6,7 @@ import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execut
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
+import * as sessionInventory from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
@@ -29,13 +30,13 @@ import {
   registerSessionAutomationSource,
   sessionHasAutomation,
 } from "./session-automation-index.js";
-import * as sessionSharing from "./session-sharing.js";
+import * as sharingReads from "./session-sharing-target-read.js";
 
 afterEach(() => vi.restoreAllMocks());
 
 type Fixture = Parameters<Parameters<typeof withMentionInbox>[0]>[0];
 
-function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
+function sessionContext(f: Fixture, cfg: OpenClawConfig) {
   return {
     mentionInbox: f.inbox,
     getRuntimeConfig: () => cfg,
@@ -44,13 +45,23 @@ function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
   };
 }
 
-function emitSettlement(f: Fixture, cfg: OpenClawConfig = {}) {
+function emitSettlement(f: Fixture, cfg: OpenClawConfig) {
   emitSessionsChanged(
     sessionContext(f, cfg),
     { sessionKey: SESSION_KEY, agentId: "main", reason: "agent.input.settled" },
     { accessChanged: false, rowScope: "runtime" },
   );
 }
+
+it("selects each cold Inbox target once before reading its display", () =>
+  withMentionInbox(async (f) => {
+    await f.post();
+    const inventory = vi.spyOn(sessionInventory, "prepareSessionStoreCandidatesInWorker");
+    const reopened = f.openInbox("cold-selection");
+    const items = await f.items(f.bobClient, reopened);
+    expect(items).toMatchObject([{ sessionKey: SESSION_KEY, sessionTitle: "Design review" }]);
+    expect(inventory).toHaveBeenCalledTimes(1);
+  }));
 
 it("shares maintenance across a reconnect wave without overtaking a queued dismissal", () =>
   withMentionInbox(async (f) => {
@@ -73,7 +84,6 @@ it("shares maintenance across a reconnect wave without overtaking a queued dismi
     for (const result of await second) {
       expect(result).toMatchObject({ ok: true, payload: { items: [] } });
     }
-    // One synchronization per wave, plus dismissal maintenance and mutation synchronization.
     expect(snapshot).toHaveBeenCalledTimes(4);
   }));
 
@@ -106,7 +116,7 @@ it("reads unchanged inboxes without preparing another recipient's unavailable ta
     expect(await f.items(f.carolClient)).toHaveLength(1);
     sessionChanges.emit({ sessionKey: SESSION_KEY, agentId: "main", scope: "session-entry" });
     const resolve = vi
-      .spyOn(sessionSharing, "resolveSessionSharingTargetAsync")
+      .spyOn(sharingReads, "prepareSessionSharingRead")
       .mockRejectedValue(new Error("Unrelated session target is unavailable"));
 
     const [carol, alice, bob] = await Promise.all(
@@ -132,14 +142,12 @@ it("recovers background views when a session is replaced during cold target prep
   withMentionInbox(async (f) => {
     await f.post();
     await f.items();
-    const resolve = sessionSharing.resolveSessionSharingTargetAsync;
-    vi.spyOn(sessionSharing, "resolveSessionSharingTargetAsync").mockImplementationOnce(
-      async (...args) => {
-        const display = await resolve(...args);
-        await f.replaceSessionIdentity();
-        return display;
-      },
-    );
+    const resolve = sharingReads.prepareSessionSharingRead;
+    vi.spyOn(sharingReads, "prepareSessionSharingRead").mockImplementationOnce(async (...args) => {
+      const display = await resolve(...args);
+      await f.replaceSessionIdentity();
+      return display;
+    });
     await f.inbox.invalidateAsync();
     expect(await f.items()).toEqual([]);
     await f.setSession({ sessionId: SESSION_ID });
@@ -205,7 +213,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
           expectMentionError(result, "UNAVAILABLE");
           expect(guard.mock.results).toContainEqual({
             type: "throw",
-            value: new Error("Mention authority changed before commit"),
+            value: new Error("Mention session changed before commit. Retry the request."),
           });
           await f.setSession({ visibility: "shared" });
         } else {
@@ -237,7 +245,6 @@ it("refreshes 50 mention views without repeated warm preparation after viewer an
       const countCheckpoints = async (client: GatewayClient = f.bobClient) => {
         let checkpoints = 0;
         let active = true;
-        // Bun has no promise init hooks; a bounded pump lets unexpected I/O settle.
         const tick = () => {
           if (active && checkpoints < 256) {
             checkpoints++;

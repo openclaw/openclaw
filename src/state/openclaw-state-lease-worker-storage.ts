@@ -1,10 +1,14 @@
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import {
   createSqliteWorkerWriteAdmission,
+  runSqliteWorkerStoreOperation,
   type SqliteWorkerStore,
 } from "../infra/sqlite-worker-store.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
-import type { OpenClawStateLeaseLifecycleOperations } from "./openclaw-state-lease-context.js";
+import type {
+  OpenClawStateLeaseLifecycleOperations,
+  OpenClawStateLeasePreparedCommand,
+} from "./openclaw-state-lease-context.js";
 import { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 import { leaseHeartbeatState } from "./openclaw-state-lease-heartbeat-shared.js";
 import { startOpenClawStateLeaseTimer } from "./openclaw-state-lease-heartbeat.js";
@@ -24,6 +28,10 @@ import type {
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
+export function loadOpenClawStateLeaseWorkerStore() {
+  return import("./openclaw-state-worker-store.js");
+}
+
 export async function acquireLease(
   database: OpenClawStateLeaseDatabase,
   input: {
@@ -31,6 +39,7 @@ export async function acquireLease(
     leaseMs: number;
     operationLabel: string;
     processBound?: boolean;
+    prepareCommand?: OpenClawStateLeasePreparedCommand;
   },
   assertCurrent: () => void,
   signal?: AbortSignal,
@@ -52,14 +61,13 @@ export async function acquireLease(
   const assertAdmission = () => {
     context.admission.assertCurrent();
     assertCurrent();
-    // The worker cannot join a transaction held by the caller's verification handle.
     if (opened?.db.isTransaction) {
       throw new OpenClawStateLeaseError("State lease acquisition requires no active transaction", {
         code: "OPENCLAW_STATE_LEASE_INVALID_INPUT",
       });
     }
   };
-  const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+  const { runOpenClawStateWorkerOperation } = await loadOpenClawStateLeaseWorkerStore();
   assertAdmission();
   const result = await runOpenClawStateWorkerOperation(
     context,
@@ -96,12 +104,10 @@ type LeaseWorkerOperation<T> = (
   identity: OpenClawStateLeaseIdentity,
 ) => Promise<T>;
 
-/** Keep this importer's admission and release code available across package replacement. */
 export async function prepareOpenClawStateLeaseStorageRuntime(): Promise<void> {
   await Promise.all([
-    import("./openclaw-state-worker-store.js"),
+    loadOpenClawStateLeaseWorkerStore(),
     import("../infra/sqlite-worker-identity.js"),
-    import("../infra/sqlite-worker-store.js"),
   ]);
 }
 
@@ -111,7 +117,7 @@ function admittedWorkerOperation<T>(
   signal?: AbortSignal,
 ) {
   return async (admission: WorkerLeaseScope): Promise<T> => {
-    const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+    const { runOpenClawStateWorkerOperation } = await loadOpenClawStateLeaseWorkerStore();
     return runOpenClawStateWorkerOperation(
       context,
       (scope) => operation(scope, admission.identity),
@@ -124,10 +130,10 @@ function admittedWorkerOperation<T>(
   };
 }
 
-/** Preserve the original admission, maintenance scope and coordinator runtime. */
 export function createOpenClawStateLeaseWorkerStorage(
   context: OpenClawStateWorkerContext,
   processBound = false,
+  prepareCommand?: OpenClawStateLeasePreparedCommand,
 ) {
   const storage = {
     path: context.admission.databasePath,
@@ -140,7 +146,7 @@ export function createOpenClawStateLeaseWorkerStorage(
       assertCurrent: () => void,
     ): Promise<T> {
       assertCurrent();
-      const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+      const { runOpenClawStateWorkerOperation } = await loadOpenClawStateLeaseWorkerStore();
       return runOpenClawStateWorkerOperation(context, () => operation(context), { assertCurrent });
     },
     acquire(
@@ -163,6 +169,7 @@ export function createOpenClawStateLeaseWorkerStorage(
                   leaseMs,
                   operationLabel,
                   processBound,
+                  ...(prepareCommand ? { prepareCommand } : {}),
                   ...(observeExpiry ? { observeExpiry: true as const } : {}),
                 },
               },
@@ -247,9 +254,7 @@ export function createOpenClawStateLeaseWorkerStorage(
     },
     release(owner: LeaseWorkerOwner, operationLabel: string): Promise<void> {
       return owner.runLifecycle("release", async (admission) => {
-        const { runSqliteWorkerStoreOperation } = await import("../infra/sqlite-worker-store.js");
-        const { openOpenClawStateWorkerCleanupStore } =
-          await import("./openclaw-state-worker-store.js");
+        const { openOpenClawStateWorkerCleanupStore } = await loadOpenClawStateLeaseWorkerStore();
         const expectedIdentity = context.admission.identity;
         admission.assertCurrent();
         const cleanupContext = {
@@ -257,7 +262,6 @@ export function createOpenClawStateLeaseWorkerStorage(
           existingSchemaPath: context.existingSchemaPath,
           stateIntegrity: context.stateIntegrity,
         };
-        // Canonical close seals reads first; this owner retains only release authority.
         const store = await openOpenClawStateWorkerCleanupStore(
           storage.path,
           cleanupContext,

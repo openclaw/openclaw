@@ -4,9 +4,8 @@ export interface ReusableReleaseChildRequest {
   workflowSha: string;
   role: string;
   inputs: Record<string, string | boolean | number>;
-  /** Authenticated candidate version used when applying release policy. */
   policyTargetVersion?: string;
-  /** Exclude children dispatched by this parent run. */
+  requiredJobs?: readonly string[];
   excludeRunId?: string;
 }
 
@@ -38,7 +37,7 @@ export interface ReusableReleaseChildDependencies {
     typeof import("./release-evidence-replay.mjs").createReleaseEvidenceReplay
   >;
   report?: (message: string) => void;
-  getJobLog?: (jobId: number) => unknown;
+
   github?: (endpoint: string) => Promise<unknown>;
   downloadArchive?: (input: Record<string, unknown>) => Promise<{
     artifactMetadata: unknown;
@@ -46,6 +45,7 @@ export interface ReusableReleaseChildDependencies {
   }>;
   now?: number;
   deadlineMs?: number;
+  waiverPolicy?: import("./release-validation-waivers.mjs").ReleaseValidationWaiver[];
   token?: string;
 }
 
@@ -61,6 +61,6 @@ export function validateReusableReleaseChild(
 ): Promise<{
   selection: ReusableReleaseChildSelection;
   receipt: Record<string, unknown>;
+  compositeJobs: Record<string, unknown>[];
   run: Record<string, unknown>;
-  jobs: Record<string, unknown>[];
 }>;

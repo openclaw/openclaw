@@ -14,6 +14,7 @@ import { createSessionsCreateTool } from "../agents/tools/sessions-create-tool.j
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import { maybeSpawnVisibleSession } from "../agents/tools/sessions-spawn-visible.js";
 import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
+import { withVisibleWorkSessionReporter } from "../auto-reply/reply/visible-work-sessions.js";
 import { getRequesterProfile, transferRequesterProfile } from "../auto-reply/requester-profile.js";
 import { readChannelContextAdmissionEvidence } from "../channels/message-access/admission-evidence.js";
 import {
@@ -47,7 +48,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
@@ -72,8 +73,6 @@ const missingAdmin = {
   },
 };
 
-// These tests own spawn admission and persisted permissions, not model availability
-// or inference. The router and SQLite creation owner below are never replaced.
 vi.mock("../agents/subagents/spawn/subagent-spawn.runtime.js", () => ({
   prepareModelChoice: async () => ({
     kind: "resolved",
@@ -116,6 +115,7 @@ async function createHostedCreation(
     agents: {
       defaults: {
         workspace: state.workspaceDir,
+        model: { primary: "test-provider/scope-model" },
         subagents: { allowAgents: ["main", "reviewer"] },
       },
       entries: { main: {}, reviewer: {} },
@@ -167,7 +167,7 @@ async function createHostedCreation(
   const captured =
     source === "operator"
       ? expectDefined(
-          await captureGatewayOperatorRunAuthority({
+          await prepareGatewayOperatorRunAuthority({
             client,
             context,
             sourceAuthority: {
@@ -228,7 +228,6 @@ async function createHostedCreation(
     if (channelCase === "system") {
       channelContext.InputProvenance = { kind: "internal_system" };
     }
-    // Same private source-to-run handoff used by get-reply-run-execute.ts.
     transferRequesterProfile(channelContext, {}, channelRun);
   }
   const channelAdmission = channelContext
@@ -259,8 +258,6 @@ async function createHostedCreation(
   const caller = expectDefined(
     createAdmittedGatewayToolCallerIdentity({
       admittedRunContext: admitted,
-      // Operator scenarios start with a human request, not only an execution grant.
-      // Keep those causal facts separate from the authority captured above.
       requesterOrigin:
         source === "operator" ? { sessionKey: parentKey, operatorProfileId: profileId } : undefined,
       agentId: "main",
@@ -275,7 +272,6 @@ async function createHostedCreation(
   }
   const beforeCreate = vi.fn(async () => {});
   const handler = vi.fn(async (options: GatewayRequestHandlerOptions) => {
-    // Observe the real router admission, then call the real SQLite creation owner.
     expect(options.client?.internal?.syntheticClient).toBe(true);
     expect(options.client?.connect.scopes).not.toContain("operator.admin");
     if (source === "operator") {
@@ -332,7 +328,6 @@ async function createHostedCreation(
     if (source !== "unidentified") {
       return invoke();
     }
-    // An unidentified external scope must not acquire the host's system identity.
     return withPluginRuntimeGatewayRequestScope(
       {
         context,
@@ -342,7 +337,6 @@ async function createHostedCreation(
       invoke,
     );
   };
-  // Production assembly passes the run's trusted spawn context; see openclaw-tools.ts.
   const bindTool = async (extra: Parameters<typeof createSessionsCreateTool>[0] = {}) => {
     const tool = await withCaller(() =>
       createSessionsCreateTool({
@@ -419,7 +413,6 @@ async function createHostedCreation(
       channelHost?.retire();
       (scheduled ?? parent).close();
       captured?.release();
-      // Retire the embedded placement owner before removing this fixture's state directory.
       await drainGlobalSingletonLifecycleState();
     },
   };
@@ -457,7 +450,9 @@ describe("hosted session tool narrow scope projection", () => {
     withHostedCreation(async (fixture) => {
       await fixture.seedForeign();
       const before = fixture.read();
-      await expect(fixture.create({ label: "Rejected" })).rejects.toThrow("own session");
+      await expect(fixture.create({ label: "Rejected" })).rejects.toThrow(
+        'Session "agent:main:dashboard:scope-child" was not found.',
+      );
       expect(fixture.handler).not.toHaveBeenCalled();
       expect(fixture.read()).toEqual(before);
     }));
@@ -470,7 +465,7 @@ describe("hosted session tool narrow scope projection", () => {
     }, "unidentified"));
 
   it.each(["operator", "scheduled"] as const)(
-    "retains the original %s source after admission until the creation COMMIT",
+    "cancels %s session creation when its invocation ends before COMMIT",
     (source) =>
       withHostedCreation(async (fixture) => {
         const entered = createDeferred();
@@ -480,11 +475,7 @@ describe("hosted session tool narrow scope projection", () => {
           await release.promise;
         });
         const request = fixture.create({}, { inheritedPermissionMode: "full" });
-        const rejected = expect(request).rejects.toThrow(
-          source === "operator"
-            ? "original native source revoked"
-            : "agent tool caller authority is no longer active",
-        );
+        const rejected = expect(request).rejects.toThrow("original native source revoked");
         try {
           await Promise.race([entered.promise, request]);
           expect(fixture.handler).toHaveBeenCalledOnce();
@@ -508,7 +499,6 @@ describe("hosted visible spawn permission inheritance", () => {
     "persists effective $mode permission for $agentId from $source without granting admin scope",
     ({ mode, agentId, source }) =>
       withHostedCreation(async (fixture) => {
-        // Runtime narrowing must survive the child's next turn, not reload full access.
         expect(fixture.read(parentKey)?.permissionMode).toBe("full");
         const result = await fixture.spawn(mode, agentId);
         expect(result).toMatchObject({
@@ -559,7 +549,6 @@ describe("independent session creation tool", () => {
     "creates for an admitted unlinked channel (supplied user=%s)",
     (suppliedUser) =>
       withHostedCreation(async ({ bindTool, read, profileId, handler }) => {
-        // The parent row deliberately names a real unrelated profile; it is metadata, not a grant.
         expect(read(parentKey)?.createdActor?.id).toBe(profileId);
         const { toolCreate } = await bindTool({
           inheritedToolDenylist: ["exec"],
@@ -665,7 +654,6 @@ describe("independent session creation tool", () => {
       const entry = read(receipt.sessionKey);
       expect(entry).toMatchObject({
         sessionId: receipt.sessionId,
-        // Visible-spawn admission: guest ownership with bounded spawn depth, not a root.
         createdVia: "spawn",
         sandbox: "required",
         spawnedBy: parentKey,
@@ -676,6 +664,25 @@ describe("independent session creation tool", () => {
       expect(entry?.permissionMode).not.toBe("full");
       expect(kickoff.internal).not.toHaveBeenCalled();
       expect(kickoff.external).not.toHaveBeenCalled();
+    }));
+
+  it("returns the committed idle session and its setup error", () =>
+    withHostedCreation(async ({ toolCreate, read }) => {
+      const result = await withVisibleWorkSessionReporter(
+        {
+          requesterSessionKey: parentKey,
+          report: () => {
+            throw new Error("Could not publish the session link");
+          },
+        },
+        () => toolCreate(),
+      );
+      const receipt = result.details as { sessionKey: string; sessionId: string };
+      expect(read(receipt.sessionKey)).toMatchObject({ sessionId: receipt.sessionId });
+      expect(result.details).toMatchObject({
+        runStarted: false,
+        runError: expect.stringContaining("Could not publish the session link"),
+      });
     }));
 
   it("lets the guest continue their created session but not somebody else's", () =>
@@ -746,11 +753,9 @@ describe("independent session creation tool", () => {
     withHostedCreation(async ({ toolCreate, bindTool, keys, read, workspaceDir }) => {
       const before = await keys();
       await expect(toolCreate({ agentId: "reviewer" }, "forbidden-agent")).rejects.toThrow();
-      // Permission comes from the creating run, never from model input.
       await expect(toolCreate({ permissionMode: "full" }, "full-mode")).rejects.toThrow(
         /does not accept: permissionMode/,
       );
-      // Sandboxed visible sessions refuse any cwd outside the target workspace.
       for (const cwd of ["relative", "/"]) {
         const refused = await toolCreate({ cwd }, "outside-workspace");
         expect(refused.details).toMatchObject({ status: "forbidden" });
@@ -770,7 +775,6 @@ describe("independent session creation tool", () => {
       withHostedCreation(async ({ toolCreate, handler, read, profileId }) => {
         const result = await toolCreate({ message: "Investigate" });
         const receipt = result.details as { sessionKey: string };
-        // The handler asserts the router admitted no operator.admin or operator run authority.
         expect(handler).toHaveBeenCalledOnce();
         const entry = read(receipt.sessionKey);
         expect(entry).toMatchObject({
@@ -779,7 +783,6 @@ describe("independent session creation tool", () => {
           spawnedBy: parentKey,
           spawnDepth: 1,
         });
-        // Ownership is inherited from the parent row, never from the run's source.
         if (source === "scheduled") {
           expect(entry?.createdActor).toBeUndefined();
         } else {
@@ -800,7 +803,6 @@ describe("independent session creation tool", () => {
       beforeCreate.mockImplementationOnce(async () => {
         abort.abort(new Error("Tool canceled"));
       });
-      // The creation owner checks the tool's source at commit and leaves no new row.
       await expect(toolCreate({}, "canceled-create", abort.signal)).rejects.toThrow(
         "Tool canceled",
       );

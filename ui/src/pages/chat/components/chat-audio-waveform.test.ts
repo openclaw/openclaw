@@ -15,7 +15,7 @@ it("caps waveform decoding by byte size and duration", () => {
   const sizeBytes = CHAT_AUDIO_WAVEFORM_MAX_BYTES;
   expect(shouldFetchChatAudioWaveform({ sizeBytes, durationSeconds: 300 })).toBe(true);
   for (const input of [
-    { sizeBytes: sizeBytes + 1 },
+    { sizeBytes: sizeBytes + 1, durationSeconds: 300 },
     { sizeBytes, durationSeconds: 301 },
     {},
     { sizeBytes },
@@ -43,7 +43,6 @@ it("enforces the entry cap until the last lease releases an evictable Blob", () 
   const releases: Array<() => void> = [];
   for (let index = 0; index < 32; index += 1) {
     const retained = retain(`retained-${index}`);
-    expect(retained).not.toBeNull();
     if (!retained) {
       throw new Error("expected retained audio blob");
     }

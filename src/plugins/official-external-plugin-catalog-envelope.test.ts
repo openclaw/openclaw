@@ -45,20 +45,72 @@ beforeEach(() => {
   envelope = sign();
 });
 
-it("enforces distinct trusted key material for signature thresholds", () => {
-  const first = createSigningKey("first");
-  const second = createSigningKey("second");
-  expectVerification(
-    sign([first, second]),
+const trustedFirst = createSigningKey("trusted-first");
+const trustedSecond = createSigningKey("trusted-second");
+const untrusted = createSigningKey("untrusted");
+const signingKeys = [trustedFirst, trustedSecond, untrusted];
+const signerOrders: SigningKey[][] = [];
+for (const first of signingKeys) {
+  signerOrders.push([first]);
+  for (const second of signingKeys) {
+    if (first === second) {
+      continue;
+    }
+    signerOrders.push([first, second]);
+    const third = signingKeys.find((candidate) => candidate !== first && candidate !== second);
+    assert(third);
+    signerOrders.push([first, second, third]);
+  }
+}
+
+it.each(
+  signerOrders.flatMap((signers) =>
+    [1, 2].map((threshold) => ({
+      signers,
+      threshold,
+      order: signers.map(({ keyId }) => keyId).join(","),
+    })),
+  ),
+)("verifies standard DSSE signers $order at threshold $threshold", ({ signers, threshold }) => {
+  const signed = sign(signers);
+  const result = verifyOfficialExternalPluginCatalogSignedEnvelope(
     {
-      ok: true,
-      signedByKeyIds: ["first", "second"],
-      signatureCount: 2,
-      threshold: 2,
+      ...signed,
+      extension: { publisher: "fixture" },
+      signatures: signed.signatures.map(({ keyid, sig }) => ({ keyid, sig, extension: "ignored" })),
     },
-    [first, second],
-    { threshold: 2 },
+    {
+      trustedKeys: [trustedFirst, trustedSecond].map(({ keyId, publicKey }) => ({
+        keyId,
+        publicKey: publicKey.export({ type: "spki", format: "pem" }),
+      })),
+      threshold,
+    },
   );
+  const trusted = signers.filter((signer) => signer !== untrusted);
+  if (trusted.length < threshold) {
+    expect(result).toMatchObject({
+      ok: false,
+      error: trusted.length === 0 ? "missing-trust-key" : "invalid-signature",
+    });
+    return;
+  }
+  expect(result).toEqual({
+    ok: true,
+    feed,
+    signedBy: trusted[0]!.keyId,
+    ...(threshold > 1
+      ? {
+          signedByKeyIds: trusted.slice(0, threshold).map(({ keyId }) => keyId),
+          signatureCount: threshold,
+          threshold,
+        }
+      : {}),
+  });
+});
+
+it("does not count duplicate trusted key material toward a signature threshold", () => {
+  const first = createSigningKey("first");
   const duplicate = { ...first, keyId: "duplicate-material" };
   expectVerification(sign([first, duplicate]), "invalid-signature", [first, duplicate], {
     threshold: 2,

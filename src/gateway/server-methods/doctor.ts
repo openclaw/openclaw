@@ -123,8 +123,6 @@ function resolveDreamingConfig(cfg: OpenClawConfig): DoctorMemoryDreamingConfig 
 
 const DREAMING_ENTRY_LIST_LIMIT = 8;
 
-// Keep malformed persisted timestamps behind valid entries; returning NaN here
-// makes Array.sort preserve arbitrary input order and can hide valid diagnostics.
 function compareDreamingTimestamp(a: string | undefined, b: string | undefined): number {
   const aMs = parseDateStringTimestampMs(a) ?? Number.NEGATIVE_INFINITY;
   const bMs = parseDateStringTimestampMs(b) ?? Number.NEGATIVE_INFINITY;
@@ -266,7 +264,6 @@ function isManagedDreamingJob(job: CronJob): boolean {
   if (description?.includes(MANAGED_MEMORY_DREAMING_CRON_TAG)) {
     return true;
   }
-  // Older managed jobs may lack the tag, so fall back to the exact system-event signature.
   const name = normalizeOptionalString(job.name);
   return (
     name === MANAGED_MEMORY_DREAMING_CRON_NAME &&
@@ -312,7 +309,7 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
     signal,
     hasCurrentClientAuthority,
   }) => {
-    const resolved = resolveDoctorMemoryAgent(context, params, respond);
+    const resolved = resolveDoctorMemoryAgent(context, params, respond, client);
     if (!resolved) {
       return;
     }
@@ -416,8 +413,8 @@ export const createDoctorHandlers = (): GatewayRequestHandlers => ({
       await manager.close?.().catch(() => {});
     }
   },
-  "doctor.memory.dreamDiary": async ({ respond, context, params }) => {
-    const target = resolveDoctorMemoryTarget(context, params, respond);
+  "doctor.memory.dreamDiary": async ({ respond, context, params, client }) => {
+    const target = resolveDoctorMemoryTarget(context, params, respond, client);
     if (!target) {
       return;
     }

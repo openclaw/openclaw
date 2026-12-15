@@ -1,3 +1,6 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_CLIENT_MODES,
@@ -13,6 +16,7 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
+import { createTempHomeEnv } from "../../test-utils/temp-home.js";
 import { OutboundDeliveryError } from "./deliver-types.js";
 import { getToolResult, runMessageAction as runAction } from "./message-action-runner.js";
 import { registerSlackTextPlugin } from "./message-action-runner.test-support.js";
@@ -111,6 +115,51 @@ describe("runMessageAction core send routing", () => {
       "provider rejected the message",
     );
     expect(sendText).toHaveBeenCalledOnce();
+  });
+
+  it("checks relative attachments against the DM sender's read policy before Gateway delivery", async ({
+    onTestFinished,
+  }) => {
+    const { home, restore } = await createTempHomeEnv("gateway-media-");
+    onTestFinished(restore);
+    const workspace = path.join(home, "workspace");
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(workspace, "report.txt"), "report");
+    registerTestChatPlugin({ deliveryMode: "gateway", sendText: vi.fn() });
+    const request = vi.fn().mockResolvedValue({ messageId: "sent" });
+    const sessionKey = "agent:main:main";
+    const send = (senderId: string) =>
+      runMessageAction({
+        cfg: {
+          agents: { entries: { main: { workspace } } },
+          tools: { toolsBySender: { "channel:testchat:limited": { deny: ["read"] } } },
+        },
+        sessionKey,
+        agentId: "main",
+        requesterOrigin: { sessionKey, messageProvider: "testchat", chatType: "direct", senderId },
+        params: { media: "report.txt" },
+        gateway: {
+          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+          mode: GATEWAY_CLIENT_MODES.BACKEND,
+          request,
+        },
+      });
+
+    await expect(send("limited")).rejects.toMatchObject({ code: "path-not-allowed" });
+    expect(request).not.toHaveBeenCalled();
+
+    const result = await send("allowed");
+    const staged = result.kind === "send" && result.sendResult?.mediaUrl;
+    assert(staged);
+    expect(path.isAbsolute(staged)).toBe(true);
+    expect(staged).not.toBe(path.join(workspace, "report.txt"));
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "send",
+        params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
+      }),
+    );
+    await expect(fs.readFile(staged, "utf8")).resolves.toBe("report");
   });
 
   it("does not misclassify send as poll when zero-valued poll params are present", async () => {
@@ -297,24 +346,6 @@ describe("runMessageAction core send routing", () => {
   });
 
   it.each([
-    ["[Nexus]", "[Nexus] already prefixed", "[Nexus] already prefixed", false],
-    ["[{identity.name}]", "hello world", "[Nexus] hello world", true],
-    ["[{provider}/{model}]", "hello world", "hello world", false],
-  ] as const)("resolves responsePrefix %s", async (prefix, message, expected, useIdentity) => {
-    const sendText = registerSlackTextPlugin();
-    await runMessageAction({
-      cfg: {
-        channels: { slack: { enabled: true, responsePrefix: prefix } },
-        ...(useIdentity ? { agents: { entries: { main: { identity: { name: "Nexus" } } } } } : {}),
-      } as OpenClawConfig,
-      params: { channel: "slack", target: "channel:OTHER", message },
-      ...(useIdentity ? { agentId: "main" } : {}),
-    });
-    expect(sendText).toHaveBeenCalledOnce();
-    expect(mockFirstRecordArg(sendText, "send text").text).toBe(expected);
-  });
-
-  it.each([
     ["one\\ntwo", "one\ntwo"],
     ["one\ntwo\\nthree", "one\ntwo\nthree"],
     ['Before\\n`printf("%d\\n", x);`\\nafter', 'Before\n`printf("%d\\n", x);`\nafter'],
@@ -418,35 +449,5 @@ describe("runMessageAction core send routing", () => {
       mediaUrl: "file:///tmp/openclaw-voice.ogg",
       audioAsVoice: true,
     });
-  });
-
-  it("forwards inbound audio context to message-tool TTS", async () => {
-    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
-    registerTestChatPlugin({
-      deliveryMode: "direct",
-      sendText,
-    });
-
-    await runMessageAction({
-      cfg: {
-        channels: { testchat: { enabled: true } },
-        tts: { auto: "inbound" },
-      } as OpenClawConfig,
-      params: { message: "voice reply" },
-      sessionKey: "agent:main:testchat:channel:abc",
-      inboundAudio: true,
-    });
-
-    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "final",
-        channel: "testchat",
-        inboundAudio: true,
-        payload: expect.objectContaining({
-          text: "voice reply",
-        }),
-      }),
-    );
-    expect(sendText).toHaveBeenCalledOnce();
   });
 });

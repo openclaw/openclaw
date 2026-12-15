@@ -329,7 +329,7 @@ it.skipIf(process.platform === "win32")(
         expect.objectContaining({
           type: "custom_tool_call_output",
           call_id: "denied-patch",
-          output: expect.stringContaining("No usable execution environment is available"),
+          output: "No execution environment is selected for this turn.",
         }),
       ]),
     );
@@ -343,8 +343,6 @@ it.skipIf(process.platform === "win32")(
   nativeCase(async (fixture, cleanups) => {
     const { native, pluginConfig, agentDir, requests } = fixture;
     await writeNativeConfig(fixture, native.codexHome, "settled-fixture");
-    // A successful private turn makes wrong-account fallback an available path,
-    // rather than letting this regression pass only because host auth is broken.
     const hostProbe = await runBoundedCodexAppServerTurn({
       ...boundedParams(fixture, pluginConfig),
       taskLabel: "host auth proof",
@@ -527,11 +525,9 @@ async function runSummary(
     params.thinkLevel = "low";
   }
   if (prepared) {
-    // The prepared key wins over a usable, differently authenticated profile.
     params.authProfileId = OTHER_PROFILE;
     usePreparedApiKey(params, fixture.baseUrl);
   }
-  // Both turns use production process policy with separate run authorities.
   const initialParams = { ...params, prompt: "Initialize the source." };
   const closeInitialHost = await bindProductionHarnessHostCapabilitiesForTest(initialParams);
   cleanups.push(async () => closeInitialHost());
@@ -593,8 +589,6 @@ async function runSummary(
       "then report the command output. Do not run any other command.";
   }
   if (promptSuppressed) {
-    // A stranded-reply retry suppresses its system prompt and carries no transcript recorder
-    // (src/auto-reply/reply/stranded-reply-recovery.ts), so the turn mirrors no prompt row.
     params.suppressNextUserMessagePersistence = true;
   }
   if (hidden || continuation) {
@@ -620,7 +614,6 @@ async function runSummary(
     await params.userTurnTranscriptRecorder.persistApproved();
   }
   if (continuation) {
-    // Same-run retries keep the recorder while suppressing the new native turn's prompt.
     fixture.setPhase("overload");
     const closeFirstHost = await bindProductionHarnessHostCapabilitiesForTest(params);
     cleanups.push(async () => closeFirstHost());

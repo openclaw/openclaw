@@ -1,31 +1,21 @@
 import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
+import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-preloads.ts";
 
-// Deferred tiny chunks remain identity responses to bound installed sidecar count.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 16 * 1024 || file.toLowerCase().endsWith(".css") || boot;
-}
-
-/**
- * Gzip one Control UI asset the way the build ships it: maximum effort for
- * deferred assets, the smallest encoding for boot assets. Pinned WASM keeps
- * gzip bytes independent of the host zlib and CPU.
- */
-export function gzipControlUiAsset(body: Uint8Array, boot: boolean) {
-  let compressed = gzip(body, 12);
-  if (boot) {
-    // Compression levels are not monotonic. Keep the smallest first-load encoding.
-    for (const level of [10, 11]) {
-      const candidate = gzip(body, level);
-      if (candidate.byteLength < compressed.byteLength) {
-        compressed = candidate;
-      }
-    }
+  const asset = file.toLowerCase();
+  if (boot || asset === "sw.js" || asset.endsWith(".css")) {
+    return true;
   }
-  return compressed;
+  if (!asset.endsWith(".js")) {
+    return bytes >= 18 * 1024;
+  }
+  if (asset.startsWith("assets/plugins/")) {
+    return bytes >= 24 * 1024;
+  }
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
-/** Keep asset identities, but remove generated hashes from budget compression. */
 export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
   const names = new Map<string, string>();
   for (const name of assetNames) {
@@ -44,7 +34,6 @@ export function measureControlUiBudgetAsset(
   compression: { eligible: boolean; boot: boolean },
 ) {
   const normalized = normalize(source);
-  // Unchanged input already has the canonical build's compressed bytes.
   if (normalized === source) {
     return { gzipBytes: served.gzipBytes, brotliBytes: served.brotliBytes };
   }
@@ -53,7 +42,7 @@ export function measureControlUiBudgetAsset(
     return { gzipBytes: body.byteLength, brotliBytes: body.byteLength };
   }
   return {
-    gzipBytes: Math.min(body.byteLength, gzipControlUiAsset(body, compression.boot).byteLength),
+    gzipBytes: Math.min(body.byteLength, gzip(body, 12).byteLength),
     brotliBytes: Math.min(
       body.byteLength,
       brotliCompressSync(body, {

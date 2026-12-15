@@ -58,7 +58,6 @@ vi.mock("./components/chat-sidebar-region.runtime.tsx", () => {
 
 vi.mock("../../app/stale-chunk-reload.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../app/stale-chunk-reload.ts")>()),
-  // Vitest wraps rejected mock factories; the original error remains in their cause.
   isStaleChunkImportError: (error: unknown) =>
     formatUiError(error).includes("Failed to fetch dynamically imported module"),
   retryStaleChunkReloadWhenReachable: lazyMocks.retryDocument,
@@ -79,7 +78,7 @@ describe("chat pane lazy sidebar failures", () => {
     "keeps a saved hidden %s cold and publishes its first visible load",
     async (slot) => {
       const { pane, state } = createMountedPanes([]);
-      getPaneTestRuntime(pane).mergedChrome = false;
+      getPaneTestRuntime(pane).viewport = { mergedChrome: false };
       const hidden = openSlot(openSlot({ columns: [] }, slot), "detail");
       state.sidebarLayout = hidden;
       const definition = pane
@@ -219,7 +218,7 @@ describe("chat pane lazy sidebar failures", () => {
   });
   it("retries failed Files content without replacing neighboring controls", async () => {
     const { pane, state } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = false;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: false };
     state.sidebarLayout = openSlot({ columns: [] }, "workspace");
     const definition = pane
       .render()

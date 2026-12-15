@@ -1,13 +1,3 @@
-/**
- * Owner-only probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/finalized-tool-schemas-measure.ts --factory workboard --rounds 10
- * --sessions 63 --samples 5 --output report.json --golden-output provider.json
- * Workboard mixes the real plugin factory with stable synthetic MCP-shaped tools (60 total).
- * --factory plugin-mix adds visitor-access, xAI, WhatsApp, Lobster, and message factories.
- * --catalogs 24 --sessions 96 exercises interleaved stable tool sets beyond catalog/session LRUs.
- * --provider anthropic exercises Anthropic publication; default is OpenAI.
- * Each round rebuilds execution bindings and settles the real descriptor finalizer.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -19,13 +9,22 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { projectAnthropicTools } from "../../packages/ai/src/providers/anthropic-tool-projection.js";
+import { buildHookedRequestBody } from "../../packages/ai/src/providers/openai-chatgpt-responses-request.js";
 import { convertResponsesToolPayload } from "../../packages/ai/src/providers/openai-responses-tools.js";
 import { getPublishedRuntimeToolInputSchema } from "../../packages/ai/src/providers/tool-schema-json-projection.js";
+import {
+  buildAnthropicRequest,
+  prepareAnthropicRequest,
+} from "../../packages/ai/src/transports/anthropic-messages.js";
+import { serializeAnthropicRequestBody } from "../../packages/ai/src/transports/anthropic-request-body.js";
+import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import type { Context, Model } from "../../packages/ai/src/types.js";
 import { expectDefined } from "../../packages/normalization-core/src/expect.js";
 import { finalizeAgentTools } from "../../src/agents/agent-tools.finalize.js";
 import type { AnyAgentTool } from "../../src/agents/agent-tools.types.js";
 import { createMessageTool } from "../../src/agents/tools/message-tool-execution.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import { normalizeOpenAIToolSchemas } from "../../src/plugin-sdk/provider-tools.js";
 import { clearPluginMetadataLifecycleCaches } from "../../src/plugins/plugin-metadata-lifecycle.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
@@ -38,6 +37,8 @@ const { values } = parseArgs({
     rounds: { type: "string", default: "1" },
     sessions: { type: "string", default: "63" },
     samples: { type: "string", default: "5" },
+    "mcp-tools": { type: "string" },
+    requests: { type: "boolean" },
     "sampling-interval": { type: "string", default: "1024" },
     output: { type: "string" },
     "golden-output": { type: "string" },
@@ -57,18 +58,17 @@ const collect = expectDefined(globalThis.gc, "Run with --expose-gc");
 const configured = {};
 const fixtureDisposals: Array<() => void | Promise<void>> = [];
 const factories: Record<string, () => AnyAgentTool[]> = {
-  // No configured account, session store, credentials, or tool execution is involved.
   message: () => [createMessageTool()],
   "message-configured": () => [createMessageTool({ config: configured })],
 };
 if (values.factory === "workboard" || values.factory === "plugin-mix") {
   const { createWorkboardTools } = await import("../../extensions/workboard/src/tools.js");
   const { WorkboardStore } = await import("../../extensions/workboard/src/store.js");
-  // No store operation runs; provider serialization supplies goldens outside measured samples.
   const store = WorkboardStore.prototype;
   const count = createWorkboardTools({ store }).length;
   assert.ok(count < 60);
-  const mcpTools: AnyAgentTool[] = Array.from({ length: 60 - count }, (_, index) => ({
+  const mcpCount = values["mcp-tools"] ? integer(values["mcp-tools"], "mcp-tools", 1) : 60 - count;
+  const mcpTools: AnyAgentTool[] = Array.from({ length: mcpCount }, (_, index) => ({
     name: `mcp_catalog_${index}`,
     label: "Synthetic MCP search",
     description: "Search a synthetic remote collection.",
@@ -77,6 +77,7 @@ if (values.factory === "workboard" || values.factory === "plugin-mix") {
       properties: {
         query: { type: "string" },
         filters: { type: "array", items: { type: "string" } },
+        ...(values.requests ? { options: { type: "object" } } : {}),
       },
       required: ["query"],
     },
@@ -91,7 +92,6 @@ if (values.factory === "workboard" || values.factory === "plugin-mix") {
     const { createTestPluginApi } = await import("../../src/plugin-sdk/plugin-test-api.js");
     const { default: plugin } = await import("../../extensions/workboard/index.js");
     const sessionsFactories: OpenClawPluginToolFactory<2>[] = [];
-    // Discovery owns a lazy store: registering schemas starts no database worker or service.
     plugin.register(
       createTestPluginApi({
         registrationMode: "tool-discovery",
@@ -165,6 +165,69 @@ const assemblyConfig: OpenClawConfig = {
   },
 };
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const modelDefaults = {
+  name: "Schema probe",
+  id: "schema-probe",
+  reasoning: false,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128_000,
+  maxTokens: 4096,
+};
+const openai: Model<"openai-responses"> = {
+  ...modelDefaults,
+  input: ["text"],
+  api: "openai-responses",
+  provider: "openai",
+  baseUrl: "https://api.openai.com/v1",
+};
+const codex: Model<"openai-chatgpt-responses"> = {
+  ...modelDefaults,
+  input: ["text"],
+  api: "openai-chatgpt-responses",
+  provider: "openai",
+  baseUrl: "https://chatgpt.com/backend-api/codex",
+};
+const anthropic: Model<"anthropic-messages"> = {
+  ...modelDefaults,
+  input: ["text"],
+  api: "anthropic-messages",
+  provider: "anthropic",
+  baseUrl: "https://api.anthropic.com",
+};
+function requestContext(tools: AnyAgentTool[]): Context {
+  return {
+    systemPrompt: "Stable synthetic instructions.",
+    messages: [{ role: "user", content: "Search the fixture.", timestamp: 0 }],
+    tools,
+  };
+}
+async function responsesRequest(model: typeof openai | typeof codex, tools: AnyAgentTool[]) {
+  const normalize = (entries: AnyAgentTool[]) =>
+    normalizeOpenAIToolSchemas({ provider: model.provider, model, tools: entries });
+  const context = requestContext(normalize(normalize(tools)));
+  const body =
+    model.api === "openai-chatgpt-responses"
+      ? await buildHookedRequestBody({ model, context })
+      : buildOpenAIResponsesParams(model, context, undefined);
+  return JSON.stringify(body);
+}
+async function anthropicRequest(tools: AnyAgentTool[]) {
+  const request = await buildAnthropicRequest(
+    anthropic,
+    requestContext(tools),
+    undefined,
+    "transport",
+    false,
+    false,
+  );
+  const { params, messageSources } = await prepareAnthropicRequest(
+    request.params,
+    anthropic,
+    undefined,
+    undefined,
+  );
+  return Buffer.from(serializeAnthropicRequestBody(params, messageSources)).toString();
+}
 const definitionJson = (tools: AnyAgentTool[]) =>
   JSON.stringify(
     tools.map(({ name, description, parameters, outputSchema }) => ({
@@ -219,6 +282,13 @@ async function construct(
         tools: sourceTools ?? toolsForCatalog(catalog),
         hookContext: { sessionId, runId },
       });
+  if (values.requests) {
+    if (values.provider === "anthropic") {
+      await anthropicRequest(result);
+    } else {
+      await responsesRequest(codex, result);
+    }
+  }
   for (const cleanup of cleanups) {
     await cleanup("finished");
   }
@@ -227,10 +297,15 @@ async function construct(
 
 async function prepare() {
   clearPluginMetadataLifecycleCaches();
+  const cpu = process.cpuUsage();
+  const start = performance.now();
   for (let index = 0; index < catalogs; index++) {
     await construct(`schema-probe-warm-${index}`, "warm", undefined, index);
   }
+  const wallMs = performance.now() - start;
+  const used = process.cpuUsage(cpu);
   await collectGarbage();
+  return { wallMs, cpuMs: (used.user + used.system) / 1000 };
 }
 
 async function collectGarbage() {
@@ -268,8 +343,6 @@ async function attribution() {
     const finalized = await construct(sessionId, "first", sourceTools);
     const definition = definitionJson(finalized);
     definitions.add(definition);
-    // Direct factories can read the settled publication using the exact source objects.
-    // Assembly instead constructs a fresh run, exercising both same-session and cross-session reuse.
     const repeated = await construct(sessionId, "repeat", sourceTools);
     assert.equal(definitionJson(repeated), definition, "Provider bytes changed on an equal run");
     for (const [position, tool] of finalized.entries()) {
@@ -349,6 +422,10 @@ const countedNames = [
   "projectToolInputSchema",
   "publishRuntimeToolInputSchema",
   "prepareAnthropicInputSchema",
+  "normalizeToolParameterSchema",
+  "normalizeToolParameterSchemaForPolicy",
+  "normalizeToolSchema",
+  "inspectPlainData",
 ] as const;
 function emptyOwnerCounts() {
   return {
@@ -357,6 +434,10 @@ function emptyOwnerCounts() {
     projectToolInputSchema: 0,
     publishRuntimeToolInputSchema: 0,
     prepareAnthropicInputSchema: 0,
+    normalizeToolParameterSchema: 0,
+    normalizeToolParameterSchemaForPolicy: 0,
+    normalizeToolSchema: 0,
+    inspectPlainData: 0,
   };
 }
 function functionCounts(coverage: Profiler.ScriptCoverage[]) {
@@ -364,7 +445,7 @@ function functionCounts(coverage: Profiler.ScriptCoverage[]) {
   const observed = new Set<string>();
   for (const script of coverage) {
     if (
-      !/\/(?:agent-tools\.finalize|tool-schema-json-projection|anthropic-tool-projection)\.(?:ts|js)(?:\?|$)/u.test(
+      !/\/(?:agent-tools\.finalize|tool-schema-(?:json-projection|normalization)|anthropic-tool-projection|agent-tools-parameter-schema|immutable-data)\.(?:ts|js)(?:\?|$)/u.test(
         script.url,
       )
     ) {
@@ -448,8 +529,8 @@ async function sampleHeap(inspector: Session, survivors: boolean) {
 }
 
 async function sampleUntraced() {
-  await prepare();
   const hostLoad = loadavg();
+  const initialCatalogs = await prepare();
   const cpu = process.cpuUsage();
   const start = performance.now();
   await workload();
@@ -457,6 +538,7 @@ async function sampleUntraced() {
   const used = process.cpuUsage(cpu);
   return {
     hostLoad,
+    initialCatalogs,
     wallMsPerTurn: wallMs / turns,
     cpuMsPerTurn: (used.user + used.system) / 1000 / turns,
   };
@@ -470,8 +552,14 @@ for (let catalog = 0; catalog < catalogs; catalog++) {
   const publishedTools = await construct("schema-probe-golden", "repeat", goldenTools);
   const variants = {
     responsesLoose: JSON.stringify(convertResponsesToolPayload(publishedTools, { strict: false })),
-    responsesStrict: JSON.stringify(convertResponsesToolPayload(publishedTools, { strict: true })),
     anthropic: JSON.stringify(projectAnthropicTools(publishedTools, (name) => name).tools),
+    ...(values.requests
+      ? {
+          openaiRequest: await responsesRequest(openai, publishedTools),
+          codexRequest: await responsesRequest(codex, publishedTools),
+          anthropicRequest: await anthropicRequest(publishedTools),
+        }
+      : {}),
   };
   for (const [provider, json] of Object.entries(variants)) {
     goldens[catalogs === 1 ? provider : `${provider}/${catalog}`] = json;
@@ -481,7 +569,6 @@ if (values["golden-output"]) {
   writeFileSync(values["golden-output"], `${JSON.stringify(goldens, null, 2)}\n`);
 }
 
-// Timing stays outside inspector instrumentation; allocation and survivors use separate passes.
 const untraced = [];
 for (let sample = 0; sample < samples; sample++) {
   untraced.push({ sample, ...(await sampleUntraced()) });
@@ -511,6 +598,7 @@ const report = {
   retention: "Forced-GC contextual retained bytes; not natural GC cost, pause, or promotion proof",
   node: process.version,
   factory: values.factory,
+  requests: values.requests,
   provider: values.provider,
   catalogs,
   sessionsPerSample: sessions,

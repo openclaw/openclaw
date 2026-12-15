@@ -39,9 +39,6 @@ function main() {
     methods: listCoreGatewayMethodMetadata(),
     schemas: ProtocolSchemas,
   });
-  // The artifact is a build output with no committed baseline, so this contract
-  // check is the only guard between a degraded registry and the published
-  // schema; a regenerate-then-diff guard on it can never fail.
   assertProtocolSchemaDocument(document);
   const result = writeGeneratedOutput({
     check: false,

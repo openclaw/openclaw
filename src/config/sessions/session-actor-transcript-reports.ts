@@ -9,24 +9,18 @@ import type { SessionActorStorageBinding } from "./session-actor-storage-binding
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import {
   captureOwnedTranscriptWriteAssertion,
-  withOwnedSessionTranscriptWriterFence,
   SessionTranscriptWriterClaimReboundError,
 } from "./transcript-write-context.js";
 
 export async function withMemoryReportWorker<T>(
-  scope: SessionTranscriptWriteScope,
+  target: SessionTranscriptWriteScope,
   binding: SessionActorStorageBinding,
   run: (
     operation: Pick<SqliteWorkerStore<TranscriptReportWorkerOperations>, "execute">,
     assertCurrent: () => void,
-    publish: (result: {
-      projectionNeedsReconcile: boolean;
-      cliHistoryChanged?: boolean;
-      sessionEntryChanged?: boolean;
-    }) => void,
+    publish: (result: { projectionNeedsReconcile: boolean; sessionEntryChanged?: boolean }) => void,
   ) => Promise<Result<T, TranscriptAppendRefusal>>,
 ): Promise<Result<T, TranscriptAppendRefusal>> {
-  const target = withOwnedSessionTranscriptWriterFence(scope);
   const targetScope = {
     ...target,
     agentId: binding.agentId,

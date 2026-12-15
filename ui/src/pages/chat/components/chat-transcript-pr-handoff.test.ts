@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { pendingSessionsYield } from "../chat-sessions-yield.ts";
 import { buildChatItems, type BuildChatItemsProps } from "../chat-thread-build.ts";
+import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import { createProps, makeMessage } from "../chat-thread.test-support.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { projectTranscriptChain, projectTranscriptIndex } from "./chat-transcript-message-index.ts";
@@ -38,15 +39,18 @@ const messagesIn = (items: readonly Parameters<typeof chatItemGroups>[0][]) =>
 
 describe("tool media and operation receipts", () => {
   it.each([
-    { label: "published", text: "Published example/app: https://github.com/example/app/pull/1" },
-    { label: "failed", text: "Publication failed. Reconnect GitHub." },
-  ])("preserves a delayed $label report even without a subsequent answer", ({ text }) => {
+    { status: "published", text: "Published example/app: https://github.com/example/app/pull/1" },
+    { status: "failed", text: "Publication failed. Reconnect GitHub." },
+    { status: "needs_confirmation", text: "Confirm which account to use." },
+  ])("keeps a delayed $status receipt out of the assistant's answer", ({ status, text }) => {
     for (const answered of [false, true]) {
       const report = makeMessage("late-report", 3, {
         role: "assistant",
         runId: "publish-run",
         provider: "openclaw",
         model: "gateway-publication",
+        responseId: "github-publication:late-request",
+        openclawGitHubPublicationStatus: status,
         stopReason: "stop",
         content: text,
       });
@@ -74,7 +78,10 @@ describe("tool media and operation receipts", () => {
               ? [item]
               : [],
         );
-        expect(messagesIn(visible)).toContainEqual(report);
+        expect(messagesIn(visible)).not.toContainEqual(report);
+        expect(chain.transcriptItems.filter((item) => item.kind === "notice")).toEqual(
+          status === "published" ? [] : [expect.objectContaining({ text })],
+        );
       }
     }
   });
@@ -101,6 +108,7 @@ describe("tool media and operation receipts", () => {
       const inspect = (id: string) => [
         entry(id, {
           role: "assistant",
+          ...openAIModel,
           stopReason: "toolUse",
           content: [{ type: "toolCall", id, name: "view_image", arguments: {} }],
         }),
@@ -136,6 +144,7 @@ describe("tool media and operation receipts", () => {
       ];
       const answer = entry("answer", {
         role: "assistant",
+        ...openAIModel,
         phase: "final_answer",
         stopReason: "stop",
         content: [
@@ -156,10 +165,10 @@ describe("tool media and operation receipts", () => {
         const chain = projectHistory(messages, { messages });
         const frame = framesOf(chain).at(-1)!;
         expect(frame.outcome.kind).toBe("completed");
-        expect(frame.parts.map((part) => part.kind)).toEqual(["work-group", "group"]);
+        expect(frame.parts.map((part) => part.kind)).toEqual(["work-group", "group", "group"]);
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("before-image");
         expect(JSON.stringify(messagesIn([frame.parts[0]!]))).toContain("after-image");
-        expect(JSON.stringify(messagesIn([frame.parts[1]!]))).toContain("delivered-image");
+        expect(JSON.stringify(messagesIn([frame.parts[2]!]))).toContain("delivered-image");
         const rows = projectTranscriptIndex(chain, new Map(), {
           assistantName: "Agent",
           currentAgentId: "main",
@@ -169,11 +178,32 @@ describe("tool media and operation receipts", () => {
             row.item.kind === "agent-run-frame" &&
             row.item.runId === "media-run",
         );
-        expect(rows).toHaveLength(earlierTurns ? 2 : 1);
+        expect(rows).toHaveLength(earlierTurns ? 3 : 1);
       }
     },
   );
 });
+
+function handoffStart(
+  kind: "prepare" | "publish",
+  request: string,
+  content: unknown[],
+  receipt: object,
+) {
+  const runId = `${kind}-run`;
+  return [
+    makeMessage(`${kind}-request`, 1, { role: "user", runId, content: request, timestamp: 1_000 }),
+    { role: "assistant", runId, timestamp: 2_000, stopReason: "toolUse", content },
+    {
+      role: "toolResult",
+      runId,
+      timestamp: 2_001,
+      toolCallId: `${kind}-call`,
+      toolName: "github_publish",
+      content: [{ type: "text", text: JSON.stringify(receipt) }],
+    },
+  ];
+}
 
 describe("PR preparation handoff", () => {
   const prepareCall = {
@@ -184,27 +214,12 @@ describe("PR preparation handoff", () => {
   };
   const receipt = { status: "started", async: true, yielded: true };
   const messages = [
-    makeMessage("prepare-request", 1, {
-      role: "user",
-      runId: "prepare-run",
-      content: "Prepare my PR.",
-      timestamp: 1_000,
-    }),
-    {
-      role: "assistant",
-      runId: "prepare-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [{ type: "text", text: "Preparing your PR." }, prepareCall],
-    },
-    {
-      role: "toolResult",
-      runId: "prepare-run",
-      timestamp: 2_001,
-      toolCallId: "prepare-call",
-      toolName: "github_publish",
-      content: [{ type: "text", text: JSON.stringify(receipt) }],
-    },
+    ...handoffStart(
+      "prepare",
+      "Prepare my PR.",
+      [{ type: "text", text: "Preparing your PR." }, prepareCall],
+      receipt,
+    ),
     {
       role: "user",
       runId: "resume-run",
@@ -295,7 +310,6 @@ describe("PR preparation handoff", () => {
         expect(JSON.stringify(frames[0])).not.toContain("prepare_pr");
         expect(JSON.stringify(frames[0])).not.toContain("https://github.com/example/app/pull/1");
       }
-      // Preparation is not a private child wait and must not change its consumers.
       expect(pendingSessionsYield(entries.slice(0, 3))).toBeNull();
     },
   );
@@ -405,35 +419,18 @@ describe("workspace publication handoff", () => {
   const report =
     "Published example/app branch fix/menus: https://github.com/example/app/pull/2 Using @bot (Own account).";
   const messages = [
-    makeMessage("publish-request", 1, {
-      role: "user",
-      runId: "publish-run",
-      content: "Publish my fix.",
-      timestamp: 1_000,
+    ...handoffStart("publish", "Publish my fix.", [publishCall], {
+      status: "started",
+      async: true,
+      yielded: true,
     }),
-    {
-      role: "assistant",
-      runId: "publish-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [publishCall],
-    },
-    {
-      role: "toolResult",
-      runId: "publish-run",
-      timestamp: 2_001,
-      toolCallId: "publish-call",
-      toolName: "github_publish",
-      content: [
-        { type: "text", text: JSON.stringify({ status: "started", async: true, yielded: true }) },
-      ],
-    },
-    // The Gateway reports the result without a run; the next run resumes after it.
     {
       role: "assistant",
       timestamp: 3_000,
       stopReason: "stop",
+      provider: "openclaw",
       model: "gateway-publication",
+      responseId: "github-publication:workspace-request",
       content: [{ type: "text", text: report }],
     },
     {
@@ -450,7 +447,7 @@ describe("workspace publication handoff", () => {
     expect(chain.transcriptItems.map((item) => item.kind)).toEqual(["group", "agent-run-frame"]);
     const [frame] = framesOf(chain);
     expect(frame?.outcome.kind).toBe("completed");
-    expect(JSON.stringify(messagesIn([frame!]))).toContain(report);
+    expect(JSON.stringify(messagesIn([frame!]))).not.toContain(report);
     expect(JSON.stringify(messagesIn([frame!]))).toContain("The PR is green.");
   });
 
@@ -458,7 +455,7 @@ describe("workspace publication handoff", () => {
     const entries = messages.slice(0, 4);
     const frames = framesOf(projectHistory(entries, { messages: entries }));
     expect(frames.map((frame) => frame.outcome.kind)).toEqual(["completed"]);
-    expect(JSON.stringify(messagesIn(frames))).toContain(report);
+    expect(JSON.stringify(messagesIn(frames))).not.toContain(report);
   });
 });
 

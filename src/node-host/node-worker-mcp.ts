@@ -26,7 +26,6 @@ function workerMcpErrorMessage(error: unknown): string {
   if (!(error instanceof NodeHostMcpError || error instanceof McpSdkCompatibilityError)) {
     return "Worker MCP call failed";
   }
-  // Only the original HTTP error carries the status needed for reauthentication guidance.
   const diagnostic =
     error.code === "MCP_TOOL_ERROR" && error.cause instanceof SdkHttpError
       ? error.cause
@@ -35,7 +34,6 @@ function workerMcpErrorMessage(error: unknown): string {
   return `${error.code}: ${message}`;
 }
 
-/** A turn keeps the generation it was granted, including across deny then allow. */
 export class NodeWorkerMcpPolicy {
   #generation?: AbortController;
   #revoked = AbortSignal.abort();
@@ -68,7 +66,6 @@ export class NodeWorkerMcpPolicy {
   }
 }
 
-/** Only handles admitted to this turn can use the node's existing MCP sessions. */
 export function createNodeWorkerMcpTurn(
   descriptor: WorkerLaunchDescriptor,
   session?: NodeWorkerMcpSession,
@@ -93,7 +90,6 @@ export function createNodeWorkerMcpTurn(
       if (turnId !== admittedTurnId || lifetime.signal.aborted || seen.has(requestId)) {
         return;
       }
-      // Exactly-once within this turn, including side-effecting tools. Bound the replay index.
       if (seen.size >= 4096) {
         return send({ ...reply, error: "Worker MCP call limit reached for this turn" });
       }
@@ -125,10 +121,9 @@ export function createNodeWorkerMcpTurn(
               tool: tool.tool,
               ...(tool.allowElicitation === true && { elicitationId: tool.id }),
               arguments: frame.arguments,
-              signal: AbortSignal.any([lifetime.signal, session.signal, controller.signal]),
+              signal: AbortSignal.any([lifetime.signal, controller.signal]),
             }),
           );
-          // Only forward the MCP fields consumed by the model and its Code Mode guest.
           const result = {
             content: raw.content,
             ...(raw.structuredContent !== undefined && {
@@ -151,11 +146,7 @@ export function createNodeWorkerMcpTurn(
         pending.delete(requestId);
       }
       if (!lifetime.signal.aborted && !controller.signal.aborted) {
-        await send(
-          session.signal.aborted
-            ? { ...reply, error: "Worker MCP admission was revoked" }
-            : response,
-        );
+        await send(response);
       }
     },
     cancel(requestId: string) {

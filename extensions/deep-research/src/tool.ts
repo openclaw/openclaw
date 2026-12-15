@@ -8,8 +8,6 @@ import type { ResearchJobs } from "./jobs.js";
 import { managedClient } from "./managed.js";
 import { parseValue } from "./validation.js";
 
-// The whole start/resume envelope stays under the 32 KiB nested tool-activity limit, with headroom
-// for invocation provenance; beyond that limit the transcript replaces it with an omission notice.
 const RESULT_ENVELOPE_BYTES = 24_000;
 
 export function createResearchTool(
@@ -45,7 +43,7 @@ export function createResearchTool(
         }
         return jsonResult({
           version: 1,
-          portable: { runtime: "direct-provider", nativeFunctionCallingRequired: false },
+          portable: { runtime: "isolated-agent-runtime", nativeFunctionCallingRequired: false },
           managed,
         });
       }
@@ -65,7 +63,6 @@ export function createResearchTool(
         }
         current.assertInvocationCurrent();
         signal?.throwIfAborted();
-        // The same immutable stored result is returned on retries. No channel send is replayed.
         const status = { version: 1, jobId: job.id, state: job.state, progress: job.progress };
         if (input.action === "result") {
           return jsonResult({ ...status, result: job.result });
@@ -73,7 +70,6 @@ export function createResearchTool(
         if (input.action !== "start" && input.action !== "resume") {
           return jsonResult(status);
         }
-        // Start/resume results stay compact; `result` returns retained source text.
         const hint = 'Call action "result" with this jobId for the complete retained result.';
         const withResult = jsonResult({
           ...status,
@@ -88,7 +84,6 @@ export function createResearchTool(
   };
 }
 
-// Drops retained source text from a start/resume result; the report and findings stay intact.
 function compactResult(result: unknown): unknown {
   if (!result || typeof result !== "object" || !("sources" in result)) {
     return result;

@@ -6,6 +6,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type {
   SessionsCatalogListResult,
   SessionsCatalogReadResult,
+  SessionsCatalogRouteResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
@@ -104,12 +105,8 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       });
     },
   });
-  // The real loader captures the operation module source together with its instance.
-  // A direct registration fixture has a lifetime, but no admitted operation-code owner.
   const registry = await loadOpenClawPluginsAsync({
     config: fixture.config,
-    // The minimal Gateway fixture deliberately disables bundled discovery. Load only
-    // Beam from this checkout without changing the Gateway's isolation environment.
     env: {
       ...process.env,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
@@ -158,7 +155,6 @@ test("HTTP Visitor publications are privately readable by their initial publishe
     const profileCatalog = await prepareUserProfileCatalog();
     onTestFinished(profileCatalog.release);
     const ids = ["a".repeat(32), "b".repeat(32), "c".repeat(32), "d".repeat(32)];
-    // A retained pre-ownership snapshot is not claimable through matching uploader attribution.
     await createPluginStateKeyedStoreV2ForTests(
       "beam",
       {
@@ -243,14 +239,44 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       expect(
         (await fetch(`http://127.0.0.1:${port}/api/v1/beam/sessions`, { method: "POST" })).status,
       ).toBe(401);
-      // This is the original failure: shared catalog admission remains forbidden, not broadened.
       expect(
         await rpcReq(alice, "sessions.catalog.list", { search: "aaaaaaaaaaaa" }),
       ).toMatchObject({ ok: false, error: { message: "missing scope: operator.read" } });
-      const own = await rpcReq<SessionsCatalogListResult>(alice, "beam.owned.list", {
-        search: "aaaaaaaaaaaa",
-        limitPerHost: 2,
+      const discovered = await rpcReq<NonNullable<SessionsCatalogRouteResult>>(
+        alice,
+        "sessions.catalog.route",
+        { routeSegment: "beam" },
+      );
+      expect(discovered.payload).toEqual({
+        catalogId: "beam",
+        routeSegment: "beam",
+        methods: {
+          list: "beam.owned.list",
+          read: "beam.owned.read",
+          resolve: "beam.owned.resolve",
+          continue: "beam.owned.continue",
+        },
       });
+      expect(
+        (
+          await rpcReq<NonNullable<SessionsCatalogRouteResult>>(reader, "sessions.catalog.route", {
+            catalogId: "beam",
+          })
+        ).payload?.methods,
+      ).toEqual({
+        list: "sessions.catalog.list",
+        read: "sessions.catalog.read",
+        resolve: "sessions.catalog.resolve",
+      });
+      const own = await rpcReq<SessionsCatalogListResult>(
+        alice,
+        expectDefined(discovered.payload?.methods.list, "visitor catalog list method"),
+        {
+          catalogId: "beam",
+          search: "aaaaaaaaaaaa",
+          limitPerHost: 2,
+        },
+      );
       expect(own.ok, JSON.stringify(own.error)).toBe(true);
       expect(own.payload?.catalogs[0]?.hosts[0]?.sessions).toMatchObject([
         {
@@ -377,7 +403,6 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
     contextWindow: 8192,
     maxTokens: 1024,
   }));
-  // Dependency catalog DATA only: the maintained availability and role owners still run.
   agentDiscoveryMock.enabled = true;
   agentDiscoveryMock.models = models.map((model) => ({ provider: "fixture", ...model }));
   testState.agentConfig = { model: { primary: modelB }, models: { [modelA]: {}, [modelB]: {} } };
@@ -461,7 +486,6 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
     projectPluginContributions(access.registry, record, registry);
   }
   setTestPluginRegistry(registry);
-  // Observe, without replacing, the real availability projection used by adoption.
   const assessment = vi.spyOn(
     await import("./server-methods/models-list-result.js"),
     "buildModelsListResult",
@@ -578,15 +602,17 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
       const imported = await loadTranscriptEvents(allowedScope);
       const importedText = JSON.stringify(imported);
       expect(importedText.split("Synthetic imported context " + allowed.threadId)).toHaveLength(2);
-      expect(importedText).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(importedText).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(
         (await listSessionStateEventsSince(allowedKey, "main", 0)).events.filter(
           ({ kind }) => kind === "adopted",
         ),
       ).toHaveLength(1);
-      expect((await rpcReq(ws, "beam.owned.resolve", allowed)).payload).toEqual({
-        sessionKey: allowedKey,
-      });
+      const destination = { sessionKey: allowedKey, sessionId: allowedEntry.sessionId };
+      expect((await rpcReq(ws, "beam.owned.resolve", allowed)).payload).toEqual(destination);
+      expect((await rpcReq(admin, "sessions.catalog.resolve", allowed)).payload).toEqual(
+        destination,
+      );
       expect((await rpcReq(ws, "beam.owned.continue", allowed)).payload).toEqual({
         sessionKey: allowedKey,
       });

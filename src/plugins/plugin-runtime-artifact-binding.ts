@@ -1,8 +1,8 @@
 import path from "node:path";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { isPluginInPackageBundledRoots } from "./bundled-dir.js";
 import type { PluginRuntimeRecovery } from "./loader-types.js";
-/** Binds selected artifacts and completed registration to their loaded runtime record. */
 import type { OpenClawPackageManifest } from "./manifest.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
@@ -76,7 +76,6 @@ function isCanonicalDistribution(
   );
 }
 
-/** Preserve selection inputs on the loaded owner, outside status/protocol serialization. */
 export function bindPluginRuntimeArtifactSelection(
   record: PluginRecord,
   params: RuntimeArtifactSelectionInput & {
@@ -108,7 +107,6 @@ export function getPluginRuntimeEntrySource(record: ArtifactBoundRecord): string
   return record[RUNTIME_ARTIFACT_SELECTION]?.runtimeEntry.source;
 }
 
-/** Sidecars share the selected setup/runtime artifact, not the discovery source tree. */
 export function getPluginLoadedEntry(
   record: ArtifactBoundRecord,
 ): PluginRuntimeArtifact | undefined {
@@ -118,7 +116,24 @@ export function getPluginLoadedEntry(
     : (selection?.setupEntry ?? selection?.runtimeEntry);
 }
 
-/** Only the loaded runtime owner can authorize the matching UI-origin distribution. */
+export function hasHostDistributedToolEntry(record: PluginRecord): boolean {
+  const entry = getPluginLoadedEntry(record);
+  const instance = getPluginInstance(record);
+  if (!entry || !instance || instance.hasModuleSource(entry.source) === false) {
+    return false;
+  }
+  const rootDir = pluginCacheRealpathSync(entry.rootDir, true);
+  const source = pluginCacheRealpathSync(entry.source, true);
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  return Boolean(
+    rootDir &&
+    source &&
+    packageRoot &&
+    isPathInside(rootDir, source) &&
+    isPluginInPackageBundledRoots({ rootDir, packageRoot, directChild: true }),
+  );
+}
+
 export function hasCanonicalPluginDistribution(record: ArtifactBoundRecord): boolean {
   return (
     hasCompletedPluginRuntimeRegistration(record) &&
@@ -126,7 +141,6 @@ export function hasCanonicalPluginDistribution(record: ArtifactBoundRecord): boo
   );
 }
 
-/** Acquire recovery custody before shutdown revokes the previous runtime's module loader. */
 export async function capturePluginRuntimeRecovery(
   record: ArtifactBoundRecord,
 ): Promise<PluginRuntimeRecovery | undefined> {
@@ -151,22 +165,18 @@ export function matchesPluginRuntimeArtifactSelection(
   if (
     (loaded?.sourcePreferred === true) !== (params.sourcePreferred === true) ||
     (loaded?.sourceExternal === true) !== (params.packageManifest?.build?.bundledDist === false) ||
-    // Bounded reuse keeps an unspecified policy; exact loads compare the full loader key.
     (preferBuiltPluginArtifacts !== undefined &&
       loaded?.preferBuiltPluginArtifacts !== preferBuiltPluginArtifacts)
   ) {
     return false;
   }
   if (!loaded) {
-    // Bundle-format records are metadata-only and never select executable artifacts.
     return (
       record.format === "bundle" &&
       record.rootDir === params.rootDir &&
       record.source === params.source
     );
   }
-  // Source/build names alone do not prove shared execution. Compare the loader's
-  // selected artifacts while retaining the policy that produced this owner.
   const matchesEntry = (
     entry: PluginRuntimeArtifact,
     source: string,

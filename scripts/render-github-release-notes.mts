@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { validateReleaseManifestAdvisoryJobs } from "./full-release-validation-policy.mjs";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.runtime.mjs";
 import { changelogFormat, findReleaseChangelog } from "./lib/release-changelog.mjs";
+import { readReleaseManifestWaivers } from "./lib/release-manifest-waivers.mts";
 import {
   compactReleaseNotes,
   OPENCLAW_RELEASE_TAG_PATTERN,
@@ -40,6 +41,7 @@ type ReleaseNotesTarget = {
   mainPackageVersion?: unknown;
   retiredLineReason?: string;
   contributionRecordPath?: string;
+  contributionRecordCommit?: string;
   validationManifest?: unknown;
 };
 
@@ -90,7 +92,9 @@ function normalizeVerification(verification: string, manifest: unknown) {
   if (manifest === undefined) {
     return normalizeTail(verification);
   }
-  validateReleaseManifestAdvisoryJobs(manifest);
+  validateReleaseManifestAdvisoryJobs(manifest, {
+    waiverPolicy: readReleaseManifestWaivers(manifest),
+  });
   return normalizeTail(verification)
     .split("\n")
     .filter((line) => !line.startsWith(ADVISORY_LINE_PREFIX))
@@ -98,8 +102,6 @@ function normalizeVerification(verification: string, manifest: unknown) {
     .trimEnd();
 }
 
-// The published notice is the frozen context; it is not publication authority.
-// Callers still verify the complete body against the immutable release source.
 export function regularStableVersionFromReleaseBody(body: string) {
   const version = body
     .split("\n", 1)[0]
@@ -135,7 +137,6 @@ function extendedStableReleaseNotice({
   if (!regularStable || classifyReleaseTrain(regularStable) !== "stable") {
     fail("regular stable version must name a regular final release");
   }
-  // Main controls maintenance-line retirement; published Latest controls the notice.
   validateActiveExtendedStableLine(
     version,
     mainPackageVersion ?? regularStableVersion,
@@ -356,22 +357,17 @@ export function parseShippedBaselineExclusions(section: string) {
 }
 
 export function dedicatedSectionVersionForTag(tag: unknown) {
-  // Exact beta sections freeze the npm-channel delta. Base-section fallback
-  // remains readable for immutable historical tags that shipped that layout.
   assertString(tag, "tag");
   const taggedVersion = tag.replace(/^v/u, "");
   return /-(?:(?:alpha|beta)\.)?[1-9][0-9]*$/u.test(taggedVersion) ? taggedVersion : undefined;
 }
 
 function releaseNotesSectionForTag(changelog: string, version: string, tag: string) {
-  // Prefer frozen tag-specific notes; historical tags may use the base section.
   const dedicatedVersion = dedicatedSectionVersionForTag(tag);
   if (dedicatedVersion && dedicatedVersion !== version) {
     try {
       return extractChangelogSection(changelog, dedicatedVersion);
-    } catch {
-      // No dedicated section; use the base version below.
-    }
+    } catch {}
   }
   try {
     return extractChangelogSection(changelog, version);
@@ -413,6 +409,36 @@ export function loadReleaseNotesForTag({
   throw new Error(`changelog does not contain release notes for ${tag}`);
 }
 
+export function loadPublicationReleaseNotes({
+  rootDir,
+  targetSha,
+  tag,
+  toolingRoot,
+  version,
+}: {
+  rootDir: string;
+  targetSha: string;
+  tag: string;
+  toolingRoot?: string;
+  version?: string;
+}): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
+  if (
+    toolingRoot &&
+    tag === "v2026.12.2" &&
+    targetSha === "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7"
+  ) {
+    const notes = findReleaseChangelog({
+      rootDir: toolingRoot,
+      ref: "HEAD",
+      version: releaseNotesVersionForTag(tag),
+    });
+    if (notes?.record && parseContributionRecordProvenance(notes.record)?.target === targetSha) {
+      return { ...notes, contributionRecordCommit: notes.ref };
+    }
+  }
+  return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+}
+
 export function renderGithubReleaseNotes({
   changelog,
   version,
@@ -422,6 +448,7 @@ export function renderGithubReleaseNotes({
   mainPackageVersion,
   retiredLineReason,
   contributionRecordPath,
+  contributionRecordCommit,
   validationManifest,
   verification = "",
 }: ReleaseNotesTarget & { verification?: string }) {
@@ -450,7 +477,13 @@ export function renderGithubReleaseNotes({
   const compactBody =
     mode === "full"
       ? undefined
-      : compactReleaseNotes(section, repository, tag, contributionRecordPath)?.body;
+      : compactReleaseNotes(
+          section,
+          repository,
+          tag,
+          contributionRecordPath,
+          contributionRecordCommit,
+        )?.body;
   const baseBody = mode === "full" ? fullBody : compactBody && joinBody(notice, compactBody);
   if (baseBody === undefined) {
     fail(
@@ -504,6 +537,7 @@ function usage() {
     [--version <version>] [--regular-stable-version <version>] \\
     [--verification-file <path>] [--validation-manifest <path>] [--output <path>] \\
     [--metadata-output <path>] [--main-package-version <version>] [--notice-body <path>]
+    [--publication-tooling-root <pinned-tooling-checkout>]
   Verification uses the same target arguments with --verify-body <path>.
 `;
 }
@@ -513,6 +547,7 @@ function parseArgs(argv: string[]) {
     ["--changelog", "changelog"],
     ["--root", "rootDir"],
     ["--ref", "ref"],
+    ["--publication-tooling-root", "publicationToolingRoot"],
     ["--version", "version"],
     ["--tag", "tag"],
     ["--repository", "repository"],
@@ -548,6 +583,9 @@ function parseArgs(argv: string[]) {
     if (Boolean(options.changelog) === Boolean(options.rootDir)) {
       fail("exactly one of --root or --changelog is required");
     }
+    if (options.publicationToolingRoot && (!options.rootDir || !options.ref)) {
+      fail("--publication-tooling-root requires --root and --ref");
+    }
     if (options.ref && !options.rootDir) {
       fail("--ref requires --root");
     }
@@ -575,8 +613,20 @@ function main() {
     fail("release notes arguments were not validated");
   }
   const version = options.version ?? releaseNotesVersionForTag(tag);
-  const source = options.rootDir
-    ? loadReleaseNotesForTag({ rootDir: options.rootDir, ref: options.ref, tag, version })
+  const source:
+    | (ReturnType<typeof loadReleaseNotesForTag> & {
+        contributionRecordCommit?: string;
+      })
+    | undefined = options.rootDir
+    ? options.publicationToolingRoot && options.ref
+      ? loadPublicationReleaseNotes({
+          rootDir: options.rootDir,
+          targetSha: options.ref,
+          tag,
+          toolingRoot: options.publicationToolingRoot,
+          version,
+        })
+      : loadReleaseNotesForTag({ rootDir: options.rootDir, ref: options.ref, tag, version })
     : undefined;
   const changelog = source
     ? source.section
@@ -599,6 +649,7 @@ function main() {
     mainPackageVersion: options.mainPackageVersion,
     retiredLineReason: options.retiredLineReason,
     contributionRecordPath: source?.recordPath ?? undefined,
+    contributionRecordCommit: source?.contributionRecordCommit,
     validationManifest,
   };
   if (

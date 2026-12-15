@@ -116,7 +116,17 @@ A failed hello transport write closes with `1011` and reason
 
 Live text uses append deltas after an initial recipient snapshot. The
 `chat.history` field `inFlightRun.text` restores only the current run's unpersisted
-assistant tail. Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
+assistant tail. After a transcript handoff, an optional snapshot field
+`textThroughEventSeq` gives the connection's WebSocket event sequence when
+the Gateway projects the complete tail. A pane can replace this run's live
+text from a frame at or before that sequence. The Gateway sends any queued
+frames for that run to the requesting connection before recording the
+sequence. Later frames keep their text
+even if an execution reuses the run ID, restarts its own sequence, and repeats
+the same words.
+If a pending send would exceed the connection's buffer budget, history omits
+the sequence and the queued text waits for its normal delivery.
+Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
 `replace: true` frame before subsequent append deltas. Terminal result snapshots
@@ -292,9 +302,21 @@ separate from [scheduled agent heartbeats](/gateway/heartbeat); disabling agent
 heartbeats does not disable connection monitoring.
 
 A ping queued behind outgoing data is governed by transport inactivity, including
-partial write progress and incoming traffic. Once its write completes, the peer
-gets a full 25-second pong window; unrelated incoming messages do not extend that
-window. The periodic check closes expired connections and releases their owners.
+partial write progress and incoming traffic. Once the write completes, the
+Gateway allows authenticated Control UI browser operators 90 seconds for a
+pong. Other authenticated clients still get 25 seconds, with expiry checked
+periodically. Unrelated application messages do not extend the pong deadline.
+
+For a Control UI connection, a pong that echoes the outstanding ping satisfies
+the check. The Gateway also accepts an empty pong so that a proxy can answer on
+the browser's behalf. That confirms the connection to the proxy, not that the
+browser beyond it is reachable. A nonempty pong with different data counts as
+inbound traffic for diagnostics but neither satisfies the check nor extends its
+deadline.
+
+The Control UI also runs its own browser watchdog. It can replace an
+unresponsive connection before the Gateway's pong deadline expires.
+
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still
 apply. Streaming transports retain their stream-owner lifecycle policy.

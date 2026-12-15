@@ -332,7 +332,7 @@ final class ControlChannel {
         return payload
     }
 
-    func acquireServerLease() async throws -> GatewayConnection.ServerLease {
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> GatewayConnection.ServerLease {
         let generation = self.synchronizeRouteGeneration()
         return try await self.performRequest {
             let connected = await self.gateway.captureServerLease()
@@ -341,7 +341,7 @@ final class ControlChannel {
             // must not become a fresh request that reopens the connection.
             guard generation == self.synchronizeRouteGeneration() else { throw CancellationError() }
             if let connected { return connected }
-            return try await self.gateway.acquireServerLease()
+            return try await self.gateway.acquireServerLease(retryRejectedConnection: retryRejectedConnection)
         }
     }
 
@@ -403,7 +403,11 @@ final class ControlChannel {
     @discardableResult
     private func reportFailure(_ error: Error, generation: UInt64) -> String {
         _ = self.synchronizeRouteGeneration()
-        let message = Self.friendlyGatewayMessage(error, configRoot: OpenClawConfigFile.loadDict())
+        let message = Self.friendlyGatewayMessage(
+            error,
+            configRoot: OpenClawConfigFile.loadDict(),
+            env: ProcessInfo.processInfo.environment,
+            launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot())
         let issue = GatewayCompatibilityIssue(error: error)
         self.logger.error("control channel operation failed \(message, privacy: .public)")
         if issue != nil, self.reconcileCurrentConnection(generation: generation) { return message }
@@ -432,7 +436,27 @@ final class ControlChannel {
         return message
     }
 
-    static func friendlyGatewayMessage(_ error: Error, configRoot: [String: Any]) -> String {
+    static let storedGatewayTokenMessage = String(localized:
+        "OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect.")
+
+    static let tokenHelpURL =
+        URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#local-authentication")!
+    static let tokenHelpTitle = String(localized: "Learn more")
+
+    static func protectedTokenFailure(
+        _ state: ConnectionState, in mode: AppState.ConnectionMode, healthSummary: String? = nil) -> String?
+    {
+        guard mode == .local else { return nil }
+        let message = self.storedGatewayTokenMessage
+        return state == .degraded(message) || healthSummary == message ? message : nil
+    }
+
+    static func friendlyGatewayMessage(
+        _ error: Error,
+        configRoot: [String: Any],
+        env: [String: String] = [:],
+        launchdSnapshot: @autoclosure () -> LaunchAgentPlistSnapshot? = nil) -> String
+    {
         if let ctrlErr = error as? ControlChannelError, let desc = ctrlErr.errorDescription {
             return desc
         }
@@ -441,11 +465,19 @@ final class ControlChannel {
             return issue.message
         }
 
+        let mode = ConnectionModeResolver.resolve(root: configRoot).mode
+
         if let authIssue = RemoteGatewayAuthIssue(error: error) {
+            if authIssue == .tokenRequired, mode == .local,
+               GatewayEndpointStore.localTokenIsUnreadableSecretRef(
+                   root: configRoot,
+                   env: env,
+                   launchdSnapshot: launchdSnapshot())
+            {
+                return Self.storedGatewayTokenMessage
+            }
             return authIssue.statusMessage
         }
-
-        let mode = ConnectionModeResolver.resolve(root: configRoot).mode
         let transport = GatewayRemoteConfig.resolveTransportResolution(root: configRoot)
         let localPort = mode == .remote
             ? RemotePortTunnel.localPort(root: configRoot)
@@ -565,6 +597,13 @@ final class ControlChannel {
             // Explicit disconnect and route replacement retire recovery before it can manage a process or tunnel.
             guard !Task.isCancelled, generation == self.synchronizeRouteGeneration(),
                   AppStateStore.shared.connectionMode == mode, self.state != .connected else { return }
+            // Starting a gateway or tunnel cannot fix a rejected token or password; new credentials
+            // replace the channel and refresh the endpoint themselves.
+            guard await !self.gateway.configuredClientRejectedCredentials() else {
+                self.logger.info("control channel recovery skipped: gateway rejected the credentials")
+                return
+            }
+            guard !Task.isCancelled, generation == self.synchronizeRouteGeneration() else { return }
 
             let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
             let reasonText = trimmedReason.isEmpty ? "unknown" : trimmedReason

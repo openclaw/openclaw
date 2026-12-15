@@ -2,13 +2,41 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
-import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
+import {
+  acquireAgentDatabaseSnapshotSlot,
+  preflightAgentDatabasesBounded,
+} from "./openclaw-database-preflight-agent-scheduler.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
   availableParallelism: vi.fn(() => 2),
 }));
+
+it("hands freed snapshot slots to a live preflight when both woken waiters abort", async () => {
+  const first = await acquireAgentDatabaseSnapshotSlot();
+  const second = await acquireAgentDatabaseSnapshotSlot();
+  const cancelled = new AbortController();
+  const left = acquireAgentDatabaseSnapshotSlot(cancelled.signal);
+  const right = acquireAgentDatabaseSnapshotSlot(cancelled.signal);
+  const live = acquireAgentDatabaseSnapshotSlot(new AbortController().signal).then((release) => {
+    release();
+    return true;
+  });
+  first();
+  second();
+  cancelled.abort();
+  await expect(left).rejects.toBe(cancelled.signal.reason);
+  await expect(right).rejects.toBe(cancelled.signal.reason);
+  expect(
+    await Promise.race([
+      live,
+      new Promise<false>((done) => {
+        setImmediate(done, false);
+      }),
+    ]),
+  ).toBe(true);
+});
 
 function fixture<T>(targets: readonly T[], timed = false) {
   if (timed) {

@@ -1,11 +1,3 @@
-/**
- * Isolated decoded-entry retention microbenchmark (not Gateway residency).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-skill-snapshot-intern.ts baseline
- * Repeat with candidate; alternate launch order. --bounded retains only 128 entries;
- * --allocations enables a separate inspector pass. Each arm decodes 10,000 entries
- * with four 40-skill inventories, retains them, and reports CPU, sampled allocation,
- * full-GC heap growth, and snapshot identity/content counts. No database or provider.
- */
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -13,6 +5,7 @@ import { performance, PerformanceObserver } from "node:perf_hooks";
 import { internSessionEntryField } from "../../src/config/sessions/session-skill-snapshot-intern.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2];
 const allocations = process.argv.includes("--allocations");
@@ -41,12 +34,7 @@ const fixtures = Array.from({ length: 4 }, (_, version) =>
 global.gc();
 const inspector = allocations ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 let gcMs = 0;
 let gcCount = 0;
@@ -86,7 +74,6 @@ observer.disconnect();
 const profile = inspector && (await inspector.post("HeapProfiler.stopSampling")).profile;
 inspector?.disconnect();
 global.gc();
-// The sampling report itself remains live in allocation mode.
 const retainedBytes = allocations ? undefined : process.memoryUsage().heapUsed - heapBefore;
 const unique = new Set(entries.map((entry) => entry.skillsSnapshot));
 const hashes = new Set(

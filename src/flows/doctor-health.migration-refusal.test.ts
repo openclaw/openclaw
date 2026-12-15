@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
+import { createDoctorMaintenanceFixture } from "../commands/doctor-maintenance.test-support.js";
+import * as retainedRuntime from "../commands/doctor-retained-runtime.js";
 import * as nocow from "../commands/doctor-sqlite-nocow.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { hashConfigRaw } from "../config/io.read-helpers.js";
@@ -59,20 +61,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: snapshotProcesses.execFile };
 });
 
-const maintenance = vi.hoisted(() => ({
-  signal: new AbortController().signal,
-  serviceUpdateVerdict: undefined,
-  warnings: [],
-  failureFacts: [],
-  databaseWrites: undefined,
-  run: <T>(operation: () => T): T => operation(),
-  finish: vi.fn(),
-  releaseState: vi.fn(),
-  repairSqliteNoCow: vi.fn(),
-  enableSqliteReclamation: vi.fn(),
-  cleanupRetainedRuntimes: vi.fn(),
-  release: vi.fn(),
-}));
+const maintenance = vi.mocked(createDoctorMaintenanceFixture(), true);
 const resultWriter = await vi.importActual<typeof import("../infra/update-doctor-result.js")>(
   "../infra/update-doctor-result.js",
 );
@@ -124,6 +113,7 @@ describe("Doctor refused-migration maintenance outcome", () => {
     vi.clearAllMocks();
     maintenance.enableSqliteReclamation.mockReset();
     vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockResolvedValue(maintenance);
+    vi.spyOn(retainedRuntime, "cleanupRetainedUpdateRuntimesBeforeMaintenance").mockResolvedValue();
     mocks.config.mockReturnValue({});
     mocks.packageRoot.mockReturnValue(undefined);
   });
@@ -134,7 +124,7 @@ describe("Doctor refused-migration maintenance outcome", () => {
     { fix: true, updating: "1", request: undefined, repair: false, conversion: true },
     { fix: true, updating: "1", request: "1", repair: true, conversion: true },
   ])(
-    "gates SQLite repairs after checks and before restoration (fix=$fix, update=$updating, request=$request)",
+    "cleans updater runtimes before the stop and gates SQLite repairs before restoration (fix=$fix, update=$updating, request=$request)",
     async ({ fix, updating, request, repair, conversion }) => {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating);
       vi.stubEnv("OPENCLAW_DOCTOR_SQLITE_NOCOW_REPAIR", request);
@@ -155,7 +145,7 @@ describe("Doctor refused-migration maintenance outcome", () => {
       for (const [fn, event] of [
         [maintenance.repairSqliteNoCow, "repair"],
         [maintenance.enableSqliteReclamation, "conversion"],
-        [maintenance.cleanupRetainedRuntimes, "cleanup"],
+        [vi.mocked(retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance), "cleanup"],
         [maintenance.finish, "restoration"],
       ] as const) {
         fn.mockReset().mockImplementationOnce(async () => {
@@ -169,10 +159,10 @@ describe("Doctor refused-migration maintenance outcome", () => {
       proceed.resolve();
       await work;
       expect(events).toEqual([
+        ...(fix ? ["cleanup"] : []),
         "checks completed",
         ...(repair ? ["repair"] : []),
         ...(conversion ? ["conversion"] : []),
-        ...(fix ? ["cleanup"] : []),
         "restoration",
       ]);
       expect(maintenance.enableSqliteReclamation).toHaveBeenCalledTimes(Number(conversion));
@@ -185,6 +175,21 @@ describe("Doctor refused-migration maintenance outcome", () => {
       expect(runtime.log.mock.calls.some(([message]) => message === deferred)).toBe(fix && !repair);
     },
   );
+
+  it("reports an updater runtime cleanup failure and still runs the stopped repairs", async () => {
+    await withDoctorState(async () => {
+      const cleanupFailure = new Error("fixture native broker could not settle");
+      vi.mocked(
+        retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance,
+      ).mockRejectedValueOnce(cleanupFailure);
+      const runtime = createDoctorRuntime();
+      await runDoctorHealthFlow(runtime, repairOptions);
+      expect(runtime.error).toHaveBeenCalledWith(cleanupFailure.message);
+      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledOnce();
+      expect(mocks.runContributions).toHaveBeenCalledOnce();
+      expect(maintenance.finish).toHaveBeenCalledOnce();
+    });
+  });
 
   it("settles runtime exit before forwarding database write proof", async () => {
     const resultPath = createUpdatePostInstallDoctorResultPath();
@@ -243,7 +248,6 @@ describe("Doctor refused-migration maintenance outcome", () => {
         mocks.config.mockReturnValue(cfg);
         const runtime = createDoctorRuntime();
         mocks.runContributions.mockImplementationOnce(async (ctx) => {
-          // The config-flow fixture skips planning; supply the revision observed before repair.
           ctx.configResult.confirmedConfigSource = {
             path: planned.path,
             hash: planned.hash ?? hashConfigRaw(planned.raw),
@@ -254,7 +258,9 @@ describe("Doctor refused-migration maintenance outcome", () => {
           });
           const first = await readConfigFileSnapshot();
           maintenance.finish.mockImplementationOnce(async (_cfg, writeConfig) => {
-            expect(writeConfig).toBeTypeOf("function");
+            if (typeof writeConfig !== "function") {
+              throw new Error("Maintenance must supply the config writer");
+            }
             if (outcome === "conflict") {
               fs.appendFileSync(state.configPath, "\n// operator-only raw drift\n");
             } else if (outcome === "missing-receipt") {
@@ -419,7 +425,6 @@ describe("Doctor maintenance admission", () => {
             return childIndex < 0 ? [] : [args.slice(childIndex + 1)];
           });
           if (owner === "agent") {
-            // Inspect current WAL leases in a private shared-state image before refusing repair.
             for (const [mode, source, temporaryRoot] of readImages) {
               expect(mode).toBe("sync");
               expect(source).toBe(database.path);
@@ -467,7 +472,6 @@ describe("Doctor maintenance admission", () => {
             expect(failure).toBeInstanceOf(Error);
             expect(String(failure)).toMatch(/Stop.*service|stop.*process/);
           }
-          // Refuse without retrying ownership; snapshot/read startup cost depends on the host.
           expect(gatewayAcquisitions).toHaveBeenCalledOnce();
           expect(readConfig(state.configPath)).toBe(before);
         } finally {

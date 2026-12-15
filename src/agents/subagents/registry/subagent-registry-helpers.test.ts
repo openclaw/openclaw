@@ -11,13 +11,11 @@ import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import {
   capFrozenResultText,
-  logAnnounceGiveUp,
   resolveAnnounceRetryDelayMs,
   safeRemoveAttachmentsDir,
   updateSubagentArchiveAtMs,
 } from "./subagent-registry-helpers.js";
-import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId"> = {}) {
+function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
   return createSubagentRunRecord({
     runId: "run-1",
     task: "finish the task",
@@ -28,13 +26,17 @@ function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId"> = {
   });
 }
 
-it("preserves the zero-jitter retry schedule through attempt 10", () => {
-  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
-
-  expect(Array.from({ length: 10 }, (_, index) => resolveAnnounceRetryDelayMs(index + 1))).toEqual([
-    15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000, 300_000, 300_000,
-  ]);
-  randomSpy.mockRestore();
+it.each([
+  [0, [15_000, 30_000, 60_000, 120_000, 240_000, 250_000, 250_000, 250_000, 250_000, 250_000]],
+  [1, [18_000, 36_000, 72_000, 144_000, 288_000, 300_000, 300_000, 300_000, 300_000, 300_000]],
+])("preserves the announce retry schedule through attempt 10 at jitter draw %s", (draw, delays) => {
+  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(draw);
+  try {
+    const actual = Array.from({ length: 10 }, (_, index) => resolveAnnounceRetryDelayMs(index + 1));
+    expect(actual).toEqual(delays);
+  } finally {
+    randomSpy.mockRestore();
+  }
 });
 
 it("preserves a valid UTF-8 prefix within the frozen-result byte budget", () => {
@@ -155,24 +157,5 @@ describe("safeRemoveAttachmentsDir", () => {
     ).resolves.toBe(true);
     await expect(fs.readFile(externalSentinel, "utf8")).resolves.toBe("must-survive");
     await expect(fs.readdir(externalDir)).resolves.toEqual(["sentinel.txt"]);
-  });
-});
-
-describe("logAnnounceGiveUp", () => {
-  it("records the run, requester and full failure in the Gateway logger", () => {
-    using log = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
-    const lastError = `gateway timeout\n${"detail ".repeat(400)}🚀`;
-    const entry = createRunEntry({ delivery: { status: "failed", lastError } });
-    logAnnounceGiveUp(entry, "permanent_failure");
-    expect(log).toHaveBeenCalledWith(
-      "Subagent announce give up",
-      expect.objectContaining({
-        reason: "permanent_failure",
-        runId: entry.runId,
-        childSessionKey: entry.childSessionKey,
-        requesterSessionKey: entry.requesterSessionKey,
-        deliveryError: lastError,
-      }),
-    );
   });
 });
