@@ -97,6 +97,7 @@ export function applyResponsesServiceTierPricing(
     multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
   } else if (
     serviceTier === "ultrafast" &&
+    (!baseUrl || isNativeOpenAIEndpoint({ baseUrl })) &&
     /^(?:openai\/)?gpt-(?:6-astra|6\.1-sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
   ) {
     multiplier = 6;

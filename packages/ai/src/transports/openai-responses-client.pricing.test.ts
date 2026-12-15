@@ -122,15 +122,22 @@ describe("managed Responses transport service-tier pricing", () => {
     { route: "simple", id: "gpt-6-astra" },
     { route: "managed", id: "gpt-6.1-sol" },
     { route: "simple", id: "gpt-6.1-sol" },
+    { route: "proxy", id: "gpt-6-astra" },
+    { route: "proxy", id: "gpt-6.1-sol" },
   ])("prices $id Ultrafast on the $route route", async ({ route, id }) => {
     sseState.outcomes.push(
       completedResponse("ultrafast", 250_000, 250_000, undefined, undefined, id),
     );
     const streamFn =
-      route === "managed" ? createOpenAIResponsesTransportStreamFn() : streamSimpleOpenAIResponses;
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
     const result = await (
       await streamFn(
-        { ...model, id, cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
+        {
+          ...model,
+          id,
+          baseUrl: route === "proxy" ? "https://proxy.example/v1" : model.baseUrl,
+          cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+        },
         { messages: [] },
         {
           apiKey: "test-key",
@@ -144,11 +151,23 @@ describe("managed Responses transport service-tier pricing", () => {
     ).result();
     expect(result.stopReason).toBe("stop");
     expect(sseState.requests[0]?.service_tier).toBe("ultrafast");
-    expect(result.usage.cost.input).toBe(6);
-    expect(result.usage.cost.output).toBe(60);
-    expect(result.usage.cost.cacheRead).toBeCloseTo(0.15, 10);
-    expect(result.usage.cost.cacheWrite).toBe(3.75);
-    expect(result.usage.cost.total).toBeCloseTo(69.9, 10);
+    expect(result.usage.cost).toMatchObject(
+      route === "proxy"
+        ? {
+            input: 1,
+            output: 10,
+            cacheRead: 0.025,
+            cacheWrite: 0.625,
+            total: expect.closeTo(11.65, 10),
+          }
+        : {
+            input: 6,
+            output: 60,
+            cacheRead: expect.closeTo(0.15, 10),
+            cacheWrite: 3.75,
+            total: expect.closeTo(69.9, 10),
+          },
+    );
   });
 
   it.each([
