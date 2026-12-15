@@ -279,7 +279,7 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
       visible.map(async ({ id, provider, suggestion }) => {
         const check = checkReadiness(catalog.binary, provider);
         const result: SuggestedWorkerProfile = Object.assign({ id }, suggestion);
-        if (requestedId === undefined && !check.settled) {
+        if (!refresh && !check.settled) {
           result.unavailableReason = "Checking backend…";
           result.checking = true;
           return result;

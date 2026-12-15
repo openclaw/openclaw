@@ -25,6 +25,7 @@ export async function requestPlaceCatalog(
   profiles: DraftCloudProfile[];
   environments: DraftEnvironment[];
   suggestedProfiles: DraftSuggestedCloudProfiles;
+  suggestedProfilesChecking: boolean;
 }> {
   const result = await client.request<EnvironmentsListResult>("environments.list", {
     ...(runtimeId ? { runtimeId } : {}),
@@ -35,6 +36,7 @@ export async function requestPlaceCatalog(
       .filter((profile) => result.dispatchableProfileIds?.includes(profile.id) ?? true)
       .toSorted((left, right) => left.id.localeCompare(right.id)),
     suggestedProfiles: result.suggestedProfiles ?? [],
+    suggestedProfilesChecking: result.suggestedProfilesChecking === true,
     environments: result.environments
       .filter((environment) => ["local", "node", "worker"].includes(environment.type))
       .toSorted((left, right) => left.id.localeCompare(right.id)),

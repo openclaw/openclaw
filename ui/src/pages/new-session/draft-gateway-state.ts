@@ -33,7 +33,7 @@ registerNewSessionSetupEnglish();
 
 const CATALOG_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
 const SUGGESTION_CHECK_DELAY_MS = 2_000;
-const SUGGESTION_CHECK_MAX_ATTEMPTS = 20;
+const SUGGESTION_CHECK_MAX_ATTEMPTS = 40;
 
 export class DraftGatewayState {
   static requiredPlacement(gateway: DraftGatewayState, data: NewSessionRouteData | undefined) {
@@ -197,12 +197,14 @@ export class DraftGatewayState {
               ? [{ ...required, providerId: required.providerId }]
               : [],
             suggestedProfiles: [],
+            suggestedProfilesChecking: false,
           })
         : requestPlaceCatalog(client, undefined, { projection: "profiles" }).then(
             (placeCatalog) => ({
               ...placeCatalog,
               profiles: placeCatalog.profiles,
               suggestedProfiles: isAdmin ? placeCatalog.suggestedProfiles : [],
+              suggestedProfilesChecking: isAdmin && placeCatalog.suggestedProfilesChecking,
             }),
           );
     this.#cloudProfileComplete = result
@@ -213,9 +215,14 @@ export class DraftGatewayState {
         this.#cloudProfileStatus = "complete";
         this.#resetCloudProfileRetry();
         this.#applyCloudProfiles(placeCatalog.profiles);
-        this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
+        if (!placeCatalog.suggestedProfilesChecking || !options.background) {
+          this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
+        }
         this.#cloudProfilesReadyValue = true;
-        if (placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)) {
+        if (
+          placeCatalog.suggestedProfilesChecking ||
+          placeCatalog.suggestedProfiles.some((suggestion) => suggestion.checking)
+        ) {
           this.#scheduleSuggestionCheck();
         }
       })
@@ -301,6 +308,9 @@ export class DraftGatewayState {
     this.#suggestedProfilesValue = this.#suggestedProfilesValue.filter(
       (suggestion) => suggestion.id !== profile.id,
     );
+    if (this.#suggestedProfilesValue.some((suggestion) => suggestion.checking)) {
+      this.#scheduleSuggestionCheck();
+    }
     this.callbacks.changed();
     return profile.id;
   }

@@ -73,6 +73,7 @@ import { assertValidParams, defineValidatedGatewayHandler, type Validator } from
 type SuggestedWorkerProfiles = {
   suggestedProfile?: SuggestedWorkerProfileSummary;
   suggestedProfiles: SuggestedWorkerProfileSummary[];
+  suggestedProfilesChecking?: true;
 };
 
 function summarizeSuggestedWorkerProfile(
@@ -105,14 +106,35 @@ function summarizeSuggestedWorkerProfile(
 
 const MAX_SUGGESTED_WORKER_PROFILES = 64;
 const NO_SUGGESTED_WORKER_PROFILES: SuggestedWorkerProfiles = { suggestedProfiles: [] };
-function legacySuggestedWorkerProfile<T extends { unavailableReason?: string }>(
-  suggestions: readonly T[],
+const SUGGESTED_WORKER_PROFILES_WAIT_MS = 1_000;
+
+async function listSuggestedWorkerProfilesOrChecking(
+  context: GatewayRequestContext,
+): Promise<SuggestedWorkerProfiles> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const checking = new Promise<SuggestedWorkerProfiles>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ suggestedProfiles: [], suggestedProfilesChecking: true }),
+      SUGGESTED_WORKER_PROFILES_WAIT_MS,
+    );
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([listSuggestedWorkerProfiles(context), checking]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function legacySuggestedWorkerProfile(
+  suggestions: readonly SuggestedWorkerProfile[],
   config: { cloudWorkers?: { profiles?: Record<string, unknown> } },
-): T | undefined {
+): SuggestedWorkerProfile | undefined {
   if (Object.keys(config.cloudWorkers?.profiles ?? {}).length > 0) {
     return undefined;
   }
-  const ready = suggestions.filter((suggestion) => !suggestion.unavailableReason);
+  const ready = suggestions.filter(
+    (suggestion) => !summarizeSuggestedWorkerProfile(suggestion).unavailableReason,
+  );
   return ready.length === 1 ? ready[0] : undefined;
 }
 
@@ -227,12 +249,9 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
         );
         return;
       }
-      if (suggestion.unavailableReason) {
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.UNAVAILABLE, suggestion.unavailableReason.trim().slice(0, 512)),
-        );
+      const unavailableReason = summarizeSuggestedWorkerProfile(suggestion).unavailableReason;
+      if (unavailableReason) {
+        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, unavailableReason));
         return;
       }
       const selection = resolveSuggestionSelection(suggestion, params);
@@ -648,7 +667,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         params.includeProfiles === false ? [] : listWorkerProfilesWithMachines(context),
         params.includeProfiles === false || !isAdmin
           ? NO_SUGGESTED_WORKER_PROFILES
-          : listSuggestedWorkerProfiles(context),
+          : listSuggestedWorkerProfilesOrChecking(context),
       ]);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
@@ -672,6 +691,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           ...(suggested.suggestedProfiles.length > 0
             ? { suggestedProfiles: suggested.suggestedProfiles }
             : {}),
+          ...(suggested.suggestedProfilesChecking ? { suggestedProfilesChecking: true } : {}),
           ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile
             ? { requiredProfile: context.getRuntimeConfig().cloudWorkers?.requiredProfile }
             : {}),

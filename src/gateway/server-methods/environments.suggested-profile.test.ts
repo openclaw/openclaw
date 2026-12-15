@@ -511,6 +511,7 @@ it.each([
     name: "a choice the backend cannot save",
     suggestion: { ...suggested, machines: [{ id: "tiny", label: "tiny" }] },
     selection: { machine: "tiny" },
+    code: "INVALID_REQUEST",
   },
   {
     name: "every operating system disabled",
@@ -520,17 +521,14 @@ it.each([
       operatingSystems: [{ id: "linux", label: "Linux", default: true, disabledReason: "Full" }],
     },
     selection: {},
+    code: "UNAVAILABLE",
   },
-])("refuses adoption with $name", async ({ suggestion, selection }) => {
+])("refuses adoption with $name", async ({ suggestion, selection, code }) => {
   vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggestion]);
   const { options, respond } = adoptById("aws", selection);
   await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
   expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
+  expect(respond).toHaveBeenCalledWith(false, undefined, expect.objectContaining({ code }));
 });
 
 it("publishes no choices for a suggestion that cannot save them", async () => {
@@ -615,4 +613,34 @@ it("passes checking backends through as unavailable and blocks rows without an e
       { id: "mac", unavailableReason: "No supported operating system is available" },
     ],
   });
+});
+
+it("returns saved profiles while suggestion discovery is still loading", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(resolveSuggestedWorkerProfiles).mockReturnValue(new Promise(() => {}));
+    const { options, respond } = listAsOperator(["operator.admin"]);
+    const listing = environmentsHandlers["environments.list"]!(options);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await listing;
+    expectRpcResult(respond, { environments: [], suggestedProfilesChecking: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("offers no legacy profile for a suggestion with no enabled operating system", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      resolveSelection: () => ({ profile: suggested.profile }),
+      operatingSystems: [
+        { id: "linux", label: "Linux", disabledReason: "No linux sizes" },
+        { id: "macos", label: "macOS", disabledReason: "No macOS sizes" },
+      ],
+    },
+  ]);
+  const { options, respond } = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(respond.mock.calls[0]?.[1]).not.toHaveProperty("suggestedProfile");
 });

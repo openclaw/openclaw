@@ -252,3 +252,29 @@ it("rereads backends still being checked without holding configured profiles", a
     expect(gateway.suggestedProfiles).toEqual([{ id: "hetzner", providerId: "crabbox" }]),
   );
 });
+
+it("rereads in the background while the Gateway is still discovering backends", async () => {
+  let discovered = false;
+  let reads = 0;
+  const { gateway } = createDraftFixture({
+    methods: ["environments.list"],
+    scopes: ["operator.admin", "operator.read", "operator.write"],
+    request: async (method) => {
+      if (method !== "environments.list") {
+        return {};
+      }
+      reads += 1;
+      return discovered
+        ? { environments: [], profiles: [profile], suggestedProfiles: [suggestion] }
+        : { environments: [], profiles: [profile], suggestedProfilesChecking: true };
+    },
+  });
+  await gateway.refreshCloudProfiles();
+  expect(gateway.cloudProfilesPending).toBe(false);
+  const before = reads;
+  discovered = true;
+  await vi.waitFor(() => expect(gateway.suggestedProfiles).toEqual([suggestion]), {
+    timeout: 5_000,
+  });
+  expect(reads).toBeGreaterThan(before);
+});

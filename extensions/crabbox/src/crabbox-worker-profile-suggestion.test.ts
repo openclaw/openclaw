@@ -420,3 +420,10 @@ it("waits for the chosen backend's check when adopting it", async () => {
   });
   expect(daytona).not.toHaveProperty("checking");
 });
+
+it("waits for fresh checks when adoption refreshes every backend", async () => {
+  const { listing } = fixture();
+  const suggestions = await listing({ profiles: {}, refresh: true });
+  expect(suggestions.some(({ checking }) => checking)).toBe(false);
+  expect(suggestions.find(({ id }) => id === "aws")).not.toHaveProperty("unavailableReason");
+});

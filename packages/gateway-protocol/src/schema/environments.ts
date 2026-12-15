@@ -319,6 +319,7 @@ export const EnvironmentsListResultSchema = closedObject({
   suggestedProfiles: Type.Optional(
     Type.Array(SuggestedWorkerProfileSummarySchema, { maxItems: 64 }),
   ),
+  suggestedProfilesChecking: Type.Optional(Type.Boolean()),
   preparedPool: Type.Optional(
     closedObject({
       maxTotal: Type.Integer({ minimum: 0 }),
