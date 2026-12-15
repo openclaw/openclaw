@@ -9,6 +9,7 @@ metadata:
 extends: openclaw/base
 appliesTo:
   providers: [anthropic]
+  classes: [openclaw:anthropic-opus-sonnet-5]
   runtimes: [embedded]
   tasks: [chat]
 spec:

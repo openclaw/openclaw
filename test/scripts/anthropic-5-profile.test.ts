@@ -4,12 +4,17 @@ import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { beforeAll, expect, it, vi } from "vitest";
 import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { isRecordedModelFallbackStop } from "../../src/agents/model-fallback-stop.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "../../src/agents/model-profile.js";
 import type {
+  ModelProfileSelection,
   PreparedCandidateModelProfile,
   ProviderModelProfilePolicy,
 } from "../../src/agents/model-profile.types.js";
+import { BASE_MODEL_PROFILE_YAML } from "../../src/agents/model-profiles/base.generated.js";
+import { resolveBuiltInModelProfile } from "../../src/agents/model-profiles/built-in.js";
 import {
   resolveSupportedThinkingLevel,
   resolveThinkingSelectionForModel,
@@ -25,11 +30,26 @@ type AnthropicPolicy = ProviderModelProfilePolicy & {
   >;
 };
 const profileId = "openclaw/anthropic-opus-sonnet-5";
+const classId = "openclaw:anthropic-opus-sonnet-5";
 const authored = parseAgentProfileV2Yaml(
   fs.readFileSync(
     new URL("../../extensions/anthropic/model-profiles/opus-sonnet-5.yml", import.meta.url),
     "utf8",
   ),
+);
+const resolveLowerDefault = prepareOpenClawModelProfiles(
+  {
+    schemaVersion: 2,
+    profiles: [
+      parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+      {
+        ...authored,
+        spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "low" } } } } } },
+      },
+    ],
+    bindings: [{ selector: { classId }, profileId }],
+  },
+  { fallbackProfileId: "openclaw/base" },
 );
 let policy: AnthropicPolicy;
 
@@ -56,8 +76,17 @@ function model(id: string, canonicalModelId?: string): Candidate {
   };
 }
 
-function prepare(candidate: Candidate, runtime = "openclaw") {
+function prepare(candidate: Candidate, runtime = "openclaw", selection?: ModelProfileSelection) {
   return prepareCandidateModelProfile({
+    agentId: "main",
+    config: selection
+      ? {
+          agents: {
+            defaults: { modelProfile: selection.defaults },
+            entries: { main: { modelProfile: selection.agent } },
+          },
+        }
+      : undefined,
     provider: candidate.provider,
     modelId: candidate.id,
     wireModelId: candidate.id,
@@ -65,6 +94,23 @@ function prepare(candidate: Candidate, runtime = "openclaw") {
     runtime,
     policy,
   });
+}
+
+function expectInapplicable(candidate: Candidate, reason: string, runtime = "openclaw") {
+  for (const selection of [{ agent: profileId }, { defaults: profileId }]) {
+    try {
+      prepare(candidate, runtime, selection);
+    } catch (error) {
+      expect(isRecordedModelFallbackStop(error)).toBe(true);
+      expect(error).toMatchObject({
+        name: "AgentProfilesError",
+        message: "Explicit profile does not apply",
+        issues: [`${profileId}:${reason}`],
+      });
+      continue;
+    }
+    throw new Error(`Unexpected 5.0 profile selection for ${candidate.id} on ${runtime}`);
+  }
 }
 
 function select(
@@ -220,7 +266,11 @@ it.each([
   expect(ordinary).toEqual(legacy);
   expectAdaptive(await request(candidate, ordinary.level), "high");
 
-  const changed = alternate(candidate, canonical);
+  const changed = {
+    ...prepared,
+    modelProfile: resolveLowerDefault({ ...resolved.context, runtime: "embedded", task: "chat" }),
+  };
+  expect(changed.modelProfile.resolved.profileId).toBe(profileId);
   expect(select(candidate, changed)).toEqual({
     requestedLevel: "low",
     level: "low",
@@ -230,6 +280,90 @@ it.each([
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ initial: "low", level: "low" });
   expectAdaptive(await request(candidate, lower.level), "low");
+});
+
+it.each([
+  { agent: profileId, defaults: "openclaw/base", source: "agent-explicit" },
+  { agent: undefined, defaults: profileId, source: "defaults-explicit" },
+  { agent: "auto", defaults: "openclaw/base", source: "class" },
+  { agent: undefined, defaults: "auto", source: "class" },
+])("accepts 5.0 for agent=$agent and defaults=$defaults", ({ agent, defaults, source }) => {
+  const candidate = model("sonnet-5", "claude-sonnet-5-20261101");
+  const prepared = prepare(candidate, "openclaw", { agent, defaults });
+  const { resolved } = prepared.modelProfile;
+  expect(authored.appliesTo?.classes).toEqual([classId]);
+  expect(resolved.context.classes).toContain(classId);
+  expect(resolved.profileId).toBe(profileId);
+  expect(resolved.selection.source).toBe(source);
+  expect(select(candidate, prepared)).toEqual({
+    requestedLevel: "high",
+    level: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+});
+
+it.each([
+  ["claude-opus-5-5", undefined, "mismatch:classes"],
+  ["claude-sonnet-5-5", undefined, "mismatch:classes"],
+  ["claude-haiku-5-5", undefined, "mismatch:classes"],
+  ["claude-opus-5-1", undefined, "missing:classes"],
+  ["claude-sonnet-4-6", undefined, "missing:classes"],
+  ["deployment", "claude-opus-5", "missing:classes"],
+  ["opus", "claude-opus-5", "missing:classes"],
+  ["claude-opus-5", "claude-sonnet-5-5", "mismatch:classes"],
+  ["claude-sonnet-5", "gpt-5.5", "missing:classes"],
+] as const)("rejects explicit 5.0 selection for %s backed by %s", (id, canonical, reason) => {
+  expectInapplicable(model(id, canonical), reason);
+});
+
+it("lets agent auto mask an incompatible 5.0 default", () => {
+  const candidate = model("claude-opus-5-5");
+  const prepared = prepare(candidate, "openclaw", { agent: "auto", defaults: profileId });
+  expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/anthropic-opus-5-5");
+  expect(prepared.modelProfile.resolved.selection.source).toBe("class");
+  expect(attempt(candidate, prepared)).toEqual({ initial: "medium", level: "medium" });
+});
+
+it.each(["claude-opus-5", "claude-sonnet-5"])(
+  "keeps the native high effort on %s when a different profile is selected",
+  async (id) => {
+    const candidate = model(id);
+    const defaults = "openclaw/anthropic-opus-5-5";
+    const prepared = prepare(candidate, "openclaw", { defaults });
+    const { resolved } = prepared.modelProfile;
+    expect(resolved.profileId).toBe(defaults);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("medium");
+    for (const intent of [prepared, alternate(candidate)]) {
+      expect(select(candidate, intent)).toEqual({
+        requestedLevel: "high",
+        level: "high",
+        supported: true,
+      });
+      const native = attempt(candidate, intent);
+      expect(native).toEqual({ initial: "high", level: "high" });
+      expectAdaptive(await request(candidate, native.level), "high");
+    }
+  },
+);
+
+it.each([
+  ["claude-opus-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
+  ["claude-sonnet-5-5", "openclaw/anthropic-opus-5-5", "medium"],
+  ["claude-haiku-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
+] as const)("keeps %s compatible with the explicit 5.5 profile %s", async (id, agent, level) => {
+  const candidate = model(id);
+  const prepared = prepare(candidate, "openclaw", { agent });
+  expect(prepared.modelProfile.resolved.profileId).toBe(agent);
+  expect(select(candidate, prepared)).toEqual({
+    requestedLevel: level,
+    level,
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  const selected = attempt(candidate, prepared);
+  expect(selected).toEqual({ initial: level, level });
+  expectAdaptive(await request(candidate, selected.level), level);
 });
 
 it.each(["off", "low", "max"] as const)(
@@ -326,21 +460,53 @@ it.each([
 it.each(["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"])(
   "does not select the Anthropic 5.0 leaf for %s",
   (provider) => {
-    expect(prepare({ ...model("claude-opus-5"), provider }).modelProfile.resolved.profileId).toBe(
-      "openclaw/base",
-    );
+    const candidate = { ...model("claude-opus-5"), provider };
+    const { resolved } = prepare(candidate).modelProfile;
+    expect(resolved.profileId).toBe("openclaw/base");
+    expect(resolved.diagnostics).toContainEqual({
+      profileId,
+      reason: `${profileId}:mismatch:providerId`,
+    });
+    expectInapplicable(candidate, "mismatch:providerId");
   },
 );
 
 it.each(["gpt-5.4/claude-opus-5", "studio:gpt-5.2/claude-sonnet-5-20261101"])(
   "keeps the shared GPT-5 profile for a routed name %s",
   (id) => {
-    expect(prepare(model(id)).modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    const candidate = model(id);
+    expect(prepare(candidate).modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    expectInapplicable(candidate, "mismatch:classes");
   },
 );
 
-it("leaves native Claude outside the embedded leaf", () => {
-  expect(prepare(model("claude-opus-5"), "claude-cli").modelProfile.resolved.profileId).toBe(
-    "openclaw/base",
+it("keeps the 5.0 class scoped to chat", () => {
+  const context = {
+    providerId: "anthropic",
+    canonicalModelId: "claude-opus-5",
+    wireModelId: "claude-opus-5",
+    classes: [classId],
+    runtime: "embedded",
+    task: "decision",
+  } as const;
+  const decision = resolveBuiltInModelProfile(context);
+  expect(decision.profileId).toBe("openclaw/base");
+  expect(decision.diagnostics).toContainEqual({
+    profileId,
+    reason: `${profileId}:mismatch:task`,
+  });
+  expect(() => resolveBuiltInModelProfile(context, { agent: profileId })).toThrow(
+    "Explicit profile does not apply",
   );
+});
+
+it("leaves native Claude outside the embedded leaf", () => {
+  const candidate = model("claude-opus-5");
+  const { resolved } = prepare(candidate, "claude-cli").modelProfile;
+  expect(resolved.profileId).toBe("openclaw/base");
+  expect(resolved.diagnostics).toContainEqual({
+    profileId,
+    reason: `${profileId}:mismatch:runtime`,
+  });
+  expectInapplicable(candidate, "mismatch:runtime", "claude-cli");
 });

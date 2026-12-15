@@ -6,6 +6,10 @@ import { makeModel } from "./model-contract-cases.test-support.js";
 it.each([
   ["claude-opus-5", undefined],
   ["claude-sonnet-5", undefined],
+  ["opus-5", undefined],
+  ["sonnet-5", undefined],
+  ["claude-sonnet-5-20261101", undefined],
+  ["us.anthropic.claude-opus-5-v1:0", undefined],
   ["claude-opus-5-5", "medium"],
   ["claude-sonnet-5-5", undefined],
   ["claude-haiku-5-5", undefined],

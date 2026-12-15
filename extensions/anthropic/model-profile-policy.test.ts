@@ -138,17 +138,25 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     ["amazon-bedrock", "embedded"],
     ["google-vertex", "embedded"],
     ["openrouter", "embedded"],
-  ])("does not classify the unsupported %s/%s route", (provider, runtime) => {
+  ])("leaves %s/%s eligibility to profile applicability", (provider, runtime) => {
     expect(
       resolveModelProfileClasses({ ...route, provider, runtime, modelId: "claude-opus-5" }),
-    ).toBeUndefined();
+    ).toEqual([...route.classes, classId]);
   });
 
-  it("does not classify another task", () => {
+  it("leaves task eligibility to profile applicability", () => {
     const input = { ...route, modelId: "claude-opus-5" };
     Object.assign(input, { task: "decision" });
-    expect(resolveModelProfileClasses(input)).toBeUndefined();
+    expect(resolveModelProfileClasses(input)).toEqual([...route.classes, classId]);
   });
+
+  it.each(["claude-opus-5", "claude-sonnet-5"])(
+    "preserves shared GPT selection over the release identity %s",
+    (modelId) => {
+      expect(resolveModelProfileClasses({ ...context, modelId })).toBeUndefined();
+      expect(context.classes).toEqual(["openclaw:gpt-5-prompt", "existing:class"]);
+    },
+  );
 
   it.each([
     ["opus-5", "anthropic/CLAUDE.OPUS.5"],

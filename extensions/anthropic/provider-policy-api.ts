@@ -51,7 +51,8 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         (resolveClaudeOpus55ModelIdentity(modelRef) !== undefined ||
           resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined ||
           resolveClaudeHaiku55ModelIdentity(modelRef) !== undefined ||
-          matchesClaudeOpusSonnet5Profile(modelRef))
+          (params.modelProfileId === "openclaw/anthropic-opus-sonnet-5" &&
+            matchesClaudeOpusSonnet5Profile(modelRef)))
         ? { ...profile, requestedDefaultLevel: defaultLevel }
         : profile;
     }

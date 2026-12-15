@@ -93,6 +93,25 @@ describe.each([
   });
 });
 
+it.each(["claude-opus-5", "claude-sonnet-5"])(
+  "keeps the embedded profile out of native %s effort",
+  async (modelId) => {
+    const profile = resolveThinkingProfile({
+      provider: "anthropic",
+      modelId,
+      agentRuntime: backend.id,
+      modelProfileId: "openclaw/anthropic-opus-sonnet-5",
+      modelProfileDefaultThinkingLevel: "low",
+    });
+    expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    assert(profile?.defaultLevel === "high");
+    const { effort, env } = await prepareCli(modelId, profile.defaultLevel);
+    expect(effort).toEqual(["--effort", "high"]);
+    expect(env.MAX_THINKING_TOKENS).toBe("16384");
+    expect(env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING).toBe("1");
+  },
+);
+
 const model = "claude-sonnet-5-5";
 const provider = "anthropic";
 const row = { provider, id: model, name: model, reasoning: true };

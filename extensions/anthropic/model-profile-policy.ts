@@ -39,11 +39,7 @@ export function resolveModelProfileClasses(
         : undefined;
   const classId = family
     ? `openclaw:anthropic-${family}-5-5`
-    : ctx.provider === "anthropic" &&
-        ctx.runtime === "embedded" &&
-        ctx.task === "chat" &&
-        !ctx.classes.includes("openclaw:gpt-5-prompt") &&
-        matchesClaudeOpusSonnet5Profile(ref)
+    : !ctx.classes.includes("openclaw:gpt-5-prompt") && matchesClaudeOpusSonnet5Profile(ref)
       ? "openclaw:anthropic-opus-sonnet-5"
       : undefined;
   if (!classId) {
