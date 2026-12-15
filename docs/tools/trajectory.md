@@ -162,7 +162,7 @@ Exporting a trajectory materializes a redacted JSONL support bundle;
 the live runtime capture is not a session-adjacent JSONL sidecar.
 
 Each session keeps a rolling 10 MiB runtime window. Global retention removes
-complete runs older than `session.maintenance.trajectoryMaxAge` (default 14 days;
+eligible runs older than `session.maintenance.trajectoryMaxAge` (default 14 days;
 SQLite and incognito stores),
 then the oldest remaining runs to target `session.maintenance.trajectoryMaxBytes`
 (default 512 MiB). The session triggering cleanup is protected by its own rolling
