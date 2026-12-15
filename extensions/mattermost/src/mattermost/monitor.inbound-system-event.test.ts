@@ -20,8 +20,9 @@ import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { MattermostPost } from "./client.js";
 import type { MattermostEventPayload } from "./monitor-websocket.js";
 import { FakeWebSocket, mattermostPostEvent } from "./monitor-websocket.test-support.js";
@@ -1060,37 +1061,7 @@ describe("mattermost inbound user posts", () => {
   registerMattermostPreviewDeliveryTests(harness);
 
   describe("Mattermost retry fixture cleanup", () => {
-    type Observation = {
-      root: string;
-      databasePath: string;
-      databaseCreated: boolean;
-      monitorStopped: boolean;
-      deliberateFailure: boolean;
-      closedDatabasePaths: string[];
-      removalsAfterClose: boolean[];
-    };
-    const observations: Observation[] = [];
-    const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
-    const remove = fs.rm;
-
-    beforeEach(() => {
-      vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
-        async (...args) => {
-          const result = await closeDatabase(...args);
-          observations
-            .find((entry) => entry.databasePath === args[0])
-            ?.closedDatabasePaths.push(args[0]);
-          return result;
-        },
-      );
-      vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
-        const entry = observations.find(({ root }) => root === args[0]);
-        const closed = entry ? entry.closedDatabasePaths.includes(entry.databasePath) : false;
-        const result = await remove(...args);
-        entry?.removalsAfterClose.push(closed);
-        return result;
-      });
-    });
+    const observeFixture = useIngressFixtureCleanup();
 
     afterEach(() => {
       vi.restoreAllMocks();
@@ -1101,32 +1072,21 @@ describe("mattermost inbound user posts", () => {
         await params.replyOptions.turnAdoptionLifecycle.onAdopted();
       });
       await withIngressQueue(async ({ stateDir, startProvider }) => {
-        const observation: Observation = {
-          root: stateDir,
-          databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
-          databaseCreated: false,
-          monitorStopped: false,
-          deliberateFailure: false,
-          closedDatabasePaths: [],
-          removalsAfterClose: [],
-        };
-        observations.push(observation);
+        const observation = observeFixture(stateDir);
         const provider = await startProvider();
         const stop = provider.stop;
         vi.spyOn(provider, "stop").mockImplementation(async () => {
           await stop();
-          observation.monitorStopped = true;
+          observation.stopped();
         });
         await emitMattermostChannelPost(provider.socket, {
           id: "owned-cleanup",
           message: "cleanup",
         });
         await vi.waitFor(() => expect(mockState.dispatchInboundMessage).toHaveBeenCalledOnce());
-        observation.databaseCreated = (await fs.stat(observation.databasePath)).isFile();
-        if (fail) {
-          observation.deliberateFailure = true;
-          throw new Error("deliberate retry fixture test failure");
-        }
+        await observation.finish(
+          fail ? new Error("deliberate retry fixture test failure") : undefined,
+        );
       });
     }
 
@@ -1134,29 +1094,5 @@ describe("mattermost inbound user posts", () => {
       receiveBeforeCleanup(false));
     it.fails("closes its database before removing a failed fixture", () =>
       receiveBeforeCleanup(true));
-
-    afterAll(async () => {
-      try {
-        expect(observations).toHaveLength(2);
-        expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
-        expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([
-          false,
-          true,
-        ]);
-        for (const entry of observations) {
-          expect(entry.databaseCreated).toBe(true);
-          expect(entry.monitorStopped).toBe(true);
-          expect(entry.removalsAfterClose).toEqual([true]);
-          expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
-          await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
-        }
-      } finally {
-        vi.restoreAllMocks();
-        for (const entry of observations) {
-          await closeDatabase(entry.databasePath);
-          await remove(entry.root, { recursive: true, force: true });
-        }
-      }
-    });
   });
 });
