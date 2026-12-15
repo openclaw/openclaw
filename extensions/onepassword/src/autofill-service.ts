@@ -599,7 +599,12 @@ export class AutofillService {
     return latest.key;
   }
 
-  async checkStatus(id: string, scope: string, opened: boolean, authority: AutofillAuthority) {
+  async checkStatus(
+    id: string,
+    scope: string,
+    opened: boolean,
+    authority: AutofillAuthority & { automatic?: boolean },
+  ) {
     const record = await this.request(id, scope, authority);
     if (record.followUpUsed && record.status.state === "pending") {
       return {
@@ -624,7 +629,7 @@ export class AutofillService {
         guidance: "A status checker is already running for this request.",
       };
     }
-    const pending = this.pollRequest(record, authority);
+    const pending = this.pollRequest(record, authority, authority.automatic === true);
     this.checkers.set(id, pending);
     try {
       return await pending;
@@ -633,7 +638,11 @@ export class AutofillService {
     }
   }
 
-  private async pollRequest(initial: AutofillRequest, authority: AutofillAuthority) {
+  private async pollRequest(
+    initial: AutofillRequest,
+    authority: AutofillAuthority,
+    automatic: boolean,
+  ) {
     const id = initial.request.id;
     const record = await this.serialize(initial.connectionPath, async () => {
       // The initiating lookup may predate disconnect or another checker's final
@@ -668,7 +677,12 @@ export class AutofillService {
       };
     }
     if (record.pollingEnded) {
-      // After the automatic window, an explicit user acknowledgement permits exactly one check.
+      if (automatic) {
+        return {
+          ...publicRequest(record),
+          guidance: "Automatic checks stopped. Confirm approval to check once more.",
+        };
+      }
       const final = await this.checkOnce(record, authority);
       return {
         ...publicRequest(final),

@@ -908,3 +908,17 @@ it("does not restart an interrupted card window from chat", async () => {
   expect((await s.requests.lookup("request"))?.openedAt).toBe(0);
   expect(s.delays).toEqual([10000]);
 });
+
+it("reserves a late check for explicit confirmation, not the scheduled card job", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  await s.service.noteApprovalOpened("request", "chat", authority);
+  s.advance(121_000);
+  const scheduled = { ...authority, automatic: true };
+  await s.service.checkStatus("request", "chat", true, scheduled);
+  expect(s.extension.getAccessRequestStatus).not.toHaveBeenCalled();
+  expect((await s.service.approval("request", "chat", authority)).state).toBe("checkingStopped");
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect(s.extension.getAccessRequestStatus).toHaveBeenCalledOnce();
+});

@@ -190,7 +190,7 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
             delayMs: 0,
             async run() {
               try {
-                const checker = { signal, assertCurrent: retained.assertCurrent };
+                const checker = { signal, assertCurrent: retained.assertCurrent, automatic: true };
                 const result = await service.checkStatus(input.requestId, scope, true, checker);
                 const multiple =
                   result.state === "resolved" &&
