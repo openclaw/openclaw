@@ -1169,8 +1169,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const second = makeConversation("agent:main:second", "second");
     const third = makeConversation("agent:main:third", "third");
     const refused = makeConversation("agent:main:refused", "refused");
+    const cooling = makeConversation("agent:main:cooling", "cooling");
     const resumed = makeConversation("agent:main:resumed", "resumed");
-    for (const other of [second, refused, resumed, third]) {
+    for (const other of [second, refused, cooling, resumed, third]) {
       await seedConversation(other.scope, "Summarize");
     }
     await service.dispose();
@@ -1199,14 +1200,18 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       };
       await advance(60);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
-      vi.mocked(utilityCompletion.hasAvailableUtilityCompletionAuth).mockResolvedValueOnce(false);
+      vi.mocked(utilityCompletion.hasAvailableUtilityCompletionAuth)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(undefined);
       await ensureRecap(refused.target);
+      await ensureRecap(cooling.target);
       await advance(14);
       await ensureRecap(resumed.target);
       await ensureRecap(third.target);
       await advance(1);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
-      await vi.waitFor(() => expect(view(refused.scope)?.state).toBe("unavailable"));
+      await vi.waitFor(() => expect(view(cooling.scope)?.state).toBe("unavailable"));
+      expect(view(refused.scope)?.state).toBe("unavailable");
       await advance(13);
       const resolveActive = activeRuns.resolveVisibleActiveSessionRunState;
       vi.spyOn(activeRuns, "resolveVisibleActiveSessionRunState").mockImplementation((params) =>

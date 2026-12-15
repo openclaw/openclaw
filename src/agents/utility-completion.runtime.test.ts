@@ -152,7 +152,8 @@ it.each(["missing", "api", "fallback", "native", "cooldown"] as const)(
             resolveUtilityCompletionRuntimeForAgent({ ...params, preparedAuthStore: store }),
           ).resolves.toBeUndefined();
         }
-        expect(await hasAvailableUtilityCompletionAuth(model)).toBe(credential !== "missing");
+        const expected = credential === "cooldown" ? undefined : credential !== "missing";
+        expect(await hasAvailableUtilityCompletionAuth(model)).toBe(expected);
         expect(release).toHaveBeenCalledOnce();
         if (credential === "api" || credential === "fallback") {
           const policy = prepareOperatorModelPolicy({

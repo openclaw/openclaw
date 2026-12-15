@@ -193,8 +193,15 @@ export type UtilityCompletionRuntimeParams = Pick<
 
 export async function resolveUtilityCompletionRuntimeForAgent(
   params: UtilityCompletionRuntimeParams,
-  preparedModel?: ReturnType<typeof resolveUtilityCompletionForAgent>,
 ): Promise<UtilityCompletionRuntime | undefined> {
+  const runtime = await resolveUtilityRuntime(params);
+  return runtime === "cooldown" ? undefined : runtime;
+}
+
+async function resolveUtilityRuntime(
+  params: UtilityCompletionRuntimeParams,
+  preparedModel?: ReturnType<typeof resolveUtilityCompletionForAgent>,
+): Promise<UtilityCompletionRuntime | "cooldown" | undefined> {
   return await withPluginRuntimeGenerationScope(params, async () => {
     try {
       if (params.isCurrent?.() === false) {
@@ -245,9 +252,10 @@ export async function resolveUtilityCompletionRuntimeForAgent(
       }
       const host = decisions.evaluateEntry(entry, variants, runtime.id);
       const available = decisions.evaluateNative(entry, host, runtime.id);
-      return (available.availability === true ||
-        (preparedModel && available.unavailableReason === "cooldown")) &&
-        decisions.isCurrent()
+      if (available.unavailableReason === "cooldown") {
+        return "cooldown";
+      }
+      return available.availability === true && decisions.isCurrent()
         ? {
             id: runtime.id,
             kind: runtime.kind,
@@ -289,6 +297,7 @@ export async function hasAvailableUtilityCompletionAuth(
       preparedRuntimeAuthModes: snapshot.authModes,
       preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(snapshot),
     };
+    let cooling = false;
     for (const [index, candidate] of candidates.entries()) {
       if (modelPolicy?.allows(candidate) === false) {
         continue;
@@ -301,10 +310,13 @@ export async function hasAvailableUtilityCompletionAuth(
           (candidate.provider === params.provider ? params.authProfileId : undefined),
         agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
       };
-      if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {
+      const runtime = await resolveUtilityRuntime(runtimeParams, prepared);
+      if (runtime === "cooldown") {
+        cooling = true;
+      } else if (runtime) {
         return true;
       }
     }
-    return snapshot.isCurrent() ? false : undefined;
+    return cooling || !snapshot.isCurrent() ? undefined : false;
   });
 }
