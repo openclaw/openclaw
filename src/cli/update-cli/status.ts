@@ -611,6 +611,15 @@ async function inspectUpdateStatus(
               "refused restart recovery",
               () => resolveRefusedRestartRecovery({ run, activeRoot: update.root }),
               undefined,
+              (message) => {
+                if (
+                  !inspectionErrors.some(
+                    (error) => error.section === "service command" && error.message === message,
+                  )
+                ) {
+                  printWarning(`refused restart recovery unavailable: ${message}`);
+                }
+              },
             )
           : undefined;
       const summary = renderUpdateRunSummary(
