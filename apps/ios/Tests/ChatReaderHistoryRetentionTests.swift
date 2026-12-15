@@ -393,7 +393,9 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
                 .map(\.id),
             [a.id, b.id])
         vm.replaceMessages([a, b])
+        let readRevision = vm.fullMessageRevision
         vm.removeCanceledOutboxMessage(a.id)
+        XCTAssertEqual(vm.fullMessageRevision, readRevision)
         XCTAssertEqual(
             snapshot.presentation(current: vm.transcriptMessages, deletionRevision: vm.readerHistoryDeletionRevision)
                 .map(\.id),
