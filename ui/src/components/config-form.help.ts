@@ -1,8 +1,18 @@
 const ABBREVIATION = /(?:\b(?:e\.g|i\.e|etc|vs|cf|approx|incl|min|max|sec|no)|\.\w)\.$/i;
 const DEFAULT_NOTE = /\s*\((?:default|defaults to)\b[^()]*\)/gi;
 const ONE_LINE_CHARS = { beside: 50, full: 80 };
+const WIDE_CHAR =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303e\uff01-\uff60\uffe0-\uffe6]/u;
 
 const plainWords = (text: string) => text.replace(/\([^()]*\)|[^\p{L}\p{N}]/gu, "").toLowerCase();
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const char of text) {
+    width += WIDE_CHAR.test(char) ? 2 : 1;
+  }
+  return width;
+}
 
 function firstSentenceEnd(text: string): number {
   let depth = 0;
@@ -29,6 +39,12 @@ function firstSentenceEnd(text: string): number {
     if ((char === ":" || char === ";") && next === " " && index >= 16) {
       return index;
     }
+    if (char === "。" || char === "！" || char === "？") {
+      return index + 1;
+    }
+    if ((char === "；" || char === "：") && index >= 16) {
+      return index;
+    }
   }
   return text.length;
 }
@@ -53,6 +69,7 @@ export function summarizeConfigHelp(
   }
   return {
     summary,
-    clipped: sentence !== text || summary !== sentence || summary.length > ONE_LINE_CHARS[width],
+    clipped:
+      sentence !== text || summary !== sentence || displayWidth(summary) > ONE_LINE_CHARS[width],
   };
 }

@@ -57,6 +57,17 @@ describe("config field help", () => {
     expect((await openHelp("Mode")).textContent).toBe(LONG_HELP);
   });
 
+  it("shows one sentence and the help button for a Chinese description", async () => {
+    const help =
+      "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文。请仅在调试时临时启用，并在调试结束后禁用，以减少日志中留存的敏感信息。";
+    render({ cacheTrace: { type: "string", title: "缓存跟踪", description: help } });
+    expect(container.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(
+      "缓存跟踪日志设置，用于观察嵌入式运行中的缓存决策和载荷上下文。",
+    );
+    expect(container.textContent).not.toContain("请仅在调试时临时启用");
+    expect((await openHelp("缓存跟踪")).textContent).toBe(help);
+  });
+
   it("offers nothing more when the row already shows all of it", () => {
     render({ mode: { type: "string", title: "Mode", description: "Queue mode for runs." } });
     expect(container.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(
