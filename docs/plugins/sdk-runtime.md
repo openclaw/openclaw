@@ -488,6 +488,8 @@ generations between paired hooks or model attempts. Plugins declaring
 `generationOverlap` also keep their existing admitted consumer custody, so their
 old generation remains callable during replacement. Tool factories retain their
 instance when the turn resolves the tool, before its execution callback runs.
+A factory that returns `null` or `undefined` adds no turn hold of its own.
+It does not release earlier tools or work invoked inside the factory.
 
 A plugin that declares `reload.turnHandover` in `openclaw.plugin.json` lets
 the reload hand those turns over instead: each running turn stops at its next

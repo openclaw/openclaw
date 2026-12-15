@@ -11,6 +11,8 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
+import { getPluginValueInstance, pluginInvocationContext } from "./plugin-instance-scope.js";
+import { PluginInvocationScope } from "./plugin-invocation-scope.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -201,7 +203,12 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
       let failed = false;
       const factoryStartedAt = Date.now();
       try {
-        resolved = entry.factory(ctx);
+        const scope = pluginInvocationContext.getStore();
+        const instance = getPluginValueInstance(entry.factory);
+        resolved =
+          instance && scope instanceof PluginInvocationScope
+            ? scope.resolveToolFactory(instance, () => entry.factory(ctx))
+            : entry.factory(ctx);
       } catch (err) {
         failed = true;
         if (!(isInvalidConfigError(err) && err.diagnosticEmitted)) {
