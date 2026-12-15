@@ -48,6 +48,8 @@ import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js
 
 const DEFAULT_FAILURE_ALERT_AFTER = 1;
 const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
+const REJECTED_API_KEY_HINT =
+  "Check or replace the provider’s API key under Models in the OpenClaw app.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
 
@@ -290,7 +292,7 @@ function resolveRejectedApiKeyHint(error?: string): string | undefined {
   }
   const status = extractErrorHttpStatus(error)?.code;
   return classifySpecificProviderAccessFailure({ message: error, status }) === "api_key_rejected"
-    ? "Check or replace the provider’s API key under Models in the OpenClaw app."
+    ? REJECTED_API_KEY_HINT
     : undefined;
 }
 
@@ -328,6 +330,7 @@ function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
   errorReason?: FailoverReason;
+  providerApiKeyRejected?: true;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
   delivery?: CronDeliveryTrace;
@@ -383,9 +386,10 @@ function buildFailureAlertPayload(params: {
       : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const providerLoginRecovery = signInFailure
-    ? resolveFailureAlertLoginRecovery(params.error)
-    : undefined;
+  const providerLoginRecovery =
+    signInFailure && (!params.providerApiKeyRejected || params.route.mode === "webhook")
+      ? resolveFailureAlertLoginRecovery(params.error)
+      : undefined;
   const accessHint =
     signInFailure &&
     (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
@@ -399,7 +403,9 @@ function buildFailureAlertPayload(params: {
             : []),
         ].join("\n")
       : errorReason === "auth_permanent"
-        ? resolveRejectedApiKeyHint(params.error)
+        ? params.providerApiKeyRejected
+          ? REJECTED_API_KEY_HINT
+          : resolveRejectedApiKeyHint(params.error)
         : undefined;
   const payload: ReplyPayload = {
     text: accessHint ? `${text}\n${accessHint}` : text,
@@ -501,6 +507,7 @@ function maybeEmitFailureAlert(
     status: "error" | "skipped";
     error?: string;
     errorReason?: FailoverReason;
+    providerApiKeyRejected?: true;
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
@@ -545,8 +552,10 @@ function maybeEmitFailureAlert(
       }
       const accessHint =
         params.errorReason === "auth_permanent"
-          ? (resolveFailureAlertLoginRecovery(params.error)?.hint ??
-            resolveRejectedApiKeyHint(params.error))
+          ? params.providerApiKeyRejected
+            ? REJECTED_API_KEY_HINT
+            : (resolveFailureAlertLoginRecovery(params.error)?.hint ??
+              resolveRejectedApiKeyHint(params.error))
           : undefined;
       params.deferredNotifications.push({
         kind: "auto-disabled",
@@ -627,6 +636,7 @@ function maybeEmitFailureAlert(
       job: params.job,
       error: params.error,
       errorReason: params.errorReason,
+      providerApiKeyRejected: params.providerApiKeyRejected,
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: params.consecutiveCount,
       delivery: params.delivery,
@@ -685,6 +695,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      providerApiKeyRejected?: true;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -717,6 +728,7 @@ export function finalizeCronFailureNotifications(
       status: params.result.status,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
+      providerApiKeyRejected: params.result.providerApiKeyRejected,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,

@@ -182,6 +182,7 @@ export type CronRunOutcome = {
   interruptedByRestart?: boolean;
   errorKind?: "delivery-target";
   errorClassification?: CronRunErrorClassification;
+  providerApiKeyRejected?: true;
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
   result?: AutomationResult;

@@ -3,6 +3,7 @@ import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js"
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { readAgentTerminalSnapshot } from "../../agents/agent-terminal-snapshot.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
+import { classifySpecificProviderAccessFailure } from "../../agents/failover/assistant-request-failure-copy.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
@@ -66,7 +67,7 @@ import {
   resolveCronAbortReasonText,
 } from "../service/execution-errors.js";
 import { isCronOneShotContinuationJob } from "../service/one-shot-schedule.js";
-import type { CronAgentExecutionPhaseUpdate } from "../types.js";
+import type { CronAgentExecutionPhaseUpdate, CronRunErrorClassification } from "../types.js";
 import type { CronRunExecutionParams } from "./run-execution.types.js";
 import {
   finalizeCronRun,
@@ -585,8 +586,8 @@ async function runCronIsolatedAgentTurnInTrace(
                   : isCronLaneTimeout
                     ? abortReason()
                     : normalizeCronRunErrorText(err);
-              const errorReason = findErrorProperty(err, (candidate) =>
-                isFailoverError(candidate) ? candidate.reason : undefined,
+              const failover = findErrorProperty(err, (candidate) =>
+                isFailoverError(candidate) ? candidate : undefined,
               );
               outcome = "error";
               outcomeError = error;
@@ -607,6 +608,27 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
+              const errorClassification: CronRunErrorClassification | undefined =
+                err instanceof CronOperatorSourceError
+                  ? { kind: "permanent" }
+                  : err instanceof CronSessionLifecycleClaimError
+                    ? { kind: "session-conflict" }
+                    : interruptedByRestart || lifecycleAbortController.signal.aborted
+                      ? { kind: "aborted" }
+                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+              const finalAttempt = failover?.attempts?.at(-1);
+              const providerApiKeyRejected =
+                !isCronLaneTimeout &&
+                !recoveryClassification?.trim() &&
+                terminalOutcome.stopReason !== "auth-revoked" &&
+                errorClassification?.kind === "reason" &&
+                errorClassification.reason === "auth_permanent" &&
+                finalAttempt?.errorIsProviderDiagnostic &&
+                classifySpecificProviderAccessFailure({
+                  message: finalAttempt.error,
+                  code: finalAttempt.code,
+                  status: finalAttempt.status,
+                }) === "api_key_rejected";
               return prepared.context.withRunSession({
                 status: "error",
                 error,
@@ -622,14 +644,8 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                 interruptedByRestart,
                 rateLimitResetAt: resolveCronRateLimitResetAt(err),
-                errorClassification:
-                  err instanceof CronOperatorSourceError
-                    ? { kind: "permanent" }
-                    : err instanceof CronSessionLifecycleClaimError
-                      ? { kind: "session-conflict" }
-                      : interruptedByRestart || lifecycleAbortController.signal.aborted
-                        ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
+                errorClassification,
+                ...(providerApiKeyRejected ? { providerApiKeyRejected: true as const } : {}),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

@@ -604,6 +604,7 @@ async function executeDetachedCronJob(
     error: res.error,
     errorClassification: res.errorClassification,
     executionStarted: res.executionStarted,
+    providerApiKeyRejected: res.providerApiKeyRejected,
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,
     interruptedByRestart: res.interruptedByRestart,
