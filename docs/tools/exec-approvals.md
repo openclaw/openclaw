@@ -321,11 +321,11 @@ and other approval kinds are unchanged. Setting `true` does not override
 
 Configure each execution host separately using [Approvals CLI](/cli/approvals).
 Gateway/headless hosts and the macOS companion use this setting; Windows
-companion host-native rules are a separate policy surface. Update the execution
-host before relying on the setting. Pending execution approvals retain the
-existing policy-snapshot check: changing the effective value invalidates their
-delayed authority. A pending automation approval cannot mint a new standing
-grant after the host disables permanent grants.
+companion host-native rules are a separate policy surface. Update both the
+Gateway and the execution host before enabling this setting. Changing the
+effective value invalidates pending execution approvals, including one-time
+approvals. A pending automation approval cannot mint a new standing grant
+after the host disables permanent grants.
 
 ### `exec.ask`
 
