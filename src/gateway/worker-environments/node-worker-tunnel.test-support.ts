@@ -1,13 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { vi } from "vitest";
-import {
-  WORKER_PROTOCOL_FEATURES,
-  WORKER_RPC_SET_VERSION,
-} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_PROTOCOL_FEATURES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../../infra/node-commands.js";
 import type { SpawnResult } from "../../process/exec.js";
-import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { NODE_WORKSPACE_DRAIN_COMMAND } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
@@ -28,34 +24,6 @@ export const BUILD = {
 };
 const environmentIdentity = { environmentId: "environment-1", ownerEpoch: 2 };
 const identity = { ...environmentIdentity, sessionId: "session-1" };
-
-export function tunnelLaunchPlan(workspaceDir = "/node/workspace") {
-  return parseWorkerLaunchPlan({
-    version: 4,
-    admission: {
-      ...identity,
-      credential: "worker-credential-fixture",
-      rpcSetVersion: WORKER_RPC_SET_VERSION,
-      handshake: BUILD,
-    },
-    assignment: {
-      agentId: "main",
-      operationalRunInstance: { instanceId: "instance-1", runId: "run-1" },
-      agentRuntimeIdentityToken: "runtime-token",
-      runId: "run-1",
-      turnId: "turn-1",
-      prompt: "inspect",
-      suppressPromptTranscript: true,
-      workspaceDir,
-      modelRef: { provider: "openai", model: "gpt-5.6-luna" },
-      inferenceOptions: {},
-      initialMessages: [],
-      transcript: { baseLeafId: null, nextSeq: 1 },
-      liveEvents: { ackedSeq: 0, nextSeq: 1 },
-      toolAuthority: { allowedToolNames: [] },
-    },
-  });
-}
 
 export function environment(): WorkerEnvironmentRecord {
   return {
