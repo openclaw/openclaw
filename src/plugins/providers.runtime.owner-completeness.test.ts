@@ -1,7 +1,13 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { resolvePreparedProviderRuntimeHandle } from "../agents/runtime-plan/build.js";
+import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
 import * as activationPlanner from "./activation-planner.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -11,6 +17,10 @@ import {
   makePluginLoaderTempDir,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "./plugin-generation-metrics.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import {
   resolveLoadedProviderPluginsForHooks,
@@ -23,6 +33,7 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { setActivePluginRegistry } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
+import { createPluginServiceScheduler } from "./service-scheduler.js";
 import type { ProviderPlugin } from "./types.js";
 
 function fixture(
@@ -120,6 +131,121 @@ afterEach(clearPluginLoaderCache);
 afterAll(cleanupPluginLoaderFixturesForTest);
 
 describe("provider selection registration coverage", () => {
+  it("keeps configured provider allowlist repair for explicit lookups", () => {
+    const [helper, other] = fixture("setup").snapshot.plugins;
+    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [helper!, { ...other!, autoEnableWhenConfiguredProviders: ["other-provider"] }],
+    });
+    const config = {
+      plugins: { allow: ["helper-owner"] },
+      models: {
+        providers: { "other-provider": { baseUrl: "https://fixture.invalid", models: [] } },
+      },
+    };
+    const query = {
+      config,
+      env: {},
+      pluginMetadataSnapshot,
+      providerRefs: ["other-provider"],
+      onlyPluginIds: ["other-owner"],
+    };
+    expect(resolveProviderPluginsForHooks({ ...query, applyAutoEnable: false })).toEqual([]);
+    expect(labels(resolveProviderPluginsForHooks(query))).toEqual(["Other"]);
+    const activated = applyPluginAutoEnable({
+      config,
+      env: query.env,
+      manifestRegistry: pluginMetadataSnapshot.manifestRegistry,
+    });
+    expect(activated.config.plugins?.allow).toContain("other-owner");
+    expect(
+      labels(
+        resolveProviderPluginsForHooks({
+          ...query,
+          onlyPluginIds: undefined,
+          config: activated.config,
+        }),
+      ),
+    ).toEqual(["Other"]);
+  });
+
+  it.each([
+    { caller: "agent", bundled: false },
+    { caller: "scheduled service", bundled: false },
+    { caller: "agent", bundled: true },
+    { caller: "scheduled service", bundled: true },
+  ])(
+    "prepares an active $caller provider without unrelated setup captures (default-on bundled: $bundled)",
+    async ({ caller, bundled }) => {
+      const proof = fixture("setup");
+      const [helper, other] = proof.snapshot.plugins;
+      const snapshot = bundled
+        ? createPluginMetadataSnapshotFixture({
+            plugins: [helper!, { ...other!, origin: "bundled", enabledByDefault: true }],
+          })
+        : proof.snapshot;
+      const root = path.dirname(proof.helperSource);
+      const dependency = path.join(root, "node_modules", "fixture");
+      mkdirSync(dependency, { recursive: true });
+      writeFileSync(
+        path.join(root, "package.json"),
+        '{"name":"helper-owner","dependencies":{"fixture":"1"}}',
+      );
+      writeFileSync(path.join(dependency, "package.json"), '{"name":"fixture"}');
+      for (let i = 0; i < 32; i++) {
+        writeFileSync(path.join(dependency, `${i}.txt`), "unrelated");
+      }
+      const entries = {
+        "helper-owner": { enabled: true, config: {} },
+        ...(!bundled ? { "other-owner": { enabled: true } } : {}),
+      };
+      const loaded = loadOpenClawPlugins({
+        config: { plugins: { entries } },
+        env: {},
+        installRecords: {},
+        activate: false,
+        onlyPluginIds: ["other-owner"],
+        manifestRegistry: snapshot.manifestRegistry,
+      });
+      setActivePluginRegistry(loaded, "provider-capture");
+      const metrics = createPluginGenerationMetrics();
+      const lookup = () =>
+        withPluginGenerationMetrics(
+          metrics,
+          () =>
+            resolvePreparedProviderRuntimeHandle({
+              provider: "other-provider",
+              modelId: "selected-model",
+              config: { plugins: { entries } },
+              metadataSnapshot: snapshot,
+            }).plugin?.label,
+        );
+      const selected: Array<string | undefined> = [];
+      if (caller === "scheduled service") {
+        const clock = createGatewaySchedulerClock();
+        const gateway = createTestGatewayScheduler(clock.clock);
+        const service = createPluginServiceScheduler(gateway).scheduler;
+        try {
+          service.schedule({
+            id: "prepare",
+            delayMs: 1,
+            run: () => {
+              selected.push(lookup());
+            },
+          });
+          await clock.advanceBy(1);
+        } finally {
+          await service.stop();
+          await gateway.stop();
+        }
+      } else {
+        selected.push(lookup());
+      }
+      expect(selected).toEqual(["Other"]);
+      expect(metrics.dependencyFiles).toBe(0);
+      expect(metrics.captures).toBe(0);
+    },
+  );
+
   it.each(["active", "request", "unowned request", "disabled", "replaced"] as const)(
     "uses a %s runtime alias owner only as an independent inspection hint",
     async (state) => {

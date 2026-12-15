@@ -54,6 +54,7 @@ import { pluginInvocationContext } from "./plugin-instance-scope.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginIdScopeSet, normalizePluginIdScope } from "./plugin-scope.js";
 import {
+  getPreparedPluginStateMigrationReadiness,
   readPluginStateMigrationReadiness,
   readPluginStateMigrationReadinessAsync,
 } from "./plugin-state-migration-readiness.js";
@@ -78,6 +79,11 @@ import {
 import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { hasKind } from "./slots.js";
+
+const pendingReadiness = new WeakMap<
+  PluginRegistry,
+  NonNullable<PluginLoadOptions["pendingStateMigrations"]>
+>();
 
 type PluginLoadInput = {
   source: string;
@@ -223,7 +229,11 @@ export function* loadOpenClawPluginsSteps(
   const cacheEnabled = isCachedPluginRegistryLoad(options);
   if (cacheEnabled) {
     const cached = context.cacheState.get(context.cacheKey);
-    if (cached) {
+    const held = cached && pendingReadiness.get(cached);
+    if (
+      cached &&
+      (!held || held === getPreparedPluginStateMigrationReadiness({ env: context.env }))
+    ) {
       maybeThrowOnPluginLoadError(cached, options.throwOnLoadError);
       if (context.shouldActivate) {
         activatePluginRegistry(
@@ -637,10 +647,13 @@ export function* loadOpenClawPluginsSteps(
         trackActivationCleanup,
       );
     }
-    if (
-      cacheEnabled &&
-      !registry.diagnostics.some((diagnostic) => diagnostic.code === "plugin-state-migration")
-    ) {
+    if (cacheEnabled) {
+      if (
+        !options.pendingStateMigrations &&
+        registry.diagnostics.some((diagnostic) => diagnostic.code === "plugin-state-migration")
+      ) {
+        pendingReadiness.set(registry, pending);
+      }
       context.cacheState.set(context.cacheKey, registry);
       if (loaderCacheIdentity.resolvedKey !== context.cacheKey) {
         context.cacheState.set(loaderCacheIdentity.resolvedKey, registry);

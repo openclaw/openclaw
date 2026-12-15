@@ -4,8 +4,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { createGatewayStartupTrace } from "../gateway/server-startup-trace.js";
+import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
@@ -406,6 +409,54 @@ it("records acquisition failure for one plugin and still loads its sibling", () 
     expect(registry.plugins.find((plugin) => plugin.id === first.id)?.status).toBe("error");
     expect(registry.plugins.find((plugin) => plugin.id === second.id)?.status).toBe("loaded");
     expect(registry.providers.map(({ provider }) => provider.label)).toEqual(["Second"]);
+  }));
+
+function pendingMigration(pluginId: string) {
+  return {
+    pluginId,
+    reason: "Retained data needs migration",
+    command: "openclaw doctor --fix",
+    requiresStateMigration: true as const,
+  };
+}
+
+it("separates interleaved callers with different supplied migration snapshots", () =>
+  isolated(async ({ first, options }) => {
+    const blocked = { ...options, pendingStateMigrations: [pendingMigration(first.id)] };
+    const [ready, held] = await Promise.all([
+      loadOpenClawPluginsAsync({ ...options, pendingStateMigrations: [] }),
+      loadOpenClawPluginsAsync(blocked),
+    ]);
+    expect(ready.providers.map(({ provider }) => provider.label)).toEqual(["First", "Second"]);
+    expect(held.providers.map(({ provider }) => provider.label)).toEqual(["Second"]);
+    expect(loadOpenClawPlugins(blocked)).toBe(held);
+  }));
+
+it("reuses unaffected registrations while a migration is pending and admits the owner after Doctor", () =>
+  isolated(async ({ first, options }) => {
+    const env = { ...process.env, OPENCLAW_STATE_DIR: makePluginLoaderTempDir() };
+    const load = { ...options, env };
+    const migration = pendingMigration(first.id);
+    try {
+      await recordDeferredPluginMigrations({ env, pending: [migration] });
+      const held = await loadOpenClawPluginsAsync(load);
+      expect(held.providers.map(({ provider }) => provider.label)).toEqual(["Second"]);
+      const prepare = vi.spyOn(preparation, "preparePluginGenerationArtifact");
+      const repeated = await loadOpenClawPluginsAsync(load);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(repeated).toBe(held);
+      expect(loadOpenClawPlugins(load)).toBe(held);
+      expect(() => loadOpenClawPlugins({ ...load, throwOnLoadError: true })).toThrow();
+      await recordDeferredPluginMigrations({ env, pending: [], resolvedPluginIds: [first.id] });
+      const recovered = await loadOpenClawPluginsAsync(load);
+      expect(recovered.providers.map(({ provider }) => provider.label)).toEqual([
+        "First",
+        "Second",
+      ]);
+      expect(loadOpenClawPlugins(load)).toBe(recovered);
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
   }));
 
 it.each(["synchronous CLI", "cached async"])("loads %s without worker acquisition", (mode) =>

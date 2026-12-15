@@ -20,6 +20,11 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
 import type { PluginLoadOptions } from "./loader-types.js";
+import {
+  hasExplicitManifestOwnerTrust,
+  isActivatedManifestOwner,
+  passesManifestOwnerBasePolicy,
+} from "./manifest-owner-policy.js";
 import { resolvePluginControlPlaneFingerprint } from "./plugin-control-plane-context.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
@@ -219,6 +224,42 @@ export function createProviderRegistryResolver(dependencies: {
     return { ...prepared, loadOptions };
   }
 
+  function needsProviderAutoEnable(
+    params: ProviderResolutionInputs,
+    selection: ReturnType<typeof prepareProviderSelection>,
+  ): boolean {
+    if (params.applyAutoEnable !== undefined) {
+      return params.applyAutoEnable;
+    }
+    const { explicitOwnerPluginIds, manifestRegistry } = selection;
+    const plugins = params.config?.plugins;
+    if (
+      hasExplicitPluginIdScope(params.onlyPluginIds) ||
+      !explicitOwnerPluginIds.length ||
+      !manifestRegistry ||
+      plugins?.allow?.length ||
+      plugins?.deny?.length ||
+      !getLoadedRuntimePluginRegistry({
+        env: params.env,
+        workspaceDir: params.workspaceDir,
+        requiredPluginIds: explicitOwnerPluginIds,
+      })
+    ) {
+      return true;
+    }
+    const normalizedConfig = normalizePluginsConfig(plugins);
+    return explicitOwnerPluginIds.some((id) => {
+      const plugin = manifestRegistry.plugins.find((record) => record.id === id);
+      return (
+        !plugin ||
+        !passesManifestOwnerBasePolicy({ plugin, normalizedConfig }) ||
+        (plugin.origin !== "bundled" &&
+          !hasExplicitManifestOwnerTrust({ plugin, normalizedConfig })) ||
+        !isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config })
+      );
+    });
+  }
+
   function resolveProviderLoadOptions(
     params: ProviderResolutionInputs,
     selection: ReturnType<typeof prepareProviderSelection>,
@@ -273,7 +314,7 @@ export function createProviderRegistryResolver(dependencies: {
         }),
         env: params.env,
         workspaceDir: params.workspaceDir,
-        applyAutoEnable: params.applyAutoEnable ?? true,
+        applyAutoEnable: needsProviderAutoEnable(params, selection),
         discovery: snapshot.discovery,
         manifestRegistry: snapshot.manifestRegistry,
         onlyPluginIds,
@@ -649,7 +690,7 @@ export function createProviderRegistryResolver(dependencies: {
           }
         }
       }
-      if (params.mode === "runtime" && params.applyAutoEnable !== false) {
+      if (params.mode === "runtime" && needsProviderAutoEnable(inputs, selection)) {
         await preparePluginAutoEnableSetup({
           config:
             withActivatedPluginIds({

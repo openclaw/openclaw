@@ -52,6 +52,12 @@ function selectReadiness(options: InstalledPluginIndexStoreOptions) {
   };
 }
 
+export function getPreparedPluginStateMigrationReadiness(
+  options: InstalledPluginIndexStoreOptions,
+) {
+  return selectReadiness(options).pending;
+}
+
 export async function readPluginStateMigrationReadinessAsync(
   options: InstalledPluginIndexStoreOptions,
 ): Promise<readonly DeferredPluginMigration[]> {

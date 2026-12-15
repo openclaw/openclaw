@@ -252,6 +252,7 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     ]),
   );
   const cacheIdentity = {
+    pendingStateMigrations: options.pendingStateMigrations,
     metadataSnapshot: resolveRuntimeBindingCacheId(currentMetadataSnapshot),
     roots,
     devSourceRoot,
