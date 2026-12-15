@@ -557,6 +557,14 @@ async function processEventInQueue(
     case "call.dtmf":
       break;
 
+    case "call.media-failed":
+      if (activeCall.direction !== "outbound" || activeCall.metadata?.mode !== "notify") {
+        effects.push(() =>
+          ctx.trackCallWork(hangUpAfterCarrierError(ctx, activeCall.callId, event.error)),
+        );
+      }
+      break;
+
     case "call.error":
     case "call.ended":
       if (event.type === "call.error" && event.retryable) {
@@ -571,13 +579,6 @@ async function processEventInQueue(
             event.type === "call.ended" && event.reason === "completed" ? "left" : "failed",
           ...(event.type === "call.error" ? { [errorKey]: event.error } : {}),
         };
-      }
-      if (event.type === "call.error" && event.hangup) {
-        const carrierError = event.error;
-        effects.push(() =>
-          ctx.trackCallWork(hangUpAfterCarrierError(ctx, activeCall.callId, carrierError)),
-        );
-        break;
       }
       await finalizeCall({
         ctx,

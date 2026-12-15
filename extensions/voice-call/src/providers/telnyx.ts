@@ -197,9 +197,8 @@ export class TelnyxProvider implements VoiceCallProvider {
       case "streaming.failed":
         return {
           ...baseEvent,
-          type: "call.error",
+          type: "call.media-failed",
           error: `Telnyx media stream failed: ${data.payload?.failure_reason || "no reason given"}`,
-          hangup: true,
         };
 
       default:

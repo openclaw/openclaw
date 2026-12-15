@@ -432,8 +432,16 @@ export class RealtimeCallHandler {
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
           void telephonyBinding.close(reason);
-        } else if (reason === "disconnect" && !initialized) {
-          this.endCallWithoutMedia(callerMeta);
+        } else if (
+          reason === "disconnect" &&
+          !initialized &&
+          providerName === "telnyx" &&
+          !this.closing
+        ) {
+          this.trackShutdownWork(
+            this.reportMissingMedia(callerMeta.callId),
+            this.terminationAttempts,
+          );
         }
       });
 
@@ -558,22 +566,14 @@ export class RealtimeCallHandler {
     return { token, streamUrl };
   }
 
-  private endCallWithoutMedia(session: StreamSessionRequest): void {
-    if (session.providerName !== "telnyx" || this.closing) {
-      return;
-    }
-    const callId = session.callId;
-    console.warn(
-      `[voice-call] Realtime stream closed before media attached callId=${callId}; ending the call`,
-    );
-    const attempt = this.manager.endCall(callId, { reason: "error" }).then((result) => {
-      if (!result.success) {
-        console.warn(
-          `[voice-call] Failed to end call without media callId=${callId}: ${result.error ?? "unknown error"}; call remains active`,
-        );
-      }
+  private async reportMissingMedia(callId: string): Promise<void> {
+    await this.manager.processEvent({
+      id: randomUUID(),
+      type: "call.media-failed",
+      callId,
+      timestamp: Date.now(),
+      error: "Realtime stream closed before media attached",
     });
-    this.trackShutdownWork(attempt, this.terminationAttempts);
   }
 
   private consumeStreamToken(token: string): StreamSessionRequest | null {

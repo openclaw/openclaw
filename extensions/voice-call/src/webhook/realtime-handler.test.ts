@@ -431,10 +431,9 @@ describe("RealtimeCallHandler path routing", () => {
     ["telnyx", true],
     ["twilio", false],
   ] as const)(
-    "ends a %s call whose stream closes before media attaches: %s",
-    async (providerName, ends) => {
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      const { handler, endCall, createBridge } = makeCallHarness();
+    "reports a %s stream closing before media attaches: %s",
+    async (providerName, reportsFailure) => {
+      const { handler, processEvent, endCall, createBridge } = makeCallHarness();
       handler.setPublicUrl("https://public.example/voice/webhook");
       const session = handler.issueStreamSession({
         providerName,
@@ -455,11 +454,14 @@ describe("RealtimeCallHandler path routing", () => {
       ws.close();
       await serverSocketClosed;
 
-      if (ends) {
-        expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "error" });
+      if (reportsFailure) {
+        expect(processEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ callId: "call-1", type: "call.media-failed" }),
+        );
       } else {
-        expect(endCall).not.toHaveBeenCalled();
+        expect(processEvent).not.toHaveBeenCalled();
       }
+      expect(endCall).not.toHaveBeenCalled();
       expect(createBridge).not.toHaveBeenCalled();
     },
   );

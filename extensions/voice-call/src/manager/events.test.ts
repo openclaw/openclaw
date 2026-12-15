@@ -466,6 +466,24 @@ describe("processEvent (functional)", () => {
     });
   });
 
+  it("keeps outbound notification playback alive when realtime media fails", async () => {
+    const hangupCall = vi.fn(async () => {});
+    const { ctx, call, send } = fixture(
+      {
+        provider: "telnyx",
+        direction: "outbound",
+        state: "speaking",
+        metadata: { mode: "notify" },
+      },
+      { provider: createProvider({ name: "telnyx", hangupCall }) },
+    );
+
+    await send({ type: "call.media-failed", error: "stream closed" });
+
+    expect(hangupCall).not.toHaveBeenCalled();
+    expect(ctx.activeCalls.get(call.callId)?.state).toBe("speaking");
+  });
+
   it("hangs up a call the carrier still holds before closing its record", async () => {
     const work: Promise<unknown>[] = [];
     const activeAtHangup: boolean[] = [];
@@ -484,10 +502,9 @@ describe("processEvent (functional)", () => {
 
     await expect(
       send({
-        type: "call.error",
+        type: "call.media-failed",
         providerCallId: "provider-1",
         error: "Telnyx media stream failed: connection_failed",
-        hangup: true,
       }),
     ).resolves.toEqual({ kind: "processed" });
     await Promise.all(work);
@@ -518,10 +535,9 @@ describe("processEvent (functional)", () => {
       },
     );
     const failed = event({
-      type: "call.error",
+      type: "call.media-failed",
       providerCallId: "provider-1",
       error: "Telnyx media stream failed: connection_failed",
-      hangup: true,
     });
 
     await expect(processEvent(ctx, failed)).resolves.toEqual({ kind: "processed" });
@@ -564,10 +580,9 @@ describe("processEvent (functional)", () => {
     );
 
     await send({
-      type: "call.error",
+      type: "call.media-failed",
       providerCallId: "provider-1",
       error: "Telnyx media stream failed: connection_failed",
-      hangup: true,
     });
     startMaxDurationTimer({
       ctx,
@@ -954,10 +969,9 @@ describe("processEvent (functional inbound calls)", () => {
     });
     const streamFailed = (callId: string): NormalizedEvent => ({
       ...eventBase(callId, "evt-stream-failed"),
-      type: "call.error",
+      type: "call.media-failed",
       providerCallId: "call-control-1",
       error: "Telnyx media stream failed: connection_failed",
-      hangup: true,
     });
     return { ctx, work, streamFailed };
   }

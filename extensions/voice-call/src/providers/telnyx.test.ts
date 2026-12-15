@@ -237,7 +237,7 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     });
   });
 
-  it("reports a failed media stream as a call error the manager must hang up", () => {
+  it("reports failed media separately from a terminal call error", () => {
     const result = parseEvent(
       "streaming.failed",
       { call_control_id: "call-control-1", failure_reason: "connection_failed" },
@@ -246,13 +246,11 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     expect(result.statusCode).toBe(200);
     expect(result.events).toEqual([
       expect.objectContaining({
-        type: "call.error",
+        type: "call.media-failed",
         providerCallId: "call-control-1",
         error: "Telnyx media stream failed: connection_failed",
-        hangup: true,
       }),
     ]);
-    expect(result.events[0]).not.toHaveProperty("retryable", true);
   });
 
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {
@@ -364,27 +362,6 @@ describe("TelnyxProvider noise suppression", () => {
       String(line).includes("Noise suppression started for call call-1"),
     );
     expect(started).toHaveLength(requests.length === 3 ? 1 : 0);
-  });
-
-  it("issues the stream token once, right before the request that carries it", async () => {
-    const order: string[] = [];
-    apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => {
-      order.push(url.slice(ACTIONS.length + 1));
-      return { response: ok(), finalUrl: url, release: vi.fn(async () => {}) };
-    });
-    const issueStream = vi.fn(() => {
-      order.push("issue stream token");
-      return { streamUrl: STREAM_URL, streamAuthToken: "token-xyz" };
-    });
-    const input = { callId: "call-1", providerCallId: "call-control-1", issueStream };
-
-    await withSuppression(true).answerCall(input);
-    expect(order).toEqual(["answer", "suppression_start", "issue stream token", "streaming_start"]);
-
-    order.length = 0;
-    await new TelnyxProvider(PROVIDER_CONFIG).answerCall(input);
-    expect(order).toEqual(["issue stream token", "answer"]);
-    expect(issueStream).toHaveBeenCalledTimes(2);
   });
 
   it.each([

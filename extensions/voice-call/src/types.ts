@@ -62,12 +62,8 @@ export type NormalizedEvent = {
   | { type: "call.dtmf"; digits: string }
   | { type: "call.amd"; answeredBy: string }
   | { type: "call.ended"; reason: EndReason }
-  | {
-      type: "call.error";
-      error: string;
-      retryable?: boolean | undefined;
-      hangup?: boolean | undefined;
-    }
+  | { type: "call.error"; error: string; retryable?: boolean | undefined }
+  | { type: "call.media-failed"; error: string }
 );
 
 const CallDirectionSchema = z.enum(["outbound", "inbound"]);

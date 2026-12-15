@@ -274,11 +274,14 @@ to turn it on.
 - If the answer or the later stream start fails, Voice Call hangs up instead of leaving the caller on a silent line. An answer failure can mean Telnyx answered but its response never arrived, so the hangup is best effort.
 - The setting applies to inbound calls only. Outbound dial requests are unchanged, and calls without media streaming are unaffected.
 
-With or without noise suppression, a realtime Telnyx call that is answered but
-never gets its media ends instead of leaving the caller on a silent line: Voice
-Call hangs up when Telnyx reports `streaming.failed`, and when the stream
-socket closes before any call media attaches. If Telnyx rejects that hangup,
-the call stays active, so `maxDurationSeconds` still ends it.
+For inbound calls and outbound conversations, Voice Call hangs up if Telnyx
+reports `streaming.failed` or the socket closes before audio connects. This
+applies with or without noise suppression. If Telnyx rejects the hangup, the
+call stays active and the call duration timer can try again.
+
+For outbound calls in `notify` mode, Telnyx plays the message independently
+of the realtime stream. A stream failure leaves playback and the usual
+hangup delay in place.
 
 ### Tool policy
 
