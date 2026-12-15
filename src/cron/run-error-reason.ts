@@ -3,19 +3,12 @@ import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import {
-  classifyOAuthRefreshFailure,
-  classifyOAuthRefreshFailureError,
-} from "../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveFailoverReasonFromError } from "../agents/failover-error.js";
-import { classifySpecificProviderAccessFailure } from "../agents/failover/assistant-request-failure-copy.js";
-import type { FailoverError } from "../agents/failover/error.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import { resolveAgentRunErrorLifecycleFields } from "../agents/run-termination.js";
 import { resolveSessionEventTerminalOutcome } from "../auto-reply/reply/session-event-terminal.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
-import type { CronAuthRecovery, CronRunErrorClassification } from "./types.js";
+import type { CronRunErrorClassification } from "./types.js";
 
 export function resolveCronAgentTerminalOutcome(params: {
   phase: "end" | "error";
@@ -69,38 +62,6 @@ export function resolveCronAgentErrorClassification(
       return failureClassification ?? { kind: "reason", reason: reason ?? "unknown" };
   }
   return terminal.reason satisfies never;
-}
-
-export function resolveCronAuthRecovery(
-  error: FailoverError | string | undefined,
-): CronAuthRecovery {
-  const failover = typeof error === "string" ? undefined : error;
-  const attempt = failover?.attempts?.at(-1);
-  if (failover?.attempts && !attempt?.errorIsProviderDiagnostic) {
-    return { kind: "none" };
-  }
-  const selected = attempt ?? failover;
-  const diagnostic =
-    typeof error === "string" ? error : attempt ? attempt.error : failover?.rawError;
-  const oauthText = failover && !attempt ? failover.message : diagnostic;
-  const structuredOAuth = failover && !attempt ? classifyOAuthRefreshFailureError(failover) : null;
-  const oauth = structuredOAuth?.reason
-    ? structuredOAuth
-    : oauthText
-      ? classifyOAuthRefreshFailure(oauthText)
-      : null;
-  if (oauth?.reason) {
-    return { kind: "oauth", provider: oauth.provider, reason: oauth.reason };
-  }
-  const status =
-    selected?.status ?? (diagnostic ? extractErrorHttpStatus(diagnostic)?.code : undefined);
-  return classifySpecificProviderAccessFailure({
-    message: diagnostic,
-    status,
-    code: selected?.code,
-  }) === "api_key_rejected"
-    ? { kind: "api-key-rejected" }
-    : { kind: "none" };
 }
 
 export function resolveCronRunErrorReason(

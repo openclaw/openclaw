@@ -23,7 +23,7 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
-import { resolveCronAuthRecovery } from "../run-error-reason.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,

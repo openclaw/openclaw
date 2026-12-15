@@ -54,12 +54,12 @@ import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
+import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
-  resolveCronAuthRecovery,
 } from "../run-error-reason.js";
 import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
