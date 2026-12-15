@@ -194,6 +194,8 @@ export async function prepareUpdate(params: {
   let trialTarget: string | undefined;
   let rollbackRoot: string | undefined;
   let layoutRebuilt = false;
+  const selectsRollback = async (root: string) =>
+    (await fs.realpath(gitReleaseSlot(prefix))) === (await fs.realpath(root));
   let gitCheckout: string | undefined;
   const discardBuild = async (root: string) => {
     if (gitCheckout) {
@@ -669,6 +671,9 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving, env);
+      if (rollbackRoot && !(await selectsRollback(rollbackRoot))) {
+        return await fail("release-selection-mismatch", "The build changed. Retry the update.");
+      }
       const pending = { runId, previous, version, buildId, acceptCapabilities };
       let syncFailed = false;
       try {
@@ -713,9 +718,7 @@ export async function prepareUpdate(params: {
         await discardBuild(candidateRoot);
       }
       if (rollbackRoot && !layoutRebuilt) {
-        const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(() => null);
-        const rebuilt = await fs.realpath(rollbackRoot).catch(() => undefined);
-        layoutRebuilt = rebuilt === selected;
+        layoutRebuilt = await selectsRollback(rollbackRoot).catch(() => false);
         if (!layoutRebuilt) {
           await discardBuild(rollbackRoot);
         }

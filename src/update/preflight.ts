@@ -9,6 +9,7 @@ import {
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
+import { readLoadedLaunchAgentState } from "../daemon/launchd-runtime.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -18,6 +19,7 @@ import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-fil
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -61,6 +63,33 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
   };
 }
 
+export async function assertServiceUsesLauncher(prefix: string, env: NodeJS.ProcessEnv) {
+  const systemd = process.platform === "linux";
+  const options = { requireEffective: true, requireLoaded: true };
+  const saved = await (
+    systemd
+      ? readSystemdServiceCommandLocation(env).then((r) => ("command" in r ? r.command : null))
+      : resolveGatewayService().readCommand(env, options)
+  ).catch(ignoreNonCleanupCommandError);
+  const releases = path.join(prefix, "releases");
+  const loaded =
+    process.platform === "darwin"
+      ? await readLoadedLaunchAgentState(env).catch(ignoreNonCleanupCommandError)
+      : null;
+  for (const command of [loaded?.command, saved]) {
+    const pinned = command && (await findPinnedGatewayReleaseEntry(command, releases));
+    if (command && pinned) {
+      const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      throw new UpdatePreMutationError(
+        "service-pins-release",
+        systemd
+          ? `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${launcher} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`
+          : `The service starts ${pinned} directly. Set it to start ${launcher} with the same arguments, reload the service and retry the update. Nothing was staged and no restart was requested.`,
+      );
+    }
+  }
+}
+
 export async function preflight(params: {
   target: UpdateTarget;
   runningRoot: string;
@@ -70,12 +99,8 @@ export async function preflight(params: {
   env?: NodeJS.ProcessEnv;
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
-  const env = params.env ?? process.env;
-  const refuse = (reason: string, message: string): PreflightResult => ({
-    ok: false,
-    reason,
-    message,
-  });
+  const { node = process.execPath, env = process.env } = params;
+  const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
   let reason = "prefix-not-writable";
   try {
     const ancestor = await existingAncestor(params.prefix);
@@ -90,38 +115,20 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    const systemd = process.platform === "linux";
-    if (systemd || params.target.kind === "git") {
+    if (process.platform === "linux" || params.target.kind === "git") {
       reason = "service-pins-release";
-      const options = { requireEffective: true, requireLoaded: true };
-      const command = await (
-        systemd
-          ? readSystemdServiceCommandLocation(env).then((r) => ("command" in r ? r.command : null))
-          : resolveGatewayService().readCommand(env, options)
-      ).catch(ignoreNonCleanupCommandError);
-      const releases = path.join(params.prefix, "releases");
-      const pinned = command && (await findPinnedGatewayReleaseEntry(command, releases));
-      if (command && pinned) {
-        const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
-        return refuse(
-          reason,
-          systemd
-            ? `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${launcher} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`
-            : `The service starts ${pinned} directly. Change it to start ${launcher} with the same arguments, then retry the update. Nothing was staged and no restart was requested.`,
-        );
-      }
+      await assertServiceUsesLauncher(params.prefix, env);
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
-    const node = params.node ?? process.execPath;
+    const probe = (argv: string[], timeoutMs = 10_000) =>
+      runCommandWithTimeout(argv, { env, timeoutMs, killProcessTree: true });
     const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
     if (params.target.kind === "git" || bun) {
       reason = "missing-tool";
       const tool = params.target.kind === "git" ? "git" : "npm";
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
-      );
+      const args = tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"];
+      const result = await probe(args);
       if (result.code !== 0) {
         return refuse(
           reason,
@@ -132,11 +139,7 @@ export async function preflight(params: {
     if (params.target.kind === "git") {
       reason = "dirty";
       const checkout = params.checkoutToCheck ?? params.runningRoot;
-      const status = await runCommandWithTimeout(gitCleanCheckArgs(checkout), {
-        env,
-        timeoutMs: 30_000,
-        killProcessTree: true,
-      });
+      const status = await probe(gitCleanCheckArgs(checkout), 30_000);
       let changes = status.stdout.trim().split("\n").filter(Boolean);
       if (changes.includes("?? .openclaw-launcher")) {
         const marker = await fs
@@ -156,10 +159,8 @@ export async function preflight(params: {
     let engine = params.target.engines?.node;
     if (params.target.kind === "package" && !params.target.engines) {
       reason = "target-metadata-unavailable";
-      const metadata = await runCommandWithTimeout(
-        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
-      );
+      const args = resolveNpmCommand(["view", params.target.spec, "engines", "--json"]);
+      const metadata = await probe(args, 30_000);
       if (metadata.code !== 0) {
         return refuse(
           reason,
@@ -182,11 +183,7 @@ export async function preflight(params: {
         );
       }
     } else {
-      const runtime = await runCommandWithTimeout([node, "--version"], {
-        env,
-        timeoutMs: 10_000,
-        killProcessTree: true,
-      });
+      const runtime = await probe([node, "--version"]);
       if (
         runtime.code !== 0 ||
         (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))

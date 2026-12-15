@@ -3,9 +3,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as launchd from "../daemon/launchd-exec.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as service from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
@@ -15,14 +17,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("refuses a stopped task bound directly to a nested Git release", async () => {
+it.each(["win32", "darwin"])("refuses a pinned idle %s service", async (platform) => {
   await withOpenClawTestState({ label: "update-task" }, async ({ root }) => {
     const checkout = path.join(root, "releases/old/lib/node_modules/openclaw");
     const entry = path.join(checkout, "dist/index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
     await fs.writeFile(entry, "");
-    vi.stubGlobal("process", { ...process, platform: "win32" });
-    const readCommand = async () => ({ programArguments: ["node.exe", entry, "gateway"] });
+    vi.stubGlobal("process", { ...process, platform });
+    const launcher = path.join(root, "openclaw-launcher.mjs");
+    const saved = platform === "darwin" ? launcher : entry;
+    const readCommand = async () => ({ programArguments: ["node", saved, "gateway"] });
+    vi.spyOn(launchd, "execLaunchctl").mockImplementation(async ([, target]) =>
+      nativeExit(
+        `${target} = {\n\tstate = not running\n\tpath = /gateway.plist\n\tprogram = /usr/bin/node\n\targuments = {\n\t\t/usr/bin/node\n\t\t${entry}\n\t\tgateway\n\t}\n}`,
+      ),
+    );
     vi.spyOn(service, "resolveGatewayService").mockReturnValue(
       createMockGatewayService({ readCommand }),
     );
@@ -33,7 +42,7 @@ it("refuses a stopped task bound directly to a nested Git release", async () => 
     });
     expect(result).toMatchObject({
       reason: "service-pins-release",
-      message: expect.stringContaining(path.join(root, "openclaw-launcher.mjs")),
+      message: expect.stringContaining(launcher),
     });
   });
 });

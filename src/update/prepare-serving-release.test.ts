@@ -52,10 +52,8 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
   await git("config", "user.email", "prepare@example.invalid");
   await git("config", "user.name", "Prepare Fixture");
-  await fs.writeFile(
-    path.join(fixture.checkout, ".gitignore"),
-    "dist/\nsteps.txt\nui-builds.txt\n",
-  );
+  const ignores = "dist/\nsteps.txt\nui-builds.txt\n";
+  await fs.writeFile(path.join(fixture.checkout, ".gitignore"), ignores);
   if (nested) {
     await git("rm", "src/update/check-release.ts");
     await fs.appendFile(
@@ -98,9 +96,7 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
   }
   await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: targetVersion }));
   if (nested) {
-    await fs.mkdir(path.join(fixture.checkout, "src", "update"), { recursive: true });
-    await fs.writeFile(path.join(fixture.checkout, "src", "update", "check-release.ts"), "");
-    await git("add", "src/update/check-release.ts");
+    await git("checkout", "HEAD^", "--", "src/update/check-release.ts");
   }
   await git("add", "package.json");
   await git("commit", "-m", "next release");
@@ -579,36 +575,29 @@ describe("preparing the selected Git release", () => {
         await switchLink(path.relative(fixture.prefix, newer));
       }
       await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
-      const previousExit = process.exitCode;
-      try {
-        const options = {
-          runningRoot: fixture.updater,
-          restart: mode === "nested restart",
-          ...(nested ? { channel: "dev" as const } : {}),
-          json: true,
-          storedChannel: "dev",
-        } as const;
-        if (!nested) {
-          await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
-          const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
-          for (const sha of ["a".repeat(40), tag]) {
-            await runReleaseUpdateCli({ ...options, sha });
-            const [rejected] = await listUpdateRunsAsync();
-            expect(rejected?.reason).toBe("no-target");
-            expect(rejected?.before.version).toBeUndefined();
-          }
+      const options = {
+        runningRoot: fixture.updater,
+        restart: mode === "nested restart",
+        channel: nested ? "dev" : undefined,
+        json: true,
+      } as const;
+      if (!nested) {
+        await fixture.git("tag", "-a", "older", "-m", "release", fixture.servingSha);
+        const tag = (await fixture.git("rev-parse", "refs/tags/older")).stdout.trim();
+        for (const sha of ["a".repeat(40), tag]) {
+          const { record } = await pinCommit({ ...options, sha });
+          expect(record?.reason).toBe("no-target");
+          expect(record?.before.version).toBeUndefined();
         }
-        const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
-        await runReleaseUpdateCli({ ...options, sha: fixture.servingSha });
-        expect((await listUpdateRunsAsync())[0]).toMatchObject({
-          reason: "downgrade-confirmation-required",
-          before: { version: targetVersion },
-        });
-        expect(await readTrial()).toBeNull();
-        expect(channelWrite).not.toHaveBeenCalled();
-      } finally {
-        process.exitCode = previousExit;
       }
+      const channelWrite = vi.spyOn(configMutation, "mutateConfigFileWithRetry");
+      const { record } = await pinCommit({ ...options, sha: fixture.servingSha });
+      expect(record).toMatchObject({
+        reason: "downgrade-confirmation-required",
+        before: { version: targetVersion },
+      });
+      expect(await readTrial()).toBeNull();
+      expect(channelWrite).not.toHaveBeenCalled();
     },
   );
 
@@ -1391,34 +1380,36 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each([false, true])("preserves an external selection change (nested %s)", async (nested) => {
-    const fixture = await selectedRelease({ nested });
-    vi.stubEnv("GIT_COMMIT", fixture.targetSha);
-    const rename = fs.rename.bind(fs);
-    let switched = false;
-    vi.spyOn(fs, "rename").mockImplementation(async (source, destination) => {
-      if (!switched && path.basename(String(source)).startsWith(".staging-")) {
-        switched = true;
-        await switchLink(path.relative(fixture.prefix, fixture.updater));
-      }
-      return rename(source, destination);
-    });
-    const run = await createUpdateRunAsync({ trigger: "cli", before: { version: targetVersion } });
-
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot: fixture.updater,
-        runningVersion: targetVersion,
-        channel: "dev",
-        sha: fixture.targetSha,
-        node,
-      }),
-    ).toMatchObject({ status: "failed", reason: "update-failed" });
-    expect(switched).toBe(true);
-    expect(await readTrial()).toBeNull();
-    expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.updater);
-  });
+  it.each(["canonical", "nested", "launcher"])(
+    "preserves an external selection change at %s",
+    async (stage) => {
+      const { prefix, updater, targetSha } = await selectedRelease({
+        nested: stage !== "canonical",
+      });
+      vi.stubEnv("GIT_COMMIT", targetSha);
+      const rename = fs.rename.bind(fs);
+      let switched = false;
+      vi.spyOn(fs, "rename").mockImplementation(async (source, destination) => {
+        const matches =
+          stage === "launcher"
+            ? destination === path.join(prefix, "openclaw-launcher.mjs")
+            : path.basename(String(source)).startsWith(".staging-");
+        if (!switched && matches) {
+          switched = true;
+          await switchLink(path.relative(prefix, updater));
+        }
+        return rename(source, destination);
+      });
+      const { result } = await prepareFromUpdater(updater, targetSha);
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: stage === "launcher" ? "release-selection-mismatch" : "update-failed",
+      });
+      expect(switched).toBe(true);
+      expect(await readTrial()).toBeNull();
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(updater);
+    },
+  );
 
   it("clears a superseded pending trial when the requested target is already serving", async () => {
     const fixture = await selectedRelease();

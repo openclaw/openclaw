@@ -9,6 +9,7 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { gitCommitPrefixesMatch } from "../../infra/git-commit.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
@@ -24,6 +25,7 @@ import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
+import { readBuiltRuntimeCommit } from "../../infra/update-git-runtime.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
@@ -37,8 +39,9 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import { assertServiceUsesLauncher } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
-import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
+import { hasReleaseUpdateOwner, readTrial, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -137,17 +140,27 @@ export async function previewUpdateCommand(params: {
       }
     }
     const env = opts.run?.env ?? process.env;
+    const serving = preflight.gitPin ? await readGitPinInstallation(target.root, env) : null;
     if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
-      await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
-        (error: unknown) => {
-          if (!(error instanceof UpdatePreMutationError)) {
-            throw error;
-          }
-          const { reason, message, failureFacts } = error;
-          preflight.preflightFailures.push({ reason, message, failureFacts });
-          preflight.preflightNotes.push(`Would refuse update: ${message}`);
-        },
-      );
+      const prefix = resolvePrefix(env);
+      const currentPin =
+        opts.sha &&
+        serving?.version &&
+        gitCommitPrefixesMatch(opts.sha, (await readBuiltRuntimeCommit(serving.root)) ?? "") &&
+        (await readTrial(prefix))?.phase !== "pending";
+      try {
+        if (preflight.gitPin && !currentPin) {
+          await assertServiceUsesLauncher(prefix, env);
+        }
+        await assertNoLiveSlotSibling(path.join(prefix, "openclaw"), env);
+      } catch (error) {
+        if (!(error instanceof UpdatePreMutationError)) {
+          throw error;
+        }
+        const { reason, message, failureFacts } = error;
+        preflight.preflightFailures.push({ reason, message, failureFacts });
+        preflight.preflightNotes.push(`Would refuse update: ${message}`);
+      }
     }
     const mode = target.mode;
 
@@ -227,9 +240,6 @@ export async function previewUpdateCommand(params: {
 
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const serving = preflight.gitPin
-      ? await readGitPinInstallation(target.root, opts.run?.env)
-      : null;
     const currentVersion = preflight.gitPin
       ? serving
         ? serving.version
