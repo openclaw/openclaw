@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { PluginInstance } from "../plugins/plugin-instance.js";
 import {
   bindTranscriptionWebSocketAuth,
   createRealtimeTranscriptionWebSocketSession,
@@ -112,6 +113,26 @@ it("checks the actual WebSocket destination before resolving host credentials", 
   );
   await expect(session.connect()).rejects.toThrow("Unexpected transcription WebSocket endpoint");
   expect(resolveKey).not.toHaveBeenCalled();
+});
+
+it("binds the hosted credential to the session behind a plugin wrapper", async () => {
+  const instance = new PluginInstance("transcription");
+  const { session, url, authHeaders } = await setup({
+    headers: { Authorization: "Bearer ambient" },
+  });
+  try {
+    const wrapped = instance.wrap(session);
+    bindTranscriptionWebSocketAuth(
+      wrapped,
+      { endpoint: url, resolveKey: async () => "selected" },
+      () => {},
+    );
+    await wrapped.connect();
+    expect(authHeaders).toEqual(["Bearer selected"]);
+  } finally {
+    session.close();
+    await instance.dispose();
+  }
 });
 
 it("uses host authentication only while the relay is current", async () => {

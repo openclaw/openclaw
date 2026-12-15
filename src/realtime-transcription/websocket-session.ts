@@ -4,6 +4,10 @@ import type WebSocket from "ws";
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { createNodeProxyAgent } from "../infra/net/node-proxy-agent.js";
+import {
+  getPluginOriginalValue,
+  getPluginValueInstance,
+} from "../plugins/plugin-instance-scope.js";
 import { createDebugProxyWebSocketAgent, resolveDebugProxySettings } from "../proxy-capture/env.js";
 import { captureWsEventAsync } from "../proxy-capture/runtime.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
@@ -73,23 +77,23 @@ type HostAuth = {
   endpoint: string;
   resolveKey: () => Promise<string | undefined>;
 };
-const hostAuth = new WeakMap<
-  RealtimeTranscriptionSession,
-  HostAuth & { assertCurrent: () => void }
->();
-
-export function bindTranscriptionWebSocketAuth(
-  session: RealtimeTranscriptionSession,
-  auth: HostAuth,
-  assertCurrent: () => void,
-) {
-  if (!(session instanceof WebSocketRealtimeTranscriptionSession) || hostAuth.has(session)) {
-    throw new Error("Expected a new host transcription WebSocket session");
-  }
-  hostAuth.set(session, { ...auth, assertCurrent });
-}
 
 class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscriptionSession {
+  #hostAuth?: HostAuth & { assertCurrent: () => void };
+
+  static bindHostAuth(
+    session: RealtimeTranscriptionSession,
+    auth: HostAuth,
+    assertCurrent: () => void,
+  ) {
+    const instance = getPluginValueInstance(session);
+    const socket = instance ? (getPluginOriginalValue(session, instance) ?? session) : session;
+    if (!(#hostAuth in socket) || socket.#hostAuth) {
+      throw new Error("Expected a new host transcription WebSocket session");
+    }
+    socket.#hostAuth = { ...auth, assertCurrent };
+  }
+
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
   private closeNotified = false;
@@ -449,7 +453,7 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     const url = await (typeof this.options.url === "function"
       ? this.options.url()
       : this.options.url);
-    const auth = hostAuth.get(this);
+    const auth = this.#hostAuth;
     if (auth) {
       if (typeof url !== "string" || url.split("?", 1)[0] !== auth.endpoint) {
         throw new Error("Unexpected transcription WebSocket endpoint");
@@ -608,6 +612,8 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
     }).catch(() => {});
   }
 }
+
+export const bindTranscriptionWebSocketAuth = WebSocketRealtimeTranscriptionSession.bindHostAuth;
 
 export function createRealtimeTranscriptionWebSocketSession<Event = unknown>(
   options: RealtimeTranscriptionWebSocketSessionOptions<Event>,
