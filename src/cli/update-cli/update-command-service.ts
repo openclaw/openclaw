@@ -16,7 +16,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import { waitForGitReleaseSuccessor } from "../../infra/git-release.js";
 import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
-import { recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { recordUpdateRunPhaseAsync } from "../../infra/update-run-write.async.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import {
   CommandProcessCleanupError,
@@ -34,7 +34,10 @@ import {
 import { tryWriteCompletionCache } from "./shared.js";
 import { createUpdateConfigSnapshot } from "./update-command-config-snapshot.js";
 import { recoverStaleGitListener } from "./update-command-git-stale-listener.js";
-import { recordMutableUpdateSignalPhase } from "./update-command-mutable-signals.js";
+import {
+  recordMutableUpdateSignalPhase,
+  retainMutableUpdateSignalWrite,
+} from "./update-command-mutable-signals.js";
 import { oweServiceDefinitionRefresh, recordOwedUpdateStep } from "./update-command-owed.js";
 import {
   hasRunningGatewayService,
@@ -172,10 +175,17 @@ export async function maybeRestartService(
     params.serviceEnv ?? invocationEnv,
     params.invocationCwd,
   );
-  const recordPhase = (phase: "restarting" | "verifying") => {
+  const recordPhase = async (phase: "restarting" | "verifying") => {
     assertCurrent();
     if (run) {
-      recordUpdateRunPhase(run.runId, phase, undefined, run);
+      await recordUpdateRunPhaseAsync(run.runId, phase, undefined, {
+        ...run,
+        serviceEnv,
+        signal: run.deadline?.signal,
+        assertCurrent,
+        retainSettlement: (completion) => retainMutableUpdateSignalWrite(run, completion),
+      });
+      assertCurrent();
       recordMutableUpdateSignalPhase(run, phase);
     }
   };
@@ -189,7 +199,7 @@ export async function maybeRestartService(
     defaultRuntime[params.opts.json ? "error" : "log"](`Gateway readiness (${stage}): ${reason}`);
   };
   const failed = async (outcome: "failed" | "restart-health-failed" = "failed") => {
-    recordPhase("verifying");
+    await recordPhase("verifying");
     if (!lastVerification) {
       await recordFailedUpdateGatewayState(run, serviceEnv, assertCurrent, params.timeoutMs);
     }
@@ -267,7 +277,7 @@ export async function maybeRestartService(
     return "reconciliation-pending" as const;
   };
   const serviceDefinitionRefused = async (refusal: SystemdServiceStartRefusal) => {
-    recordPhase("verifying");
+    await recordPhase("verifying");
     recordServiceReconciliationWarning(
       activation.result,
       activation.serviceEnv,
@@ -329,7 +339,7 @@ export async function maybeRestartService(
     > & { recoverHealth?: false | "stopped-stale" } = {},
     expectedGatewayVersion = expectedVersion,
   ) => {
-    recordPhase("verifying");
+    await recordPhase("verifying");
     const context = { ...activation, ...opts };
     const verification = await verifyUpdatedGateway({
       ...context,
@@ -470,7 +480,7 @@ export async function maybeRestartService(
     activation.result.mode === "git" &&
     readPackageReleaseSlotSync(activation.result.root ?? "")
   ) {
-    recordPhase("restarting");
+    await recordPhase("restarting");
     const waitStartedAtMs = Date.now();
     const handoff = await waitForGitReleaseSuccessor(activation);
     assertCurrent();
@@ -500,14 +510,14 @@ export async function maybeRestartService(
     let refreshedGatewayHealth: GatewayRestartSnapshot | undefined;
     if (activation.refreshServiceEnv && activation.serviceInstallEnv !== null) {
       try {
-        recordPhase("restarting");
+        await recordPhase("restarting");
         await runUpdatedInstallGatewayCommand(activation, "install");
         if (
           expectedGatewayVersion &&
           (isPackageUpdate || expectedGatewayBuildId) &&
           !(process.platform === "win32" && requiresInstallRootRefresh)
         ) {
-          recordPhase("verifying");
+          await recordPhase("verifying");
           const { health } = await observeUpdateGatewayReadiness({
             ...activation,
             healthOnly: true,
@@ -622,7 +632,7 @@ export async function maybeRestartService(
       if (!preserveDefinition) {
         await createUpdateConfigSnapshot();
       }
-      recordPhase("restarting");
+      await recordPhase("restarting");
       const restart = await runUpdatedInstallGatewayCommand(
         {
           ...activation,

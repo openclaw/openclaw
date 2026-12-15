@@ -55,7 +55,6 @@ function createFixture(selectedVersion = version, split = true) {
   writeSelected();
   const targetSha = commit();
   const validate = (tag = "v" + selectedVersion, target = targetSha) => {
-    // The production caller runs in its target repository for ancestry checks.
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
     try {
       const input = { rootDir: root, repository: "openclaw/openclaw", tag, targetSha: target };

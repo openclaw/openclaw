@@ -511,9 +511,15 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
-    await expect(runCliAgent({ userTurnTranscriptRecorder: recorder })).resolves.toMatchObject({
-      meta: { livenessState: "blocked" },
-    });
+    const handedOff = vi.fn();
+    const beforePrompt = async () => {
+      await Promise.resolve();
+      handedOff();
+    };
+    await expect(
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+    ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
+    expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();

@@ -272,8 +272,7 @@ export function readSessionTranscriptModelContext(
         limits,
       );
     },
-    through,
-    limits,
+    { kind: "model", through, limits },
   );
   return result.found ? result.value : { events: [] };
 }
@@ -296,10 +295,7 @@ export function readSessionTranscriptContextMessages<T>(
         messages.return(undefined);
       }
     },
-    undefined,
-    undefined,
-    undefined,
-    true,
+    { kind: "messages" },
   );
   return result.found ? result.value : read([], undefined);
 }
@@ -315,10 +311,7 @@ export function readSessionTranscriptContextSeed(
       header,
       version,
     }),
-    undefined,
-    undefined,
-    seed,
-    true,
+    { kind: "messages", seed },
   );
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
@@ -326,11 +319,12 @@ export function readSessionTranscriptContextSeed(
 function withTranscriptContextSnapshot<T>(
   scope: SessionTranscriptReadScope,
   read: (snapshot: TranscriptContextSnapshot) => T,
-  through?: TranscriptEntryAnchor,
-  limits?: SessionModelContextLimits,
-  seed?: SessionContextSeedRequest,
-  allowCompacted = limits !== undefined,
+  selection:
+    | { kind: "model"; through?: TranscriptEntryAnchor; limits?: SessionModelContextLimits }
+    | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
+  const { through, limits } = selection.kind === "model" ? selection : {};
+  const seed = selection.kind === "messages" ? selection.seed : undefined;
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -387,8 +381,14 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    transcriptEventModelBytesSql(database.db).as("model_bytes"),
-                    transcriptEventRetainedModelBytesSql(database.db).as("retained_bytes"),
+                    (selection.kind === "model"
+                      ? transcriptEventModelBytesSql(database.db)
+                      : sql.lit(0)
+                    ).as("model_bytes"),
+                    (selection.kind === "model"
+                      ? transcriptEventRetainedModelBytesSql(database.db)
+                      : sql.lit(null)
+                    ).as("retained_bytes"),
                   ])
                   .orderBy("seq", "asc");
             for (const row of iterateSqliteQuerySync(database.db, query)) {
@@ -431,14 +431,15 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              allowCompacted &&
-              !through &&
+              (selection.kind === "messages" || limits !== undefined) &&
               !fence &&
+              (!through || (limits && through.rawSeq === version.rawSeq)) &&
               !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
-                      includeObservedSeqs: limits !== undefined,
+                      kind: selection.kind,
+                      throughEntryId: through?.entryId,
                     })
                 : undefined,
           });

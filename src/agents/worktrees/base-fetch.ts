@@ -16,6 +16,10 @@ import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
 
 const ADVERTISED_HEAD = /^ref: refs\/heads\/(.+)\tHEAD\r?$(?:\n([a-f0-9]{40,64})\tHEAD\r?$)?/mu;
+const remoteProcessOptions = {
+  killProcessTree: true,
+  requireProcessTreeExtinction: true,
+} as const;
 
 export async function fetchRemoteDefault(
   repoRoot: string,
@@ -34,6 +38,7 @@ export async function fetchRemoteDefault(
   }
   const advertised = await runGit(transportRoot, ["ls-remote", "--symref", remote, "HEAD"], {
     ...options,
+    ...remoteProcessOptions,
     timeoutMs: 30_000,
   });
   if (advertised.cleanup === "uncertain") {
@@ -148,7 +153,7 @@ async function fetchDefaultWithIsolatedRefs(
     repoRoot,
     options,
     async (transport) => {
-      const result = await runGit(repoRoot, args, transport);
+      const result = await runGit(repoRoot, args, { ...transport, ...remoteProcessOptions });
       if (result.cleanup === "uncertain") {
         throw new CommandProcessCleanupError();
       }

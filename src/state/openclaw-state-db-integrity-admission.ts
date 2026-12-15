@@ -3,6 +3,7 @@ import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-st
 import {
   getSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
+  readSqliteDatabaseIntegrityVerification,
   revokeSqliteDatabaseAdmissions,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
@@ -39,7 +40,9 @@ function hasStateDatabaseIntegrityAdmission(database: DatabaseSync): boolean {
 
 export function assertStateDatabaseIntegrityOnce(database: DatabaseSync, pathname: string): void {
   if (!hasStateDatabaseIntegrityAdmission(database)) {
-    assertSqliteIntegrity(database, pathname);
+    if (!readSqliteDatabaseIntegrityVerification(database)) {
+      assertSqliteIntegrity(database, pathname);
+    }
     publishSqliteDatabaseAdmission(database, integrityKey, true);
   }
 }

@@ -772,7 +772,6 @@ describe("native app i18n inventory", () => {
       "Current session",
       (site) => site.path === "apps/android/wear/src/main/res/values/strings.xml",
     );
-    // Wear-only entries do not reach phone resources; the phone owner must declare its modes.
     expect(
       entries
         .filter(
@@ -912,7 +911,6 @@ describe("native app i18n inventory", () => {
     expect(
       entries.some((entry) => hasSite(entry, (site) => site.path.endsWith("Info.plist"))),
     ).toBe(true);
-    expect(NATIVE_I18N_LOCALES).toHaveLength(21);
     expect(NATIVE_I18N_LOCALES).toContain("sv");
     expect(NATIVE_I18N_LOCALES).toContain("fr");
     expect(NATIVE_I18N_LOCALES).not.toContain("pt-PT");

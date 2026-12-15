@@ -22,8 +22,8 @@ function indexProbe(f: Fixture, fail = false) {
     `#!/usr/bin/env python3
 import base64,json,os,sys
 args=sys.argv[1:]
-if args and args[0] in ('read-tree','update-index','write-tree'):
- record={'command':args[0],'index':os.environ.get('GIT_INDEX_FILE')}
+if args and args[0] in ('read-tree','update-index','write-tree','cat-file'):
+ record={'command':args[0],'args':args,'index':os.environ.get('GIT_INDEX_FILE')}
  if args==['update-index','-z','--index-info']:
   payload=sys.stdin.buffer.read()
   record['input']=base64.b64encode(payload).decode()
@@ -42,7 +42,10 @@ os.execv(${JSON.stringify(binary)},[${JSON.stringify(binary)},*args])
       readFileSync(calls, "utf8")
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as { command: string; index: string; input?: string }),
+        .map(
+          (line) =>
+            JSON.parse(line) as { command: string; args: string[]; index: string; input?: string },
+        ),
   };
 }
 
@@ -63,6 +66,45 @@ function batches(probe: ReturnType<typeof indexProbe>) {
 }
 
 describePosix("baseline index batches", () => {
+  it("batches merge inputs while preserving real Git results", () => {
+    const count = 24;
+    const paths = Array.from({ length: count }, (_, index) => `docs/merge-${index}.md`);
+    const content = (index: number, first = "first", last = "last") =>
+      `${first} ${index}\n2\n3\n4\n5\n6\n${last} ${index}\n`;
+    const f = createBaselineFixture(cases.make("pr-merge-batches-"), 1, "IMPORTANT", (repo) => {
+      paths.forEach((path, index) => writeFileSync(join(repo, path), content(index)));
+    });
+    paths.forEach((path, index) => writeFileSync(join(f.worktree, path), content(index, "source")));
+    f.prepGit("commit", "-qam", "fix: source merge fixture");
+    f.approve();
+    const source = f.prepGit("rev-parse", "HEAD");
+    paths.forEach((path, index) =>
+      writeFileSync(join(f.repo, path), content(index, "first", "baseline")),
+    );
+    f.git(f.repo, "commit", "-qam", "test: baseline merge fixture");
+    const baseline = f.git(f.repo, "rev-parse", "HEAD");
+    const fork = f.prepGit("merge-base", source, baseline);
+    const inputs = new Set(
+      [fork, source, baseline].flatMap((revision) =>
+        paths.map((path) => f.prepGit("rev-parse", `${revision}:${path}`)),
+      ),
+    );
+    const probe = indexProbe(f);
+    const result = f.run(
+      "prepare-baseline-refresh",
+      ["--expected-head", source, "--baseline", baseline],
+      probe.env,
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    paths.forEach((path, index) => {
+      expect(f.prepGit("show", `HEAD:${path}`)).toBe(content(index, "source", "baseline").trim());
+    });
+    const reads = probe.calls().filter(({ command }) => command === "cat-file");
+    expect(reads.filter(({ args }) => args[1] === "blob" && inputs.has(args[2]!))).toEqual([]);
+    expect(reads.some(({ args }) => args[1] === "--batch-check")).toBe(true);
+    expect(reads.some(({ args }) => args[1] === "--batch")).toBe(true);
+  });
+
   it("preserves real Git tree parity for ordered mixed records", () => {
     const initial: Record<string, string | Buffer> = {
       "docs/edit café.md": "first\n2\n3\n4\nlast\n",

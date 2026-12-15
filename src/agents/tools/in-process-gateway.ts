@@ -52,6 +52,7 @@ import { runWithGatewaySessionSpawnContext } from "./gateway-session-spawn-conte
 import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
+  scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
   sessionMutationCommitGuard?: () => void;
@@ -440,7 +441,9 @@ async function callInProcessGatewayToolBound<T>(
   const caller = getGatewayToolCallerIdentity();
   const assertCallerCurrent = composePreparedOnlySessionSource(caller);
   const agentToolCaller =
-    options.sessionCreation?.via === "spawn" && caller && assertCallerCurrent
+    (options.sessionCreation?.via === "spawn" || options.sessionCreation?.via === "operator") &&
+    caller &&
+    assertCallerCurrent
       ? {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
@@ -459,6 +462,7 @@ async function callInProcessGatewayToolBound<T>(
     {
       method,
       params,
+      scopes: options.scopes,
       agentToolCaller,
       sessionMutationCommitGuard: options.sessionMutationCommitGuard,
       signal: options.signal,
@@ -474,6 +478,9 @@ async function callInProcessGatewayToolBound<T>(
       onExecution: options.onExecution,
       fallback: async (scopes) => {
         const creation = options.sessionCreation;
+        if (creation?.via === "operator") {
+          throw new Error("Creating sessions as the user requires the live in-process Gateway.");
+        }
         if (creation?.childSessionPublication) {
           throw new Error("Automatic public work sessions require the live in-process Gateway.");
         }

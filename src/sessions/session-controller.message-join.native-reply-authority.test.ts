@@ -69,7 +69,10 @@ it.each([
     const config = { session: { store: storePath }, tools: { allow: ["read", "exec"] } };
     setRuntimeConfigSnapshot(config);
     await replaceSessionEntry({ storePath, sessionKey }, { sessionId, updatedAt: 1 });
-    const modelPolicy = prepareOperatorModelPolicy({ cfg: config, policy: {} });
+    const modelPolicy = prepareOperatorModelPolicy({
+      cfg: config,
+      policy: { allow: [`${route.provider}/${route.model}`] },
+    });
     const authority = (profileId: string) =>
       createTestOperatorAuthority({
         profileId,
@@ -256,8 +259,6 @@ it.each([
               caller: incomingCaller,
               config,
               executionSelection: frozenSelection,
-              selectedRoute: route,
-              fallbackAvailability: { kind: "none_configured", source: "inherited" },
             },
           });
           if (scenario !== "owner") {

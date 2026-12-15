@@ -16,7 +16,7 @@ import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
   type UpdateRunNoticeKind,
-} from "../infra/update-run-notice.js";
+} from "../infra/update-run-conversation-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
   recordUpdateRunPhaseAsync as recordUpdateRunPhase,
@@ -25,6 +25,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
+import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
   recordUpdateRunNoticeSkipped,
@@ -105,12 +106,21 @@ export async function createUpdateRunNotifier(
           },
           { env },
         );
-      const message = renderUpdateRunNotice(run, kind);
+      const cfg = getConfig();
+      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const message = renderUpdateRunNotice(
+        run,
+        kind,
+        kind === "finished" && currentTarget.kind !== "none"
+          ? resolveUpdateNoticeDetails(
+              cfg,
+              currentTarget.kind === "internal" ? "internal" : "channel",
+            )
+          : undefined,
+      );
       if (!message) {
         return { delivered: false, owned: false };
       }
-      const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
       const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       if (kind === "finished") {
         const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);

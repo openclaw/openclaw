@@ -39,9 +39,7 @@ public enum ToolDisplayRegistry {
 
     private static let config: ToolDisplayConfig = loadConfig()
 
-    /// Presentation only; invocation identity and stored tool names stay raw.
     public static func displayCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        // Existing native identity is also the icon lookup. Text-only parity must not change that mapping.
         if let name, name.hasPrefix("mcp__"),
            let separator = name.range(of: "__", range: name.index(name.startIndex, offsetBy: 5)..<name.endIndex),
            separator.upperBound < name.endIndex
@@ -51,7 +49,6 @@ public enum ToolDisplayRegistry {
         return self.unwrapDispatcher(name: name, args: args)
     }
 
-    /// src/agents/tool-display-call.ts: only OpenClaw's loopback bridges share its operation wording.
     public static func operationCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
         self.unwrapDispatcher(name: self.localName(name), args: self.decodedArguments(args))
     }
@@ -77,7 +74,6 @@ public enum ToolDisplayRegistry {
     }
 
     private static func decodedArguments(_ args: AnyCodable?) -> AnyCodable? {
-        // Some runtimes retain a JSON string rather than an argument object (web tool-cards.ts:coerceArgs).
         var args = args
         if let raw = args?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
            raw.first == "{" || raw.first == "[",

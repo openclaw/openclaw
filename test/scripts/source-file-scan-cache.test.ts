@@ -28,7 +28,6 @@ async function sourceFixture(files: Record<string, string | Uint8Array>) {
 }
 
 afterEach(async () => {
-  // Native test timeout releases held reads; join them before removing their files.
   await Promise.allSettled(pendingScan ? [pendingScan] : []);
   pendingScan = undefined;
   cleanupTempDirs(tempDirs);

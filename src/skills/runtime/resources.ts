@@ -36,9 +36,9 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
-  skillLibraryRevisionDir,
   SkillTreeDirectoryError,
 } from "../library/bundle.js";
+import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
 import {
   captureSkillLibraryPreparation,

@@ -34,7 +34,6 @@ export function podmanFixture(root: string, tools: string[] = []) {
   }
   const command = (name: string, body: string) =>
     fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  // Synthetic rootless identity; token and config operations still run the real scripts.
   command("id", 'case "$1" in -un) printf "fixture\\n";; *) printf "1000\\n";; esac');
   command("stat", 'case "$2" in %u) echo 1000;; %Lp|%a) echo 700;; *) exit 97;; esac');
   command("uname", "echo Linux");

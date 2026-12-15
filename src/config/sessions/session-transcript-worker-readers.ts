@@ -16,6 +16,7 @@ import type { SessionStoreTargetInventoryRequest } from "./session-store-target-
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydration.types.js";
+import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionHistoryWorkerInput,
@@ -311,7 +312,7 @@ const readers: Readers & ThisType<ReaderContext> = {
         if (
           filterCandidates &&
           Array.isArray(request) &&
-          request.length <= 26 &&
+          request.length <= SESSION_SEARCH_COLD_FILTER_BATCH_SIZE &&
           request.every((key): key is string => typeof key === "string")
         ) {
           return { input: await filterCandidates(request), timeoutMs: 60_000 };

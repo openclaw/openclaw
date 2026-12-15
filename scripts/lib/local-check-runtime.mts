@@ -338,6 +338,9 @@ export function applyLocalTsgoPolicy(
       checkResources,
       "auto",
       boundedTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+      boundedProject === "test" && boundedTsrs
+        ? CI_PARALLEL_MIN_CPUS
+        : DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
     ) ||
     (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(checkResources))
   ) {
@@ -420,6 +423,7 @@ function shouldThrottleLocalChecks(
   hostResources: Resources | undefined,
   defaultMode: LocalCheckMode = "throttled",
   minimumMemoryBytes = DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+  minimumCpuCount = DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS,
 ) {
   if (!isLocalCheckEnabled(env)) {
     return false;
@@ -436,7 +440,7 @@ function shouldThrottleLocalChecks(
   const resolvedHostResources = resolveHostResources(hostResources);
   return (
     resolveCheckMemoryCapacityBytes(resolvedHostResources) < minimumMemoryBytes ||
-    resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
+    resolvedHostResources.logicalCpuCount < minimumCpuCount
   );
 }
 

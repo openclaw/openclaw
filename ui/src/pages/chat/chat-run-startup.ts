@@ -17,18 +17,21 @@ export type ChatRunStartupState =
       runId: string;
       phase: ChatRunStartupPhase;
       waitReason?: "response" | "slot";
+      fallbackModel?: string;
       seq?: number;
     }
   | {
       state: "status";
       runId: string;
       phase: "answer" | "finishing";
+      fallbackModel?: never;
       seq?: number;
     }
   | {
       state: "status";
       runId: string;
       phase: "retrying" | "fallback";
+      fallbackModel?: string;
       retryAt?: number;
       seq: number;
     }
@@ -83,6 +86,15 @@ export function reconcileChatRunStartup(
           ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
           : next.seq <= current.seq))
     ) {
+      return;
+    }
+    if (
+      currentIsStatus &&
+      current.fallbackModel &&
+      nextIsStatus &&
+      (next.phase === "waiting_for_model" || next.phase === "starting_model")
+    ) {
+      host.chatRunStartup = { ...next, fallbackModel: current.fallbackModel };
       return;
     }
     if (next.seq === undefined && current.seq !== undefined) {
