@@ -171,13 +171,22 @@ describe("runCli exit behavior", () => {
         wizard: { securityAcknowledgedAt: "2026-07-13T00:00:00.000Z" },
       }),
     },
+    {
+      name: "resumes setup with a first-agent setup ID",
+      snapshot: validConfig({
+        wizard: {
+          securityAcknowledgedAt: "2026-07-13T00:00:00.000Z",
+          firstAgentSetupId: "bbcc189a-9f8a-4e07-8e34-38ee13cd8012",
+        },
+      }),
+    },
   ])("$name", async ({ snapshot }) => {
     readConfigFileSnapshotMock.mockResolvedValueOnce(snapshot);
     await expect(runBareCli()).resolves.toBeUndefined();
 
     expect(readConfigFileSnapshotMock).toHaveBeenCalledOnce();
-    expect(readLocalOnboardingStateMock).not.toHaveBeenCalled();
     expect(setupWizardCommandMock).toHaveBeenCalledWith({});
+    expect(readLocalOnboardingStateMock).not.toHaveBeenCalled();
     expect(tryRouteCliMock).not.toHaveBeenCalled();
     expect(buildProgramMock).not.toHaveBeenCalled();
   });

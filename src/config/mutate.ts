@@ -53,7 +53,7 @@ import {
   resolveManagedRuntimeEnvBaseline,
 } from "./io.runtime-env.js";
 import { configWriteCommittedSnapshot } from "./io.types.js";
-import { ConfigWritePostCommitError, recoverConfigWriteFailure } from "./io.write-errors.js";
+import { recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
   injectExplicitlySetPaths,
   prepareConfigWriteValues,
@@ -569,7 +569,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               includePath,
               includeHash,
             });
-          let receipt: ReturnType<typeof firstAgentMemoryPublication>;
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
             databaseAccess: params.writeOptions?.databaseAccess,
@@ -600,27 +599,17 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               }
             },
             assertOwnerForRollback: assertScopedOwner,
-            beforeCommit: async () => {
-              await params.writeOptions?.beforeCommit?.();
-              if (params.writeOptions?.databaseAccess !== "none") {
-                receipt = firstAgentMemoryPublication(params.snapshot, nextConfig, writeEnv);
-              }
-            },
+            beforeCommit: params.writeOptions?.beforeCommit,
             assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
-          }).catch(async (error: unknown) => {
-            assertScopedOwner();
-            if (
-              !(error instanceof ConfigWritePostCommitError) ||
-              error.rollbackStatus === "restored"
-            ) {
-              await receipt?.restore();
-            }
-            throw error;
           });
+          const receipt =
+            params.writeOptions?.databaseAccess === "none"
+              ? undefined
+              : firstAgentMemoryPublication(params.snapshot, nextConfig, writeEnv);
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
             assertConfigPathForWrite();
@@ -725,9 +714,8 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                   committedRaw: committedIncludeRaw,
                   pathProof,
                 }),
-              restoreEffects: async () => {
+              restoreEffects: () => {
                 assertScopedOwner();
-                await receipt?.restore();
                 restorePostWriteEnv?.();
               },
             });

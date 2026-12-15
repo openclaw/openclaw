@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentEntries } from "../agents/agent-roster.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import {
-  normalizePluginsConfig,
-  resolveEffectivePluginActivationState,
-} from "../plugins/config-state.js";
+  isBundledManifestOwner,
+  passesManifestOwnerBasePolicy,
+} from "../plugins/manifest-owner-policy.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
+import { defaultSlotIdForKey } from "../plugins/slots.js";
 
+const INITIAL_MEMORY_PLUGINS = ["knowledge", "active-memory"];
 const UNCONFIGURED_CONFIG_IGNORED_KEYS = new Set(["$schema", "meta"]);
 
 function isIncompleteWizardConfig(value: unknown): boolean {
@@ -15,7 +18,10 @@ function isIncompleteWizardConfig(value: unknown): boolean {
     typeof value === "object" &&
     value !== null &&
     !Array.isArray(value) &&
-    Object.keys(value).every((key) => key === "securityAcknowledgedAt" || key === "accessMode")
+    Object.keys(value).every(
+      (key) =>
+        key === "securityAcknowledgedAt" || key === "accessMode" || key === "firstAgentSetupId",
+    )
   );
 }
 
@@ -66,19 +72,20 @@ export async function shouldStartLocalOnboarding(
 }
 
 function isFreshLocalSetup(snapshot: ConfigFileSnapshot): boolean {
+  const source = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
   return (
     !snapshot.exists ||
-    (snapshot.valid &&
-      isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig))
+    (snapshot.valid && !source.wizard?.firstAgentSetupId && isUnconfiguredConfigSource(source))
   );
 }
 
 function hasInitialMemoryChoice(config: OpenClawConfig): boolean {
   const plugins = config.plugins;
   if (
+    config.memory?.search !== undefined ||
     plugins?.slots?.memory !== undefined ||
-    plugins?.entries?.["active-memory"] !== undefined ||
-    plugins?.entries?.knowledge !== undefined ||
+    plugins?.entries?.[defaultSlotIdForKey("memory")] !== undefined ||
+    INITIAL_MEMORY_PLUGINS.some((id) => plugins?.entries?.[id] !== undefined) ||
     plugins?.enabled === false
   ) {
     return true;
@@ -86,15 +93,9 @@ function hasInitialMemoryChoice(config: OpenClawConfig): boolean {
   if (!plugins?.allow?.length && !plugins?.deny?.length) {
     return false;
   }
-  const policy = normalizePluginsConfig(plugins);
-  return ["knowledge", "active-memory"].some(
-    (id) =>
-      !resolveEffectivePluginActivationState({
-        id,
-        origin: "bundled",
-        config: policy,
-        enabledByDefault: true,
-      }).enabled,
+  const normalizedConfig = normalizePluginsConfig(plugins);
+  return INITIAL_MEMORY_PLUGINS.some(
+    (id) => !passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }),
   );
 }
 
@@ -120,7 +121,9 @@ async function supportsFirstAgentMemory(config: OpenClawConfig) {
   }
   const { loadPluginManifestRegistryCore } = await import("../plugins/manifest-registry.js");
   const { plugins } = loadPluginManifestRegistryCore({ config });
-  return ["knowledge", "active-memory"].every((id) => plugins.some((plugin) => plugin.id === id));
+  return INITIAL_MEMORY_PLUGINS.every((id) =>
+    plugins.some((plugin) => plugin.id === id && isBundledManifestOwner(plugin)),
+  );
 }
 
 export async function startFirstAgentMemorySetup(
