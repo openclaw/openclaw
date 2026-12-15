@@ -70,7 +70,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  log.warn(`Git repository has missing ref tips; attempting repair for ${params.cwd}`);
   try {
     const started = performance.now();
     const remainingBudget = () => {
@@ -174,6 +173,7 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         return result;
       }
     }
+    log.warn(`Git repository has missing ref tips; attempting repair for ${params.cwd}`);
     const remoteRefs = new Set<string>();
     for (const row of (await run(["ls-remote", "--heads", "--", params.remote]))
       .trim()
