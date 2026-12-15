@@ -72,6 +72,32 @@ type Diagnostic = {
   context: string[];
 };
 
+function summarizeUnclassifiedBuildFailure(output: string): string[] {
+  const lines = output
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const errors = lines.filter((line) => /error:|fatal:|failed|could not|unable/iu.test(line));
+  return [
+    ...new Set(
+      (errors.length ? errors : lines).slice(-8).map((line) =>
+        line
+          .replace(/\b(?:https?|file):\/\/\S+/giu, "<url>")
+          .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "<email>")
+          .replace(/\b(?:github_pat_|gh[opusr]_)[A-Za-z0-9_]+\b/gu, "<token>")
+          .replace(
+            /\b(token|password|secret|authorization|api[_-]?key|access[_-]?key)\s*[:=].*/giu,
+            "$1=<redacted>",
+          )
+          .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s"'<>()[\]]+/gu, "<path>")
+          .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/gu, "<ip>")
+          .slice(0, 300),
+      ),
+    ),
+  ].map((line) => `xcode-message:${line}`);
+}
+
 export class OperationError extends Error {
   diagnostic: Diagnostic;
   constructor(operation: Operation, code: OperationCode, exitCode?: number, output = "") {
@@ -102,6 +128,11 @@ export class OperationError extends Error {
       this.diagnostic.context.push(
         ...[...new Set(locations)].slice(0, 8).map((location) => `swift-location:${location}`),
       );
+      if (code === "exit" && this.diagnostic.context.length === 0) {
+        this.diagnostic.context.push(...summarizeUnclassifiedBuildFailure(output));
+        if (this.diagnostic.context.length === 0)
+          this.diagnostic.context.push("xcode-output-empty");
+      }
     }
     if (operation === "native-test") {
       const chatFailure = output.match(IOS_RELEASE_CHAT_FAILURE);

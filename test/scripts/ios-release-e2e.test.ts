@@ -1050,6 +1050,36 @@ it("retains bounded Swift build locations without paths or diagnostic contents",
   });
 });
 
+it("redacts unclassified Xcode errors and bounds their retained output", () => {
+  const output =
+    "xcodebuild: error: unavailable input /Users/example/project " +
+    "https://example.com/private user@example.com ghp_123456789 192.0.2.1";
+  const error = new OperationError("native-build", "exit", 65, output);
+  expect(error.diagnostic.context).toEqual([
+    "xcode-message:xcodebuild: error: unavailable input <path> <url> <email> <token> <ip>",
+  ]);
+  for (const value of [
+    "Authorization: Bearer opaque-private-credential",
+    'secret="two private words"',
+  ]) {
+    const secret = new OperationError("native-build", "exit", 65, `xcodebuild: error: ${value}`);
+    expect(secret.diagnostic.context).toEqual([
+      `xcode-message:xcodebuild: error: ${value.startsWith("Authorization") ? "Authorization" : "secret"}=<redacted>`,
+    ]);
+  }
+  const many = new OperationError(
+    "native-build",
+    "exit",
+    65,
+    Array.from({ length: 20 }, (_, index) => `error: ${index} ${"x".repeat(400)}`).join("\n"),
+  );
+  expect(many.diagnostic.context).toHaveLength(8);
+  expect(many.diagnostic.context.every((line) => line.length <= 314)).toBe(true);
+  expect(new OperationError("native-build", "exit", 65).diagnostic.context).toEqual([
+    "xcode-output-empty",
+  ]);
+});
+
 it.each([
   "client-source",
   "client-source-separate-candidate",
