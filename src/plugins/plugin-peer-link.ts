@@ -265,6 +265,7 @@ export async function reconcileRegisteredOpenClawHostLinks(
     /**
      * Set only by Gateway startup: an OpenClaw.app build is the host only when it serves.
      * The app's terminal command can run a newer build than an older pinned service.
+     * Startup preflight has already refused a live Gateway owner (admission.live-owner).
      */
     gatewayStart?: boolean;
     logger?: PluginPeerLinkLogger;
