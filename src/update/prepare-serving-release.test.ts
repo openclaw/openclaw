@@ -9,6 +9,7 @@ import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as configMutation from "../config/mutate.js";
+import { mockSiblingSystemdGateway } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -943,6 +944,59 @@ describe("preparing the selected Git release", () => {
         attempts: 0,
         version: targetVersion,
       });
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["before staging", "at publication"] as const)(
+    "refuses a live sibling Gateway on the release slot %s until it stops",
+    async (observed) => {
+      const { prefix, serving, updater, targetSha } = await selectedRelease();
+      const slot = path.join(prefix, "openclaw");
+      await fs.writeFile(path.join(serving, "dist", "index.js"), "");
+      const sibling = mockSiblingSystemdGateway({
+        prefix,
+        unitDir: path.join(root, ".config/systemd/user"),
+      });
+      sibling.live = observed === "before staging";
+      const publish = updateStore.publishStaging;
+      vi.spyOn(updateStore, "publishStaging").mockImplementation(async (staging) => {
+        const published = await publish(staging);
+        sibling.live ||= observed === "at publication";
+        return published;
+      });
+      const releases = path.join(prefix, "releases");
+      const previousReleases = await fs.readdir(releases);
+      const update = async () => {
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const result = await prepareUpdate({
+          runId,
+          runningRoot: updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: targetSha,
+          node,
+        });
+        return { result, record: await getUpdateRunAsync(runId) };
+      };
+
+      const blocked = await update();
+      expect(blocked.result).toMatchObject({
+        status: "failed",
+        reason: "runtime-artifact-publication",
+        message: expect.stringContaining('Gateway "sibling" still uses this installation.'),
+      });
+      if (observed === "before staging") {
+        expect(blocked.record?.steps.filter(({ step }) => step.startsWith("prepare:"))).toEqual([]);
+      }
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(releases)).toEqual(previousReleases);
+      expect(await fs.realpath(slot)).toBe(serving);
+
+      sibling.live = false;
+      vi.mocked(updateStore.publishStaging).mockImplementation(publish);
+      expect((await update()).result).toMatchObject({ status: "pending" });
+      expect(await readTrial()).toMatchObject({ phase: "pending", version: targetVersion });
+      expect(await fs.realpath(slot)).toBe(serving);
     },
   );
 
