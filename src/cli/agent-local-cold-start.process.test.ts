@@ -31,6 +31,7 @@ import path from "node:path";
 import childProcess from "node:child_process";
 import workerThreads from "node:worker_threads";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 const ledger = process.env.OPENCLAW_TEST_COLD_START_LEDGER;
 const marker = Symbol.for("openclaw.test.coldStartLedger");
 if (ledger && !globalThis[marker]) {
@@ -49,7 +50,11 @@ if (ledger && !globalThis[marker]) {
           seen.add(url);
           const source = result.source;
           const bytes = typeof source === "string" ? Buffer.byteLength(source) : (source?.byteLength ?? 0);
-          record("main-module " + bytes);
+          const relative = path.relative(process.cwd(), fileURLToPath(url));
+          const owner = relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)
+            ? "external"
+            : relative.split(path.sep).slice(0, 3).join("/");
+          record("main-module " + bytes + " " + encodeURIComponent(owner));
         }
         return result;
       },
@@ -146,8 +151,9 @@ it.skipIf(process.platform === "win32")(
         mainModules: 0,
         mainKiB: 0,
       };
+      const moduleOwners = new Map<string, number>();
       for (const line of (await fs.readFile(ledger, "utf8")).trim().split("\n")) {
-        const [at, kind, bytes] = line.split(" ");
+        const [at, kind, bytes, owner = "unknown"] = line.split(" ");
         if (Number(at) > firstRequestAt!) {
           continue;
         }
@@ -160,10 +166,16 @@ it.skipIf(process.platform === "win32")(
         } else if (kind === "main-module") {
           counts.mainModules++;
           counts.mainKiB += Number(bytes) / 1024;
+          const group = decodeURIComponent(owner);
+          moduleOwners.set(group, (moduleOwners.get(group) ?? 0) + 1);
         }
       }
       counts.mainKiB = Math.round(counts.mainKiB);
-      const report = JSON.stringify(counts);
+      const report = JSON.stringify({
+        ...counts,
+        moduleOwners: [...moduleOwners].toSorted(([, a], [, b]) => b - a).slice(0, 12),
+      });
+      console.log(report);
       expect(counts.nodeProcesses, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeProcesses);
       expect(counts.nodeSpawns, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeSpawns);
       expect(counts.workerThreads, report).toBeLessThanOrEqual(COLD_START_BUDGET.workerThreads);
