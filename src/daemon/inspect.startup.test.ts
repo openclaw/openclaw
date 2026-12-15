@@ -713,6 +713,7 @@ describe("inventory projections", () => {
     '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
     'call "C:/npm/openclaw.cmd" status',
     'start "" /min "C:/npm/openclaw.cmd" status',
+    'start "/d" /min "C:/npm/openclaw.cmd" status',
     'start "Nightly check" /d "C:/npm" /b .\\openclaw.cmd status',
     'call "%APPDATA%/npm/openclaw.cmd" status',
     "@call openclaw status",

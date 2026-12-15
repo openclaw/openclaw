@@ -305,19 +305,19 @@ export function detectWindowsServiceExecutionMarker(
       if (!/^@?start$/iu.test(argv[0] ?? "")) {
         return;
       }
-      const words = raw?.match(/"[^"]*"|\S+/gu);
+      const words = raw?.replace(/^@?call\s+/iu, "").match(/"[^"]*"|\S+/gu);
       let title = false;
       let index = 1;
       for (; index < argv.length; index++) {
-        const option = argv[index]!;
-        if (/^\/d$/iu.test(option)) {
-          startDirectory = argv[++index];
-        } else if (/^\/(?:node|affinity|machine)$/iu.test(option)) {
-          index++;
-        } else if (!title && (!option || words?.[index]?.startsWith('"'))) {
+        const option = words?.[index] ?? argv[index]!;
+        if (!title && (!option || option.startsWith('"'))) {
           title = true;
         } else if (!option.startsWith("/")) {
           break;
+        } else if (/^\/d$/iu.test(option)) {
+          startDirectory = argv[++index];
+        } else if (/^\/(?:node|affinity|machine)$/iu.test(option)) {
+          index++;
         }
       }
       argv = argv.slice(index);
