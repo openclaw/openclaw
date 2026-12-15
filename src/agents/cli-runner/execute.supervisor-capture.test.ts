@@ -968,18 +968,20 @@ it("references the streamed Claude row in history without consuming an equal lat
     terminal(text, "native"),
   ]);
   await executePreparedCliRun(context);
-  const page = (messages: unknown[]) =>
-    boundInFlightRunSnapshotForChatHistory({
-      snapshot: projectInFlightRunSnapshot({ chatRunState, runId }),
-      messages,
-      maxBytes: 4096,
-    });
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId });
+  const page = (messages: unknown[], maxBytes = 4096) =>
+    boundInFlightRunSnapshotForChatHistory({ snapshot, messages, maxBytes });
   const earlier = row("earlier");
   expect(page([earlier, row("reply", "other"), steer])?.text).toBe(text + "\n\n" + text);
   expect(page([earlier, row("reply"), steer])).toMatchObject({
     textFromMessage: 1,
     text: "\n\n" + text,
   });
+  // For a short saved reply, the reference costs more than the literal text.
+  const messages = [row("reply"), steer];
+  const exactBytes =
+    Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(snapshot));
+  expect(page(messages, exactBytes)?.text).toBe(text + "\n\n" + text);
 });
 
 it("streams native thinking snapshots and text with supervisor capture disabled", async () => {

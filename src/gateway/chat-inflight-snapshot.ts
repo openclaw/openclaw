@@ -1,8 +1,7 @@
 import type { AgentAssistantSourceReceipt, AgentEventPayload } from "../infra/agent-events.js";
+import { nativeReplySource } from "./chat-native-reply.js";
 import { readChatRunProgressEvents } from "./server-chat-progress-snapshot.js";
 import type { ChatRunPlanSnapshot, ChatRunState } from "./server-chat-state.js";
-
-export const nativeReplySource = Symbol("native reply source");
 
 export type InFlightRunSnapshot = {
   [nativeReplySource]?: AgentAssistantSourceReceipt["nativeReplies"];
