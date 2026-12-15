@@ -233,6 +233,16 @@ it("marks fallback effort levels per route without touching the saved level", ()
         supportsReasoningEffort: false,
         supportedReasoningEfforts: ["high", "xhigh", "max"],
       },
+      thinkingLevelMap: { xhigh: "xhigh" },
+    }),
+    catalogEntry("custom", "chat-template-opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["low", "high"],
+      },
     }),
     catalogEntry("custom", "chat-template", {
       api: "openai-completions",
@@ -276,6 +286,14 @@ it("marks fallback effort levels per route without touching the saved level", ()
     "high?",
     "xhigh?",
     "max?",
+    "ultra",
+  ]);
+  expect(project("chat-template-opted-out")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
     "ultra",
   ]);
   expect(project("chat-template")).toEqual(["off?", "minimal?", "low", "medium", "high?", "ultra"]);

@@ -325,9 +325,6 @@ function resolveModelThinkingProfile(
     const declared = new Set<string>([
       ...(rowDefaultLevel ? [rowDefaultLevel] : []),
       ...listDeclaredModelThinkingLevels(context),
-      ...Object.entries(context.thinkingLevelMap ?? {}).flatMap(([id, value]) =>
-        value == null ? [] : [id],
-      ),
     ]);
     for (const level of profile.levels) {
       if (declared.has(level.id) || level.id === "ultra" || level.id === "adaptive") {
