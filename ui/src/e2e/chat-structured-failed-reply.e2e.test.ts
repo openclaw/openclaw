@@ -22,6 +22,11 @@ const fixtures = {
     description:
       "Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
   },
+  overloaded: {
+    title: "The AI service is busy.",
+    description: "The model provider is handling more requests than it can serve right now.",
+    recoveries: ["retry", "choose_model"],
+  },
   temporarySignIn: {
     title: "OpenClaw couldn't check your sign-in.",
     description: "Wait a moment, then try again.",
@@ -41,6 +46,7 @@ suite.define(() => {
   it.each([
     ["inline", 1280],
     ["fallback", 320],
+    ["overloaded", 320],
     ["savedLogin", 1280],
     ["savedLogin", 320],
     ["temporarySignIn", 1280],
@@ -52,7 +58,12 @@ suite.define(() => {
     const holdAuthRefresh = scenario === "cardRefresh";
     const kind = holdAuthRefresh ? "card" : scenario;
     await suite.withPage(
-      { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
+      {
+        locale: "en-US",
+        colorScheme: "dark",
+        hasTouch: width === 320,
+        viewport: { width, height: 900 },
+      },
       async ({ page }) => {
         const sessionKey = kind === "card" ? "agent:writer:main" : "agent:main:main";
         const notice = fixtures[kind];
@@ -168,6 +179,11 @@ suite.define(() => {
             ).toBe(true);
             expect(await row.locator("a[href]").count()).toBe(0);
             expect(await row.getByRole("button").count()).toBe(1);
+          } else if (kind === "overloaded") {
+            expect(await row.getByRole("button").allTextContents()).toEqual([
+              "Choose another model",
+              "Try again",
+            ]);
           } else if (kind === "fallback") {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
@@ -188,6 +204,16 @@ suite.define(() => {
           } else {
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
+          }
+          if (kind === "fallback" || kind === "overloaded") {
+            const retry = row.getByRole("button", { name: "Try again", exact: true });
+            const actions = row.locator(".chat-run-failure__actions");
+            expect(await retry.evaluate((button) => button.offsetHeight)).toBeGreaterThanOrEqual(
+              44,
+            );
+            expect(await retry.evaluate((button) => button.offsetWidth)).toBeLessThan(
+              await actions.evaluate((group) => group.clientWidth),
+            );
           }
           expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
         }
