@@ -122,6 +122,15 @@ export function createCliUsageObserver(
   let streamId: string | undefined;
   let hasClosedQuery = false;
   let nativeTurns = false;
+  let nativeCompletion:
+    | {
+        prior: ReturnType<typeof createUsageAccumulator>;
+        priorMissing: boolean;
+        priorHadQuery: boolean;
+        known?: NormalizedUsage;
+        complete: boolean;
+      }
+    | undefined;
   let missingClosedUsage = false;
   let awaitingFinal = false;
   let settledDiagnostic: NormalizedUsage | undefined;
@@ -150,6 +159,10 @@ export function createCliUsageObserver(
   function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined, emitUsage = true) {
     if (["turn.started", "turn.completed", "turn.failed"].includes(String(parsed.type))) {
       nativeTurns = true;
+    }
+    if (parsed.type === "turn.started") {
+      nativeCompletion = undefined;
+      queryContext = undefined;
     }
     const cumulativeQueries = claude || nativeTurns;
     const terminal =
@@ -181,6 +194,23 @@ export function createCliUsageObserver(
       if (!cumulativeQueries && hasClosedQuery && !supplied) {
         return usage;
       }
+      const refinement =
+        nativeTurns && parsed.type === "result" && !awaitingFinal ? nativeCompletion : undefined;
+      if (refinement && (!supplied || (!complete && refinement.complete))) {
+        return usage;
+      }
+      if (refinement) {
+        closed = { ...refinement.prior };
+        missingClosedUsage = refinement.priorMissing;
+        hasClosedQuery = refinement.priorHadQuery;
+      } else if (nativeTurns) {
+        nativeCompletion = {
+          prior: { ...closed },
+          priorMissing: missingClosedUsage,
+          priorHadQuery: hasClosedQuery,
+          complete: false,
+        };
+      }
       if (!cumulativeQueries) {
         closed = createUsageAccumulator();
         missingClosedUsage = false;
@@ -192,10 +222,17 @@ export function createCliUsageObserver(
         calls.size > 0 &&
         !calls.has(undefined) &&
         [...calls.values()].every((call) => call.final);
+      const measurements = refinement?.known
+        ? [{ known: refinement.known, final: refinement.complete }]
+        : calls.values();
       const measurement =
         complete && report
-          ? retainMeasuredBuckets(report, normalized, calls.values())
-          : querySubtotal(calls.values(), report);
+          ? retainMeasuredBuckets(report, normalized, measurements)
+          : querySubtotal(measurements, report);
+      if (nativeCompletion) {
+        nativeCompletion.known = measurement;
+        nativeCompletion.complete = complete;
+      }
       mergeUsageIntoAccumulator(closed, measurement);
       missingClosedUsage ||= !complete && !nativeComplete;
       awaitingFinal = parsed.openclaw_interim_result === true;
@@ -217,11 +254,17 @@ export function createCliUsageObserver(
       streamId = undefined;
       queryContext = undefined;
       const observed = diagnosticUsage() ?? report;
-      const observation = claude ? observed : readCliUsage(parsed);
+      const observation = cumulativeQueries ? observed : readCliUsage(parsed);
       if (observation && emitUsage) {
-        params.onUsage?.(observation, claude && !awaitingFinal);
+        params.onUsage?.(observation, cumulativeQueries && !awaitingFinal);
       }
-      return !claude ? (positive ?? usage) : !usage && !awaitingFinal ? positive : usage;
+      return nativeTurns
+        ? usage
+        : !claude
+          ? (positive ?? usage)
+          : !usage && !awaitingFinal
+            ? positive
+            : usage;
     }
 
     const next = readCliUsage(parsed);
@@ -243,6 +286,7 @@ export function createCliUsageObserver(
         ].includes(String(parsed.type))
       ) {
         awaitingFinal = true;
+        nativeCompletion = undefined;
         if (!cumulativeQueries) {
           hasClosedQuery = false;
         }
@@ -250,7 +294,7 @@ export function createCliUsageObserver(
           calls.set(undefined, { known: next, final: false });
         }
       }
-      return next ?? usage;
+      return parsed.type === "turn.started" ? undefined : (next ?? usage);
     }
     const evt = parsed.type === "stream_event" && isRecord(parsed.event) ? parsed.event : undefined;
     const start = evt?.type === "message_start";
@@ -298,9 +342,18 @@ export function createCliUsageObserver(
   }
   function observeCustomResult(resultUsage: CliUsage | undefined, fallback: CliUsage | undefined) {
     const context = queryContext;
-    observe({ type: "result", usage: resultUsage }, fallback, claude);
-    return context ?? resultUsage ?? fallback;
+    const observed = observe(
+      { type: "result", usage: resultUsage },
+      fallback,
+      claude || nativeTurns,
+    );
+    return nativeTurns ? observed : (context ?? resultUsage ?? fallback);
   }
 
-  return { observe, observeCustomResult, diagnosticUsage };
+  return {
+    observe,
+    observeCustomResult,
+    diagnosticUsage,
+    ownsCustomUsage: () => claude || nativeTurns,
+  };
 }

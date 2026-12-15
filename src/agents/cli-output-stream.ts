@@ -292,7 +292,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       };
       projectCliBackendEvent({
         ...params,
-        onUsage: claudeStreamJson ? undefined : params.onUsage,
+        onUsage: usageObserver.ownsCustomUsage() ? undefined : params.onUsage,
         event,
         state,
         texts,

@@ -456,8 +456,8 @@ it(
   },
 );
 
-it.each(["gemini-json", "codex-jsonl"] as const)(
-  "settles %s from actual CLI stdout through the Gateway",
+it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
+  "settles %s through the actual CLI transport and Gateway",
   { timeout: 120_000 },
   async (wire) => {
     await withOpenClawTestState(
@@ -473,6 +473,11 @@ it.each(["gemini-json", "codex-jsonl"] as const)(
           script,
           'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(require("node:fs").readFileSync(process.argv[2])); });',
         );
+        const execute: CliBackendExecute = async function* () {
+          for (const line of (await fs.readFile(payload, "utf8")).trim().split("\n")) {
+            yield JSON.parse(line);
+          }
+        };
         cliBackends.setDepsForTest({
           resolvePluginSetupCliBackend: () => undefined,
           resolveRuntimeCliBackends: () => [
@@ -487,7 +492,10 @@ it.each(["gemini-json", "codex-jsonl"] as const)(
                 sessionMode: "none",
                 output: wire === "gemini-json" ? "json" : "jsonl",
               },
-              prepareExecution: () => ({ toolAvailabilityEnforced: true }),
+              prepareExecution: () => ({
+                toolAvailabilityEnforced: true,
+                ...(wire === "codex-plugin" ? { execute } : {}),
+              }),
               toolAvailabilityEnforcement: "prepare-execution",
             },
           ],
@@ -551,6 +559,22 @@ it.each(["gemini-json", "codex-jsonl"] as const)(
                           ? undefined
                           : { input_tokens: measured, output_tokens: 0, cached_input_tokens: 0 },
                     },
+                    ...(wire === "codex-plugin"
+                      ? [
+                          {
+                            type: "result",
+                            result: "Vendor done.",
+                            usage:
+                              measured === undefined
+                                ? undefined
+                                : {
+                                    input_tokens: measured,
+                                    output_tokens: 0,
+                                    cached_input_tokens: 0,
+                                  },
+                          },
+                        ]
+                      : []),
                   ]
                     .map((frame) => JSON.stringify(frame))
                     .join("\n");
@@ -577,6 +601,7 @@ it.each(["gemini-json", "codex-jsonl"] as const)(
               status: measured === undefined ? "usage_limited" : "active",
             });
             expect(row?.goal).not.toHaveProperty("budgetWindow");
+            expect(row?.totalTokensFresh).not.toBe(true);
           }
         } finally {
           await disconnectGatewayClient(gateway.client);

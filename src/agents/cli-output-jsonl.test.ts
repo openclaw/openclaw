@@ -347,9 +347,7 @@ describe("parseCliJsonl", () => {
       outputMode: "jsonl",
     });
     expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(expected);
-    if (reports.length > 1) {
-      expect(output.usage).toMatchObject({ input: 2, output: 1 });
-    }
+    expect(output.usage).toBeUndefined();
     if (failed) {
       expect(output.diagnosticUsage?.usageReport?.state).toBe("unavailable");
     }
