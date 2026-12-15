@@ -191,7 +191,9 @@ describe("skill_workshop", () => {
   it("returns the viewed skill file text in details so Code Mode callers can read it", async () => {
     const result = await workshopResult()("view");
     expect(result.details).toMatchObject({ name: "deploy", filePath: "SKILL.md" });
-    expect(detailsContent(result)).toContain("1. Run make deploy.");
+    expect(detailsContent(result)).toBe(
+      "---\nname: deploy\ndescription: Deploy staging\n---\n\n1. Run make deploy.\n",
+    );
   });
 
   it("returns the viewed draft file text in details so Code Mode callers can read it", async () => {
@@ -200,7 +202,7 @@ describe("skill_workshop", () => {
     expect(id).toBeDefined();
     const result = await workshopResult()("view", { draft: id });
     expect(result.details).toMatchObject({ filePath: "SKILL.md" });
-    expect(detailsContent(result)).toContain("1. Run make ship.");
+    expect(detailsContent(result)).toBe(content);
   });
 
   it("shows the other learned skills on create so the agent can merge duplicates", async () => {
