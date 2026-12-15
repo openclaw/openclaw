@@ -23,7 +23,7 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
         const question = () =>
           t(decision.kind === "message" ? "mcpApp.confirmMessage" : "mcpApp.confirmFile");
         const pages = confirmationPages(
-          decision.kind === "file" ? JSON.stringify(decision.text) : decision.text,
+          decision.serializedJson ? decision.text : JSON.stringify(decision.text),
         );
         const [page, setPage] = createSignal(0);
         return (

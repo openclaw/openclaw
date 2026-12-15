@@ -71,6 +71,7 @@ it("allows inspection of the last page and return to the first before approval",
     title: "Huge payload",
     text,
     kind: "message",
+    serializedJson: true,
     isCurrent: () => true,
   });
   await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());

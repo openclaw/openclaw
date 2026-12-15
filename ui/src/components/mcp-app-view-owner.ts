@@ -534,6 +534,7 @@ export function createMcpAppView(
           title: host.title || translate("mcpApp.title"),
           text,
           kind,
+          serializedJson: kind === "message",
           isCurrent,
         });
       const refreshModelContext = (clearedUpdateId?: string) => {

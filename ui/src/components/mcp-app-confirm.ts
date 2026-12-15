@@ -4,6 +4,7 @@ type Confirmation = {
   frame: HTMLIFrameElement;
   title: string;
   text: string;
+  serializedJson?: boolean;
   kind: "message" | "file";
   isCurrent: () => boolean;
 };
