@@ -33,6 +33,9 @@ const temporaryObjects = {
     'CREATE VIEW IF NOT EXISTS "TeMp"."local_observer" AS SELECT id FROM original;',
   "view batch": `CREATE TEMP VIEW local_observer AS SELECT id FROM original;
     CREATE TEMP VIEW second_observer AS SELECT id FROM original;`,
+  "separated view batch": `; CREATE TEMP VIEW local_observer AS SELECT id FROM original;
+    ; -- Empty statements do not change MAIN.
+    CREATE TEMP VIEW second_observer AS SELECT id FROM original;;`,
 };
 
 it.each([
@@ -46,6 +49,8 @@ it.each([
   ["quoted qualified view", true],
   ["view batch", false],
   ["view batch", true],
+  ["separated view batch", false],
+  ["separated view batch", true],
 ] as const)(
   "keeps TEMP %s admission local without hiding subsequent main DDL: %s",
   (kind, mainDdl) => {
@@ -67,7 +72,9 @@ it.each([
       "SELECT name FROM temp.sqlite_schema WHERE type=? ORDER BY name",
     );
     const names =
-      kind === "view batch" ? ["local_observer", "second_observer"] : ["local_observer"];
+      kind === "view batch" || kind === "separated view batch"
+        ? ["local_observer", "second_observer"]
+        : ["local_observer"];
     expect(objects.all(kind === "trigger" ? "trigger" : "view")).toEqual(
       names.map((name) => ({ name })),
     );

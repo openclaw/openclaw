@@ -56,6 +56,10 @@ function changesSchema(sql: string): boolean {
 function createsOnlyTemporaryObject(sql: string): boolean {
   let remaining = normalizeSqlWhitespace(sql);
   while (remaining) {
+    remaining = remaining.replace(/^[\s;]+/u, "");
+    if (!remaining) {
+      break;
+    }
     const kind = /^\s*CREATE\s+(?:TEMP|TEMPORARY)\s+(TABLE|TRIGGER|VIEW)\b/iu
       .exec(remaining)?.[1]
       ?.toUpperCase();
