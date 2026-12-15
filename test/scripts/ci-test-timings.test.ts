@@ -228,11 +228,17 @@ function samplerDirectLog(seconds: number) {
   ].join("\n");
 }
 
+type FailedSamplerRequest = { endpoint: string; message: string; attempts?: number };
+
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
-  failedRequest?: { endpoint: string; message: string; attempts?: number };
-  inventoryWait?: { runId: number } & ({ waitForRunIds: number[] } | { waitForLogJobId: number });
+  failedRequest?: FailedSamplerRequest | FailedSamplerRequest[];
+  inventoryWait?: { runId: number } & (
+    | { waitForRunIds: number[] }
+    | { waitForLogJobId: number }
+    | { page: number; waitForPages: number[] }
+  );
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -289,11 +295,12 @@ const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
-if (args[1] === fixture.failedRequest?.endpoint) {
+const failedRequest = [fixture.failedRequest].flat().find(request => request?.endpoint === args[1]);
+if (failedRequest) {
   const attempts = fs.readFileSync(requests, "utf8").trim().split("\\n")
     .filter(line => JSON.parse(line)[1] === args[1]).length;
-  if (fixture.failedRequest.attempts === undefined || attempts <= fixture.failedRequest.attempts) {
-    console.error(fixture.failedRequest.message);
+  if (failedRequest.attempts === undefined || attempts <= failedRequest.attempts) {
+    console.error(failedRequest.message);
     process.exit(1);
   }
 }
@@ -312,10 +319,13 @@ if (args[1] === "--help") {
   const match = endpoint.pathname.match(/\\/runs\\/(\\d+)(?:\\/attempts\\/(\\d+))?\\/jobs$/);
   if (!match) process.exit(2);
   const key = match[1] + ":" + (match[2] || "all");
-  if (Number(match[1]) === fixture.inventoryWait?.runId) {
-    const expected = fixture.inventoryWait.waitForRunIds === undefined
-      ? ["/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"]
-      : fixture.inventoryWait.waitForRunIds.map(id => "/runs/" + id + "/attempts/1/jobs?");
+  if (Number(match[1]) === fixture.inventoryWait?.runId &&
+      (fixture.inventoryWait.page === undefined || page === fixture.inventoryWait.page)) {
+    const expected = fixture.inventoryWait.waitForPages !== undefined
+      ? fixture.inventoryWait.waitForPages.map(page => "/runs/" + match[1] + "/attempts/" + match[2] + "/jobs?per_page=100&page=" + page)
+      : fixture.inventoryWait.waitForRunIds === undefined
+        ? ["/jobs/" + fixture.inventoryWait.waitForLogJobId + "/logs"]
+        : fixture.inventoryWait.waitForRunIds.map(id => "/runs/" + id + "/attempts/1/jobs?");
     const deadline = performance.now() + 5000;
     const signal = new Int32Array(new SharedArrayBuffer(4));
     while (true) {
@@ -762,6 +772,77 @@ describe("CI timing sampler provenance", () => {
     });
     reject(fixture, "GitHub read failed", false);
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
+  it.each(["gh: HTTP 404", "gh: Not Found (HTTP 404)", "error: github returned status 404"])(
+    "omits every attempt of a cohort with a missing job log: %s",
+    async (message) => {
+      const endpoint = "repos/fixture/repo/actions/jobs/32/logs";
+      const fixture = makeFixture({
+        runs: [samplerRun(3, { run_attempt: 2 }), ...samplerRuns([1, 2])],
+        jobs: [
+          samplerJob(31, 3, { log: compactLog(900) }),
+          samplerJob(32, 3, { run_attempt: 2 }),
+          samplerJob(33, 3, { run_attempt: 2, log: compactLog(700) }),
+          ...pair().jobs,
+        ],
+        baseline: compactBaseline({ "keep-without-complete-inventory": 80 }),
+        failedRequest: { endpoint, message },
+      });
+      const captured = invoke(fixture, false, 2, [], "capture");
+      expect(captured.stdout).toContain("Skipped unavailable main run 3:");
+      expect((await fixture.readCapture()).runs.map(({ id }) => id)).toEqual([1, 2]);
+      expect(fixture.contents()).toBe(fixture.original);
+      expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
+      invoke(fixture, false, 2, [], "replay");
+      expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+        "keep-without-complete-inventory": 80,
+        "core-unit-src-security-2": 20,
+      });
+    },
+  );
+  it.each([false, true])(
+    "keeps fatal sibling log failures fatal (missing first: %s)",
+    (missingFirst) => {
+      const missing = {
+        endpoint: "repos/fixture/repo/actions/jobs/31/logs",
+        message: "gh: HTTP 404",
+      };
+      const fatal = {
+        endpoint: "repos/fixture/repo/actions/jobs/32/logs",
+        message: "gh: Forbidden (HTTP 403)",
+      };
+      const fixture = makeFixture({
+        runs: [samplerRun(3), ...samplerRuns([1, 2])],
+        jobs: [
+          ...(missingFirst ? [31, 32] : [32, 31]).map((id) => samplerJob(id, 3)),
+          ...pair().jobs,
+        ],
+        failedRequest: [missing, fatal],
+      });
+      reject(fixture, /Forbidden \(HTTP 403\)/u, false, false, 2, [], "capture");
+      expect(fixture.hasCapture()).toBe(false);
+      expect(fixture.requestUrls()).not.toContain("repos/fixture/repo/actions/jobs/11/logs");
+    },
+  );
+  it("keeps a mixed-status log failure fatal", () => {
+    const fixture = makeFixture({
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/jobs/11/logs",
+        message: "gh: Forbidden (HTTP 403)\ngh: HTTP 404",
+      },
+    });
+    reject(fixture, /Forbidden \(HTTP 403\)/u, false);
+  });
+  it("fails when an explicitly requested tooling run has a missing job log", () => {
+    const fixture = makeFixture({
+      toolingRuns: samplerRuns([1], { event: "pull_request" }),
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/jobs/11/logs",
+        message: "gh: HTTP 404",
+      },
+    });
+    reject(fixture, /HTTP 404/u, false, false, 2, [1], "capture");
+    expect(fixture.hasCapture()).toBe(false);
   });
   it("fails when an explicitly requested tooling run has unavailable metadata", () => {
     const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
@@ -1632,11 +1713,11 @@ describe("CI timing sampler provenance", () => {
     );
   });
 
-  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+  it("samples a 214-job attempt with three metadata reads and keeps its last timing job", () => {
     const fixture = makeFixture({
       jobs: [1, 2].flatMap((runId) =>
-        Array.from({ length: 193 }, (_, index) =>
-          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        Array.from({ length: 214 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 213 ? {} : { name: "check-lint" }),
         ),
       ),
     });
@@ -1649,13 +1730,51 @@ describe("CI timing sampler provenance", () => {
       const pages = requests
         .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
         .map((url) => new URL(url, "https://api.github.com").searchParams);
-      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
-      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100", "100"]);
+      expect(pages.map((params) => Number(params.get("page"))).toSorted((a, b) => a - b)).toEqual([
+        1, 2, 3,
+      ]);
     }
     expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
-      "repos/fixture/repo/actions/jobs/1192/logs",
-      "repos/fixture/repo/actions/jobs/2192/logs",
+      "repos/fixture/repo/actions/jobs/1213/logs",
+      "repos/fixture/repo/actions/jobs/2213/logs",
     ]);
+  });
+
+  it("overlaps required job pages without changing captured evidence", () => {
+    const jobs = [1, 2].flatMap((runId) =>
+      Array.from({ length: 214 }, (_, index) =>
+        samplerJob(runId * 1000 + index, runId, index === 213 ? {} : { name: "check-lint" }),
+      ),
+    );
+    const ordinary = makeFixture({ jobs });
+    const ordinaryResult = invoke(ordinary, false, 2, [], "capture");
+    const delayed = makeFixture({
+      jobs,
+      inventoryWait: { runId: 1, page: 2, waitForPages: [3] },
+    });
+    const delayedResult = invoke(delayed, false, 2, [], "capture");
+    expect(delayed.captureContents()).toBe(ordinary.captureContents());
+    expect(delayedResult.stdout).toBe(ordinaryResult.stdout);
+    expect(delayed.requestUrls().toSorted()).toEqual(ordinary.requestUrls().toSorted());
+  });
+
+  it("keeps earlier page validation ahead of a prefetched page failure", () => {
+    const jobs = Array.from({ length: 214 }, (_, index) =>
+      samplerJob(1000 + index, 1, {
+        name: "check-lint",
+        ...(index === 100 ? { head_sha: "b".repeat(40) } : {}),
+      }),
+    );
+    const fixture = makeFixture({
+      jobs: [...jobs, samplerJob(21, 2)],
+      inventoryWait: { runId: 1, page: 2, waitForPages: [3] },
+      failedRequest: {
+        endpoint: "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=3",
+        message: "gh: Forbidden (HTTP 403)",
+      },
+    });
+    reject(fixture, /does not match its cohort/u);
   });
 
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {
@@ -1737,12 +1856,42 @@ describe("CI timing sampler provenance", () => {
     reject(fixture, "Run page exceeds", false);
   });
 
-  it("keeps the 25-page job budget across all captured attempts", () => {
-    const fixture = createSamplerFixture({ runs: [samplerRun(1, { run_attempt: 26 })], jobs: [] });
+  it.each([false, true])("keeps the 25-page job budget across attempts (paged: %s)", (paged) => {
+    const jobs = paged
+      ? [214, 2400].flatMap((length, index) =>
+          Array.from({ length }, (_, offset) =>
+            samplerJob((index + 1) * 10_000 + offset, 1, {
+              run_attempt: index + 1,
+              name: "check-lint",
+            }),
+          ),
+        )
+      : [];
+    const fixture = createSamplerFixture({
+      runs: [samplerRun(1, { run_attempt: paged ? 2 : 26 })],
+      jobs,
+    });
     reject(fixture, "Job pagination limit reached", false);
     const jobRequests = fixture.requestUrls().filter((url) => url.includes("/jobs?"));
-    expect(jobRequests).toHaveLength(25);
-    expect(jobRequests.at(-1)).toContain("/attempts/25/jobs?");
+    const expected = paged
+      ? [
+          ...Array.from(
+            { length: 3 },
+            (_, page) =>
+              `repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=${page + 1}`,
+          ),
+          ...Array.from(
+            { length: 22 },
+            (_, page) =>
+              `repos/fixture/repo/actions/runs/1/attempts/2/jobs?per_page=100&page=${page + 1}`,
+          ),
+        ]
+      : Array.from(
+          { length: 25 },
+          (_, attempt) =>
+            `repos/fixture/repo/actions/runs/1/attempts/${attempt + 1}/jobs?per_page=100&page=1`,
+        );
+    expect(jobRequests.toSorted()).toEqual(expected.toSorted());
   });
 });
 
