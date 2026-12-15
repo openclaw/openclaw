@@ -341,6 +341,56 @@ it.for(["owner", "invited viewer"] as const)(
   },
 );
 
+it("reloads a keyed read after any session is created, since a new exact key can take it over", async () => {
+  await withOpenClawTestState(
+    { label: "usage-keyed-reload", prepareProfileCatalog: true },
+    async (state) => {
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+      const config = await captureRuntimeConfigAsyncReader()();
+      const { owner, agentId, scope, first, now } = await seedSharedUsage(state);
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      const projection = await sessionRows.ready();
+      const context = bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig: () => config }),
+        () => projection,
+      );
+      using observers = new DisposableStack();
+      const select = observers.adopt(
+        vi.spyOn(usageSessionSelection, "selectUsageSessions"),
+        (spy) => spy.mockRestore(),
+      );
+      const read = async () => {
+        const [ok, payload, error] = usageReply(
+          await invokeUsage(
+            "sessions.usage",
+            { agentId, key: first.sessionKey, range: "all" },
+            config,
+            { context, client: usageClient() },
+          ),
+        );
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return payload as SessionsUsageResult;
+      };
+      try {
+        expect((await read()).totals.totalTokens).toBe(17);
+        expect((await read()).totals.totalTokens).toBe(17);
+        const loaded = select.mock.calls.length;
+        const created = scope("created");
+        await upsertSessionEntryCore(created, {
+          sessionId: created.sessionId,
+          updatedAt: now,
+          createdActor: { type: "human", source: "profile", id: owner.id },
+        });
+        expect((await read()).totals.totalTokens).toBe(17);
+        expect(select.mock.calls.length).toBe(loaded + 1);
+      } finally {
+        await sessionRows.dispose();
+      }
+    },
+  );
+});
+
 it("reloads a restricted per-session overview after access is granted", async () => {
   await withOpenClawTestState(
     { label: "usage-fallback-grant", prepareProfileCatalog: true },

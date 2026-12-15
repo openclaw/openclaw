@@ -45,7 +45,7 @@ export type SessionsUsageSnapshot = Pick<
   overviewUsage?: UsageOverviewUsage;
   summed?: UsageOverviewSqlSummary;
   sessionRevision: number;
-  changeKeys: ReadonlySet<string>;
+  changeKeys: ReadonlySet<string> | "any";
 };
 type SessionsUsageCacheValue = SessionsUsageSnapshot & {
   changeRevision: number;
@@ -90,14 +90,14 @@ function trackUsageSessionChanges(): number {
   return usageSessionChanges.revision;
 }
 
-function sessionsChangedSince(revision: number, keys: ReadonlySet<string>): boolean {
+function sessionsChangedSince(revision: number, keys: ReadonlySet<string> | "any"): boolean {
   const { floor, log } = usageSessionChanges;
   if (revision < floor) {
     return true;
   }
   for (let index = log.length - 1; index >= 0 && log[index]!.revision > revision; index -= 1) {
     const { key } = log[index]!;
-    if (key === undefined || keys.has(key)) {
+    if (key === undefined || keys === "any" || keys.has(key)) {
       return true;
     }
   }

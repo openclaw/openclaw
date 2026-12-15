@@ -509,13 +509,16 @@ export const usageHandlers: GatewayRequestHandlers = {
             ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
             ...(summed ? { summed } : {}),
             sessionRevision: loadedSessionRevision,
-            changeKeys: new Set(
-              summedAgents
-                ? summedAgents.flatMap(({ report }) =>
-                    report.rangeKeys.concat(Object.keys(report.entries)),
+            changeKeys:
+              specificKey === null
+                ? new Set(
+                    summedAgents
+                      ? summedAgents.flatMap(({ report }) =>
+                          report.rangeKeys.concat(Object.keys(report.entries)),
+                        )
+                      : visibleEntries.map((entry) => entry.key),
                   )
-                : visibleEntries.map((entry) => entry.key),
-            ),
+                : "any",
           };
         },
       });
