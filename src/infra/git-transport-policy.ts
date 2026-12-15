@@ -8,7 +8,7 @@ const localOnly = resolveGlobalSingleton(
   () => new AsyncLocalStorage<true>(),
 );
 
-export class LocalOnlyGitTransportError extends Error {
+class LocalOnlyGitTransportError extends Error {
   readonly code = "ERR_WORKTREE_GIT_TRANSPORT_REQUIRED";
 
   constructor() {
