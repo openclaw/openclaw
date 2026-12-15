@@ -74,6 +74,10 @@ import {
   materializeV21WorkerAgentDatabase,
   OPENCLAW_AGENT_SCHEMA_V21_SQL,
 } from "./openclaw-agent-schema-v21.test-support.js";
+import {
+  ensureSessionTranscriptColdCleanupMarksSchema,
+  SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+} from "./openclaw-agent-session-transcript-archive-schema.js";
 import { createOpenClawDatabaseMaintenanceScope as createMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseForTest as closeStateDb,
@@ -1948,6 +1952,14 @@ it("repairs schema-19 additive session-key surfaces before upgrading schema vali
     shippedSchema.close();
   }
   const { db } = await migrateAgentDb(options);
+  // Historical upgrades defer the SQLite cleanup cache until the first cold scan.
+  expectRows(
+    db,
+    "SELECT name FROM sqlite_schema WHERE name = ?",
+    [],
+    SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+  );
+  ensureSessionTranscriptColdCleanupMarksSchema(db);
   expect(
     normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(requireNativeSqliteDatabase(db))),
   ).toEqual(normalizeSqliteSchemaShapeSql(expectedShape));
