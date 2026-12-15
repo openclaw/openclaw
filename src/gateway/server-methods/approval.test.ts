@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type ApprovalHistoryResult,
   validateApprovalGetResult,
@@ -16,10 +16,13 @@ import {
   closeOpenClawStateDatabaseForTest,
   type OpenClawStateDatabaseOptions,
 } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
 import { insertOperatorApproval } from "../operator-approval-store.js";
 import * as operatorApprovalStore from "../operator-approval-store.js";
+import { publishAppliedApprovalResolution } from "./approval-publication.js";
 import {
   cancelAgentRuntimeBoundApprovals,
   cancelUnboundRunApprovals,
@@ -38,9 +41,12 @@ import {
 } from "./approval.handlers.test-support.js";
 import {
   corruptDurableApprovalPresentation,
+  createApprovalInvocation,
+  createClient as createProfileClient,
   createContext,
   deleteDurableApproval,
 } from "./approval.test-support.js";
+import { createPluginApprovalHandlers } from "./plugin-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 // mock-isolation: Handler fixtures control custody without loading live channel plugins or sessions.
@@ -216,6 +222,115 @@ describe("unified approval handlers", () => {
       items: [{ id: record.id, presentation: redacted }],
     });
     expect(JSON.stringify([read.result, history.result])).not.toContain("PARTICIPANT_SECRET");
+  });
+
+  it("publishes a participant access request's settlement only to the session creator", async () => {
+    const fixture = createHandlerFixture();
+    vi.stubEnv(
+      "OPENCLAW_STATE_DIR",
+      expectDefined(fixture.databaseOptions.env?.OPENCLAW_STATE_DIR, "state dir"),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const creatorId = ensureProfileForEmail("creator@example.test").id;
+    const participantId = ensureProfileForEmail("participant@example.test").id;
+    const reviewerId = ensureProfileForEmail("reviewer@example.test").id;
+    onTestFinished((await prepareUserProfileCatalog()).release);
+    const forwarder = createForwarder({});
+    const iosPushDelivery = { handleResolved: vi.fn(async () => {}) };
+    const handlers = {
+      ...createHandlers(fixture.managers, fixture.databaseOptions, {
+        forwarder,
+        pluginIosPushDelivery: iosPushDelivery,
+      }),
+      ...createPluginApprovalHandlers(fixture.managers.plugin, { forwarder, iosPushDelivery }),
+    };
+    const webPush = {
+      handleRequested: vi.fn(() => false),
+      handleResolved: vi.fn(async () => {}),
+      handleExpired: vi.fn(async () => {}),
+    };
+    const context = createContext(undefined, webPush);
+    const open = async (id: string) => {
+      const record = fixture.managers.plugin.create(
+        {
+          title: "Allow Carol to use write?",
+          description: "Carol is a participant in this session.",
+          detail: '{"path":"PARTICIPANT_SECRET.txt"}',
+          severity: "warning",
+          pluginId: null,
+          toolName: "write",
+          agentId: "main",
+          sessionKey: "agent:main:child",
+          runId: `run-${id}`,
+        },
+        600_000,
+        `plugin:${id}`,
+      );
+      record.participation = {
+        creatorProfileId: creatorId,
+        creatorOnly: true,
+        participantProfileId: participantId,
+        sessionKey: "agent:main:child",
+      };
+      record.approvalReviewerDeviceIds = ["reviewer"];
+      await fixture.managers.plugin.register(record, 600_000);
+      return record.id;
+    };
+    const creator = createProfileClient({ deviceId: "reviewer", profileId: creatorId });
+    const settle = async (method: "plugin.approval.resolve" | "approval.resolve", id: string) =>
+      await createApprovalInvocation({
+        handlers,
+        method,
+        body: {
+          id: await open(id),
+          decision: "deny",
+          ...(method === "approval.resolve" ? { kind: "plugin" } : {}),
+        },
+        client: creator,
+        context,
+      }).invoke();
+    expect((await settle("plugin.approval.resolve", "plugin-resolve")).ok).toBe(true);
+    expect((await settle("approval.resolve", "unified-resolve")).ok).toBe(true);
+    await open("abort");
+    const aborted: Promise<void>[] = [];
+    expect(
+      await cancelUnboundRunApprovals({
+        runId: "run-abort",
+        manager: fixture.managers.plugin,
+        publish: (record, liveRecord) => {
+          aborted.push(
+            publishAppliedApprovalResolution({
+              record,
+              liveRecord,
+              context,
+              forwarder,
+              pluginIosPushDelivery: iosPushDelivery,
+            }),
+          );
+        },
+      }),
+    ).toBe(1);
+    await Promise.all(aborted);
+    expect(context.approvalEvents?.publishResolved).not.toHaveBeenCalled();
+    expect(forwarder.handlePluginApprovalResolved).not.toHaveBeenCalled();
+    expect(iosPushDelivery.handleResolved).not.toHaveBeenCalled();
+    expect(webPush.handleResolved).not.toHaveBeenCalled();
+    expect(webPush.handleExpired).not.toHaveBeenCalled();
+    expect(context.broadcast).not.toHaveBeenCalledWith(
+      "plugin.approval.resolved",
+      expect.anything(),
+      expect.anything(),
+    );
+    const lookups = vi.mocked(expectDefined(context.getApprovalClientConnIds, "lookup")).mock.calls;
+    expect(lookups).toHaveLength(3);
+    const reviewer = createProfileClient({ deviceId: "reviewer", profileId: reviewerId });
+    for (const call of lookups) {
+      const lookup = expectDefined(call[0], "recipient lookup");
+      expect(lookup.filter?.(creator, lookup.record)).toBe(true);
+      expect(lookup.filter?.(reviewer, lookup.record)).toBe(false);
+    }
   });
 
   it("returns mapped terminal history with attribution and a next cursor", async () => {

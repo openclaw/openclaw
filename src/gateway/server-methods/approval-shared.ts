@@ -689,6 +689,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }
