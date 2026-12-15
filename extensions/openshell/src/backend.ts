@@ -85,6 +85,10 @@ type MemoryResourceResolutionContext = {
   resourceIds: readonly string[];
   commands: Map<string, Promise<SandboxBackendCommandResult>>;
 };
+type StagedWorkspaceUpload = {
+  copies: AgentWorkspaceMemoryCopyV1["copies"];
+  publish: () => Promise<void>;
+};
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
@@ -962,16 +966,26 @@ class OpenShellSandboxBackendImpl {
 
   private async syncWorkspaceToRemote(baseline?: Map<string, string>): Promise<void> {
     const roots = this.workspaceUploadRoots();
-    for (const [index, root] of roots.entries()) {
+    const stage = async (index: number, plans: StagedWorkspaceUpload[]): Promise<void> => {
+      const root = roots[index];
+      if (!root) {
+        await this.withStagedSkillsUpload(async (skills) => {
+          const all = skills ? [...plans, skills] : plans;
+          await withAgentWorkspaceMemoryCopy({
+            version: 1,
+            copies: all.flatMap((plan) => plan.copies),
+            publish: async () => {
+              for (const plan of all) {await plan.publish();}
+            },
+          });
+        });
+        return;
+      }
       const containingRoot = roots
         .slice(0, index)
         .toReversed()
         .find((candidate) => isOpenShellRemotePathInside(candidate.remote, root.remote));
-      await this.runRemoteShellScriptInternal({
-        script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-        args: [root.remote, containingRoot?.remote ?? root.remote, containingRoot ? "1" : "0"],
-      });
-      await this.uploadPathToRemote(
+      await this.withStagedUpload(
         root.local,
         root.remote,
         root.owner === "workspace" && baseline
@@ -983,33 +997,67 @@ class OpenShellSandboxBackendImpl {
               ),
             }
           : undefined,
+        async (plan) =>
+          stage(index + 1, [
+            ...plans,
+            {
+              copies: plan.copies,
+              publish: async () => {
+                await this.resetRemoteUploadRoot(root.remote, containingRoot?.remote);
+                await plan.publish();
+              },
+            },
+          ]),
+        workspaceShadowPaths(root.remote, roots.slice(index + 1)),
       );
-    }
-    await this.syncSkillsWorkspaceToRemote();
+    };
+    await stage(0, []);
   }
 
-  private async syncSkillsWorkspaceToRemote(): Promise<void> {
+  private async resetRemoteUploadRoot(remote: string, containingRoot?: string): Promise<void> {
+    await this.runRemoteShellScriptInternal({
+      script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
+      args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
+    });
+  }
+
+  private async withStagedSkillsUpload(
+    run: (plan: StagedWorkspaceUpload | undefined) => Promise<void>,
+  ): Promise<void> {
     if (
       this.params.createParams.cfg.workspaceAccess !== "rw" ||
       !this.params.createParams.skillsWorkspaceDir
     ) {
-      return;
+      return await run(undefined);
     }
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
       this.params.remoteWorkspaceDir,
     );
     const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
-    await this.runRemoteShellScriptInternal({
-      script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-      args: [remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir],
-    });
+    const clear = () =>
+      this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
     if (!stats?.isDirectory() || stats.isSymbolicLink()) {
-      return;
+      return await run({ copies: [], publish: clear });
     }
-    await this.uploadPathToRemote(
+    await this.withStagedUpload(
       this.params.createParams.skillsWorkspaceDir,
       remoteSkillsWorkspaceDir,
+      undefined,
+      (plan) =>
+        run({
+          copies: plan.copies,
+          publish: async () => {
+            await clear();
+            await plan.publish();
+          },
+        }),
     );
+  }
+
+  private async syncSkillsWorkspaceToRemote(): Promise<void> {
+    await this.withStagedSkillsUpload(async (plan) => {
+      if (plan) {await withAgentWorkspaceMemoryCopy({ version: 1, ...plan });}
+    });
   }
 
   private async syncWorkspaceFromRemote(baseline?: Map<string, string>): Promise<void> {
@@ -1041,10 +1089,12 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  private async uploadPathToRemote(
+  private async withStagedUpload(
     localPath: string,
     remotePath: string,
-    baseline?: MirrorBaselineCapture,
+    baseline: MirrorBaselineCapture | undefined,
+    run: (plan: StagedWorkspaceUpload) => Promise<void>,
+    shadows: readonly string[] = [],
   ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
@@ -1056,6 +1106,9 @@ class OpenShellSandboxBackendImpl {
           targetDir: stagedRoot,
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
+        for (const shadow of shadows) {
+          await removeDownloadedWorkspacePath(stagedRoot, shadow.split("/"));
+        }
         if (baseline) {
           await captureMirrorBaseline(stagedRoot, baseline, localPath);
         }
@@ -1086,8 +1139,9 @@ class OpenShellSandboxBackendImpl {
               runRemoteShellScript: (command) => this.runRemoteShellScriptInternal(command),
             },
           });
-        for (const entry of (await fs.readdir(stagedRoot)).toSorted()) {
-          const copies: Array<AgentWorkspaceMemoryCopyV1["copies"][number]> = [];
+        const entries = (await fs.readdir(stagedRoot)).toSorted();
+        const copies: Array<AgentWorkspaceMemoryCopyV1["copies"][number]> = [];
+        for (const entry of entries) {
           const collect = async (relativePath: string): Promise<void> => {
             const stagedPath = path.join(stagedRoot, relativePath);
             const stats = await fs.lstat(stagedPath);
@@ -1123,16 +1177,17 @@ class OpenShellSandboxBackendImpl {
           if (resolution) {
             await collect(entry);
           }
-          await withAgentWorkspaceMemoryCopy({
-            version: 1,
-            copies,
-            publish: () =>
-              this.uploadFileToRemote(
+        }
+        await run({
+          copies,
+          publish: async () => {
+            for (const entry of entries)
+              {await this.uploadFileToRemote(
                 path.join(stagedRoot, entry),
                 `${normalizeRemotePath(remotePath)}/`,
-              ),
-          });
-        }
+              );}
+          },
+        });
       },
     );
   }

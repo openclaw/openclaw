@@ -1,9 +1,14 @@
+import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
+  prepareAgentWorkspaceMemoryHostResources,
+  prepareAgentWorkspaceMemoryHostTargets,
+  prepareAgentWorkspaceMemoryLocalHostTargets,
   prepareAgentWorkspaceMemoryResourceById,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
 import type { AgentWorkspaceMemoryCopyV1 } from "../agents/workspace-memory-copy.js";
+import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 import {
   readMemoryArtifactProvenanceObservation,
@@ -20,6 +25,13 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
     reservation: NonNullable<Awaited<ReturnType<typeof reserveMemoryArtifactWriteProvenance>>>;
   }> = [];
   const destinations = new Set<string>();
+  type Target = { workspaceDir: string; resourceId: string | null; relativePath: string };
+  const planned: Array<{
+    copy: AgentWorkspaceMemoryCopyV1["copies"][number];
+    before: Uint8Array | undefined;
+    target: Target;
+    provenance: NonNullable<Awaited<ReturnType<typeof readMemoryArtifactProvenanceObservation>>>;
+  }> = [];
   const settle = async (operations: Array<Promise<unknown>>) => {
     const failures = (await Promise.allSettled(operations)).flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
@@ -34,11 +46,6 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
       if (copy.destination.version !== 1 || !relativePath) {
         throw new Error("Invalid workspace memory copy destination");
       }
-      const destinationKey = JSON.stringify([copy.destination.id, relativePath]);
-      if (destinations.has(destinationKey)) {
-        throw new Error("Duplicate workspace memory copy destination");
-      }
-      destinations.add(destinationKey);
       const resource = await prepareAgentWorkspaceMemoryResourceById(
         copy.destination.id,
         copy.sourceWorkspaceDir,
@@ -54,22 +61,69 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
         relativePath: copy.sourceRelativePath,
         fileHash: sha256Hex(copy.content),
       });
-      if (source?.originClass !== "untrusted") {
-        continue;
-      }
-      const before = await copy.readDestination();
-      const reservation = await reserveMemoryArtifactWriteProvenance({
+      const targets = new Map<string, Target>();
+      const addTarget = (target: Target) =>
+        targets.set(
+          JSON.stringify([
+            resourceWorkspaceKey(target.workspaceDir, target.resourceId),
+            target.relativePath,
+          ]),
+          target,
+        );
+      addTarget({
         workspaceDir: resource.workspaceDir,
         resourceId: resource.resourceId,
         relativePath,
+      });
+      if (resource.hostRoot) {
+        const hostPath = path.join(resource.hostRoot, relativePath);
+        await prepareAgentWorkspaceMemoryHostResources(resource.hostRoot);
+        addTarget({ workspaceDir: resource.hostRoot, resourceId: null, relativePath });
+        for (const target of await prepareAgentWorkspaceMemoryLocalHostTargets(hostPath)) {
+          addTarget({ ...target, resourceId: null });
+        }
+        for (const target of await prepareAgentWorkspaceMemoryHostTargets(hostPath)) {
+          addTarget(target);
+          addTarget({
+            workspaceDir: target.hostRoot,
+            resourceId: null,
+            relativePath: target.relativePath,
+          });
+        }
+      }
+      const before = await copy.readDestination();
+      let provenance = source?.originClass === "untrusted" ? source : undefined;
+      for (const [key, target] of targets) {
+        if (destinations.has(key)) {throw new Error("Duplicate workspace memory copy destination");}
+        destinations.add(key);
+        const previous =
+          before === undefined
+            ? undefined
+            : await readMemoryArtifactProvenanceObservation({
+                ...target,
+                fileHash: sha256Hex(before),
+              });
+        if (
+          previous?.originClass === "untrusted" &&
+          (!provenance || previous.quarantineMatchScope === "path")
+        )
+          {provenance = previous;}
+      }
+      if (provenance) {
+        for (const target of targets.values()) {planned.push({ copy, before, target, provenance });}
+      }
+    }
+    for (const { copy, before, target, provenance } of planned) {
+      const reservation = await reserveMemoryArtifactWriteProvenance({
+        ...target,
         contentBefore: before ?? new Uint8Array(),
         contentBeforeExists: before !== undefined,
         contentAfter: copy.content,
         originClass: "untrusted",
-        quarantineMatchScope: source.quarantineMatchScope,
-        observedAt: source.observedAt,
-        sessionId: source.sessionId,
-        sessionKey: source.sessionKey,
+        quarantineMatchScope: provenance.quarantineMatchScope,
+        observedAt: provenance.observedAt,
+        sessionId: provenance.sessionId,
+        sessionKey: provenance.sessionKey,
       });
       if (reservation) {
         reservations.push({ copy, before, reservation });

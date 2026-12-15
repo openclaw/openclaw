@@ -50,10 +50,13 @@ const legacySnapshots = new Map<string, Promise<void>>();
 export function resolveMemoryArtifactQuarantineScope(
   record: { quarantineMatchScope?: MemoryArtifactQuarantineScope; matchesAnyContent?: true },
   relativePath: string,
+  inherited = false,
 ): MemoryArtifactQuarantineScope {
   return (
     record.quarantineMatchScope ??
-    (record.matchesAnyContent || !isCuratedMemoryArtifactPath(relativePath) ? "path" : "hash")
+    (record.matchesAnyContent || (!inherited && !isCuratedMemoryArtifactPath(relativePath))
+      ? "path"
+      : "hash")
   );
 }
 
@@ -242,11 +245,15 @@ async function mergeResourceProvenance(params: {
         const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
           ...(current?.inheritedQuarantines ?? []).map((record) => ({
             ...record,
-            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, relativePath),
+            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, relativePath, true),
           })),
           ...(stored.inheritedQuarantines ?? []).map((record) => ({
             ...record,
-            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(record, stored.relativePath),
+            quarantineMatchScope: resolveMemoryArtifactQuarantineScope(
+              record,
+              stored.relativePath,
+              true,
+            ),
           })),
           ...(stored.originClass === "untrusted"
             ? [

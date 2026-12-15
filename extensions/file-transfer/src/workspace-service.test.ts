@@ -552,13 +552,18 @@ describe("workspace service", () => {
   it("stops pending and new reads without local fallback", async () => {
     const bridge = (await f.start()).bridge;
     const response = createDeferred<unknown>();
-    f.invoke.mockImplementationOnce(async () => response.promise);
+    const invoked = createDeferred<AbortSignal | undefined>();
+    f.invoke.mockImplementationOnce(async (params) => {
+      invoked.resolve(params.signal);
+      return response.promise;
+    });
     const pending = bridge.readFile({ filePath: "AGENTS.md" });
-    const signal = f.invoke.mock.calls[0]?.[0]?.signal;
+    const rejected = expect(pending).rejects.toThrow(/stopped/);
+    const signal = await invoked.promise;
     await f.service.stop?.(f.context());
     expect(signal?.aborted).toBe(true);
     response.resolve({ payload: {} });
-    await expect(pending).rejects.toThrow(/stopped/);
+    await rejected;
     f.invoke.mockClear();
     await expect(bridge.readFile({ filePath: "AGENTS.md" })).rejects.toThrow(/stopped/);
     expect(() => getAccess(f.local)).toThrow(/not ready/);

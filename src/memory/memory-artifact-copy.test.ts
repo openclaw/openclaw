@@ -26,7 +26,7 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
         bridge: {
           readFile: async () => {
             if (destination === undefined)
-              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+              {throw Object.assign(new Error("missing"), { code: "ENOENT" });}
             return Buffer.from(destination);
           },
           writeFile: async () => {},
@@ -55,9 +55,9 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
             },
           ],
           publish: async () => {
-            if (outcome === "unpublished") throw new Error("upload failed");
+            if (outcome === "unpublished") {throw new Error("upload failed");}
             destination = outcome === "partial" ? Buffer.from("quarantined") : content;
-            if (outcome === "partial") throw new Error("upload interrupted");
+            if (outcome === "partial") {throw new Error("upload interrupted");}
           },
         });
         if (outcome === "partial" || outcome === "unpublished") {
@@ -90,3 +90,73 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
       }
     }),
 );
+
+it("reserves a copied quarantine in every admitted physical view", async () =>
+  withStateDirEnv("memory-artifact-copy-shared-", async ({ tempRoot }) => {
+    const source = path.join(tempRoot, "source");
+    const host = path.join(tempRoot, "host");
+    const logical = path.join(tempRoot, "logical");
+    const peer = path.join(tempRoot, "peer");
+    await Promise.all([source, host].map((directory) => fs.mkdir(directory)));
+    const id = `copy-shared:${randomUUID()}`;
+    const peerId = `copy-peer:${randomUUID()}`;
+    const target = path.join(host, "MEMORY.md");
+    const bridge = {
+      readFile: ({ filePath }: { filePath: string }) => fs.readFile(path.join(host, filePath)),
+      writeFile: async () => {},
+      stat: async () => null,
+    };
+    const releases = [
+      registerAgentWorkspaceAccess(logical, {
+        memoryResource: { version: 1, id, hostRoot: host },
+        bridge,
+      }),
+      registerAgentWorkspaceAccess(peer, {
+        memoryResource: { version: 1, id: peerId, hostRoot: host },
+        bridge,
+      }),
+    ];
+    const content = Buffer.from("known source quarantine");
+    const classes = () =>
+      Promise.all(
+        [host, logical, peer].map(
+          async (workspaceDir) =>
+            (await readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }))
+              ?.originClass,
+        ),
+      );
+    try {
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir: source,
+        resourceId: null,
+        relativePath: "MEMORY.md",
+        contentBefore: "",
+        contentAfter: content,
+        originClass: "untrusted",
+        observedAt: 4,
+      });
+      await withAgentWorkspaceMemoryCopy({
+        version: 1,
+        copies: [
+          {
+            sourceWorkspaceDir: source,
+            sourceRelativePath: "MEMORY.md",
+            content,
+            destination: { version: 1, id, relativePath: "MEMORY.md" },
+            readDestination: () =>
+              fs.readFile(target).catch((error: NodeJS.ErrnoException) => {
+                if (error.code === "ENOENT") {return undefined;}
+                throw error;
+              }),
+          },
+        ],
+        publish: async () => {
+          await fs.writeFile(target, content);
+          expect(await classes()).toEqual(["untrusted", "untrusted", "untrusted"]);
+        },
+      });
+      expect(await classes()).toEqual(["untrusted", "untrusted", "untrusted"]);
+    } finally {
+      for (const release of releases) {release();}
+    }
+  }));

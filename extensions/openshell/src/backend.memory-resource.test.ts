@@ -75,7 +75,9 @@ it("identifies current and retained canonical workspaces on the selected node", 
               ),
               stderr: Buffer.alloc(0),
             }
-          : run(params),
+          : params.remoteCommand.includes("ls -A")
+            ? { code: 0, stdout: Buffer.from("1\n"), stderr: Buffer.alloc(0) }
+            : run(params),
     );
     try {
       const factory = createOpenShellSandboxBackendFactory({

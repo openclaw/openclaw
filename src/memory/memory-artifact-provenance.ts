@@ -221,7 +221,7 @@ function provenanceForHash(
     if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
       continue;
     }
-    const scope = resolveMemoryArtifactQuarantineScope(inherited, stored.relativePath);
+    const scope = resolveMemoryArtifactQuarantineScope(inherited, stored.relativePath, true);
     if (
       inherited.pendingBeforeHash !== undefined ||
       scope === "path" ||
