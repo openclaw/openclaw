@@ -1,3 +1,4 @@
+import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { canonicalizeRealtimeTranscriptionProviderId } from "../../../realtime-transcription/provider-registry.js";
 import { getVoiceProviderConfig } from "../../../tts/voice-models.js";
@@ -92,14 +93,14 @@ export async function buildTalkTranscriptionCatalog(
       });
       let configured =
         !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
+      const rawConfigWithModel =
+        streamingConfig.model && rawConfig.model === undefined
+          ? { ...rawConfig, model: streamingConfig.model }
+          : rawConfig;
+      const providerConfig =
+        provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
+        rawConfigWithModel;
       if (!configured) {
-        const rawConfigWithModel =
-          streamingConfig.model && rawConfig.model === undefined
-            ? { ...rawConfig, model: streamingConfig.model }
-            : rawConfig;
-        const providerConfig =
-          provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
-          rawConfigWithModel;
         try {
           // The picker lists explicit choices, including providers with a saved key
           // that are intentionally excluded from automatic discovery.
@@ -119,7 +120,10 @@ export async function buildTalkTranscriptionCatalog(
         transports: ["gateway-relay"],
         brains: ["none"],
       };
-      if (provider.local === true || (provider.local === false && !rawConfig.baseUrl)) {
+      if (
+        provider.local === true ||
+        (provider.local === false && !providerConfig.baseUrl && !rawConfig.baseUrl)
+      ) {
         entry.local = provider.local;
       }
       if (provider.apiKeyRequired === true) {
@@ -140,6 +144,9 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
+    ...(streamingProviders.some((entry) => entry.authRoute === "api-key")
+      ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) }
+      : {}),
     ...(useMedia ? { streamingProviders } : {}),
     ...(!useMedia && mediaConfig
       ? {

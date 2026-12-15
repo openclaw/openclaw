@@ -976,6 +976,7 @@ describe("Talk settings page revamp", () => {
         transcription: {
           ready: true,
           activeProvider: "deepgram",
+          keyOwnerAgentId: "ops",
           providers: [
             { id: "acme", label: "Acme", local: true, configured: false },
             { id: "other", label: "Other", configured: true },
@@ -1025,9 +1026,6 @@ describe("Talk settings page revamp", () => {
     expect(navigate).toHaveBeenCalledWith("plugin-settings");
     select("no-editor");
     expect(setup()).toBeNull();
-    Object.assign(page.context.runtimeConfig.state.configSnapshot!, {
-      config: { agents: { defaults: { systemAgent: { agentId: "ops" } } } },
-    });
     select("KEY-ALIAS");
     expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
@@ -1035,20 +1033,10 @@ describe("Talk settings page revamp", () => {
       search: "?provider=keyed&connect=1",
     });
     expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("ops");
-    Object.assign(page.context.runtimeConfig.state.configSnapshot!, {
-      config: { agents: { ownership: "explicit", entries: { ops: {}, research: {} } } },
-    });
-    select("no-editor");
+    select("");
     expect(stt(page)?.params.options[0]?.description).toBe(
-      t("talkPage.transcription.checkEnvironment"),
+      t("talkPage.transcription.automaticHint"),
     );
-    page.configObject = {
-      agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-      talk: { agentId: "research", transcription: { provider: "keyed" } },
-    };
-    flush();
-    expect(setup()).toBeNull();
-    expect(stt(page)?.params.options[0]?.description).toBe(t("talkPage.transcription.noKeyOwner"));
     select("missing");
     expect(stt(page)?.params.options[0]).toMatchObject({
       value: "missing",

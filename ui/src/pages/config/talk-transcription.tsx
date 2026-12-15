@@ -96,14 +96,7 @@ function transcriptionOptions(
     {
       value: "",
       label: t("talkPage.revamp.defaultValue"),
-      description:
-        !selected && catalog?.activeProvider
-          ? t("talkPage.transcription.talkUses", {
-              provider: media
-                ? t("talkPage.transcription.voiceNotesTitle")
-                : providerDisplayLabel(catalog.activeProvider),
-            })
-          : t("talkPage.transcription.automaticHint"),
+      description: t("talkPage.transcription.automaticHint"),
     },
     {
       value: MEDIA_UNDERSTANDING,
@@ -178,21 +171,7 @@ function TalkProviderPicker(props: {
   const value = () =>
     readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
     "";
-  const keyOwner = () => {
-    const agents = readRecord(
-      readRecord(context.runtimeConfig.state.configSnapshot?.config)?.agents,
-    );
-    const system = readRecord(readRecord(agents?.defaults)?.systemAgent);
-    const owner = readTrimmedString(system?.agentId);
-    if (owner) {
-      return owner;
-    }
-    if (agents?.ownership === "explicit") {
-      const ids = Object.keys(readRecord(agents.entries) ?? {});
-      return ids.length === 1 ? ids[0] : undefined;
-    }
-    return context.gateway.snapshot.assistantAgentId;
-  };
+  const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
     transcriptionOptions(loaded(), value(), props.modelKeyProviders, Boolean(keyOwner())),
   );

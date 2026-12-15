@@ -123,7 +123,7 @@ describe("talk.catalog handler", () => {
           label: "Catalog Streaming",
           local,
           apiKeyRequired: true,
-          resolveConfig: ({ rawConfig }) => rawConfig,
+          resolveConfig: ({ rawConfig }) => ({ ...rawConfig, baseUrl }),
           isConfigured: () => false,
           isConfiguredAsync: async ({ providerConfig, selectedExplicitly }) =>
             selectedExplicitly === true && providerConfig.apiKey === "catalog-test-key",
@@ -137,7 +137,7 @@ describe("talk.catalog handler", () => {
           ...voiceCallConfig({
             streaming: {
               provider: "catalog-streaming",
-              providers: { "catalog-streaming": { apiKey: "catalog-test-key", baseUrl } },
+              providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
             },
           }),
           talk: { transcription: { provider: "media-understanding" } },
@@ -145,6 +145,7 @@ describe("talk.catalog handler", () => {
       });
       expectRespondOk(respond, {
         transcription: {
+          keyOwnerAgentId: "main",
           source: "media-understanding",
           ready: false,
           providers: [],

@@ -418,7 +418,6 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   }
 
   function loadCatalog(client: GatewayClient, connection: CatalogConnection) {
-    loadModelKeyProviders(client, connection);
     const read = (async (): Promise<TalkCatalogState> => {
       const result = await client.request<TalkCatalogResult>("talk.catalog", {});
       return {
@@ -434,16 +433,17 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalogSource.publish();
     void read.then(
       (value) => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
+        loadModelKeyProviders(client, connection, value);
         catalogState.value = value;
         catalogState.read = value;
         catalogSource.publish();
         acknowledgeModelDefaultReset(connection);
       },
       () => {
-        if (catalogState.connection !== connection) {
+        if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
         catalogState.value = { kind: "unavailable" };
@@ -453,17 +453,28 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     );
   }
 
-  function loadModelKeyProviders(client: GatewayClient, connection: CatalogConnection) {
-    const agentId = context.gateway.snapshot.assistantAgentId;
+  function loadModelKeyProviders(
+    client: GatewayClient,
+    connection: CatalogConnection,
+    loaded: TalkCatalogState,
+  ) {
+    const agentId =
+      (loaded.kind === "ready" && loaded.transcription?.keyOwnerAgentId) ||
+      context.gateway.snapshot.assistantAgentId;
+    setModelKeyProviders(undefined);
     if (!agentId) {
       return;
     }
     void loadModelAuthStatus(client, { agentId }).then(
       (modelAuth) => {
-        if (catalogState.connection === connection && modelAuth.providerCapabilities) {
+        if (
+          catalogState.connection === connection &&
+          catalogState.value === loaded &&
+          modelAuth.providerCapabilities
+        ) {
           setModelKeyProviders(
             modelAuth.providerCapabilities
-              .filter((entry) => entry.apiKeySupported === true)
+              .filter((entry) => entry.apiKeySupported)
               .map(({ provider }) => canonicalModelAuthProviderId(provider)),
           );
         }
