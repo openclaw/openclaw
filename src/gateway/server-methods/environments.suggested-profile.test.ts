@@ -202,6 +202,7 @@ it("lists every suggested backend beside configured profiles with validated choi
   vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
     {
       ...suggested,
+      resolveSelection: () => ({ profile: suggested.profile }),
       machines: [
         { id: "tiny", label: "tiny", cpu: 2, memoryGb: 8, os: "linux", default: true },
         { id: "small", label: "small", cpu: 8, memoryGb: 16, os: "linux" },
@@ -529,5 +530,54 @@ it.each([
     false,
     undefined,
     expect.objectContaining({ code: "INVALID_REQUEST" }),
+  );
+});
+
+it("publishes no choices for a suggestion that cannot save them", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      machines: [
+        { id: "tiny", label: "tiny" },
+        { id: "small", label: "small" },
+      ],
+    },
+  ]);
+  const { options, respond } = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(respond.mock.calls[0]?.[1]).toHaveProperty("suggestedProfiles", [
+    { id: "aws", providerId: "crabbox", providerDisplayId: "aws" },
+  ]);
+});
+
+it("refuses a stale explicit adoption whose profile id is already taken", async () => {
+  const existing = { provider: "static-ssh", settings: { host: "example.invalid" } };
+  storedConfig = { cloudWorkers: { profiles: { aws: existing } } };
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggested]);
+  const { options, respond } = adoptById("aws", { machine: "small" });
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(storedConfig.cloudWorkers?.profiles?.aws).toBe(existing);
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining("aws") }),
+  );
+});
+
+it("refuses a resolver that materializes a different provider", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      machines: [{ id: "tiny", label: "tiny" }],
+      resolveSelection: () => ({ profile: { provider: "static-ssh", settings: {} } }),
+    },
+  ]);
+  const { options, respond } = adoptById("aws", { machine: "tiny" });
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "UNAVAILABLE" }),
   );
 });

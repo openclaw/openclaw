@@ -78,8 +78,11 @@ type SuggestedWorkerProfiles = {
 function summarizeSuggestedWorkerProfile(
   suggestion: SuggestedWorkerProfile,
 ): SuggestedWorkerProfileSummary {
-  const machines = normalizeWorkerMachineOptions(suggestion.machines);
-  const operatingSystems = normalizeWorkerOperatingSystems(suggestion.operatingSystems);
+  const selectable = suggestion.resolveSelection !== undefined;
+  const machines = selectable ? normalizeWorkerMachineOptions(suggestion.machines) : undefined;
+  const operatingSystems = selectable
+    ? normalizeWorkerOperatingSystems(suggestion.operatingSystems)
+    : undefined;
   const unavailableReason = suggestion.unavailableReason?.trim().slice(0, 512);
   return {
     id: suggestion.id,
@@ -178,6 +181,17 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       const { snapshot } = await readConfigFileSnapshotForWrite();
       authority.assertCurrent();
       const profileId = params.id ?? LEGACY_SUGGESTED_PROFILE_ID;
+      if (params.id !== undefined && snapshot.sourceConfig.cloudWorkers?.profiles?.[profileId]) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            `A cloud worker profile named ${profileId} already exists. Refresh the picker and choose it there.`,
+          ),
+        );
+        return;
+      }
       if (snapshot.sourceConfig.cloudWorkers?.profiles?.[profileId]) {
         const profile = await requireActiveWorkerProfile(context, profileId);
         authority.assertCurrent();
@@ -217,6 +231,11 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       const selected = suggestion.resolveSelection?.(selection) ?? {
         profile: suggestion.profile,
       };
+      if (selected.profile.provider !== suggestion.profile.provider) {
+        throw new Error(
+          `Cloud worker suggestion ${suggestion.id} resolved to a different provider (${selected.profile.provider})`,
+        );
+      }
       const adoptedProfile = await resolveSuggestedProfileInstall(
         selected.profile,
         selected.nodeRuntimeTarget,

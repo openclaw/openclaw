@@ -518,6 +518,13 @@ proposed config entries. Each entry may include provider-reported `machines` and
 reports that it cannot allocate yet. Suggestions must skip backends that existing
 profiles already cover.
 
+To make `machines` and `operatingSystems` selectable, also return
+`resolveSelection({ os, machine })`. It returns the profile to save for that choice,
+with the same `provider` as the suggestion, and optionally the worker's
+`nodeRuntimeTarget` so the Gateway can choose a bundle or npm install. The Gateway
+publishes choices only for suggestions with a resolver, validates the chosen values
+against a fresh discovery, and refuses a resolver that returns another provider.
+
 The earlier `discoverWorkerProfile` export, typed as `WorkerProfileSuggestionDiscovery`,
 remains supported. It returns one entry or `undefined`, and the Gateway asks it only
 when no cloud profiles exist.

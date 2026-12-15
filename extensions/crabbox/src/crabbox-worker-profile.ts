@@ -470,8 +470,9 @@ export function resolveCrabboxNodeRuntimeTarget(
 }
 
 export function listCrabboxMachineOptions(
-  configuredClass: string | undefined,
+  configuredClassValue: string | undefined,
   shapes: readonly CrabboxMachineShape[] = [],
+  configuredOs?: string,
 ): readonly WorkerMachineOption[] {
   const seen = new Set<string>();
   const options: WorkerMachineOption[] = [];
@@ -491,6 +492,8 @@ export function listCrabboxMachineOptions(
     if (candidates.length === 0) {
       continue;
     }
+    const configuredClass =
+      configuredOs === undefined || configuredOs === os ? configuredClassValue : undefined;
     const remaining = MAX_CRABBOX_MACHINE_OPTIONS - options.length;
     const reserveDefault =
       configuredClass !== undefined &&

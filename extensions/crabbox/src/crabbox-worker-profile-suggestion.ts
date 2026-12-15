@@ -25,8 +25,8 @@ type BackendSuggestion = {
 
 type BackendCatalog = { binary: string; backends: BackendSuggestion[] };
 
-function defaultMachineClass(shapes: readonly CrabboxMachineShape[], target: string) {
-  const classes = shapes.filter((shape) => shape.os === target).map((shape) => shape.class);
+function defaultMachineClass(options: readonly { id: string; os?: string }[], target: string) {
+  const classes = options.filter((option) => option.os === target).map((option) => option.id);
   return STANDARD_CLASSES.find((candidate) => classes.includes(candidate)) ?? classes[0];
 }
 
@@ -140,20 +140,21 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
     const backends = catalogs.flatMap<BackendSuggestion>((catalog) => {
       const shapes: readonly CrabboxMachineShape[] =
         catalog.provider === "azure-sandbox" ? CRABBOX_SANDBOX_TYPES : catalog.machines;
+      const offered = listCrabboxMachineOptions(
+        undefined,
+        shapes.filter((shape) => catalog.operatingSystems.some((os) => os === shape.os)),
+      );
       const usable = catalog.operatingSystems.filter((os) =>
-        shapes.some((shape) => shape.os === os),
+        offered.some((option) => option.os === os),
       );
       const target = usable.includes("linux") ? "linux" : usable[0];
       if (!target) {
         return [];
       }
       const defaults = new Map<string, string | undefined>(
-        usable.map((os) => [os, defaultMachineClass(shapes, os)]),
+        usable.map((os) => [os, defaultMachineClass(offered, os)]),
       );
-      const machines = listCrabboxMachineOptions(
-        undefined,
-        shapes.filter((shape) => usable.some((os) => os === shape.os)),
-      ).map((option) =>
+      const machines = offered.map((option) =>
         option.os && defaults.get(option.os) === option.id
           ? Object.assign({}, option, { default: true })
           : option,

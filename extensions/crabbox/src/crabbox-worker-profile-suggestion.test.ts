@@ -312,3 +312,41 @@ it("saves Azure Sandbox sizes as the native machine type", async () => {
     parseCrabboxProfile(sandbox!.resolveSelection!({ machine: choice.id }).profile.settings!),
   ).toMatchObject({ type: "1cpu-2gib" });
 });
+
+it("advertises only operating systems that keep a size within the option limit", async () => {
+  const { discover, runCommand } = fixture();
+  const original = runCommand.getMockImplementation()!;
+  const linuxClasses = Array.from({ length: 80 }, (_, index) => ({
+    class: `class-${String(index).padStart(2, "0")}`,
+    target: "linux",
+    architecture: "amd64",
+    primary: { vcpu: index + 1, memory: { value: (index + 1) * 2, unit: "GiB" } },
+  }));
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "providers"
+      ? commandResult({
+          stdout: JSON.stringify([
+            backend("hetzner", {
+              targets: ["linux", "windows"],
+              classCatalog: {
+                disposition: "mapped",
+                profiles: [
+                  ...linuxClasses,
+                  {
+                    class: "win",
+                    target: "windows",
+                    windowsMode: "normal",
+                    architecture: "amd64",
+                    primary: { vcpu: 4, memory: { value: 8, unit: "GiB" } },
+                  },
+                ],
+              },
+            }),
+          ]),
+        })
+      : original(argv, options),
+  );
+  const [hetzner] = await discover({ profiles: {} });
+  expect(hetzner?.machines).toHaveLength(64);
+  expect(hetzner?.operatingSystems?.map(({ id }) => id)).toEqual(["linux"]);
+});

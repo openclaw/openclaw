@@ -125,6 +125,7 @@ function listCrabboxCatalogMachineOptions(
   return listCrabboxMachineOptions(
     parsed.type ?? (sandbox && parsed.class ? "2cpu-4gib" : parsed.class),
     catalog && shapes?.filter(({ os }) => isCrabboxSetupTargetCompatible(parsed, os)),
+    parsed.target,
   );
 }
 
