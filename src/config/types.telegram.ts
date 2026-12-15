@@ -1,4 +1,3 @@
-import type { AckReactionScope } from "../channels/ack-reactions.js";
 import type { ReactionLevel } from "../utils/reaction-level.js";
 import type {
   ChannelPreviewStreamingConfig,
@@ -59,7 +58,9 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
   TelegramPreviewStreamingConfig
 > &
   ChannelReactionConfig<"off" | "own" | "all", ReactionLevel, string> & {
-    ackReactionScope?: AckReactionScope;
+    // Spelled out like the Discord sibling: importing AckReactionScope from channels/ would put
+    // config types into a type-import cycle that the state read registry test forbids.
+    ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
     joinIntro?: boolean;
     execApprovals?: TelegramExecApprovalConfig;
     commands?: ProviderCommandsConfig;
