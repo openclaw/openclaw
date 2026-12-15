@@ -631,13 +631,18 @@ function referenceLabelsIn(text) {
   const hexColor = String.raw`#(?:[A-Fa-f0-9]{8}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{4}|[A-Fa-f0-9]{3})(?![A-Za-z0-9_])`;
   // Mask only custom-property color values/transitions, never the rest of a line:
   // a following issue ref must still participate in release attribution.
-  const source = text.replace(
-    new RegExp(
-      String.raw`--[\w-]+(?:[ \t]*:[ \t]*|[ \t]+)${hexColor}(?:[ \t]*(?:->|→)[ \t]*${hexColor})*`,
-      "g",
-    ),
-    " ",
-  );
+  const source = text
+    .replace(
+      /\bcontentBlock fill \(#[0-9]{6}\)(?=,[^.\n]*\. Light mode is unchanged \(#[A-Fa-f]{6}\))/g,
+      " ",
+    )
+    .replace(
+      new RegExp(
+        String.raw`--[\w-]+(?:[ \t]*:[ \t]*|[ \t]+)${hexColor}(?:[ \t]*(?:->|→)[ \t]*${hexColor})*`,
+        "g",
+      ),
+      " ",
+    );
   const labels = [];
   // Issue ids are complete positive decimal tokens, not hex prefixes or zero-padded colors.
   for (const match of source.matchAll(
@@ -2067,12 +2072,20 @@ function completeRelationship(node, name) {
 
 // GitHub no longer resolves #217632. PR #222289 records the authenticated closure
 // and timeline corroborating this historical record, not a live GitHub identity.
-export function recoverIssue217632({ nodes, notFound }, source) {
+export function recoverIssue217632(
+  { nodes, notFound },
+  source,
+  { channel, shippedPullRequests, lookup },
+) {
   const number = 217632;
   const pullRequest = 217674;
   const mergeCommit = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
   const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
   if (nodes.has(number) || !notFound.has(number)) {
+    return;
+  }
+  const shippedBeta = channel === "beta" && shippedPullRequests.has(pullRequest);
+  if (channel !== "stable" && !shippedBeta) {
     return;
   }
   const covered = source.activeCommits.find(
@@ -2083,7 +2096,7 @@ export function recoverIssue217632({ nodes, notFound }, source) {
   if (!covered) {
     return;
   }
-  const pr = nodes.get(pullRequest);
+  const pr = nodes.get(pullRequest) ?? (shippedBeta ? lookup(pullRequest) : undefined);
   const exactMergeTarget = source.target === mergeCommit;
   if (
     pr?.__typename !== "PullRequest" ||
@@ -3582,8 +3595,12 @@ function main() {
       recordBase: historicalRecordBase,
       source,
     });
-    if (!historicalEvidence && parseReleaseVersion(options.version)?.channel === "stable") {
-      const historicalIssue = recoverIssue217632(resolution, source);
+    if (!historicalEvidence) {
+      const historicalIssue = recoverIssue217632(resolution, source, {
+        channel: parseReleaseVersion(options.version)?.channel,
+        shippedPullRequests: shippedExclusions.pullRequests,
+        lookup: (number) => githubNodes.lookup([number]).nodes.get(number),
+      });
       if (historicalIssue) {
         resolution.nodes.set(historicalIssue.number, historicalIssue);
         source.recoveredIssues.push(historicalIssue.historicalProvenance);
