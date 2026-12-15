@@ -610,9 +610,6 @@ function ChatContent(input: {
           <div class="chat-split-container">
             <div class="chat-main">
               <div class="chat-main__conversation-column">
-                <Show when={!input.props.detailsEnabled}>
-                  <ChatTopbarNotices {...input.props} />
-                </Show>
                 <Show when={application}>
                   <openclaw-plugin-contributions
                     prop:kind="header"
@@ -673,7 +670,11 @@ function ChatContent(input: {
                         view={ChatTranscript}
                       />
                     </Show>
-                    {}
+                    <div class="chat-gutter-stack" onWheel={forwardWheel}>
+                      <div class="chat-gutter-header">
+                        <ChatTopbarNotices {...input.props} />
+                      </div>
+                    </div>
                     <Show when={input.props.onScrollToBottom}>
                       <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
                         <button
@@ -697,13 +698,6 @@ function ChatContent(input: {
                         >
                           <Icon name="arrowDown" />
                         </button>
-                      </div>
-                    </Show>
-                    <Show when={input.props.detailsEnabled}>
-                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
-                        <div class="chat-gutter-header">
-                          <ChatTopbarNotices {...input.props} />
-                        </div>
                       </div>
                     </Show>
                     <div

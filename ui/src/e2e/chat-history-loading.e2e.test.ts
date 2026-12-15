@@ -245,7 +245,8 @@ suite.define(() => {
             expect(await viewport.boundingBox()).toEqual(bounds);
             expect(await bubble.boundingBox()).toEqual(before);
             const box = await notices.boundingBox();
-            expect(box!.y + box!.height).toBeLessThanOrEqual(before!.y);
+            expect(box!.y).toBeGreaterThanOrEqual(bounds!.y + bounds!.height);
+            expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
           };
           await checkPosition();
           if (!capped) {

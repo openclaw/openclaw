@@ -464,20 +464,31 @@ openclaw-pending-session-create {
 }
 
 @scope (.chat-main__conversation-column) {
-  :scope {
-    --chat-notice-space: clamp(96px, 30cqh, 6.75rem);
-  }
+  .chat-main__conversation:has(.chat-topbar-notices--reserved) {
+    --chat-composer-overlap: 0px;
+    --chat-notice-space: clamp(48px, 25cqh, 6rem);
 
-  :scope:has(.chat-topbar-notices--reserved) .chat-thread-viewport,
-  :scope:has(.chat-topbar-notices--reserved) .chat-thread {
-    --chat-thread-padding-top: var(--chat-notice-space);
+    .chat-gutter-stack {
+      position: relative;
+      inset: auto;
+      align-self: center;
+      align-items: center;
+      flex: none;
+      order: 1;
+      box-sizing: content-box;
+      height: var(--chat-notice-space);
+      margin-block: calc(-1 * var(--chat-connection-height, 0px)) 6px;
+    }
+
+    .chat-footer {
+      order: 2;
+    }
   }
 
   .chat-topbar-notices {
-    box-sizing: content-box;
-    width: min(60rem, calc(100% - 28px));
+    width: min(60rem, 100%);
     max-width: none;
-    max-height: calc(var(--chat-notice-space) - 10px - var(--chat-connection-height, 0px));
+    max-height: var(--chat-notice-space, 30cqh);
     align-items: safe center;
     justify-content: safe center;
     overflow: auto;
