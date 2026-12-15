@@ -28,9 +28,17 @@ import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js
 import { resolvePluginRuntimeArtifactPreference } from "./plugin-runtime-artifact-selection.js";
 import { normalizePluginIdScope } from "./plugin-scope.js";
 import { inheritPreparedSyntheticAuthScope } from "./provider-synthetic-auth.js";
-import { getPluginLoaderCacheState, getPluginRegistryGatewayOwner } from "./registry-lifecycle.js";
+import {
+  getPluginLoaderCacheState,
+  getPluginRegistryGatewayOwner,
+  getPluginRegistryResourceOwner,
+  isPluginRegistryRetired,
+} from "./registry-lifecycle.js";
 import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
+import type { PluginRegistry } from "./registry-types.js";
 import { getActivePluginRegistry, getPluginRegistryForContext } from "./runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 import type { PluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
 import { activationConfigFingerprint } from "./runtime/load-context.js";
 
@@ -95,6 +103,44 @@ export function resolveRuntimeSubagentMode(
     return "gateway-bindable";
   }
   return runtimeOptions?.subagent ? "explicit" : "default";
+}
+
+function resolveOwnedGatewayRegistry(
+  registry: PluginRegistry | undefined,
+): PluginRegistry | undefined {
+  if (!registry || isPluginRegistryRetired(registry)) {
+    return undefined;
+  }
+  const gatewayOwner = getPluginRegistryGatewayOwner(registry);
+  if (gatewayOwner) {
+    const current = gatewayOwner.current();
+    return current && !isPluginRegistryRetired(current)
+      ? getPluginRegistryResourceOwner(current)
+      : undefined;
+  }
+  return getPluginRegistryResourceOwner(registry);
+}
+
+function resolveAdmittedGatewayContextDonorRegistry(
+  options: PluginLoadOptions,
+): PluginRegistry | undefined {
+  if (options.borrowRegistry) {
+    return resolveOwnedGatewayRegistry(options.borrowRegistry);
+  }
+  let requestRegistry: PluginRegistry | undefined;
+  try {
+    requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  } catch {
+    return undefined;
+  }
+  if (requestRegistry) {
+    return resolveOwnedGatewayRegistry(requestRegistry);
+  }
+  const generationRegistry = getPluginRuntimeGenerationRegistry();
+  if (generationRegistry) {
+    return resolveOwnedGatewayRegistry(generationRegistry);
+  }
+  return undefined;
 }
 
 function resolveCoreGatewayMethodNames(options: PluginLoadOptions): string[] {
@@ -227,6 +273,15 @@ export function resolvePluginLoadContext(options: PluginLoadOptions) {
   });
   const shouldActivate = options.mode !== "cli-metadata" && options.activate !== false;
   const runtimeSideEffects = options.runtimeSideEffects ?? shouldActivate;
+  const usesProcessEnv = options.env === undefined || options.env === process.env;
+  const borrowedChannelRuntimeContextsRegistry =
+    !runtimeSideEffects &&
+    runtimeSubagentMode === "gateway-bindable" &&
+    options.mode !== "cli-metadata" &&
+    usesProcessEnv &&
+    !options.runtimeOptions?.channelRuntimeContextsDonor
+      ? resolveAdmittedGatewayContextDonorRegistry(options)
+      : undefined;
   const registrationConfigOrigin = options.registrationConfigOrigin;
   const registrationGeneration =
     !shouldActivate && registrationConfigOrigin && getRuntimeConfigCapture(registrationConfigOrigin)
@@ -306,6 +361,12 @@ export function resolvePluginLoadContext(options: PluginLoadOptions) {
         getPluginRegistryGatewayOwner(options.borrowRegistry)?.current() === options.borrowRegistry
           ? resolveRuntimeBindingCacheId(getRuntimeConfigSnapshot() ?? undefined)
           : undefined,
+      channelRuntimeContextsDonor: resolveRuntimeBindingCacheId(
+        options.runtimeOptions?.channelRuntimeContextsDonor,
+      ),
+      borrowedChannelRuntimeContextsRegistry: runtimeSideEffects
+        ? undefined
+        : resolveRuntimeBindingCacheId(borrowedChannelRuntimeContextsRegistry),
       borrowedGatewayRuntime: shouldActivate
         ? undefined
         : resolveRuntimeBindingCacheId(borrowedGatewayRuntime),
@@ -481,6 +542,7 @@ export function resolvePluginLoadContext(options: PluginLoadOptions) {
     shouldLoadModules: options.loadModules !== false,
     runtimeSubagentMode,
     borrowedGatewayRuntime,
+    borrowedChannelRuntimeContextsRegistry,
     installRecords,
     devSourceRoot: discoveryContext.devSourceRoot,
     resolveManifestCacheKey,
