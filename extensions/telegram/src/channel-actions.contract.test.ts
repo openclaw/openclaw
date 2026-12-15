@@ -81,7 +81,12 @@ describe("telegram actions contract", () => {
     const sendFields = contributions.find((entry) => Object.hasOwn(entry.properties, "location"));
     expect(sendFields).toMatchObject({
       visibility: "all-configured",
-      properties: { effectId: { type: "string" }, effect: { type: "string" }, quoteText: {} },
+      properties: {
+        effectId: { type: "string" },
+        effect: { type: "string" },
+        quoteText: {},
+        preview3d: { type: "object", required: ["portalId", "dimensions"] },
+      },
     });
     const workSchema = describeActions(cfg, "work")?.schema;
     const workContributions = Array.isArray(workSchema)

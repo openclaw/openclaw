@@ -93,21 +93,13 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
-  it("uploads media using the selected agent without a producing session", async () => {
-    cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };
-    cfg.bindings = [{ agentId: "ops", match: { channel: "telegram", accountId: "default" } }];
-    const context = { agentId: "ops", mediaAccess: { localRoots: [fixture.mediaDir] } };
+  async function withTelegramRegistry(run: () => Promise<void>) {
     const previousRegistry = getActivePluginRegistry();
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
     );
     try {
-      await invoke("send", sendInput, context);
-      await invoke("send", { ...sendInput, media: fixture.photoPath }, context);
-      expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendPhoto"]);
-      const fields = requests[1]!.fields;
-      expect(fields).toMatchObject({ chat_id: "123", caption: "Shipped" });
-      expect(resolveTelegramTestUpload(fields, "photo").size).toBe(68);
+      await run();
     } finally {
       if (previousRegistry) {
         setActivePluginRegistry(previousRegistry);
@@ -115,6 +107,78 @@ describe("Telegram registered action authority and input contracts", () => {
         resetPluginRuntimeStateForTest();
       }
     }
+  }
+
+  it("uploads media using the selected agent without a producing session", async () => {
+    cfg.agents = { ownership: "explicit", entries: { main: {}, ops: {} } };
+    cfg.bindings = [{ agentId: "ops", match: { channel: "telegram", accountId: "default" } }];
+    const context = { agentId: "ops", mediaAccess: { localRoots: [fixture.mediaDir] } };
+    await withTelegramRegistry(async () => {
+      await invoke("send", sendInput, context);
+      await invoke("send", { ...sendInput, media: fixture.photoPath }, context);
+      expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendPhoto"]);
+      const fields = requests[1]!.fields;
+      expect(fields).toMatchObject({ chat_id: "123", caption: "Shipped" });
+      expect(resolveTelegramTestUpload(fields, "photo").size).toBe(68);
+    });
+  });
+
+  it("delivers a single preview photo with dimensions and view buttons to the original topic", async () => {
+    const attachments = [fixture.photoPath, path.join(fixture.mediaDir, "second.png")].map(
+      (media) => ({ type: "image", media }),
+    );
+    await withTelegramRegistry(async () => {
+      await invoke(
+        "send",
+        {
+          to: "123:topic:77",
+          message: "Case",
+          preview3d: { portalId: "p4321", dimensions: "80 × 45 × 20 mm", views: ["front"] },
+          attachments,
+        },
+        { mediaAccess: { localRoots: [fixture.mediaDir] } },
+      );
+    });
+    expect(requests.map(({ method }) => method)).toEqual(["sendPhoto"]);
+    const { fields } = requests[0]!;
+    expect(fields).toMatchObject({
+      chat_id: "123",
+      message_thread_id: "77",
+      caption: expect.stringContaining("80 × 45 × 20 mm"),
+    });
+    expect(fields.caption).toContain("Control UI");
+    expect(JSON.parse(String(fields.reply_markup))).toEqual({
+      inline_keyboard: [[{ text: "Front", callback_data: "oc3d~front" }]],
+    });
+  });
+
+  it("sends a caption without inline controls when preview buttons are disabled", async () => {
+    cfg.channels!.telegram!.capabilities = { inlineButtons: "off" };
+    await withTelegramRegistry(async () => {
+      await invoke(
+        "send",
+        {
+          ...sendInput,
+          media: fixture.photoPath,
+          preview3d: { portalId: "p4321", dimensions: "32 mm" },
+        },
+        { mediaAccess: { localRoots: [fixture.mediaDir] } },
+      );
+    });
+    expect(requests.map(({ method }) => method)).toEqual(["sendPhoto"]);
+    expect(requests[0]!.fields.reply_markup).toBeUndefined();
+    expect(requests[0]!.fields.caption).toContain("32 mm");
+  });
+
+  it.each([
+    { portalId: "https://example.com/launch?token=private", dimensions: "1 mm" },
+    { portalId: "p4321", dimensions: "1 mm", views: ["top"] },
+    { portalId: "p4321", dimensions: "1 mm", views: ["unknown"] },
+  ])("rejects malformed preview input before dispatch", async (preview3d) => {
+    await expect(
+      invoke("send", { ...sendInput, media: fixture.photoPath, preview3d }),
+    ).rejects.toThrow("preview3d");
+    expect(requests).toHaveLength(0);
   });
   it.each([
     { label: "true", params: { silent: true }, notification: { disable_notification: true } },

@@ -42,6 +42,7 @@ type ResolveTelegramSendFn = (deps?: OutboundSendDeps) => Promise<TelegramSendFn
 type LoadTelegramSendModuleFn = () => Promise<TelegramSendModule>;
 
 type TelegramPayloadData = {
+  preview3d?: TelegramSendOpts["preview3d"];
   linkPreview?: boolean;
   buttons?: TelegramInlineButtons;
   quoteText?: string;
@@ -230,6 +231,7 @@ export async function sendTelegramPayloadMessages(params: {
     : {};
   const payloadOpts = {
     ...params.baseOpts,
+    ...(telegramData?.preview3d ? { preview3d: telegramData.preview3d } : {}),
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
