@@ -77,20 +77,26 @@ export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string
   });
 }
 
+export async function loadOptionalWorkspaceTemplate(name: string): Promise<string | undefined> {
+  try {
+    return await loadWorkspaceTemplate(name);
+  } catch (error) {
+    if (error instanceof MissingWorkspaceTemplateError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
   if (hash === FILE_MEMORY_STARTERS[fileName]) {
     return true;
   }
-  try {
-    if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
-      return true;
-    }
-  } catch (error) {
-    if (!(error instanceof MissingWorkspaceTemplateError)) {
-      throw error;
-    }
-  }
-  return RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true;
+  const current = await loadOptionalWorkspaceTemplate(fileName);
+  return (
+    (current !== undefined && hash === sha256Hex(current)) ||
+    RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true
+  );
 }
 
 export async function fileDiffersFromTemplate(

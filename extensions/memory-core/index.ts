@@ -311,6 +311,7 @@ export default definePluginEntry({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
+      minimalPromptBuilder: buildMemoryFileInstructions,
       promptBuilder: (params) => {
         if (!memorySlotSelected) {
           return [];

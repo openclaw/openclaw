@@ -91,6 +91,7 @@ function captureCapability(
   assert(captured?.promptBuilder && captured.runtime, "Expected memory capability");
   return {
     promptBuilder: captured.promptBuilder,
+    minimalPromptBuilder: captured.minimalPromptBuilder,
     runtime: captured.runtime,
     tools: registerTool.mock.calls,
     services,
@@ -264,7 +265,9 @@ describe("memory-core plugin runtime registration", () => {
     const current = vi.fn(() => {
       throw new Error("runtime config must remain lazy");
     });
-    const { promptBuilder } = captureCapability({ runtime: hostRuntimeWithConfig(current) });
+    const { promptBuilder, minimalPromptBuilder } = captureCapability({
+      runtime: hostRuntimeWithConfig(current),
+    });
 
     expect(promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
     const readOnly = promptBuilder({ availableTools: new Set(["read"]) }).join("\n");
@@ -274,6 +277,9 @@ describe("memory-core plugin runtime registration", () => {
     expect(prompt).toContain("memory/YYYY-MM-DD.md");
     expect(prompt).toContain("MEMORY.md only in direct chats");
     expect(prompt).not.toContain("memory_search");
+    expect(
+      minimalPromptBuilder?.({ availableTools: new Set(["write", "memory_search"]) }).join("\n"),
+    ).toBe(prompt);
     expect(current).not.toHaveBeenCalled();
   });
 

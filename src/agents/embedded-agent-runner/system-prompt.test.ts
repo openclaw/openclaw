@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearMemoryPluginState,
+  registerMemoryCapability,
   registerTestMemoryPromptBuilder,
 } from "../../plugins/memory-state.test-fixtures.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
@@ -205,14 +206,21 @@ describe("buildConfiguredAgentSystemPrompt", () => {
   });
 
   it("forwards the subagent prompt surface to embedded prompt rendering", async () => {
+    registerMemoryCapability("test-memory", {
+      promptBuilder: () => ["Full recall instructions"],
+      minimalPromptBuilder: ({ availableTools }) =>
+        availableTools.has("write") ? ["File save instructions"] : [],
+    });
     const prompt = await buildConfiguredAgentSystemPrompt({
       ...basicPromptInputs(),
       promptSurface: "subagent",
-      tools: [{ name: "sessions_spawn" } as never],
+      tools: ["sessions_spawn", "write"].map(createStubTool),
       nativeCommandGuidanceLines: ["Subagent-only command guidance."],
       promptMode: "minimal",
     });
 
+    expect(prompt).toContain("File save instructions");
+    expect(prompt).not.toContain("Full recall instructions");
     expect(prompt).toContain("- sessions_spawn");
     expect(prompt).not.toContain("OpenClaw lists the standard tools above");
     expect(prompt).not.toContain("For long waits, avoid rapid poll loops");

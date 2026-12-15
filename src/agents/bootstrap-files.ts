@@ -28,7 +28,7 @@ import {
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
-import { isFileMemoryStarter, loadWorkspaceTemplate } from "./workspace-template-load.js";
+import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
   DEFAULT_AGENTS_FILENAME,
   DEFAULT_BOOTSTRAP_FILENAME,
@@ -439,7 +439,7 @@ async function resolveBootstrapFiles(
     seenPaths.add(dedupeKey);
     const projected = { ...file, path: resolvedPath };
     if (file.content && isFileMemoryStarter(file.name, file.content)) {
-      projected.content = await loadWorkspaceTemplate(file.name);
+      projected.content = (await loadOptionalWorkspaceTemplate(file.name)) ?? file.content;
     }
     sanitized.push(projected);
   }

@@ -278,6 +278,7 @@ export type MemoryPluginPublicArtifactsProvider = {
 
 export type MemoryPluginCapability = {
   promptBuilder?: MemoryPromptSectionBuilder;
+  minimalPromptBuilder?: MemoryPromptSectionBuilder;
   flushPlanResolver?: MemoryFlushPlanResolver;
   providerFlushPlanResolver?: MemoryProviderFlushPlanResolver;
   runtime?: MemoryPluginRuntime;
