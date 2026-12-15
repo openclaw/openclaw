@@ -503,22 +503,23 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let completesTurn = false;
   let holdsForInput = false;
   let priorInputResult = false;
+  let projectedMessage = message;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
-    const runTaskId =
-      taskNotification && typeof origin?.runId === "string"
-        ? session.taskRuns.get(origin.runId)
-        : undefined;
     const notifiedTaskId = taskNotification
-      ? (runTaskId ?? turn.taskNotifications.keys().next().value)
+      ? typeof origin.runId === "string"
+        ? session.taskRuns.get(origin.runId)
+        : turn.taskNotifications.keys().next().value
       : undefined;
-    priorInputResult =
-      notifiedTaskId !== undefined &&
-      session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
-      (!failed || runTaskId !== undefined);
+    const currentInputTask =
+      notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid;
+    if (taskNotification) {
+      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+    }
+    priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
       turn.taskNotifications.delete(notifiedTaskId);
       turn.pendingBackgroundTaskIds.delete(notifiedTaskId);
@@ -544,17 +545,17 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     }
   }
   if (holdsForInput) {
-    turn.heldResult = message;
+    turn.heldResult = projectedMessage;
     return;
   }
   const outputMessage =
     message.type === "result" && !completesTurn
       ? {
-          ...message,
+          ...projectedMessage,
           openclaw_interim_result: true,
           usage: priorInputResult ? undefined : message.usage,
         }
-      : message;
+      : projectedMessage;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }

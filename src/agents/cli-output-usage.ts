@@ -42,11 +42,15 @@ function outputCount(raw: UsageLike) {
   );
 }
 
+function totalCount(raw: UsageLike) {
+  return raw.total ?? raw.totalTokens ?? raw.total_tokens;
+}
+
 function completeMeasurement(raw: UsageLike | undefined): boolean {
   if (!raw) {
     return false;
   }
-  const total = raw.total ?? raw.totalTokens ?? raw.total_tokens;
+  const total = totalCount(raw);
   const input =
     raw.input ??
     raw.inputTokens ??
@@ -60,16 +64,38 @@ function completeMeasurement(raw: UsageLike | undefined): boolean {
     : tokenCount(input) && tokenCount(outputCount(raw));
 }
 
-function measuredUsage(raw: UsageLike | undefined): NormalizedUsage | undefined {
-  if (!raw) {
-    return undefined;
+function measure(raw: UsageLike) {
+  const normalized = normalizeUsage(raw);
+  const positive = readCliUsage({ usage: raw });
+  const complete = completeMeasurement(raw);
+  const known =
+    positive ??
+    (complete ? { ...normalized, usageReport: { state: "available" as const } } : undefined);
+  return { normalized, positive, complete, known };
+}
+
+function terminalMeasurement(parsed: Record<string, unknown>) {
+  let supplied = false;
+  for (const raw of [
+    isRecord(parsed.message) ? parsed.message.usage : undefined,
+    parsed.usage,
+    parsed.stats,
+  ]) {
+    if (isRecord(raw)) {
+      supplied = true;
+      const measurement = measure(raw);
+      if (measurement.known) {
+        return { supplied, ...measurement };
+      }
+    }
   }
-  return (
-    readCliUsage({ usage: raw }) ??
-    (completeMeasurement(raw)
-      ? { ...normalizeUsage(raw), usageReport: { state: "available" } }
-      : undefined)
-  );
+  return {
+    supplied,
+    complete: false,
+    known: undefined,
+    positive: undefined,
+    normalized: undefined,
+  };
 }
 
 function refineMeasurement(previous: UsageLike | undefined, patch: UsageLike): UsageLike {
@@ -86,6 +112,22 @@ function refineMeasurement(previous: UsageLike | undefined, patch: UsageLike): U
     patch.cache_creation_input_tokens !== previous.cache_creation_input_tokens
   ) {
     delete raw.cache_creation;
+  }
+  if (totalCount(previous) != null) {
+    const replacement = totalCount(patch);
+    const before = normalizeUsage(previous);
+    const after = normalizeUsage(raw);
+    if (
+      replacement != null ||
+      USAGE_COST_COMPONENTS.some((key) => (before?.[key] ?? 0) !== (after?.[key] ?? 0))
+    ) {
+      delete raw.total;
+      delete raw.totalTokens;
+      delete raw.total_tokens;
+      if (replacement != null) {
+        raw.total = replacement;
+      }
+    }
   }
   return raw;
 }
@@ -109,6 +151,33 @@ function querySubtotal(calls: Iterable<CallMeasurement>, partial?: NormalizedUsa
   return toNormalizedUsage(sum);
 }
 
+function retainMeasuredBuckets(
+  report: NormalizedUsage,
+  normalized: NormalizedUsage | undefined,
+  calls: Iterable<CallMeasurement>,
+): NormalizedUsage {
+  if (
+    report.total === undefined ||
+    !normalized ||
+    USAGE_COST_COMPONENTS.every((key) => normalized[key] !== undefined)
+  ) {
+    return report;
+  }
+  const known = querySubtotal(calls);
+  if (!known) {
+    return report;
+  }
+  const merged = { ...report };
+  for (const key of [...USAGE_COST_COMPONENTS, "cacheWrite1h"] as const) {
+    if (normalized[key] === undefined && known[key] !== undefined) {
+      merged[key] = known[key];
+    }
+  }
+  return USAGE_COST_COMPONENTS.reduce((sum, key) => sum + (merged[key] ?? 0), 0) <= report.total
+    ? merged
+    : report;
+}
+
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   const claude = isClaudeStreamJsonDialect(params);
   const closed = createUsageAccumulator();
@@ -130,9 +199,9 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   }
 
   function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined) {
-    const next = readCliUsage(parsed);
     const terminal = parsed.type === "result";
     if (!claude || isClaudeSubagentRecord(parsed)) {
+      const next = readCliUsage(parsed);
       if (next) {
         params.onUsage?.(next, false);
       }
@@ -142,20 +211,23 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     }
 
     if (terminal) {
-      const candidate =
-        parsed.usage ??
-        parsed.stats ??
-        (isRecord(parsed.message) ? parsed.message.usage : undefined);
-      const raw: UsageLike | undefined = isRecord(candidate) ? candidate : undefined;
-      const complete = completeMeasurement(raw);
+      const {
+        complete,
+        known: report,
+        normalized,
+        supplied,
+        positive,
+      } = terminalMeasurement(parsed);
       const nativeComplete =
         parsed.openclaw_source_reply === true &&
-        !raw &&
+        !supplied &&
         calls.size > 0 &&
         !calls.has(undefined) &&
         [...calls.values()].every((call) => call.final);
-      const report = measuredUsage(raw);
-      const measurement = complete ? report : querySubtotal(calls.values(), report);
+      const measurement =
+        complete && report
+          ? retainMeasuredBuckets(report, normalized, calls.values())
+          : querySubtotal(calls.values(), report);
       mergeUsageIntoAccumulator(closed, measurement);
       missingClosedUsage ||= !complete && !nativeComplete;
       awaitingFinal = parsed.openclaw_interim_result === true;
@@ -163,19 +235,25 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       settledDiagnostic =
         missingClosedUsage && combined
           ? { ...combined, usageReport: { state: "unavailable" } }
-          : hasClosedQuery || usage || !next || awaitingFinal || nativeComplete
+          : hasClosedQuery ||
+              usage ||
+              !positive ||
+              awaitingFinal ||
+              nativeComplete ||
+              measurement !== report
             ? combined
             : undefined;
       hasClosedQuery = true;
       calls.clear();
       streamId = undefined;
-      const observed = diagnosticUsage() ?? next;
+      const observed = diagnosticUsage() ?? report;
       if (observed) {
-        params.onUsage?.(observed, true);
+        params.onUsage?.(observed, !awaitingFinal);
       }
-      return !usage && !awaitingFinal ? next : usage;
+      return !usage && !awaitingFinal ? positive : usage;
     }
 
+    const next = readCliUsage(parsed);
     if (next) {
       params.onUsage?.(next, false);
     }
@@ -203,17 +281,14 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       const provisional = start || (isRecord(message) && message.stop_reason === null);
       if (!provisional || !call.final) {
         call.raw = refineMeasurement(call.raw, rawPatch);
-        call.known = measuredUsage(call.raw);
-        if (
+        const measurement = measure(call.raw);
+        call.known = measurement.known;
+        call.final =
           !provisional &&
-          completeMeasurement(call.raw) &&
-          (tokenCount(outputCount(rawPatch)) ||
-            tokenCount(rawPatch.total ?? rawPatch.totalTokens ?? rawPatch.total_tokens))
-        ) {
-          call.final = true;
-          call.refinedByDelta = delta;
-        }
-        const context = readCliUsage({ usage: call.raw });
+          measurement.complete &&
+          (call.final || tokenCount(outputCount(rawPatch)) || tokenCount(totalCount(rawPatch)));
+        call.refinedByDelta = delta && call.final;
+        const context = measurement.positive;
         const tokens = deriveSessionTotalTokens({ lastCallUsage: context });
         if (context && tokens !== undefined) {
           params.onContextTokens?.(tokens);

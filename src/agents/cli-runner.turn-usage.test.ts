@@ -11,6 +11,8 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import { parseCliOutput } from "./cli-output.js";
+import { createClaudeBackend, joinJsonlFrames } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
@@ -101,6 +103,58 @@ it.each(["command", "runner"] as const)(
         },
       },
     ]);
+  },
+);
+
+it.each(["interim", "final"] as const)(
+  "prices known call buckets under a total-only query result: %s",
+  async (kind) => {
+    const { context, messages } = await createTurn();
+    const output = parseCliOutput({
+      backend: createClaudeBackend("claude"),
+      providerId: "claude-cli",
+      outputMode: "jsonl",
+      raw: joinJsonlFrames(
+        {
+          type: "assistant",
+          message: {
+            id: "one",
+            role: "assistant",
+            model: "claude",
+            stop_reason: "end_turn",
+            content: [{ type: "text", text: "answer" }],
+            usage: { input_tokens: 10, output_tokens: 2 },
+          },
+        },
+        {
+          type: "result",
+          result: "answer",
+          usage: { total_tokens: 12 },
+          openclaw_interim_result: kind === "interim",
+        },
+      ),
+    });
+    executePreparedCliRunMock.mockResolvedValue(output);
+    const { meta } = await runPreparedCliAgent(context);
+    expect(
+      resolveSettledSessionGoalTokens(meta.agentMeta?.diagnosticUsage ?? meta.agentMeta?.usage),
+    ).toBe(kind === "final" ? 12 : undefined);
+    expect(await messages()).toMatchObject([
+      {
+        usage: {
+          input: 10,
+          output: 2,
+          totalTokens: 12,
+          cost: {
+            total: expect.closeTo(0.00004, 12),
+            ...(kind === "interim" ? { status: "partial" } : {}),
+          },
+        },
+      },
+    ]);
+    if (kind === "interim") {
+      expect(meta.agentMeta?.costUsd).toBeUndefined();
+    }
   },
 );
 

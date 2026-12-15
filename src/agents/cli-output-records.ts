@@ -151,6 +151,58 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   return Object.values(cliUsage).some((value) => (value ?? 0) > 0) ? cliUsage : undefined;
 }
 
+export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, unknown>) {
+  const started = new Map<string, { runId?: string; current: boolean }>();
+  const pending = new Map<string, { runId?: string; current: boolean }>();
+  return (record: Record<string, unknown>): boolean => {
+    if (
+      record.type === "system" &&
+      !isClaudeSubagentRecord(record) &&
+      typeof record.task_id === "string"
+    ) {
+      const id = record.task_id;
+      const runId = typeof record.run_id === "string" ? record.run_id : undefined;
+      const hasTool = typeof record.tool_use_id === "string";
+      const parentTool =
+        typeof record.tool_use_id === "string" && parentTools.has(record.tool_use_id);
+      if (record.subtype === "task_started") {
+        started.set(id, { runId, current: parentTool });
+      } else if (record.subtype === "task_notification") {
+        const task = started.get(id);
+        const sameRun = !runId || !task?.runId || runId === task.runId;
+        pending.set(id, {
+          runId: runId ?? task?.runId,
+          current: sameRun && (hasTool ? parentTool : task?.current === true),
+        });
+      }
+    }
+    if (
+      record.type !== "result" ||
+      !isRecord(record.origin) ||
+      record.origin.kind !== "task-notification"
+    ) {
+      return true;
+    }
+    if (
+      record.origin.subkind !== undefined ||
+      isClaudeSubagentRecord(record) ||
+      record.openclaw_current_input_task === false
+    ) {
+      return false;
+    }
+    const originRunId = record.origin.runId;
+    const match =
+      typeof originRunId === "string"
+        ? [...pending].find(([, receipt]) => receipt.runId === originRunId)
+        : pending.entries().next().value;
+    if (match) {
+      pending.delete(match[0]);
+      started.delete(match[0]);
+    }
+    return record.openclaw_current_input_task === true || match?.[1].current === true;
+  };
+}
+
 export function readCliUsage(parsed: Record<string, unknown>): CliUsage | undefined {
   return (
     normalizeCliUsageRecord(isRecord(parsed.message) ? parsed.message.usage : undefined) ??

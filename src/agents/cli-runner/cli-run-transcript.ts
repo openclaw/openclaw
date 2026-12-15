@@ -180,7 +180,9 @@ export async function buildCliAssistantTranscriptUsage(params: {
   const reported = params.turnUsage ?? params.usage;
   const parentMeasured =
     reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
-  const parentPartial = params.turnUsage?.usageReport?.state === "unavailable";
+  const parentPartial =
+    params.turnUsage?.usageReport?.state === "unavailable" ||
+    (reported?.total ?? 0) > USAGE_COST_COMPONENTS.reduce((sum, key) => sum + counters[key], 0);
   if (params.childUsage) {
     const pricing = await captureModelCostPricing(params.runParams.config, params.agentDir);
     const ratesFor = (model: string) => pricing.resolve(params.runParams.provider, model);

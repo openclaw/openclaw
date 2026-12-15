@@ -26,7 +26,7 @@ import type {
   CliOutput,
   CliTerminalInterruption,
 } from "../cli-output-contracts.js";
-import { normalizeClaudeObservedModel } from "../cli-output-records.js";
+import { isClaudeStreamJsonDialect, normalizeClaudeObservedModel } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
@@ -291,6 +291,9 @@ export async function executeCliProcess(params: {
         },
       })
     : null;
+  if (streamingParser) {
+    params.diagnostics?.bindUsageReader(streamingParser.getDiagnosticUsage);
+  }
   let stdoutTail = "";
   const stdoutCapture = createCapturedOutputBuffers();
   let stdoutBytes = 0;
@@ -401,6 +404,12 @@ export async function executeCliProcess(params: {
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
       const { execute } = context.executionTarget;
+      const getClaudeTerminalCount = isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      })
+        ? streamingParser?.getTerminalResultCount
+        : undefined;
       result = await executePluginOwnedProcess({
         context,
         execute: (request) => {
@@ -421,6 +430,7 @@ export async function executeCliProcess(params: {
           params.cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
+        parsedTerminalCount: getClaudeTerminalCount,
         consumeStdout: (chunk) => {
           consumeStdout(chunk);
           const errorText = streamingParser?.getErrorText();

@@ -27,6 +27,7 @@ import {
   claudeSnapshotEndsAtTool,
   decodeCliRecords,
   isClaudeStreamJsonDialect,
+  createClaudeTaskResultFilter,
   isClaudeSyntheticNoResponse,
   isClaudeSubagentRecord,
   isClaudeToolUseBlockType,
@@ -92,9 +93,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let finalItemText: string | undefined;
   let sawCustomJsonlEvent = false;
   let sawGeminiStructuredOutput = false;
-  let sawTerminalResult = false;
+  let terminalResultCount = 0;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
+  const acceptsTaskResult = createClaudeTaskResultFilter(toolTracker.startedTools);
   const reportToolEvents = Boolean(params.onToolUseStart || params.onToolResult);
   const trackTools = claudeStreamJson || reportToolEvents || Boolean(params.onToolInputDelta);
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
@@ -272,7 +274,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     for (const event of events) {
       if (event.kind === "result") {
-        sawTerminalResult = true;
+        terminalResultCount++;
       }
       const previousOutput = output;
       const state: CliEventProjectionState = {
@@ -309,7 +311,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
-    if (parseErrorText) {
+    if (parseErrorText || (claudeStreamJson && !acceptsTaskResult(parsed))) {
       return;
     }
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
@@ -332,7 +334,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const interim = parsed.openclaw_interim_result === true;
     if (parsed.type === "result" && !interim && supportsToolEvents) {
-      sawTerminalResult = true;
+      terminalResultCount++;
     }
     let nativeSource: string | false = false;
     observeSessionId(parsed);
@@ -707,8 +709,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     getErrorText() {
       return parseErrorText || null;
     },
+    getDiagnosticUsage: usageObserver.diagnosticUsage,
+    getTerminalResultCount: () => terminalResultCount,
     hasTerminalResult() {
-      return sawTerminalResult;
+      return terminalResultCount > 0;
     },
     getOutput: () =>
       resolveCliStreamOutput({

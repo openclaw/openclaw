@@ -201,6 +201,17 @@ it.each([false, true])("persists CLI usage with separate turn total=%s", async (
   );
   expect(priced.costUsd).toEqual(turnTotal ? expect.closeTo(turnCost, 12) : undefined);
   if (turnTotal) {
+    const partialPrice = await buildCliAssistantTranscriptUsage({
+      runParams: pricedRunParams,
+      modelId,
+      usage: { input: 10, output: 2 },
+      turnUsage: { input: 10, output: 2, total: 20 },
+    });
+    expect(partialPrice.usage).toMatchObject({
+      totalTokens: 20,
+      cost: { status: "partial", total: expect.closeTo(0.0001, 12) },
+    });
+    expect(partialPrice.costUsd).toBeUndefined();
     for (const reported of [undefined, { input: 0 }]) {
       const empty = await buildCliAssistantTranscriptUsage({
         runParams: pricedRunParams,

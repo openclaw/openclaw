@@ -15,6 +15,38 @@ afterEach(async () => {
   await harness.cleanup();
 });
 
+it("does not let a foreign run ID consume a current task receipt", async () => {
+  const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    const task={task_id:"owned",run_id:"owned-run",task_type:"local_agent",is_backgrounded:true};
+    send({type:"system",subtype:"task_started",...task});
+    send({type:"system",subtype:"background_tasks_changed",tasks:[task]});
+    send({type:"system",subtype:"task_notification",...task,status:"completed"});
+    for (const runId of ["foreign-run","owned-run"]) {
+      send({type:"result",subtype:"success",result:runId,origin:{kind:"task-notification",runId},usage:{input_tokens:10,output_tokens:2}});
+    }
+  }
+}
+`;
+  const context = await harness.context(fixture, { liveSession: createLiveSession() });
+  const records = await collect(context);
+  const results = records.filter((record) => record.type === "result");
+  expect(results.map((result) => result.result)).toEqual(["foreign-run", "owned-run"]);
+  expect(results[0]).toMatchObject({ openclaw_interim_result: true });
+  expect(results[0]?.usage).toBeUndefined();
+  expect(results[0]?.openclaw_current_input_task).not.toBe(true);
+  expect(results[1]).toMatchObject({
+    openclaw_current_input_task: true,
+    usage: { input_tokens: 10, output_tokens: 2 },
+  });
+});
+
 it("keeps a held current-input answer when a prior task result arrives", async () => {
   const fixture = String.raw`
 import { createInterface } from "node:readline";
@@ -94,6 +126,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
   expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  expect(results[0]?.openclaw_current_input_task).toBe(false);
   expect(results.map((record) => record.usage)).toEqual([undefined, { output_tokens: 3 }]);
   expect(resultDetail(records)).toMatchObject({ answer: "current" });
   expect(liveSession.current()?.isIdle()).toBe(true);
@@ -174,6 +207,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         }
         const detail = JSON.parse(String(record.result)) as Record<string, unknown>;
         expect(record.openclaw_interim_result).toBe(detail.answer === "final" ? undefined : true);
+        if (record.origin) {
+          expect(record.openclaw_current_input_task).toBe(true);
+        }
         answers.push(detail);
       }
       expect(liveSession.current()?.isIdle()).toBe(true);

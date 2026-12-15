@@ -84,6 +84,88 @@ describe("parseCliJsonl", () => {
   const settled = (output: ReturnType<typeof readClaude>) =>
     resolveSettledSessionGoalTokens(output.diagnosticUsage ?? output.usage);
 
+  describe("query usage provenance", () => {
+    it.each([
+      ["partial fallback", { usage: {}, stats: { cache_read_input_tokens: 4 } }, undefined],
+      ["complete fallback", { usage: {}, stats: positive }, 12],
+      ["measured zero first", { usage: zero, stats: positive }, 0],
+      [
+        "nested measurement first",
+        { message: { usage: positive }, usage: { total_tokens: 99 } },
+        12,
+      ],
+    ] as const)("validates the record actually selected: %s", (_label, fields, expected) => {
+      const output = readClaude(resultFrame("answer", fields));
+      expect(settled(output)).toBe(expected);
+      if (expected === undefined) {
+        expect(output.diagnosticUsage).toMatchObject({
+          cacheRead: 4,
+          usageReport: { state: "unavailable" },
+        });
+      }
+    });
+
+    it.each([false, true])(
+      "ignores unrelated task results while awaiting the parent: %s",
+      (final) => {
+        const parser = createClaudeParser();
+        const frames = [
+          measuredCall("parent", positive),
+          resultFrame("foreign", {
+            origin: { kind: "task-notification", runId: "other" },
+            usage: { input_tokens: 40, output_tokens: 2 },
+          }),
+          ...(final ? [resultFrame("parent answer", { usage: positive })] : []),
+        ];
+        parser.push(joinJsonlFrames(...frames, ""));
+        parser.finish();
+        expect(parser.hasTerminalResult()).toBe(final);
+        const output = parser.getOutput();
+        expect(output?.text).not.toContain("foreign");
+        expect(resolveSettledSessionGoalTokens(output?.diagnosticUsage ?? output?.usage)).toBe(
+          final ? 12 : undefined,
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "reconciles a sparse component delta with its reported total: %s",
+      (replace) => {
+        const output = readClaude(
+          claudeStreamEvent({
+            type: "message_start",
+            message: { id: "one", usage: { input_tokens: 9, output_tokens: 1, total_tokens: 10 } },
+          }),
+          claudeStreamEvent({
+            type: "message_delta",
+            usage: { output_tokens: 3, ...(replace ? { total_tokens: 15 } : {}) },
+          }),
+          resultFrame("delivered", { openclaw_source_reply: true }),
+        );
+        expect(output.diagnosticUsage).toMatchObject({
+          input: 9,
+          output: 3,
+          total: replace ? 15 : 12,
+        });
+        expect(settled(output)).toBe(replace ? 15 : 12);
+      },
+    );
+
+    it("does not flag an interim observation as a final measurement", () => {
+      const flags: boolean[] = [];
+      const parser = createClaudeParser({ onUsage: (_usage, terminal) => flags.push(terminal) });
+      parser.push(
+        joinJsonlFrames(
+          resultFrame("interim", { openclaw_interim_result: true, usage: positive }),
+          resultFrame("final", { usage: positive }),
+          "",
+        ),
+      );
+      parser.finish();
+      expect(flags).toEqual([false, true]);
+    });
+  });
+
   describe("Claude turn measurement boundaries", () => {
     const interim = resultFrame("accepted", { openclaw_interim_result: true, usage: positive });
     const sourceReply = resultFrame("delivered", { openclaw_source_reply: true });
