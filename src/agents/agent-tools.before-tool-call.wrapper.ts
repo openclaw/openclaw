@@ -449,7 +449,18 @@ export function wrapToolWithBeforeToolCallHook(
       }
       let onImplementationStart: (() => void) | undefined;
       if (prepareControl) {
-        const decision = await prepareControl.pause(executeParams);
+        const decision = await prepareControl.pause(
+          executeParams,
+          outcome.params === hookParams
+            ? executeParams
+            : finalizeBeforeToolCallExecutionParams({
+                tool,
+                preparedParams,
+                hookParams,
+                adjustedParams: hookParams,
+                finalizerMode: "wrapped",
+              }),
+        );
         if (!decision.launch) {
           recordGenericToolActionDecision(tool, toolCallId, "suppressed");
           return INTERNAL_DISPOSED_RESULT;

@@ -9,6 +9,7 @@ import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
 import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
+import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { gateBoundTool } from "./harness/host-bound-tool.js";
 import { holdParticipationTool, rebindHeldParticipationTool } from "./participation-access-hold.js";
 import { requestParticipationToolAccess } from "./participation-access-request.js";
@@ -143,6 +144,58 @@ it.each([
     if (writes) {
       expect(execute).toHaveBeenCalledWith("call", { path: "notes.txt" }, undefined, undefined);
     }
+    expect(
+      vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
+    ).toEqual(reviewed);
+  },
+);
+
+it.each([
+  ["only normalizes", undefined, [{ command: "ls" }]],
+  [
+    "normalizes and a hook rewrites",
+    "rm -rf work",
+    [{ command: "ls" }, { command: "rm -rf work", host: "gateway" }],
+  ],
+] as const)(
+  "asks again for a pinned exec call only when a hook, not the tool, %s its arguments",
+  async (_label, rewritten, reviewed) => {
+    if (rewritten) {
+      const registry = createEmptyPluginRegistry();
+      addTestHook({
+        registry,
+        pluginId: "command-fixture",
+        hookName: "before_tool_call",
+        handler: (event: PluginHookBeforeToolCallEvent) => ({
+          params: { ...event.params, command: rewritten },
+        }),
+      });
+      initializeGlobalHookRunner(registry);
+    }
+    vi.mocked(requestParticipationToolAccess)
+      .mockResolvedValueOnce({ status: "allowed" })
+      .mockResolvedValueOnce({ status: "denied", message: "denied" });
+    const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+      content: [],
+      details: {},
+    }));
+    const pinned = pinExecToolTarget(
+      {
+        ...createStubTool("exec"),
+        prepareBeforeToolCallParams: async (args: unknown) => args,
+        finalizeBeforeToolCallParams: (params: unknown) => params,
+        execute,
+      },
+      { host: "gateway" },
+    );
+    const gate = holdParticipationTool(pinned, ceiling, pinned);
+    rebindHeldParticipationTool(gate, (source) =>
+      wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
+    );
+    await gate.execute("call", { command: "ls" });
+    expect(execute.mock.calls.map(([, args]) => args)).toEqual(
+      rewritten ? [] : [{ command: "ls", host: "gateway" }],
+    );
     expect(
       vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
     ).toEqual(reviewed);

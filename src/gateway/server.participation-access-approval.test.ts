@@ -182,12 +182,46 @@ it("holds a participant's call outside their access for the session creator", as
       await expect(fs.access(fileB)).rejects.toThrow();
       expect(outputs.at(-1)).toMatch(/session creator denied this call to write/);
 
+      const fileC = path.join(state.workspaceDir, "exec-once.txt");
+      script = [
+        (response) =>
+          writeToolCall(response, "exec", {
+            command: `touch ${fileC}`,
+          }),
+      ];
+      const execTurn = participantTurn("access-exec");
+      const execCard = await nextRequest(3, execTurn);
+      expect(execCard.request.toolName).toBe("exec");
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: execCard.id, decision: "allow-once" },
+        { signal },
+      );
+      const execApproval = await vi.waitFor(
+        () => {
+          const event = events.sender.find((item) => item.event === "exec.approval.requested");
+          if (!event || !isRecord(event.payload) || typeof event.payload.id !== "string") {
+            throw new Error("exec approval not requested");
+          }
+          return event.payload.id;
+        },
+        { timeout: 30_000 },
+      );
+      await sender.request(
+        "exec.approval.resolve",
+        { id: execApproval, decision: "allow-once" },
+        { signal },
+      );
+      await expect(execTurn).resolves.toMatchObject({ status: "ok" });
+      expect(requests).toHaveLength(3);
+      await fs.access(fileC);
+
       script = [(response) => writeToolCall(response, "openclaw", { message: "Restart." })];
       await expect(participantTurn("access-not-grantable")).resolves.toMatchObject({
         status: "ok",
       });
       expect(outputs.at(-1)).toMatch(/^openclaw is outside the tools this run allows/);
-      expect(requests).toHaveLength(2);
+      expect(requests).toHaveLength(3);
 
       script = [
         (response) =>
@@ -197,7 +231,7 @@ it("holds a participant's call outside their access for the session creator", as
           ]),
       ];
       const coalesced = participantTurn("access-coalesced");
-      const lsCard = await nextRequest(3, coalesced);
+      const lsCard = await nextRequest(4, coalesced);
       expect(lsCard.request.toolName).toBe("ls");
       await sender.request(
         "plugin.approval.resolve",
@@ -205,7 +239,7 @@ it("holds a participant's call outside their access for the session creator", as
         { signal },
       );
       await expect(coalesced).resolves.toMatchObject({ status: "ok" });
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(4);
       const lsOutputs = outputs.slice(-2).join("\n");
       expect(lsOutputs).toMatch(/already asked the session creator for access to ls/);
 
@@ -213,7 +247,7 @@ it("holds a participant's call outside their access for the session creator", as
         (response) => writeToolCall(response, "write", { path: fileB, content: "STOPPED" }),
       ];
       const stopped = participantTurn("access-stopped");
-      const stopCard = await nextRequest(4, stopped);
+      const stopCard = await nextRequest(5, stopped);
       await sender.request("chat.abort", { ...target, runId: "access-stopped" }, { signal });
       await stopped;
       await expect.poll(() => resolved.includes(stopCard.id), { timeout: 10_000 }).toBe(true);
@@ -231,7 +265,7 @@ it("holds a participant's call outside their access for the session creator", as
       timing.approvalTimeoutMs = 1_500;
       script = [(response) => writeToolCall(response, "write", { path: fileB, content: "LATE" })];
       const timedOut = participantTurn("access-timeout");
-      const timeoutCard = await nextRequest(5, timedOut);
+      const timeoutCard = await nextRequest(6, timedOut);
       await expect(timedOut).resolves.toMatchObject({ status: "ok" });
       expect(outputs.at(-1)).toMatch(/there was no response, so the call did not run/);
       await expect(
@@ -247,7 +281,7 @@ it("holds a participant's call outside their access for the session creator", as
       maxInvitedAccess: "send",
       invitedTools: ["read"],
       tools: {
-        allow: ["read", "write", "ls", "openclaw"],
+        allow: ["read", "write", "ls", "exec", "openclaw"],
         codeMode: { enabled: false },
         toolSearch: false,
       },

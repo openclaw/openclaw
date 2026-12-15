@@ -6,8 +6,11 @@ const INTERNAL_EXECUTION_CONTROL = Symbol("openclawInternalExecutionControl");
 
 type InternalExecutionControl = {
   [INTERNAL_EXECUTION_CONTROL]: true;
-  ready: Promise<unknown>;
-  pause: (args: unknown) => Promise<{ launch: boolean; start?: () => void }>;
+  ready: Promise<{ args: unknown; unadjustedArgs?: unknown }>;
+  pause: (
+    args: unknown,
+    unadjustedArgs?: unknown,
+  ) => Promise<{ launch: boolean; start?: () => void }>;
   launch: (start?: () => void) => void;
   dispose: () => void;
 };
@@ -27,13 +30,15 @@ export function createInternalExecutionPreparer(
   ) => Promise<AgentToolResult<unknown>>,
 ): InternalToolExecutionPreparer {
   return async (params) => {
-    const ready = createDeferredCore<unknown>();
+    const ready = createDeferredCore<{ args: unknown; unadjustedArgs?: unknown }>();
     const decision = createDeferredCore<{ launch: boolean; start?: () => void }>();
     const control: InternalExecutionControl = {
       [INTERNAL_EXECUTION_CONTROL]: true,
       ready: ready.promise,
-      pause: (args) => {
-        ready.resolve(args);
+      pause: (...paused) => {
+        ready.resolve(
+          paused.length > 1 ? { args: paused[0], unadjustedArgs: paused[1] } : { args: paused[0] },
+        );
         return decision.promise;
       },
       launch: (start) => decision.resolve({ launch: true, start }),
@@ -41,7 +46,7 @@ export function createInternalExecutionPreparer(
     };
     const execution = startExecution(params, control);
     const settled = await Promise.race([
-      control.ready.then((args) => ({ kind: "ready" as const, args })),
+      control.ready.then((paused) => ({ kind: "ready" as const, ...paused })),
       execution.then(
         (result) => ({ kind: "result" as const, result }),
         (error: unknown) => ({ kind: "error" as const, error }),
@@ -61,6 +66,7 @@ export function createInternalExecutionPreparer(
     return {
       kind: "ready",
       args: settled.args,
+      ...("unadjustedArgs" in settled ? { unadjustedArgs: settled.unadjustedArgs } : {}),
       execute(start) {
         if (!disposed) {
           control.launch(start);
