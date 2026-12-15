@@ -635,7 +635,7 @@ it("builds every roles, requester, target and payload cell once with its creatio
   expect(surface("gateway-owner", "main")).toBe("cli");
   expect(surface("gateway-owner", "session")).toBe("control-ui-chat-tool");
   expect(surface("channel", "isolated")).toBe("telegram-chat-tool");
-  expect(surface("none", "main")).toBe("control-ui-main-chat-tool");
+  expect(surface("none", "main")).toBe("subagent-chat-tool");
   const trigger = cells.find((cell) => cell.payload === "trigger" && cell.target === "session")!;
   const job = matrixJob(trigger, "agent:main:dashboard:abc");
   expect(job.sessionTarget).toBe("session:agent:main:dashboard:abc");
@@ -643,19 +643,19 @@ it("builds every roles, requester, target and payload cell once with its creatio
   expect(job.payload).toMatchObject({ kind: "agentTurn" });
   expect(matrixJob({ ...trigger, payload: "script" }, "x").payload).toMatchObject({
     kind: "script",
-    toolsAllow: ["session_project", "gateway"],
+    toolsAllow: ["sessions_list", "gateway"],
   });
 });
 
 it.each([
-  [{ projects: [] }, { path: "cron.enabled", value: true }, true, true],
+  [{ sessions: [] }, { path: "cron.enabled", value: true }, true, true],
   [
-    { projects: [] },
+    { sessions: [] },
     new Error("I did not run gateway. It needs the Gateway owner's authority"),
     true,
     false,
   ],
-  [new Error("session_project is not defined"), new Error("gateway is not defined"), false, false],
+  [new Error("sessions_list is not defined"), new Error("gateway is not defined"), false, false],
 ])("reports the script authority witness (%#)", async (requester, owner, req, own) => {
   const id = "on.member-profile.isolated.script";
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
@@ -665,7 +665,7 @@ it.each([
     }
     return value;
   };
-  const run = new AsyncFunction("session_project", "gateway", witnessScript(id));
+  const run = new AsyncFunction("sessions_list", "gateway", witnessScript(id));
   const result = await run(tool(requester), tool(owner));
   expect(result.result.outcome).toBe("done");
   expect(result.state.witness).toBe(result.result.summary);

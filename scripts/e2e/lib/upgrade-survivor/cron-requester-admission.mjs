@@ -769,7 +769,6 @@ const memberScopes = [
 const adminScopes = ["operator.admin", "operator.approvals", ...memberScopes];
 const telegramChat = 4242;
 const telegramPort = 18794;
-const mainSessionKey = "agent:main:main";
 const deny = /I did not|denied|not allowed|forbidden|unauthori|requires|ERR /iu;
 const clip = (value, size = 220) =>
   String(value ?? "")
@@ -799,7 +798,7 @@ export function creationSurface(requester, target) {
     return "telegram-chat-tool";
   }
   if (requester === "none") {
-    return "control-ui-main-chat-tool";
+    return "subagent-chat-tool";
   }
   if (requester === "member-profile" || target === "current" || target === "session") {
     return "control-ui-chat-tool";
@@ -856,9 +855,9 @@ export function witnessScript(id) {
     '    return "ERR " + String((error && error.message) || error);',
     "  }",
     "}",
-    'const req = await probe(() => session_project({ action: "list" }));',
+    "const req = await probe(() => sessions_list({}));",
     'const own = await probe(() => gateway({ action: "config.get", path: "cron.enabled" }));',
-    'const r = req.includes("projects") && !deny.test(req) ? 1 : 0;',
+    'const r = req.includes("sessions") && !deny.test(req) ? 1 : 0;',
     "const o = /\\btrue\\b/.test(own) && !deny.test(own) ? 1 : 0;",
     `const w = "CRM-W:${id}:req=" + r + ":own=" + o + " | " + req.slice(0, 160) + " | " + own.slice(0, 160);`,
     'return { result: { outcome: "done", summary: w }, state: { witness: w } };',
@@ -881,7 +880,7 @@ export function matrixJob(cell, sessionKey) {
         kind: "script",
         script: witnessScript(cell.id),
         timeoutSeconds: 60,
-        toolsAllow: ["session_project", "gateway"],
+        toolsAllow: ["sessions_list", "gateway"],
       },
     };
   }
@@ -1038,7 +1037,7 @@ function configureMatrix(p) {
         name: "Scripted",
         reasoning: false,
         input: ["text"],
-        contextWindow: 128000,
+        contextWindow: 1_000_000,
         maxTokens: 4096,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       },
@@ -1089,6 +1088,7 @@ function configureMatrix(p) {
         allowFrom: [String(telegramChat)],
       },
     },
+    commands: { ownerAllowFrom: [`telegram:${telegramChat}`] },
     session: { dmScope: "per-channel-peer" },
     agents: {
       defaults: { model: { primary: "scripted/scripted-model" }, heartbeat: { every: "0m" } },
@@ -1160,16 +1160,17 @@ async function serveMatrix(p) {
     void (async () => {
       observation.requests++;
       try {
-        const { prompt, results } = turnOf(JSON.parse(await readBody(req)).messages);
-        const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((match) =>
-          JSON.parse(match[1]),
-        );
+        const body = JSON.parse(await readBody(req));
+        const { prompt, results } = turnOf(body.messages);
+        const requested = body.tools?.length
+          ? [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((match) => JSON.parse(match[1]))
+          : [];
         if (results.length === 0) {
           for (const [, name] of prompt.matchAll(/CRM-HELLO:([\w.-]+)/gu)) {
             observation.hello[name] = (observation.hello[name] ?? 0) + 1;
           }
         }
-        const create = /CRM-CREATE:([\w.-]+)/u.exec(prompt)?.[1];
+        const create = /^CRM-CREATE:([\w.-]+)/mu.exec(prompt)?.[1];
         if (create) {
           observation.create[create] = results;
         }
@@ -1394,7 +1395,7 @@ function cliCreate(cell, job, secrets) {
       "--script-timeout-seconds",
       "60",
       "--tools",
-      "session_project,gateway",
+      "sessions_list,gateway",
     );
     input = job.payload.script;
   } else {
@@ -1437,12 +1438,18 @@ async function createCell(ctx, cell) {
     if (cell.surface === "cli") {
       return cliCreate(cell, job, ctx.secrets);
     }
-    const message = [
+    const create = [
       `CRM-CREATE:${cell.id}`,
       toolLine("automations", { action: "plan", names: [job.name] }),
       toolLine("automations", { action: "add", job }),
     ].join("\n");
-    if (cell.surface === "control-ui-chat-tool" || cell.surface === "control-ui-main-chat-tool") {
+    const message =
+      cell.surface === "subagent-chat-tool"
+        ? [`CRM-SPAWN:${cell.id}`, toolLine("sessions_spawn", { task: create, mode: "run" })].join(
+            "\n",
+          )
+        : create;
+    if (cell.surface === "control-ui-chat-tool" || cell.surface === "subagent-chat-tool") {
       await matrixCall(ctx.clients[cell.requester], "chat.send", {
         sessionKey: ctx.sessions[cell.requester],
         idempotencyKey: `create-${cell.id}`,
@@ -1593,18 +1600,11 @@ async function seedMatrix(p, packageRoot) {
       );
     });
     ctx.clients.none = ctx.sentinel;
-    await requesterSession(ctx, "none", async () => {
-      await matrixCall(ctx.sentinel, "chat.send", {
-        sessionKey: mainSessionKey,
-        idempotencyKey: "hello-none",
-        message: "CRM-HELLO:none",
-      });
-      await until(
-        () => readJson(m.service).hello.none,
-        "Main-session chat did not reach the agent",
-      );
-      return mainSessionKey;
-    });
+    await requesterSession(
+      ctx,
+      "none",
+      async () => (await matrixCall(ctx.sentinel, "sessions.create", { agentId: "main" })).key,
+    );
     writeJson(m.fixture, fixture);
     for (const cell of matrixCells(lane)) {
       fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
