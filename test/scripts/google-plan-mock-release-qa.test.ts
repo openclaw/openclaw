@@ -1,186 +1,59 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createReleaseCheckSelection } from "../../scripts/plan-release-workflow-matrix.mjs";
-import {
-  resolveQualificationCoverage,
-  validateQualificationJobs,
-} from "../../scripts/release-qualification-coverage.mjs";
-import { validateGooglePlanMockQa } from "../../scripts/validate-google-plan-mock-qa.mjs";
+import { resolveQaParityPackScenarioIds } from "../../extensions/qa-lab/src/agentic-parity.js";
 import {
   startGooglePlanObserver,
   summarizeGooglePlanWireEvents,
-} from "../e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-observer.mjs";
+} from "../../extensions/qa-lab/src/providers/mock-openai/google-plan-observer.mjs";
 import {
   createGooglePlanFixtureFetch,
   GOOGLE_PLAN_INTERACTIONS_URL,
   GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_TOKEN_URL,
-} from "../e2e/qa-lab/runtime/google-ai-ultra-oauth-mock-preload.mjs";
-import { readWorkflow } from "./ci-workflow.test-support.js";
+} from "../../extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs";
+import { readWorkflow, runWorkflowShellScript } from "./ci-workflow.test-support.js";
 
 const scenarioId = "google-ai-ultra-oauth-mock";
-const sha = "a".repeat(40);
-const proof = {
-  candidateSha: sha,
-  scenarioId,
-  refreshRequests: 2,
-  planTurns: 1,
-  replyVerified: true,
-  unexpectedRequests: 0,
-};
-const summary = {
-  run: { status: "completed", providerMode: "mock-openai", scenarioIds: [scenarioId] },
-  scenarios: [{ status: "pass", evidenceOccurrenceId: "1a2b3c4d-1a2b-3c4d-5e6f-123456789abc" }],
-  counts: { total: 1, passed: 1, failed: 0, skipped: 0 },
-};
 
-describe("Google plan mock release QA", () => {
+describe("Google plan QA in the standard parity suite", () => {
   it.each([
-    ["beta", "independent", "all", true],
-    ["beta", "all", "qa-parity", true],
-    ["beta", "independent", "qa", true],
-    ["beta", "candidate", "all", false],
-    ["beta", "independent", "qa-live", false],
-    ["stable", "independent", "all", false],
-    ["full", "independent", "all", false],
-  ])("selects %s/%s/%s = %s", (releaseProfile, phase, rerunGroup, expected) => {
-    expect(
-      createReleaseCheckSelection({ releaseProfile, phase, rerunGroup })
-        .qa_google_plan_mock_scheduled,
-    ).toBe(expected);
-  });
-
-  it("seals the required job and checks its result outside the advisory path", () => {
+    ["beta", "candidate", true],
+    ["beta", "baseline", true],
+    ["stable", "candidate", false],
+    ["full", "baseline", false],
+  ])("selects the mock scenario for %s/%s = %s", (profile, lane, selected) => {
     const workflow = readWorkflow(".github/workflows/openclaw-release-checks.yml");
-    const id = "qa_google_plan_mock_release_checks";
-    expect(workflow.jobs?.[id]).toMatchObject({
-      needs: ["resolve_target"],
-      permissions: { contents: "read" },
+    const job = workflow.jobs?.qa_lab_parity_lane_release_checks;
+    const run = job?.steps?.find((step) => step.id === "run_lane")?.run;
+    expect(run).toBeDefined();
+    expect(workflow.jobs).not.toHaveProperty("qa_google_plan_mock_release_checks");
+    const result = runWorkflowShellScript('pnpm() { printf "%s\\n" "$@"; }\n' + run, {
+      env: {
+        QA_PARITY_LANE: lane,
+        QA_RELEASE_PROFILE: profile,
+        QA_PARITY_CONCURRENCY: "1",
+        QA_PARITY_OUTPUT_DIR: lane,
+        OPENCLAW_CI_OPENAI_MODEL: "openai/gpt-5.6-luna",
+      },
     });
-    expect(workflow.jobs?.summary?.needs).toContain(id);
-    expect(workflow.jobs?.seal_release_child_evidence?.needs).toContain(id);
-    const gate = workflow.jobs?.summary?.steps?.find(
-      (step) => step.name === "Verify release check results",
-    );
-    expect(gate?.run).toContain("Required beta Google plan mock QA ended with");
-    expect(gate?.env?.QA_GOOGLE_PLAN_MOCK_RESULT).toContain(id);
-  });
-
-  it("runs assertions and emits evidence from trusted tooling, not the frozen checkout", () => {
-    const workflow = readWorkflow(".github/workflows/openclaw-release-checks.yml");
-    const steps = workflow.jobs?.qa_google_plan_mock_release_checks?.steps ?? [];
-    const trusted = steps.find((step) => step.name === "Checkout trusted Google plan QA tooling");
-    const frozen = steps.find((step) => step.name === "Checkout frozen Gateway source");
-    expect(trusted?.with?.ref).toBe("${{ github.workflow_sha }}");
-    expect(frozen?.with).toMatchObject({
-      ref: "${{ needs.resolve_target.outputs.revision }}",
-      path: "candidate",
+    expect(result.status, result.stderr).toBe(0);
+    const args = result.stdout.trim().split("\n");
+    expect(args.slice(0, 7)).toEqual([
+      "openclaw",
+      "qa",
+      "suite",
+      "--provider-mode",
+      "mock-openai",
+      "--parity-pack",
+      "agentic",
+    ]);
+    const scenarioIndex = args.indexOf("--scenario");
+    const explicit = scenarioIndex < 0 ? [] : [args[scenarioIndex + 1]!];
+    const scenarios = resolveQaParityPackScenarioIds({
+      parityPack: "agentic",
+      scenarioIds: explicit,
     });
-    const build = steps.find(
-      (step) => step.name === "Build frozen Gateway in an isolated container",
-    );
-    expect(build?.run).toContain("docker run");
-    expect(build?.run).not.toContain("qa suite");
-    const run = steps.find((step) => step.id === "google_plan_mock_suite");
-    expect(run?.run).toContain("--network none");
-    expect(run?.run).toContain("sudo nsenter --net=");
-    expect(run?.run).toContain("pnpm openclaw qa suite");
-    expect(run?.run).toContain(
-      'OPENCLAW_QA_GOOGLE_PLAN_CANDIDATE_ROOT="$GITHUB_WORKSPACE/candidate"',
-    );
-    const validate = steps.find(
-      (step) => step.name === "Validate trusted Google plan mock receipt",
-    );
-    expect(validate?.run).toContain('"$TRUSTED_SUITE_OUTCOME" "$RELEASE_CHECK_TARGET_SHA"');
-  });
-
-  it("does not admit local or legacy candidate evidence as hosted evidence", () => {
-    const hosted = { requireIsolation: true };
-    expect(() => validateGooglePlanMockQa(summary, proof, "success", sha, hosted)).toThrow(
-      /isolated frozen Gateway/u,
-    );
-    expect(() =>
-      validateGooglePlanMockQa(
-        summary,
-        { ...proof, executionBoundary: "local-frozen-gateway" },
-        "success",
-        sha,
-        hosted,
-      ),
-    ).toThrow(/isolated frozen Gateway/u);
-    expect(() =>
-      validateGooglePlanMockQa(
-        summary,
-        { ...proof, executionBoundary: "isolated-frozen-gateway" },
-        "success",
-        sha,
-        hosted,
-      ),
-    ).not.toThrow();
-  });
-
-  it("rejects a failed process, skipped scenario, or wrong candidate despite an otherwise valid receipt", () => {
-    expect(() => validateGooglePlanMockQa(summary, proof, "success", sha)).not.toThrow();
-    expect(() => validateGooglePlanMockQa(summary, proof, "failure", sha)).toThrow(
-      /did not succeed/u,
-    );
-    expect(() =>
-      validateGooglePlanMockQa(
-        { ...summary, scenarios: [{ status: "skip" }] },
-        proof,
-        "success",
-        sha,
-      ),
-    ).toThrow(/required scenario/u);
-    expect(() =>
-      validateGooglePlanMockQa(summary, { ...proof, candidateSha: "b".repeat(40) }, "success", sha),
-    ).toThrow(/another revision/u);
-    expect(() =>
-      validateGooglePlanMockQa(summary, { ...proof, unexpectedRequests: 1 }, "success", sha),
-    ).toThrow(/incomplete/u);
-  });
-});
-
-describe("exact-Q beta Google plan qualification policy", () => {
-  const gate = "Verify mock Google AI Ultra OAuth QA";
-  const policy = JSON.parse(
-    readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
-  );
-  const { betaRequiredJobs: _newRequirements, ...historicalQ } = policy;
-  const resolve = (source: unknown, release_profile: string) =>
-    resolveQualificationCoverage(source, {
-      release_profile,
-      mode: "both",
-      rerun_group: "all",
-      trusted_workflow_json: "{}",
-    });
-  const requiredJobs = (source: unknown, profile: string) =>
-    resolve(source, profile).children.find((child) => child.key === "releaseChecksIndependent")!
-      .requiredJobs;
-
-  it("requires the workflow job in new beta evidence but never retrofits historical Q", () => {
-    const verifier = { name: "Verify release checks", status: "completed", conclusion: "success" };
-    const jobs = requiredJobs(policy, "beta");
-    expect(jobs).toEqual([verifier.name, gate]);
-    expect(requiredJobs(historicalQ, "beta")).toEqual([verifier.name]);
-    expect(() =>
-      validateQualificationJobs([verifier], requiredJobs(historicalQ, "beta")),
-    ).not.toThrow();
-    expect(() => validateQualificationJobs([verifier], jobs)).toThrow(gate);
-    expect(() =>
-      validateQualificationJobs(
-        [verifier, { ...verifier, name: gate, conclusion: "skipped" }],
-        jobs,
-      ),
-    ).toThrow(gate);
-    expect(() =>
-      validateQualificationJobs([verifier, { ...verifier, name: gate }], jobs),
-    ).not.toThrow();
-  });
-
-  it.each(["stable", "full"])("does not add the mock requirement to %s Q", (profile) => {
-    expect(requiredJobs(policy, profile)).toEqual(requiredJobs(historicalQ, profile));
-    expect(requiredJobs(policy, profile)).not.toContain(gate);
+    expect(scenarios.includes(scenarioId)).toBe(selected);
+    expect(scenarios).toContain("approval-turn-tool-followthrough");
   });
 });
 

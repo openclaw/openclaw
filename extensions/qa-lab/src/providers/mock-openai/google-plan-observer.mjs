@@ -4,7 +4,7 @@ import {
   createGooglePlanFixtureFetch,
   GOOGLE_PLAN_INTERACTIONS_URL,
   GOOGLE_PLAN_TOKEN_URL,
-} from "./google-ai-ultra-oauth-mock-preload.mjs";
+} from "./google-plan-preload.mjs";
 
 const targets = new Map(
   [GOOGLE_PLAN_TOKEN_URL, GOOGLE_PLAN_INTERACTIONS_URL].map((url) => [new URL(url).pathname, url]),

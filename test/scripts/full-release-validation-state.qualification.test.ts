@@ -20,66 +20,6 @@ import { runCollector } from "./full-release-validation-state.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("candidate-owned frozen qualification coverage", () => {
-  const {
-    betaRequiredJobs: _beta,
-    stableFullRequiredJobs: _stable,
-    ...basePolicy
-  } = JSON.parse(readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"));
-  const syntheticJob = "Synthetic profile-specific job";
-  const additional = {
-    ...basePolicy,
-    stableFullRequiredJobs: { releaseChecksIndependent: [syntheticJob] },
-  };
-  const inputsFor = (profile: string, validationPurpose = "publish") => ({
-    release_profile: profile,
-    rerun_group: "all",
-    mode: "both",
-    trusted_workflow_json: JSON.stringify({ validationPurpose }),
-  });
-  const releaseJobs = (policy: unknown, profile: string, purpose?: string) =>
-    resolveQualificationCoverage(policy, inputsFor(profile, purpose)).children.find(
-      (child) => child.key === "releaseChecksIndependent",
-    )?.requiredJobs;
-
-  it.each(["stable", "full"])("adds only Q-declared publication jobs for %s", (profile) => {
-    expect(releaseJobs(basePolicy, profile)).toEqual(["Verify release checks"]);
-    expect(releaseJobs(additional, profile)).toEqual(["Verify release checks", syntheticJob]);
-    expect(releaseJobs(additional, profile, "main-qualification")).toEqual(
-      releaseJobs(basePolicy, profile),
-    );
-    expect(releaseJobs(additional, profile, "postpublish-confidence")).toEqual(
-      releaseJobs(basePolicy, profile),
-    );
-  });
-
-  it("applies only opted-in beta jobs and leaves historical Q unchanged", () => {
-    const betaOnly = "Synthetic beta job";
-    const bothMaps = { ...additional, betaRequiredJobs: { releaseChecksIndependent: [betaOnly] } };
-    expect(releaseJobs(additional, "beta")).toEqual(releaseJobs(basePolicy, "beta"));
-    expect(releaseJobs(bothMaps, "beta")).toEqual(["Verify release checks", betaOnly]);
-    expect(releaseJobs(bothMaps, "full")).toEqual(["Verify release checks", syntheticJob]);
-    expect(basePolicy).not.toHaveProperty("stableFullRequiredJobs");
-    expect(basePolicy).not.toHaveProperty("betaRequiredJobs");
-  });
-
-  it.each([
-    { bogus: [syntheticJob] },
-    { pluginPrereleaseIndependent: [syntheticJob] },
-    { releaseChecksIndependent: [syntheticJob, syntheticJob] },
-    { releaseChecksIndependent: ["Verify release checks"] },
-  ])("rejects malformed or duplicate requirements: %j", (stableFullRequiredJobs) => {
-    expect(() => releaseJobs({ ...basePolicy, stableFullRequiredJobs }, "stable")).toThrow();
-  });
-
-  it("rejects beta profile job declarations for roles with no reuse enforcement", () => {
-    expect(() =>
-      releaseJobs(
-        { ...basePolicy, betaRequiredJobs: { pluginPrereleaseIndependent: [syntheticJob] } },
-        "beta",
-      ),
-    ).toThrow("must belong to releaseChecksIndependent");
-  });
-
   const inputs = {
     release_profile: "stable",
     rerun_group: "all",

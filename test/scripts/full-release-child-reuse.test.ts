@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -256,109 +256,6 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
-  it.each([
-    ["stable", "all", undefined, false],
-    ["stable", "all", "main-qualification", false],
-    ["stable", "all", "publish", true],
-    ["beta", "all", undefined, true],
-    ["beta", "qa-parity", "main-qualification", true],
-    ["beta", "qa-live", undefined, false],
-  ])(
-    "reads exact Q additions for %s/%s/%s only when selected",
-    (profile, group, purpose, selected) => {
-      const root = tempDirs.make("reuse-purpose-");
-      const workflows = join(root, ".github", "workflows");
-      const policy = join(root, "scripts", "lib");
-      mkdirSync(workflows, { recursive: true });
-      mkdirSync(policy, { recursive: true });
-      const workflow = "openclaw-release-checks.yml";
-      writeFileSync(
-        join(workflows, workflow),
-        [
-          "on:",
-          "  workflow_dispatch:",
-          "    inputs:",
-          "      release_profile:",
-          "        type: string",
-          "        default: " + profile,
-          "      rerun_group:",
-          "        type: string",
-          "        default: " + group,
-          "      validation_purpose:",
-          "        type: string",
-          "        default: publish",
-          "",
-        ].join("\n"),
-      );
-      writeFileSync(
-        join(policy, "release-qualification-coverage.json"),
-        JSON.stringify({
-          [profile === "beta" ? "betaRequiredJobs" : "stableFullRequiredJobs"]: {
-            pluginPrereleaseIndependent: ["Unsupported role"],
-          },
-        }),
-      );
-      const gh = join(root, "gh");
-      writeFileSync(gh, "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-      const result = spawnSync(
-        testNodeExecPath,
-        [
-          "scripts/find-reusable-release-child.mjs",
-          workflow,
-          ...(purpose ? ["-f", "validation_purpose=" + purpose] : []),
-        ],
-        {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: root + delimiter + (process.env.PATH ?? ""),
-            GH_TOKEN: "",
-            GITHUB_TOKEN: "",
-            CHILD_WORKFLOW_KIND: "release-checks",
-            CHILD_WORKFLOW_DIRECTORY: workflows,
-            PHASE: "independent",
-            TARGET_SHA: TARGET,
-            TARGET_VERSION: "2099.1.1",
-            GITHUB_REPOSITORY: REPOSITORY,
-            PARENT_WORKFLOW_SHA: TOOLING,
-            GITHUB_REF: "refs/heads/release-ci/" + TOOLING.slice(0, 12) + "-1",
-          },
-        },
-      );
-      expect(result.status).toBe(1);
-      expect(result.stderr.includes("must belong to releaseChecksIndependent")).toBe(selected);
-    },
-  );
-
-  it("needs an exact successful job only when Q requires beta receipt coverage", async () => {
-    const data = await fixture("releaseChecksIndependent", {
-      ref: TARGET,
-      phase: "independent",
-      release_profile: "beta",
-      rerun_group: "all",
-    });
-    const requiredJob = "Synthetic beta qualification job";
-    const request = { ...data.request, requiredJobs: [requiredJob] };
-    expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
-    expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
-    const job = data.jobs[1]!;
-    const sealedJob = data.receipt.jobs.find((entry) => entry.name === job.name)!;
-    sealedJob.name = job.name = requiredJob;
-    data.receipt.jobs.sort(compareReleaseJobsByName);
-    for (const conclusion of ["skipped", "neutral", "success"]) {
-      sealedJob.conclusion = job.conclusion = conclusion;
-      data.receipt.compositeJobsSha256 = jsonDigest({
-        effectiveRunAttempt: 1,
-        plannedRunAttempt: 1,
-        jobs: data.receipt.jobs,
-      });
-      await data.seal();
-      expect(Boolean(await discoverReusableReleaseChild(request, data.deps))).toBe(
-        conclusion === "success",
-      );
-    }
-  });
-
   it("does not reuse a successful stable client workflow without its required gate", async () => {
     const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
     expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();
@@ -379,56 +276,6 @@ describe("independent release child reuse", () => {
     await expect(
       discoverReusableReleaseChild({ ...data.request, inputs: { target_ref: TARGET } }, data.deps),
     ).rejects.toThrow(/target_sha/);
-  });
-
-  it("does not reuse a green beta child predating the exact-Q Google plan gate", async () => {
-    const gate = "Verify mock Google AI Ultra OAuth QA";
-    const data = await fixture("releaseChecksIndependent", {
-      ref: TARGET,
-      release_profile: "beta",
-      rerun_group: "all",
-      phase: "independent",
-    });
-    const newerQ = "c".repeat(40);
-    const github = data.deps.github;
-    data.deps.github = async (endpoint) =>
-      endpoint === "compare/" + TOOLING + "..." + newerQ + "?per_page=1"
-        ? { status: "ahead", merge_base_commit: { sha: TOOLING }, files: [] }
-        : github(endpoint);
-    const sealJobs = async () => {
-      data.receipt.jobs.sort(compareReleaseJobsByName);
-      data.receipt.compositeJobsSha256 = jsonDigest({
-        effectiveRunAttempt: data.receipt.effectiveRunAttempt,
-        plannedRunAttempt: data.receipt.plannedRunAttempt,
-        jobs: data.receipt.jobs,
-      });
-      await data.seal();
-    };
-    data.jobs[0]!.name = "Verify release checks";
-    data.receipt.jobs.find((job) => job.name === "node tests")!.name = "Verify release checks";
-    await sealJobs();
-    const legacy = { ...data.request, workflowSha: newerQ, policyTargetVersion: "2099.1.1" };
-    const required = { ...legacy, requiredJobs: [gate] };
-    const selection = await discoverReusableReleaseChild(legacy, data.deps);
-    expect(selection).toMatchObject({ workflowSha: TOOLING, runId: "101" });
-    expect(await discoverReusableReleaseChild(required, data.deps)).toBeNull();
-    await expect(validateReusableReleaseChild(selection, required, data.deps)).rejects.toThrow(
-      /required job|does not pass recovery release policy/u,
-    );
-
-    const rawJob = data.jobs[1]!;
-    const sealedJob = data.receipt.jobs.find((job) => job.name === "resolve target")!;
-    rawJob.name = sealedJob.name = gate;
-    rawJob.conclusion = sealedJob.conclusion = "skipped";
-    await sealJobs();
-    expect(await discoverReusableReleaseChild(required, data.deps)).toBeNull();
-
-    rawJob.conclusion = sealedJob.conclusion = "success";
-    await sealJobs();
-    expect(await discoverReusableReleaseChild(required, data.deps)).toMatchObject({
-      workflowSha: TOOLING,
-      runId: "101",
-    });
   });
 
   it("reuses authenticated child evidence across changes to the child workflow and test harness", async () => {

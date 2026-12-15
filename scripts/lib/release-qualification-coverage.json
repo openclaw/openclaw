@@ -88,11 +88,6 @@
       ]
     }
   ],
-  "betaRequiredJobs": {
-    "releaseChecksIndependent": [
-      "Verify mock Google AI Ultra OAuth QA"
-    ]
-  },
   "requiredParentJobs": [
     "Resolve target ref",
     "Acquire full release candidate"

@@ -12,7 +12,6 @@ import {
   terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
-import { validateQualificationJobs } from "../release-qualification-coverage.mjs";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZip,
@@ -26,7 +25,6 @@ import { execGhRead, execGhReadAsync } from "./plain-gh.mjs";
 import { isRecord } from "./record-shared.mjs";
 import {
   decodeReleaseValidationSource,
-  evaluateReleaseChildPolicy,
   isFailedReleaseJob,
   isWaived,
   readReleaseValidationWaiversAsync,
@@ -444,11 +442,7 @@ async function validateEvidence(selection, request, deps) {
   const currentJobs = await readAttemptJobs(deps, run, run.run_attempt);
   validatePublisher(currentJobs, receipt);
   const compositeJobs = receipt.jobs.slice();
-  if (
-    request.policyTargetVersion ||
-    request.role === "stableClientCompatibility" ||
-    request.requiredJobs?.length
-  ) {
+  if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
     const attempts = new Map([[run.run_attempt, currentJobs]]);
     for (const [index, job] of receipt.jobs.entries()) {
       if (!isFailedReleaseJob(job) || job.firstIncompleteStep) {
@@ -510,21 +504,6 @@ async function validateEvidence(selection, request, deps) {
       ),
       "workload does not pass recovery release policy",
     );
-    if (request.requiredJobs?.length) {
-      const { waivedJobNames } = evaluateReleaseChildPolicy({
-        child,
-        targetVersion: request.policyTargetVersion,
-        targetSha: request.targetSha,
-        waiverPolicy: request.waiverPolicy,
-        requiredJobs: request.requiredJobs,
-      });
-      validateQualificationJobs(
-        compositeJobs,
-        request.requiredJobs,
-        "Reusable release child",
-        waivedJobNames,
-      );
-    }
   }
   const parent = await deps.github(
     `actions/runs/${selection.sourceParentRunId}/attempts/${selection.sourceParentAttempt}`,

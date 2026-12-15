@@ -13,13 +13,14 @@ scenario:
   codeRefs:
     - extensions/google/plan-oauth.ts
     - extensions/google/transport-stream.ts
+    - extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.ts
     - test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock.ts
   execution:
     kind: script
     parallelSafe: true
     timeoutMs: 180000
     path: test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock.ts
-    summary: Run with the mock-openai harness and exactly this scenario; no live key or account is used.
+    summary: Runs in the beta parity suite or as an individual mock-openai scenario. No live key or account is used.
     args:
       - --artifact-base
       - ${outputDir}
