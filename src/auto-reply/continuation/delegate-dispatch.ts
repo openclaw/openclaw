@@ -92,6 +92,9 @@ function hedgeParamsFor(params: DelegateDispatchParams) {
       : {}),
     persistChainState: params.persistChainState,
     ...(params.persistBeforeTerminalCommit ? { persistBeforeTerminalCommit: true } : {}),
+    ...(params.freshSpawnRequesterOccurrence
+      ? { freshSpawnRequesterOccurrence: params.freshSpawnRequesterOccurrence }
+      : {}),
   };
 }
 
@@ -764,17 +767,22 @@ export async function dispatchToolDelegates(
         const justAcceptedRun = justAcceptedRunId
           ? await readSubagentRunDurableWithRetry(justAcceptedRunId)
           : undefined;
-        const acceptedTerminalChainState: ChainState = justAcceptedRun
-          ? {
-              ...plannedTerminalChainState,
-              expectedRequesterOccurrence: {
+        const freshOccurrence =
+          justAcceptedRun?.completionRequesterSessionId ||
+          justAcceptedRun?.completionRequesterLifecycleRevision
+            ? {
                 ...(justAcceptedRun.completionRequesterSessionId
                   ? { sessionId: justAcceptedRun.completionRequesterSessionId }
                   : {}),
                 ...(justAcceptedRun.completionRequesterLifecycleRevision
                   ? { lifecycleRevision: justAcceptedRun.completionRequesterLifecycleRevision }
                   : {}),
-              },
+              }
+            : params.freshSpawnRequesterOccurrence;
+        const acceptedTerminalChainState: ChainState = freshOccurrence
+          ? {
+              ...plannedTerminalChainState,
+              expectedRequesterOccurrence: freshOccurrence,
             }
           : plannedTerminalChainState;
         const acceptedDelegate = await persistTerminalChainState(

@@ -30,6 +30,7 @@ type DelegateDispatchHedgeParams = Pick<
   | "chainTokensFoldCountedCohortIds"
   | "persistChainState"
   | "persistBeforeTerminalCommit"
+  | "freshSpawnRequesterOccurrence"
   | "recoverRunningDelegates"
   | "queuedCreatedAtOrBefore"
   | "queuedOriginRunIds"
@@ -222,6 +223,9 @@ export function armDelegateDispatchHedge(
           persistChainState: activeParams.persistChainState,
           ...(activeParams.persistBeforeTerminalCommit || activeParams.persistChainState
             ? { persistBeforeTerminalCommit: true }
+            : {}),
+          ...(activeParams.freshSpawnRequesterOccurrence
+            ? { freshSpawnRequesterOccurrence: activeParams.freshSpawnRequesterOccurrence }
             : {}),
           ...(activeParams.recoverRunningDelegates ? { recoverRunningDelegates: true } : {}),
           ...(activeParams.queuedCreatedAtOrBefore !== undefined
