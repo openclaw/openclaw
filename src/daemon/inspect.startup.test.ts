@@ -777,6 +777,12 @@ describe("inventory projections", () => {
     task("OpenClaw Node", []),
     task("Command Prompt", "cmd.exe", String.raw`/d /c C:\npm\openclaw.cmd status`),
     task("CMD command string", "cmd.exe", String.raw`/d /s /c "C:\npm\openclaw.cmd status"`),
+    task("CMD PATH lookup", [
+      { ...action("cmd.exe", "/d /c openclaw.cmd status"), workingDirectory: "C:/tools" },
+    ]),
+    task("CMD relative call", [
+      { ...action("cmd.exe", '/d /c "call .\\npm\\openclaw.cmd"'), workingDirectory: "C:/" },
+    ]),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
@@ -810,11 +816,14 @@ describe("inventory projections", () => {
   it.each([
     [`/d /c echo ${quotedEntry}`, false],
     [`/d /c call ${quotedEntry}`, true],
+    [String.raw`/d /c ".\Program Files\npm\openclaw.cmd" status`, true],
     [`/d /s /c "${quotedEntry}"`, true],
     [`/d /c "echo ${spacedPrefix}/openclaw.cmd"`, false],
   ] as const)("checks only the invoked launcher in %s", async (command, blocked) => {
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-      task("Command Prompt", "C:/Windows/System32/cmd.exe", command),
+      task("Command Prompt", [
+        { ...action("C:/Windows/System32/cmd.exe", command), workingDirectory: "C:/" },
+      ]),
     ]);
     await expect(
       hasOtherWindowsServiceBindings(

@@ -28,6 +28,7 @@ import {
   detectSystemdGatewayExecutionMarker,
   detectLaunchdGatewayExecutionMarker,
   isOpenClawGatewayTaskName,
+  isLocalAbsolutePath,
   detectWindowsServiceExecutionMarker,
   detectLauncherGatewayMarker,
   classifyWindowsRecoveryTask,
@@ -703,11 +704,13 @@ async function scanGatewayServices(
     if (includeNode && npmCommands) {
       for (const command of npmCommands) {
         const root = path.join(path.win32.dirname(command), "node_modules", "openclaw");
-        const resolved = await awaitWithinDeadline(
-          () => realpathViaExistingPrefix(root),
-          deadline,
-          () => performance.now(),
-        );
+        const resolved = isLocalAbsolutePath(command)
+          ? await awaitWithinDeadline(
+              () => realpathViaExistingPrefix(root),
+              deadline,
+              () => performance.now(),
+            )
+          : undefined;
         if (resolved === ABSOLUTE_DEADLINE_EXPIRED) {
           recordDeadline();
           break;

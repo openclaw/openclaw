@@ -233,7 +233,7 @@ export type WindowsRecoveryTaskInspection =
   | { status: "deadline" }
   | { status: "none" };
 
-function isLocalAbsolutePath(executable: string): boolean {
+export function isLocalAbsolutePath(executable: string): boolean {
   if (/[%\r\n"]/.test(executable) || executable.startsWith("\\\\") || executable.startsWith("//")) {
     return false;
   }
@@ -285,7 +285,8 @@ export async function classifyWindowsRecoveryTask(
 }
 
 function isOpenClawWindowsShim(file: string): boolean {
-  return /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file));
+  const { base, root } = path.win32.parse(file);
+  return /^openclaw\.(?:cmd|ps1)$/iu.test(base) && !/[":]/u.test(file.slice(root.length));
 }
 
 export function detectWindowsServiceExecutionMarker(
@@ -302,6 +303,7 @@ export function detectWindowsServiceExecutionMarker(
       cmd && file && rawCommand ? [file, ...rawCommand.trim().split(/[ \t]/u)] : argv,
     );
     if (inline) {
+      const invocation = /^@?(?:call|&)\s+/iu;
       let command = inline;
       if (cmd && command.startsWith('"')) {
         const end = command.lastIndexOf('"');
@@ -311,28 +313,19 @@ export function detectWindowsServiceExecutionMarker(
         );
         const strip = options.some((arg) => /^\/s$/iu.test(arg));
         const inner = command.slice(1, end);
-        if (
-          end > 0 &&
-          (strip ||
-            inner.includes('"') ||
-            !path.win32.isAbsolute(inner) ||
-            !isOpenClawWindowsShim(inner))
-        ) {
+        if (end > 0 && (strip || invocation.test(inner) || !isOpenClawWindowsShim(inner))) {
           command = inner + command.slice(end + 1);
         }
       }
-      command = command.replace(/^@?(?:call|&)\s+/iu, "");
+      command = command.replace(invocation, "");
       file =
         path.win32.isAbsolute(command) && isOpenClawWindowsShim(command)
           ? command
           : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] })[0];
     }
     if (file && isOpenClawWindowsShim(file)) {
-      if (!path.win32.isAbsolute(file) && cwd && isLocalAbsolutePath(cwd)) {
+      if (!path.win32.isAbsolute(file) && /[\\/]/u.test(file) && cwd && isLocalAbsolutePath(cwd)) {
         file = path.win32.resolve(cwd, file);
-      }
-      if (!isLocalAbsolutePath(file)) {
-        return "openclaw";
       }
       npmCommands.add(file);
     }
