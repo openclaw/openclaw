@@ -226,10 +226,34 @@ it("preserves the writer continuation when a scope-less caller shares its sessio
   });
 });
 
+function reasoningLoopbackModel() {
+  const manifest: unknown = JSON.parse(
+    readFileSync(
+      new URL("../../../../extensions/openai/openclaw.plugin.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert(isRecord(manifest), "Expected the registered OpenAI model catalog");
+  const catalog = normalizeModelCatalog(manifest.modelCatalog, {
+    ownedProviders: new Set(["openai"]),
+  });
+  const reasoningModel = catalog?.providers?.openai?.models.find((entry) =>
+    supportsResponsesReasoningUpdate({ model: entry.id, reasoning: { effort: "low" }, input: [] }),
+  );
+  assert(reasoningModel, "Expected a registered model supporting reasoning controls");
+  return { ...responsesLoopbackModel, id: reasoningModel.id, reasoning: true };
+}
+
 it("continues a session fork from its source's last response without taking the writer's chain", async () => {
-  const server = await loopback((turn) => [
-    completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)]),
-  ]);
+  const model = reasoningLoopbackModel();
+  const server = await loopback((turn) =>
+    turn === 3
+      ? {
+          status: 400,
+          body: { error: { code: "previous_response_not_found", message: "expired" } },
+        }
+      : [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)])],
+  );
   const sessionId = "fork-source";
   const options = {
     apiKey: "synthetic-key",
@@ -249,34 +273,42 @@ it("continues a session fork from its source's last response without taking the 
     maxTokens: 64,
     [PROVIDER_STATE_SOURCE]: sessionId,
   };
-  const stream = createOpenAIResponsesTransportStreamFn();
-  const firstUser = userMessage("writer question");
-  const first = await (
-    await stream(responsesLoopbackModel, { messages: [firstUser] }, writerOptions)
-  ).result();
-  const fork = await (
-    await stream(
-      responsesLoopbackModel,
-      { messages: [firstUser, first, userMessage("fork prompt", 2)] },
-      forkOptions,
-    )
-  ).result();
+  const messages: Context["messages"] = [userMessage("writer question")];
+  const first = await respond({ messages }, { ...writerOptions, reasoningEffort: "low" }, model);
+  messages.push(first, userMessage("another question", 2));
+  const second = await respond({ messages }, { ...writerOptions, reasoningEffort: "high" }, model);
+  messages.push(second);
+  const fork = await respond(
+    { messages: [...messages, userMessage("fork prompt", 3)] },
+    { ...forkOptions, reasoningEffort: "medium" },
+    model,
+  );
   expect(fork.stopReason).toBe("stop");
-  const next = await (
-    await stream(
-      responsesLoopbackModel,
-      { messages: [firstUser, first, userMessage("writer followup", 2)] },
-      writerOptions,
-    )
-  ).result();
+  const next = await respond(
+    { messages: [...messages, userMessage("writer followup", 3)] },
+    { ...writerOptions, reasoningEffort: "high" },
+    model,
+  );
   expect(next.stopReason).toBe("stop");
-  expect(server.requests[1]).toMatchObject({
-    previous_response_id: "resp_1",
+  expect(server.requests[2]).toMatchObject({
+    previous_response_id: "resp_2",
     input: [wireUser("fork prompt")],
     max_output_tokens: 64,
   });
-  expect(server.requests[2]).toMatchObject({
-    previous_response_id: "resp_1",
+  expect(server.requests[3]).not.toHaveProperty("previous_response_id");
+  expect(server.requests[3]).toMatchObject({
+    reasoning: { effort: "medium" },
+    input: [
+      wireUser("writer question"),
+      { role: "assistant" },
+      { type: "configuration_update", reasoning: { effort: "high" } },
+      wireUser("another question"),
+      { role: "assistant" },
+      wireUser("fork prompt"),
+    ],
+  });
+  expect(server.requests[4]).toMatchObject({
+    previous_response_id: "resp_2",
     input: [wireUser("writer followup")],
   });
 });
@@ -419,20 +451,7 @@ it.each([true, false])(
 );
 
 it("preserves reasoning controls in concurrent same-session SSE requests", async () => {
-  const manifest: unknown = JSON.parse(
-    readFileSync(
-      new URL("../../../../extensions/openai/openclaw.plugin.json", import.meta.url),
-      "utf8",
-    ),
-  );
-  assert(isRecord(manifest), "Expected the registered OpenAI model catalog");
-  const catalog = normalizeModelCatalog(manifest.modelCatalog, {
-    ownedProviders: new Set(["openai"]),
-  });
-  const reasoningModel = catalog?.providers?.openai?.models.find((entry) =>
-    supportsResponsesReasoningUpdate({ model: entry.id, reasoning: { effort: "low" }, input: [] }),
-  );
-  assert(reasoningModel, "Expected a registered model supporting reasoning controls");
+  const model = reasoningLoopbackModel();
   const server = await loopback((turn) => responseEvents(false, `resp_${turn}`));
   const accepted = createDeferred();
   const release = createDeferred();
@@ -449,11 +468,7 @@ it("preserves reasoning controls in concurrent same-session SSE requests", async
       reasoningEffort,
       onResponse,
     } satisfies OpenAIResponsesOptions;
-    return respond({ messages }, options, {
-      ...responsesLoopbackModel,
-      id: reasoningModel.id,
-      reasoning: true,
-    });
+    return respond({ messages }, options, model);
   };
   let active: ReturnType<typeof run> | undefined;
   try {

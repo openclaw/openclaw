@@ -509,6 +509,7 @@ export function recoverResponsesHistory(
   rebuilt: ResponsesContinuationRequest,
   reanchored: boolean,
   baselineLength: number | undefined,
+  steering?: ResponsesSteeringContinuationMode,
 ) {
   const input = rebuilt.input;
   if (
@@ -542,8 +543,8 @@ export function recoverResponsesHistory(
   } else if (!jsonValuesEqual(history, retry)) {
     return rebuilt;
   }
-  return baseline.length
-    ? replayResponsesHistory({ ...previous, input: baseline }, rebuilt, 0)
+  return baseline.length && canReferenceResponsesReasoningHistory(previous, rebuilt)
+    ? replayResponsesHistory({ ...previous, input: baseline }, rebuilt, 0, steering)
     : rebuilt;
 }
 
@@ -1101,12 +1102,9 @@ export function readOpenAIResponsesHttpContinuation(
   ) {
     return undefined;
   }
-  const resolved = resolveResponsesContinuationRequest(
-    entry.state,
-    params.request,
-    "required-input",
-  );
-  return resolved.continuationStatus === "continued" ? resolved : undefined;
+  const steering = "required-input" as const;
+  const resolved = resolveResponsesContinuationRequest(entry.state, params.request, steering);
+  return resolved.continuationStatus === "continued" ? { ...resolved, steering } : undefined;
 }
 
 export function claimOpenAIResponsesHttpContinuation(

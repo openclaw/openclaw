@@ -22,6 +22,7 @@ import {
   readOpenAIResponsesHttpContinuation,
   recoverResponsesHistory,
   type ResponsesContinuationRequest,
+  type ResponsesSteeringContinuationMode,
 } from "./openai-responses-continuation.js";
 import {
   AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
@@ -327,6 +328,7 @@ function createResponsesTransportExecutor(config: {
         const originalInput = params.input;
         let fullHistory: ResponsesContinuationRequest | undefined;
         let baselineLength: number | undefined;
+        let recoveryMode: ResponsesSteeringContinuationMode | undefined;
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -356,6 +358,7 @@ function createResponsesTransportExecutor(config: {
             });
             fullHistory = chained?.fullRequest;
             baselineLength = chained?.baselineLength;
+            recoveryMode = chained?.steering;
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
             params = (chained?.request ?? params) as typeof params;
           }
@@ -402,6 +405,7 @@ function createResponsesTransportExecutor(config: {
                 rebuilt,
                 Boolean(mode),
                 baselineLength,
+                recoveryMode,
               ) as typeof rebuilt)
             : rebuilt;
         };

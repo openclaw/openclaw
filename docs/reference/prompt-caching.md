@@ -868,9 +868,10 @@ emitted user message. This keeps session
 identifiers behind the system-and-tools prefix on compatible local servers.
 When a Responses request continues a previous response, the original facts stay
 on that first message. If the facts change, OpenClaw sends the new line with
-the latest new user message and preserves earlier updates on replay. Without
-a new user message or a matching history, OpenClaw does not reuse the response
-ID for changed facts. Behavioral instructions,
+the latest new user message. A retry keeps earlier updates while the validated
+continuation is available. After cache expiry, a transcript-only rebuild uses
+the current facts on the first user message. Without a new user message or a
+matching history, OpenClaw does not reuse the response ID for changed facts. Behavioral instructions,
 including hook additions, permission notices, and Git coauthor guidance, retain
 their system/developer role. Routes with explicit message breakpoints keep their
 existing system layout. Current-turn Runtime Context snapshots still use their
