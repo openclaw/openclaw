@@ -12,13 +12,20 @@ assert(
   fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"),
   "requires an isolated container",
 );
-const [installPrefix, targetTarball, root, socket, cache, seed = "64"] = process.argv.slice(2);
+const [installPrefix, targetTarball, root, socket, cache, seed = "64", recovery = "state-copy"] =
+  process.argv.slice(2);
 for (const value of [installPrefix, targetTarball, root, socket, cache]) {
   assert(
     value && path.isAbsolute(value),
-    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB]",
+    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB] [state-copy|no-state-copy]",
   );
 }
+const seedMiB = Number(seed);
+assert(
+  /^\d+$/u.test(seed) && Number.isInteger(seedMiB) && seedMiB >= 0 && seedMiB <= 1024,
+  "MiB must be an integer from 0 (unseeded control) to 1024",
+);
+assert(["state-copy", "no-state-copy"].includes(recovery), "Invalid state recovery expectation");
 const home = path.join(root, "home");
 const state = path.join(home, ".openclaw");
 const artifacts = path.join(root, "artifacts");
@@ -35,9 +42,12 @@ const expected = JSON.parse(
     encoding: "utf8",
   }),
 );
+const stateFile = path.join(state, "state/openclaw.sqlite");
+const statePreimage = stateFile + ".pre-" + expected.buildId;
 const port = 18789;
 const dsn = "postgresql://postgres@localhost/postgres?host=" + encodeURIComponent(socket);
 const pg = createRequire(path.join(baselineRoot, "package.json"))("pg");
+const rowsPerMiB = 64;
 const marker = "issue196154-" + randomUUID();
 const gatewayToken = randomUUID() + randomUUID();
 const prefix = "issue196154_" + randomUUID().replaceAll("-", "").slice(0, 8);
@@ -166,43 +176,108 @@ async function serving(name) {
   assert(target, "No connected Gateway target");
   return target.server;
 }
+function readPostgresAnchor(file) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT engine,schema,store_id FROM openclaw_engine_anchor").all();
+    assert.equal(rows.length, 1, "Expected one engine anchor: " + file);
+    const [row] = rows;
+    assert.equal(row.engine, "postgres");
+    assert(typeof row.store_id === "string" && row.store_id);
+    assert(typeof row.schema === "string" && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(row.schema));
+    return { namespace: row.schema, storeId: row.store_id };
+  } finally {
+    db.close();
+  }
+}
+async function readStore(client, file, role) {
+  const anchor = readPostgresAnchor(file);
+  const { rows } = await client.query(
+    "SELECT to_jsonb(m) AS metadata FROM " +
+      pg.escapeIdentifier(anchor.namespace) +
+      ".openclaw_schema_meta m",
+  );
+  assert.equal(rows.length, 1);
+  const { metadata } = rows[0];
+  assert.equal(metadata.store, role);
+  assert.equal(metadata.store_id, anchor.storeId);
+  return { ...anchor, metadata };
+}
 async function stores() {
   const client = new pg.Client({ connectionString: dsn });
   await client.connect();
   try {
     const result = {};
-    for (const [role, relative] of [
-      ["state", "state/openclaw.sqlite"],
-      ["agent", "agents/main/agent/openclaw-agent.sqlite"],
-    ]) {
-      const db = new DatabaseSync(path.join(state, relative), { readOnly: true });
-      let anchor;
-      try {
-        anchor = db.prepare("SELECT engine,schema,store_id FROM openclaw_engine_anchor").get();
-      } finally {
-        db.close();
-      }
-      assert.equal(anchor?.engine, "postgres");
-      const metadata = (
-        await client.query(
-          "SELECT to_jsonb(m) AS metadata FROM " +
-            pg.escapeIdentifier(anchor.schema) +
-            ".openclaw_schema_meta m",
-        )
-      ).rows;
-      assert.equal(metadata.length, 1);
-      result[role] = {
-        namespace: anchor.schema,
-        storeId: anchor.store_id,
-        metadata: metadata[0].metadata,
-      };
-    }
+    result.state = await readStore(client, stateFile, "state");
+    result.agent = await readStore(
+      client,
+      path.join(state, "agents/main/agent/openclaw-agent.sqlite"),
+      "agent",
+    );
     result.restoreNamespaces = (
       await client.query(
-        "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore_%' ORDER BY nspname",
+        "SELECT nspname FROM pg_namespace WHERE starts_with(nspname, 'restore_') ORDER BY nspname",
       )
     ).rows.map((r) => r.nspname);
     return result;
+  } finally {
+    await client.end();
+  }
+}
+function checkHistoryMessage(messages, id, text) {
+  const matches = messages.filter((message) => message["__openclaw"]?.id === id);
+  assert.equal(matches.length, 1, "Expected one acknowledged message: " + id);
+  assert.deepEqual(
+    matches[0].content,
+    [{ type: "text", text }],
+    "Acknowledged message content changed: " + id,
+  );
+}
+async function checkRecovery(summary) {
+  const { runId } = summary.update;
+  assert(typeof runId === "string" && runId, "Missing prepared update run ID");
+  const releaseRoot = path.join(state, "git-install");
+  const trial = JSON.parse(fs.readFileSync(path.join(releaseRoot, "releases/.trial"), "utf8"));
+  assert.equal(trial.runId, runId);
+  const manifestFile = path.join(path.dirname(path.resolve(releaseRoot, trial.target)), ".restore");
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+  assert.equal(manifest.v, 1);
+  assert.equal(manifest.runId, runId);
+  const entries = manifest.files.filter((entry) => entry.live === stateFile);
+  if (recovery === "no-state-copy") {
+    assert.equal(entries.length, 0, "Unexpected state recovery manifest entry");
+    assert(!fs.existsSync(statePreimage), "Unexpected state recovery preimage");
+    return { runId, manifestFile, stateCopy: false };
+  }
+  assert.equal(entries.length, 1, "Expected a recovery manifest entry for the seeded state store");
+  assert.equal(entries[0].preimage, statePreimage);
+  assert(fs.lstatSync(statePreimage).isFile(), "Expected a regular state preimage");
+  const client = new pg.Client({ connectionString: dsn });
+  await client.connect();
+  try {
+    const clone = await readStore(client, statePreimage, "state");
+    assert.equal(
+      clone.storeId,
+      summary.before.state.storeId,
+      "Wrong state store in recovery preimage",
+    );
+    assert.notEqual(clone.namespace, summary.before.state.namespace);
+    assert.notEqual(clone.namespace, summary.after.state.namespace);
+    assert(
+      !summary.prepared.restoreNamespaces.includes(clone.namespace),
+      "Recovery namespace existed before stop",
+    );
+    assert(
+      summary.after.restoreNamespaces.includes(clone.namespace),
+      "Missing new PostgreSQL recovery namespace",
+    );
+    const payload = await payloadFingerprint(clone.namespace);
+    assert.deepEqual(
+      payload,
+      summary.payloadBefore,
+      "Seeded payload missing from recovery preimage",
+    );
+    return { runId, manifestFile, stateCopy: true, preimage: statePreimage, ...clone, payload };
   } finally {
     await client.end();
   }
@@ -223,11 +298,10 @@ async function payloadFingerprint(namespace) {
   }
 }
 async function seedPayload(namespace, mib) {
-  assert(Number.isInteger(mib) && mib >= 0 && mib <= 1024, "Invalid diagnostic workload");
   const c = new pg.Client({ connectionString: dsn });
   await c.connect();
   try {
-    const rows = Math.ceil((mib * 1024 * 1024) / 16384);
+    const rows = mib * rowsPerMiB;
     for (let first = 0; first < rows; first += 32) {
       const values = [];
       const placeholders = [];
@@ -258,7 +332,6 @@ async function seedPayload(namespace, mib) {
     await c.end();
   }
 }
-const seedMiB = Number(seed);
 const archiveHash = createHash("sha256");
 for await (const chunk of fs.createReadStream(targetTarball)) {
   archiveHash.update(chunk);
@@ -269,9 +342,12 @@ const summary = {
   targetSha256: archiveHash.digest("hex"),
   status: "running",
   seedMiB,
+  workload: seedMiB === 0 ? "unseeded-control" : "seeded",
+  expectedRecovery: recovery,
 };
 save("summary.json", summary);
 let current;
+let stopToReadyMs;
 try {
   current = start("gateway-before", ["gateway", "run"]);
   await ready(current);
@@ -296,10 +372,11 @@ try {
     messageId: acknowledged.messageId,
   };
   summary.before = await stores();
-  if (seedMiB) {
+  if (seedMiB > 0) {
     await seedPayload(summary.before.state.namespace, seedMiB);
-    summary.payloadBefore = await payloadFingerprint(summary.before.state.namespace);
   }
+  summary.payloadBefore = await payloadFingerprint(summary.before.state.namespace);
+  assert.equal(summary.payloadBefore.rows, seedMiB * rowsPerMiB, "Unexpected seeded row count");
   save("before.json", summary.before);
   summary.update = json(
     await command("prepare-update", [
@@ -322,11 +399,12 @@ try {
   });
   assert(late.ok && late.messageId);
   summary.lateMessageId = late.messageId;
+  assert(!fs.existsSync(statePreimage), "State preimage already existed before stop");
   const stoppedAt = performance.now();
   await stop(current);
   current = start("gateway-after", ["gateway", "run"]);
   await ready(current);
-  summary.stopToReadyMs = performance.now() - stoppedAt;
+  stopToReadyMs = performance.now() - stoppedAt;
   summary.afterServing = await serving("probe-after");
   assert.equal(summary.afterServing.buildId, expected.buildId);
   const history = await call("history-after", "chat.history", {
@@ -335,19 +413,16 @@ try {
     limit: 20,
   });
   assert.equal(history.sessionId, session.sessionId);
-  assert(
-    JSON.stringify(history.messages).includes(marker + "-after-preparation"),
-    "Last acknowledged message missing",
-  );
+  checkHistoryMessage(history.messages, acknowledged.messageId, marker);
+  checkHistoryMessage(history.messages, late.messageId, marker + "-after-preparation");
   summary.after = await stores();
   save("after.json", summary.after);
-  if (seedMiB) {
-    summary.payloadAfter = await payloadFingerprint(summary.after.state.namespace);
-    assert.deepEqual(summary.payloadAfter, summary.payloadBefore, "Seeded payload changed");
-  }
+  summary.payloadAfter = await payloadFingerprint(summary.after.state.namespace);
+  assert.deepEqual(summary.payloadAfter, summary.payloadBefore, "Seeded payload changed");
   for (const role of ["state", "agent"]) {
     assert.equal(summary.after[role].storeId, summary.before[role].storeId);
   }
+  summary.recovery = await checkRecovery(summary);
   summary.status = "passed";
 } catch (error) {
   summary.status = "failed";
@@ -358,8 +433,16 @@ try {
     try {
       await stop(child);
     } catch (error) {
+      summary.status = "failed";
       summary.cleanupError = String(error);
       process.exitCode = 1;
+    }
+  }
+  if (summary.status === "passed") {
+    if (summary.recovery.stateCopy) {
+      summary.stopToReadyMs = stopToReadyMs;
+    } else {
+      summary.noStateCopyControlStopToReadyMs = stopToReadyMs;
     }
   }
   save("summary.json", summary);
@@ -367,7 +450,9 @@ try {
     JSON.stringify({
       status: summary.status,
       error: summary.error,
+      expectedRecovery: recovery,
       stopToReadyMs: summary.stopToReadyMs,
+      noStateCopyControlStopToReadyMs: summary.noStateCopyControlStopToReadyMs,
       cleanupError: summary.cleanupError,
     }),
   );
