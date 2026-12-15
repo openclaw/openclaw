@@ -78,6 +78,7 @@ it.each([
   ["javax.net.ssl.SSLHandshakeException: private-certificate", "tls"],
   ["java.net.ConnectException: Connection refused to private-host", "connection-refused"],
   ["java.net.SocketTimeoutException: Read timed out from private-host", "timeout"],
+  ["java.net.ConnectException: Connection timed out to private-host", "timeout"],
   ["No matching variant of private-group:private-artifact:1.0 was found", "variant"],
   ["Could not find private-group:private-artifact:1.0", "missing-artifact"],
 ])("retains the nested dependency-resolution cause without its contents: %s", (cause, expected) => {
@@ -92,6 +93,18 @@ it.each([
     buildResolutionCause: expected,
   });
   expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
+});
+
+it.each([
+  ["Could not HEAD 'https://private-host/private.module'", "metadata"],
+  ["Could not GET 'https://private-host/private.aar?secret=private'", "artifact"],
+  ["Could not download private.jar (private:private:1)", "artifact"],
+  ["Could not resolve private:private:1", undefined],
+])("classifies only observed Gradle resolution stages: %s", (message, stage) => {
+  const facts = commandFacts("node", ["scripts/run-android-gradle.mts"], "", message);
+  expect(facts.buildFailure).toBe("dependency-resolution");
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(JSON.stringify(facts)).not.toMatch(/private|secret|https/u);
 });
 
 it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {

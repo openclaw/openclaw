@@ -7,6 +7,9 @@ export function androidReleaseCommandFacts(
   stderr: string,
 ) {
   const output = `${stdout}\n${stderr}`;
+  const resolutionTarget = args.includes("scripts/run-android-gradle.mts")
+    ? /could not (?:download|get(?: resource)?|head)\s+['"]?([^\s'"?#]+)/iu.exec(output)?.[1]
+    : undefined;
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
     basename,
@@ -24,12 +27,21 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
+    buildResolutionStage: resolutionTarget
+      ? (
+          [
+            ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
+            ["metadata", /\.(?:pom|module|xml)$/iu],
+            ["artifact", /\.(?:aar|jar)$/iu],
+          ] as const
+        ).find(([, pattern]) => pattern.test(resolutionTarget))?.[0]
+      : undefined,
     buildFailure:
       (
         [
           [
             "dependency-resolution",
-            /could not resolve|could not download|could not get resource/iu,
+            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:/iu,
           ],
           ["daemon", /daemon disappeared|unable to start the daemon|daemon.*unexpectedly/iu],
           ["compilation", /compilation error|compilation failed|compile.*failed/iu],
@@ -41,7 +53,7 @@ export function androidReleaseCommandFacts(
         ] as const
       ).find(([, pattern]) => pattern.test(output))?.[0] ?? "unknown",
     buildHttpStatus:
-      /(?:status code|HTTP response code)\D{0,8}(401|403|404|429|500|502|503|504)\b/iu.exec(
+      /(?:status code|HTTP response code)\D{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
         output,
       )?.[1] ?? undefined,
     buildResolutionCause:
@@ -52,8 +64,8 @@ export function androidReleaseCommandFacts(
             /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
           ],
           ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
-          ["connection-refused", /ConnectException|connection refused/iu],
-          ["timeout", /SocketTimeoutException|connect timed out|read timed out/iu],
+          ["timeout", /SocketTimeoutException|connect(?:ion)? timed out|read timed out/iu],
+          ["connection-refused", /connection refused/iu],
           ["variant", /no matching variant|no matching toolchains/iu],
           ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
         ] as const
