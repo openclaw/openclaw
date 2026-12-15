@@ -81,7 +81,7 @@ async function createInstallFixture() {
 }
 
 async function legacyProfile() {
-  const { unit, installArgs } = await createInstallFixture();
+  const { unit, installArgs, environment } = await createInstallFixture();
   const name = "openclaw-work.service";
   const legacy = path.join(path.dirname(unit), name);
   await fs.rename(unit, legacy);
@@ -92,7 +92,7 @@ async function legacyProfile() {
     native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
     return stageSystemdService({ ...installArgs, env: profile, programArguments });
   };
-  return { unit, installArgs, name, legacy, profile, programArguments, stage };
+  return { unit, installArgs, environment, name, legacy, profile, programArguments, stage };
 }
 
 it.skipIf(process.platform !== "linux")(
@@ -351,9 +351,22 @@ it("activates a repaired unit once when its previous executable exhausted the st
 it.each(["success", "failure", "interruption"] as const)(
   "keeps cached candidate inputs until rollback reload confirms restoration (%s)",
   async (reload) => {
-    const { unit, environment, originals, installArgs } = await createInstallFixture();
+    const {
+      legacy: unit,
+      profile,
+      programArguments,
+      environment,
+      installArgs,
+    } = await legacyProfile();
     await fs.rm(environment);
-    let cachedUnit = originals.get(unit)!;
+    const original = await fs.readFile(unit, "utf8");
+    let cachedUnit = original;
+    native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: unit });
+    native.checkSystemUnit.mockImplementation(async (name) => {
+      if (name === "openclaw-gateway-work@gateway.service") {
+        throw new Error("separate system instance");
+      }
+    });
     let activationFailed = false;
     let restoredReload = false;
     let inputPresentAtReload = false;
@@ -363,7 +376,10 @@ it.each(["success", "failure", "interruption"] as const)(
       if (args[0] === "daemon-reload") {
         const diskUnit = await fs.readFile(unit, "utf8");
         if (activationFailed) {
-          expect(diskUnit).toBe(originals.get(unit));
+          expect(diskUnit).toBe(original);
+          expect(native.checkSystemUnit.mock.calls.map(([name]) => name)).toEqual(
+            expect.arrayContaining(["openclaw-work.service", "openclaw-gateway-work.service"]),
+          );
           inputPresentAtReload = await fs.stat(environment).then(
             () => true,
             () => false,
@@ -382,6 +398,7 @@ it.each(["success", "failure", "interruption"] as const)(
       }
       if (args[0] === "restart" && !activationFailed) {
         expect(cachedUnit).toContain(environment);
+        native.checkSystemUnit.mockClear();
         activationFailed = true;
         return { code: 1, termination: "exit", stdout: "", stderr: "candidate failed" };
       }
@@ -389,14 +406,16 @@ it.each(["success", "failure", "interruption"] as const)(
     });
     const installation = installSystemdService({
       ...installArgs,
+      env: profile,
+      programArguments,
       warn: (message) => warnings.push(message),
     });
     await expect(installation).rejects.toThrow("candidate failed");
-    expect(await fs.readFile(unit, "utf8")).toBe(originals.get(unit));
+    expect(await fs.readFile(unit, "utf8")).toBe(original);
     expect(inputPresentAtReload).toBe(true);
     if (reload === "success") {
       expect(restoredReload).toBe(true);
-      expect(cachedUnit).toBe(originals.get(unit));
+      expect(cachedUnit).toBe(original);
       await expect(fs.stat(environment)).rejects.toMatchObject({ code: "ENOENT" });
       expect(warnings).toEqual([]);
     } else {

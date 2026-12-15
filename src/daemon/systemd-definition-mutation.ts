@@ -11,6 +11,7 @@ import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { withFileLock } from "../infra/file-lock.js";
 import { canonicalPathFromExistingAncestor, findExistingAncestor } from "../infra/fs-safe.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import {
@@ -41,6 +42,7 @@ import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
   resolveSystemdEnvironmentFilePath,
+  resolveSystemdServiceName,
   resolveSystemdUnitPath,
 } from "./systemd-service-files.js";
 import { isSystemSystemdOwnershipError } from "./systemd-system.js";
@@ -324,6 +326,18 @@ export async function readSystemdDefinitionMutationCapability(
   );
 }
 
+export async function assertSystemdInstallAllowed(
+  env: GatewayServiceEnv,
+  stagedUnit?: string,
+  timeoutMs?: number,
+) {
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  if (legacy && legacy !== stagedUnit && `${resolveSystemdServiceName(env)}.service` === legacy) {
+    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined }, timeoutMs);
+  }
+  await assertNoSystemGatewayOwnership(env, timeoutMs, stagedUnit ? "write" : "lifecycle");
+}
+
 export async function withSystemdDefinitionMutation<T>(
   env: GatewayServiceEnv,
   environment: GatewayServiceEnv,
@@ -416,7 +430,11 @@ export async function withSystemdDefinitionMutation<T>(
         return;
       }
       try {
-        await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
+        if (options?.definitionTransaction) {
+          await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
+        } else {
+          await assertSystemdInstallAllowed(env, undefined, remainingTimeoutMs());
+        }
         const result = await execSystemctlUser(
           env,
           ["daemon-reload"],

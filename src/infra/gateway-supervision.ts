@@ -86,12 +86,14 @@ export function assertGatewayServiceMutationAllowed(
     const name = unitName.replace(/\.service$/u, "");
     const selected = env.OPENCLAW_SYSTEMD_UNIT?.trim();
     const saved = savedUnit?.trim();
-    if (
-      (selected && selected !== name && selected !== unitName) ||
-      (saved && saved !== name && saved !== unitName)
-    ) {
+    if (saved && saved !== name && saved !== unitName) {
       throw new Error(
-        "The service names don't match. Correct OPENCLAW_SYSTEMD_UNIT in the service file and try again.",
+        "The saved service name doesn't match the installed service. Correct OPENCLAW_SYSTEMD_UNIT in the service file and try again.",
+      );
+    }
+    if (selected && selected !== name && selected !== unitName) {
+      throw new Error(
+        "The service name in your shell doesn't match the installed service. Unset OPENCLAW_SYSTEMD_UNIT in your shell and try again.",
       );
     }
     const kind = env.OPENCLAW_SERVICE_KIND?.trim();

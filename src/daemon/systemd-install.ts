@@ -11,7 +11,6 @@ import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
   resolveGatewayServiceDescription,
-  resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
@@ -38,7 +37,10 @@ import {
   isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
-import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
+import {
+  assertSystemdInstallAllowed,
+  withSystemdDefinitionMutation,
+} from "./systemd-definition-mutation.js";
 import {
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
@@ -201,14 +203,6 @@ export async function refreshLegacySystemdServiceMetadata(
     },
     { timeoutMs: remainingTimeoutMs() },
   );
-}
-
-async function assertSystemdInstallAllowed(env: GatewayServiceEnv, stagedUnit?: string) {
-  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
-  if (legacy && legacy !== stagedUnit && `${resolveSystemdServiceName(env)}.service` === legacy) {
-    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined });
-  }
-  await assertNoSystemGatewayOwnership(env, undefined, stagedUnit ? "write" : "lifecycle");
 }
 
 async function withSystemdInstall<T>(
