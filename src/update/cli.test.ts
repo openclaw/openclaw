@@ -265,8 +265,8 @@ it.each(["canonical", "nested", "upstream-only"])(
       await git(root, "worktree", "add", "--detach", linked, await localCommit());
       missingCredentials.enabled = true;
       await runReleaseUpdateCli({ ...request, runningRoot: linked });
-      expect(prepared).toEqual([
-        expect.objectContaining({ runningRoot: await fs.realpath(root), sha }),
+      expect(prepared).toMatchObject([
+        { runningRoot: linked, sha, gitPin: { checkout: await fs.realpath(root), ref: sha } },
       ]);
     }
   },

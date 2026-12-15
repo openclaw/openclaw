@@ -96,7 +96,13 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: {
+    ref: string;
+    checkout?: string;
+    yes?: boolean;
+    json: boolean;
+    previousChannel?: UpdateChannel;
+  };
   requestedChannel?: UpdateChannel;
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
@@ -204,16 +210,14 @@ export async function prepareUpdate(params: {
         target = await resolveCandidate({
           kind: "git",
           channel,
-          checkout: params.runningRoot,
+          checkout: pin.checkout ?? params.runningRoot,
           ...(sha ? { sha } : { tag: pin.ref }),
           timeoutMs: remainingMs(),
         });
         owner = await installation.readGitPinInstallation(params.runningRoot, env);
         const currentVersion = owner ? owner.version : params.runningVersion;
-        if (
-          !pin.yes &&
-          installation.gitPinDowngradeRisk(currentVersion, target.version) !== false
-        ) {
+        const risk = installation.gitPinDowngradeRisk(currentVersion, target.version);
+        if (!pin.yes && risk !== false) {
           await recordPhase("requested", { before: { version: currentVersion } });
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
@@ -284,11 +288,8 @@ export async function prepareUpdate(params: {
       const packageInstall = install.kind === "package";
       const targetKind = targets.resolveTargetKind(install.kind, requestedChannel);
       const residentPackage = packageInstall && (await store.hasReleaseUpdateOwner(env));
-      if (
-        packageInstall &&
-        !residentPackage &&
-        (await installation.isNodeOnlyUpdateInstallation(env))
-      ) {
+      const externalPackage = packageInstall && !residentPackage;
+      if (externalPackage && (await installation.isNodeOnlyUpdateInstallation(env))) {
         return await fail(
           "package-installer-owned",
           "No local Gateway can activate a release trial on this node-only installation. Nothing was staged. Rerun openclaw update to use its package installer.",
@@ -664,7 +665,8 @@ export async function prepareUpdate(params: {
       }
       undoPinChannel = undefined;
       if (checkout && legacyPin) {
-        await markForwarding(checkout, launcher, prefix).catch((error: unknown) => {
+        const invoking = pin ? params.runningRoot : checkout;
+        await markForwarding(invoking, launcher, prefix).catch((error: unknown) => {
           const detail = `Update queued; checkout attachment failed: ${formatErrorMessage(error)}.`;
           const step = "checkout-forwarding";
           return recordStep({ step, status: "failed", detail }).catch(console.warn);

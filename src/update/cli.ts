@@ -413,14 +413,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
       await saveChannel();
     }
-    const root =
+    const checkout =
       !request && gitPin?.upstream
         ? await resolveGitReleaseCheckout(runningRoot, runningRoot, requireUpdateBudget(deadline))
         : runningRoot;
-    const local = { ...opts, runningRoot: root };
+    const { yes, json, storedChannel: previousChannel } = opts;
+    const localPin = pin ? { ref: pin, checkout, yes, json, previousChannel } : undefined;
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(local, deadline, installStatus, pin);
+      : await updateWithoutGateway(opts, deadline, installStatus, localPin);
     const restartLocally =
       !request && prepareLocally && opts.restart && !pendingSyncFailure(record);
     if (restartLocally && record && isPendingActivation(record)) {
@@ -739,7 +740,7 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   installStatus: () => ReturnType<typeof resolveStartupInstallStatus>,
-  pin: string | undefined,
+  pin: Parameters<typeof prepareUpdate>[0]["gitPin"],
 ) {
   requireUpdateBudget(deadline);
   const before = pin ? {} : { version: VERSION };
@@ -761,9 +762,7 @@ async function updateWithoutGateway(
     requestedChannel: opts.channel,
     sha: opts.sha,
     tag: opts.tag,
-    gitPin: pin
-      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-      : undefined,
+    gitPin: pin,
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
     forecastStateCheck: !opts.restart,
