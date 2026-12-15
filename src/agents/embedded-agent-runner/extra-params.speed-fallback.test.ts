@@ -2,6 +2,9 @@ import { getAiTransportHost } from "@openclaw/ai";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAnthropicResponse } from "../../../packages/ai/src/provider-transport-parity.test-support.js";
 import { createAnthropicMessagesTransportStreamFn } from "../../../packages/ai/src/transports/anthropic-transport-stream.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../packages/ai/src/transports/openai-responses-client.js";
+import { sseResponse } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import { completedResponse } from "../../../packages/ai/src/transports/openai-stream-cases.test-support.js";
 import type { AssistantMessageEvent, Model } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import {
@@ -22,7 +25,7 @@ const providers = new Map<string, ProviderPlugin>();
 const registrations: ReturnType<typeof createCapturedPluginRegistration>[] = [];
 
 beforeAll(async () => {
-  for (const id of ["openai", "google", "anthropic", "amazon-bedrock"]) {
+  for (const id of ["openai", "clawrouter", "google", "anthropic", "amazon-bedrock"]) {
     const module = await loadBundledPluginFacade<{ default: OpenClawPluginDefinition }>({
       pluginId: id,
       artifactBasename: "index.ts",
@@ -52,7 +55,7 @@ function model(provider: string, tiers?: string[]): Model {
     provider,
     id: provider === "anthropic" ? "claude-opus-5" : "speed-fixture",
     api:
-      provider === "openai"
+      provider === "openai" || provider === "clawrouter"
         ? "openai-responses"
         : provider === "google"
           ? "google-interactions"
@@ -60,14 +63,27 @@ function model(provider: string, tiers?: string[]): Model {
             ? "bedrock-converse-stream"
             : "anthropic-messages",
     baseUrl:
-      provider === "openai"
-        ? "https://api.openai.com/v1"
-        : provider === "google"
-          ? "https://generativelanguage.googleapis.com/v1beta"
-          : provider === "amazon-bedrock"
-            ? "https://bedrock-runtime.us-east-1.amazonaws.com"
-            : "https://api.anthropic.com",
+      provider === "clawrouter"
+        ? "https://clawrouter.openclaw.ai/v1"
+        : provider === "openai"
+          ? "https://api.openai.com/v1"
+          : provider === "google"
+            ? "https://generativelanguage.googleapis.com/v1beta"
+            : provider === "amazon-bedrock"
+              ? "https://bedrock-runtime.us-east-1.amazonaws.com"
+              : "https://api.anthropic.com",
     ...(tiers ? { compat: { supportedServiceTiers: tiers } } : {}),
+    ...(provider === "clawrouter"
+      ? {
+          params: {
+            clawrouterRoute: {
+              api: "openai-responses",
+              baseUrl: "https://clawrouter.openclaw.ai/v1",
+              serviceTiers: tiers,
+            },
+          },
+        }
+      : {}),
   });
 }
 
@@ -80,9 +96,10 @@ async function run(params: {
   thrownError?: Error;
   billed?: boolean;
   startupUsage?: boolean;
+  plugin?: ProviderPlugin;
   signal?: AbortSignal;
 }) {
-  const provider = providers.get(params.model.provider);
+  const provider = params.plugin ?? providers.get(params.model.provider);
   if (!provider) {
     throw new Error("Missing registered fixture provider");
   }
@@ -239,6 +256,7 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     "401 authentication is required",
     "400 model not available. Requested speed: fast",
     "400 priority quota is not available",
+    "400 unsupported response format for priority requests",
   ])("does not retry unrelated rejection: %s", async (failure) => {
     const result = await run({ model: model("openai"), mode: true, failures: [failure] });
     expect(result.requests).toHaveLength(1);
@@ -327,6 +345,95 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     expect(result.requests.map((request) => request.service_tier)).toEqual(["flex"]);
     expect(result.notices).toEqual([]);
   });
+
+  it("does not retry existing wrapper-only plugins that never opted into speed control", async () => {
+    const result = await run({
+      model: model("openai"),
+      mode: true,
+      plugin: { id: "openai", wrapStreamFn: (ctx) => ctx.streamFn },
+      failures: ["400 service_tier priority is unsupported"],
+    });
+    expect(result.requests).toHaveLength(1);
+    expect(result.notices).toEqual([]);
+    expect(result.message.errorMessage).toBe("400 service_tier priority is unsupported");
+  });
+
+  it.each([
+    ["openai", true],
+    ["clawrouter", true],
+    ["openai", false],
+    ["clawrouter", false],
+  ] as const)(
+    "reports a downgrade owned by the actual %s Responses HTTP transport (Standard succeeds=%s)",
+    async (provider, standardSucceeds) => {
+      const requests: Record<string, unknown>[] = [];
+      const fixture = vi.fn<typeof fetch>(async (input, init) => {
+        const request = new Request(input, init);
+        const body = (await request.json()) as Record<string, unknown>;
+        requests.push(body);
+        if (body.service_tier !== "default" || !standardSucceeds) {
+          return Response.json(
+            {
+              error: {
+                type: "invalid_request_error",
+                code: "service_tier_not_allowed",
+                param: "service_tier",
+                message: "This service tier is not allowed",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return sseResponse([completedResponse("resp_speed", [], { service_tier: "default" })]);
+      });
+      vi.stubGlobal("fetch", fixture);
+      vi.spyOn(getAiTransportHost(), "buildModelFetch").mockReturnValue(fixture);
+      const selected = model(provider, ["ultrafast", "priority", "default"]);
+      const registered = providers.get(provider);
+      if (!registered) {
+        throw new Error("Missing registered Responses provider");
+      }
+      const wrapper = vi.spyOn(registered, "wrapStreamFn");
+      const prepared = attachModelProviderRuntimePluginHandle(selected, {
+        provider,
+        modelId: selected.id,
+        plugin: providers.get(provider),
+      });
+      const agent = { streamFn: createOpenAIResponsesTransportStreamFn() };
+      const onSpeedFallback = vi.fn();
+      applyExtraParamsToAgent(
+        agent,
+        {},
+        provider,
+        selected.id,
+        { fastMode: "ultrafast" },
+        undefined,
+        undefined,
+        undefined,
+        prepared,
+        undefined,
+        undefined,
+        { auth: { mode: "api_key" }, onSpeedFallback },
+      );
+      const stream = await agent.streamFn(
+        prepared,
+        { messages: [{ role: "user", content: "Hi", timestamp: 0 }] },
+        { apiKey: "fixture", transport: "sse", maxTokens: 128 },
+      );
+      expect((await stream.result()).stopReason).toBe(standardSucceeds ? "stop" : "error");
+      expect(requests.map((request) => request.service_tier)).toEqual([
+        "ultrafast",
+        "priority",
+        "default",
+      ]);
+      expect(wrapper).toHaveBeenLastCalledWith(
+        expect.objectContaining({ onSpeedFallback: expect.any(Function) }),
+      );
+      expect(onSpeedFallback).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ requested: "ultrafast", selected: "standard" }),
+      );
+    },
+  );
 
   it("preserves Google tier precedence without retrying the same raw tier", async () => {
     const result = await run({

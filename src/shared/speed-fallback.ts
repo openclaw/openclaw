@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatInlineCodeSpan } from "./markdown-code.js";
 
@@ -77,7 +78,14 @@ export function isUnsupportedRequestSpeed(error: unknown, speed: RequestSpeed): 
   if (record?.name === "AbortError" || record?.code === "ABORT_ERR") {
     return false;
   }
-  const code = record?.errorCode ?? record?.code;
+  const body =
+    typeof record?.errorBody === "string" ? safeParseJsonRecord(record.errorBody) : undefined;
+  const detail = asOptionalRecord(record?.error) ?? asOptionalRecord(body?.error) ?? body ?? record;
+  const parameter = detail?.param ?? detail?.parameter;
+  if (typeof parameter === "string" && !/^(?:service[_ -]?tier|speed)$/i.test(parameter)) {
+    return false;
+  }
+  const code = detail?.errorCode ?? detail?.code ?? record?.errorCode ?? record?.code;
   if (
     typeof code === "string" &&
     /rate.?limit|quota|billing|credit|auth|permission|(?:invalid|expired|missing)[_ -]?(?:api.?key|token)/i.test(
@@ -101,9 +109,17 @@ export function isUnsupportedRequestSpeed(error: unknown, speed: RequestSpeed): 
     return false;
   }
   return (
-    /(?:\b(?:service[_ -]?tier|speed|ultrafast|priority|fast mode)\b[^.\n]{0,100}\b(?:unsupported|not supported|not available|unavailable|not enabled|not allowed|not permitted|not entitled)\b|\b(?:unsupported|does not support|not supported|not allowed|not entitled)\b[^.\n]{0,100}\b(?:service[_ -]?tier|speed|ultrafast|priority|fast mode)\b)/i.test(
-      message,
-    ) &&
+    ((typeof code === "string" &&
+      /^(?:service_tier_not_allowed|unsupported_service_tier|unsupported_speed|speed_not_supported)$/i.test(
+        code,
+      )) ||
+      (typeof parameter === "string" &&
+        /\b(?:unsupported|not supported|not available|unavailable|not enabled|not allowed|not permitted|not entitled)\b/i.test(
+          message,
+        )) ||
+      /(?:\b(?:service[_ -]?tier(?:\s+["'`]?\w+["'`]?)?|speed(?:\s+parameter)?|ultrafast|priority|fast mode)\b["'`]?(?:\s+(?:is|are))?\s+(?:unsupported|not supported|not available|unavailable|not enabled|not allowed|not permitted|not entitled)\b|\b(?:unsupported|does not support|not supported|not allowed|not entitled)\s+(?:(?:the|requested|selected)\s+)?["'`]?(?:service[_ -]?tier|speed|ultrafast|fast mode)\b)/i.test(
+        message,
+      )) &&
     !/\b(?:rate.?limit|quota|billing|balance|credit|timeout|timed out|overload|capacity|authentication|(?:invalid|expired|missing)[_ -]?(?:api.?key|token))\b/i.test(
       message,
     )

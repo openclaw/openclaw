@@ -26,6 +26,14 @@ type CodexAppServerThreadLifecycle = {
   resumeInstructionSources?: readonly string[];
 };
 
+export type CodexPreparedServiceTierRequest = {
+  fastMode: boolean | "ultrafast" | undefined;
+  model: string | undefined;
+  provider: string | undefined;
+  clientId: string;
+  catalogRevision: number;
+};
+
 export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding & {
   lifecycle: CodexAppServerThreadLifecycle;
   liveThreadConfigFingerprint?: string;
@@ -34,6 +42,7 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   clearInheritedServiceTier?: true;
   preparedServiceTier?: CodexServiceTier | null;
   preparedServiceTiers?: readonly string[];
+  preparedServiceTierRequest?: CodexPreparedServiceTierRequest;
   preparedOpenClawBaseInstructions?: string;
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
@@ -65,6 +74,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   "model" | "modelProvider" | "restrictedToolSurfaceInheritedMcpServerNames"
 > & {
   preparedServiceTiers?: readonly string[];
+  preparedServiceTierRequest?: CodexPreparedServiceTierRequest;
   inferenceRoute?: CodexInferenceProxy;
   inferenceProviderRoutes?: CodexInferenceProviderRoutes;
   client: CodexAppServerClient;

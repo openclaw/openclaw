@@ -59,6 +59,32 @@ export function registerCodexFastModeTests({
   writeExistingBinding,
   completeStartedRun,
 }: FastModeFixtures) {
+  it.each([true, false])(
+    "reuses native preflight tier facts with the same route and Auto active=%s",
+    async (activeAtDispatch) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "model/list" ? { data: [fastModeModel(true)] } : undefined,
+      );
+      const params = createParams(sessionFile, workspaceDir);
+      let active = true;
+      params.fastMode = () => active;
+      params.onAgentEvent = (event) => {
+        if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "thread_ready") {
+          active = activeAtDispatch;
+        }
+      };
+      const run = runCodexAppServerAttempt(params);
+      await run.waitForTurnAccepted();
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
+      expect(harness.requests.find(({ method }) => method === "turn/start")?.params).toMatchObject({
+        serviceTier: activeAtDispatch ? "priority" : null,
+      });
+    },
+  );
+
   it("uses shared Fast priority when auto activates after resume", async () => {
     const { sessionFile, workspaceDir } = createRunPaths();
     await writeExistingBinding(sessionFile, workspaceDir, { model: "gpt-5.2" });

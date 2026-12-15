@@ -381,7 +381,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       if (rawServiceTier === undefined) {
         const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-        const speed = normalizeFastMode(typeof raw === "function" ? (raw as () => unknown)() : raw);
+        const speed = normalizeFastMode(typeof raw === "function" ? raw() : raw);
         if (speed === true || speed === "ultrafast") {
           serviceTier = "priority";
         } else if (speed === false) {

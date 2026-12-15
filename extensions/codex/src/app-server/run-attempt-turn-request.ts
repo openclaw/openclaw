@@ -339,8 +339,15 @@ export async function prepareCodexAttemptTurnRequest(
         : undefined;
     const sharedSpeed = fastMode === "ultrafast" || fastMode === true;
     let supportedServiceTiers = selectedThread.preparedServiceTiers;
+    const preparedSpeed = selectedThread.preparedServiceTierRequest;
+    const reusePreparedSpeed =
+      preparedSpeed?.fastMode === fastMode &&
+      preparedSpeed?.model === (turnStartParams.model ?? model) &&
+      preparedSpeed?.provider === modelProvider &&
+      preparedSpeed?.clientId === turnClient.getInstanceId() &&
+      preparedSpeed?.catalogRevision === turnClient.getModelCatalogRevision();
     const serviceTier =
-      sharedSpeed && typeof runtimeParams.fastMode === "function"
+      sharedSpeed && typeof runtimeParams.fastMode === "function" && !reusePreparedSpeed
         ? await resolveCodexUltrafastServiceTier({
             enabled: true,
             requestedSpeed:

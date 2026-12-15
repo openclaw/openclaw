@@ -42,6 +42,31 @@ it("distinguishes unavailable key tiers from bad credentials and aborts", () => 
   ).toBe(false);
 });
 
+it("uses structured speed rejection facts but never overrides an unrelated parameter", () => {
+  expect(
+    isUnsupportedRequestSpeed(
+      { status: 400, code: "service_tier_not_allowed", message: "Denied" },
+      "fast",
+    ),
+  ).toBe(true);
+  expect(
+    isUnsupportedRequestSpeed(
+      { status: 400, param: "response_format", message: "priority is unsupported" },
+      "fast",
+    ),
+  ).toBe(false);
+  expect(
+    isUnsupportedRequestSpeed(
+      {
+        status: 400,
+        errorBody: JSON.stringify({ error: { param: "response_format" } }),
+        message: "priority is unsupported",
+      },
+      "fast",
+    ),
+  ).toBe(false);
+});
+
 it("does not retry cancellation between two tier attempts", async () => {
   const controller = new AbortController();
   const failure = new Error("service_tier priority is not supported");

@@ -1,3 +1,4 @@
+import { responsesServiceTierObserver } from "@openclaw/ai/internal/openai";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AssistantMessageEvent, AssistantMessage } from "../llm/types.js";
@@ -7,7 +8,9 @@ import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model
 import type { ProviderPlugin, ProviderWrapStreamFnContext } from "../plugins/types.js";
 import {
   fastModeFromRequestSpeed,
+  isUnsupportedRequestSpeed,
   requestSpeedFromFastMode,
+  resolveRequestSpeed,
   resolveSupportedRequestSpeeds,
   runWithSpeedFallback,
   REQUEST_SPEEDS,
@@ -17,9 +20,11 @@ import type { StreamFn } from "./runtime/index.js";
 
 class RejectedSpeedStream extends Error {
   readonly errorCode: string | undefined;
+  readonly errorBody: string | undefined;
   constructor(readonly event: Extract<AssistantMessageEvent, { type: "error" }>) {
     super(event.error.errorMessage);
     this.errorCode = event.error.errorCode;
+    this.errorBody = event.error.errorBody;
   }
 }
 
@@ -50,6 +55,7 @@ export function createSpeedFallbackStream(params: {
   );
   if (
     raw === undefined ||
+    !params.policy.resolveSupportedSpeeds ||
     (!params.policy.resolveServiceTiers &&
       (params.context.extraParams?.serviceTier !== undefined ||
         params.context.extraParams?.service_tier !== undefined))
@@ -57,9 +63,14 @@ export function createSpeedFallbackStream(params: {
     return original;
   }
   const wrapped: StreamFn = (model, context, options) => {
-    const mode = normalizeFastMode(typeof raw === "function" ? (raw as () => unknown)() : raw);
+    const mode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
     if (mode === undefined || mode === "auto" || mode === false) {
-      return original(model, context, options);
+      return typeof raw === "function"
+        ? params.wrap({
+            ...params.context,
+            extraParams: { ...params.context.extraParams, fastMode: mode, fast_mode: undefined },
+          })(model, context, options)
+        : original(model, context, options);
     }
     const output = createAssistantMessageEventStream();
     let latestMessage: AssistantMessage | undefined;
@@ -82,12 +93,12 @@ export function createSpeedFallbackStream(params: {
         fallback = { ...notice, requested: requestSpeedFromFastMode(mode) };
       }
     };
-    let notified = false;
+    let notified: SpeedFallback["selected"] | undefined;
     const notifyFallback = async () => {
-      if (!fallback || notified) {
+      if (!fallback || notified === fallback.selected) {
         return;
       }
-      notified = true;
+      notified = fallback.selected;
       try {
         await params.onFallback?.(fallback);
       } catch {
@@ -100,6 +111,7 @@ export function createSpeedFallbackStream(params: {
         serviceTiers: params.policy.resolveServiceTiers?.(params.policyContext),
       });
     void (async () => {
+      let internallyRecovered = false;
       try {
         const opened = await runWithSpeedFallback({
           provider: model.provider,
@@ -108,16 +120,64 @@ export function createSpeedFallbackStream(params: {
           supported,
           signal: options?.signal,
           onFallback: noteFallback,
+          isRejection: (error, speed) =>
+            !internallyRecovered && isUnsupportedRequestSpeed(error, speed),
           run: async (speed) => {
+            internallyRecovered = false;
             const attemptStream = params.wrap({
               ...params.context,
-              onSpeedFallback: noteFallback,
+              onSpeedFallback: (notice) => {
+                internallyRecovered = true;
+                noteFallback(notice);
+              },
               extraParams: {
                 ...params.context.extraParams,
                 fastMode: fastModeFromRequestSpeed(speed),
               },
             });
-            const source = await attemptStream(model, context, options);
+            const observedOptions = { ...options };
+            if (model.api === "openai-responses") {
+              const previous = options && responsesServiceTierObserver.get(options);
+              responsesServiceTierObserver.set(observedOptions, (observation) => {
+                previous?.(observation);
+                if (
+                  options?.signal?.aborted ||
+                  (observation.requestedTier !== "ultrafast" &&
+                    observation.requestedTier !== "priority")
+                ) {
+                  return;
+                }
+                const requested = observation.requestedTier === "ultrafast" ? "ultrafast" : "fast";
+                if (observation.rejected) {
+                  internallyRecovered = true;
+                }
+                const selected = observation.rejected
+                  ? resolveRequestSpeed(requested, supported, new Set([requested]))
+                  : observation.responseTier === "ultrafast"
+                    ? "ultrafast"
+                    : observation.responseTier === "priority" || observation.responseTier === "fast"
+                      ? "fast"
+                      : observation.responseTier === "default" ||
+                          observation.responseTier === "standard"
+                        ? "standard"
+                        : undefined;
+                if (
+                  selected &&
+                  REQUEST_SPEEDS.indexOf(selected) > REQUEST_SPEEDS.indexOf(requested)
+                ) {
+                  noteFallback({
+                    provider: model.provider,
+                    model: model.id,
+                    requested,
+                    selected,
+                    reason: observation.rejected
+                      ? "The Responses transport rejected the requested service tier and selected a lower tier."
+                      : "The Responses provider served the request at a lower service tier.",
+                  });
+                }
+              });
+            }
+            const source = await attemptStream(model, context, observedOptions);
             const iterator = source[Symbol.asyncIterator]();
             const pending: AssistantMessageEvent[] = [];
             while (true) {
@@ -149,6 +209,9 @@ export function createSpeedFallbackStream(params: {
           !next.done;
           next = await opened.iterator.next()
         ) {
+          if (next.value.type === "done" || next.value.type === "error") {
+            await notifyFallback();
+          }
           publish(next.value);
         }
         output.end(await opened.source.result());

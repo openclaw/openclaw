@@ -768,6 +768,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       model: modelId,
       scope:
         entry &&
+        resolvedSessionTarget?.agentId === workspaceResolution.agentId &&
         runInput.sessionAdmission?.sessionKey === resolvedSessionTarget?.sessionKey &&
         resolvedSessionTarget?.storePath
           ? {

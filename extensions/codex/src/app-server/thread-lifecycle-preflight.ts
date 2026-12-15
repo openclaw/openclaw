@@ -134,6 +134,7 @@ export async function prepareCodexThreadRequestContext(
     serviceTierAdmission?: {
       tier: CodexServiceTier | null | undefined;
       serviceTiers?: readonly string[];
+      request?: CodexStartOrResumeThreadParams["preparedServiceTierRequest"];
     };
     assertCurrent: () => void;
     throwIfAborted: () => void;
@@ -178,6 +179,18 @@ export async function prepareCodexThreadRequestContext(
         )
       : undefined;
   let serviceTiers = options.serviceTierAdmission?.serviceTiers;
+  const serviceTierModel =
+    admittedNativeThread?.model ?? preservedNativeBinding?.model ?? startModelSelection.model;
+  const serviceTierProvider =
+    admittedNativeThread?.modelProvider ??
+    preservedNativeBinding?.modelProvider ??
+    startModelProvider ??
+    options.selectionBinding?.modelProvider ??
+    (typeof nativeProvider === "string"
+      ? nativeProvider
+      : params.params.provider === "codex"
+        ? "openai"
+        : params.params.provider);
   const serviceTier = options.serviceTierAdmission
     ? options.serviceTierAdmission.tier
     : await resolveCodexUltrafastServiceTier({
@@ -191,18 +204,8 @@ export async function prepareCodexThreadRequestContext(
         },
         serviceTier:
           params.appServer.serviceTier === "ultrafast" ? "priority" : params.appServer.serviceTier,
-        model:
-          admittedNativeThread?.model ?? preservedNativeBinding?.model ?? startModelSelection.model,
-        modelProvider:
-          admittedNativeThread?.modelProvider ??
-          preservedNativeBinding?.modelProvider ??
-          startModelProvider ??
-          options.selectionBinding?.modelProvider ??
-          (typeof nativeProvider === "string"
-            ? nativeProvider
-            : params.params.provider === "codex"
-              ? "openai"
-              : params.params.provider),
+        model: serviceTierModel,
+        modelProvider: serviceTierProvider,
         client: params.client,
         timeoutMs: Math.min(params.appServer.requestTimeoutMs, 2500),
         signal: params.signal ?? new AbortController().signal,
@@ -211,6 +214,13 @@ export async function prepareCodexThreadRequestContext(
       });
   params.appServer = { ...params.appServer, serviceTier };
   params.preparedServiceTiers = serviceTiers;
+  params.preparedServiceTierRequest = options.serviceTierAdmission?.request ?? {
+    fastMode,
+    model: serviceTierModel,
+    provider: serviceTierProvider,
+    clientId: params.client.getInstanceId(),
+    catalogRevision: params.client.getModelCatalogRevision(),
+  };
   const source = params.params.hostCapabilities.retainSourceAuthority?.();
   const modelPolicyEnforced =
     params.nativeModelAdmission === undefined ||
@@ -333,7 +343,11 @@ export async function prepareCodexThreadRequestContext(
   return {
     ...options.preflight,
     admittedNativeThread,
-    serviceTierAdmission: options.serviceTierAdmission ?? { tier: serviceTier, serviceTiers },
+    serviceTierAdmission: options.serviceTierAdmission ?? {
+      tier: serviceTier,
+      serviceTiers,
+      request: params.preparedServiceTierRequest,
+    },
     bindingIdentity: options.bindingIdentity,
     startModelSelection,
     startModelProvider,
@@ -408,6 +422,7 @@ export async function publishCodexThreadInferenceBinding(
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
       preparedServiceTiers: params.preparedServiceTiers,
+      preparedServiceTierRequest: params.preparedServiceTierRequest,
       preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
         params.client,
         binding.threadId,

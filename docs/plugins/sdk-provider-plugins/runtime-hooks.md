@@ -469,6 +469,8 @@ providers, `resolveSupportedRequestSpeeds({ supportsFastMode })` from
 OpenAI-style routes can keep using `resolveServiceTiers`; their existing tier
 list feeds the same shared resolver. Do not invent wire tier IDs to describe
 canonical speeds, fetch account data here, or promote a Fast request to Ultrafast.
+This hook also opts the provider into host speed recovery. Existing plugins that
+only wrap streams keep their original single-dispatch behavior.
 
 The embedded runtime applies the shared resolver around provider stream
 construction and retries only explicit unsupported-speed errors before output or
@@ -478,5 +480,7 @@ their stream wrapper. This reports the effective lower speed through the same
 session notice owner without adding another request. Keep the reason free of
 credentials and request content. The shared resolver and bounded native retry
 helper are also available from `openclaw/plugin-sdk/agent-harness-runtime`.
+Responses transport tier observations feed this same notice owner; host recovery
+does not restart a tier ladder already handled by the transport.
 
 </Accordion>
