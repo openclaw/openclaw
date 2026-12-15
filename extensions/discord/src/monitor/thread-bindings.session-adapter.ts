@@ -31,6 +31,7 @@ export function createThreadBindingSessionAdapter(params: {
   accountId: string;
   manager: ThreadBindingManager;
   defaults: { idleTimeoutMs: number; maxAgeMs: number };
+  persist: boolean;
   resolveCurrentCfg: () => OpenClawConfig;
   resolveCurrentToken: () => string | undefined;
   assertCurrent: () => void;
@@ -66,7 +67,7 @@ export function createThreadBindingSessionAdapter(params: {
     accountId: params.accountId,
     capabilities: {
       placements: ["current", "child"],
-      durable: true,
+      ...(params.persist ? { durable: true as const } : {}),
     },
     bind: async (input) => {
       const assertCurrent = input.assertCurrent;

@@ -285,6 +285,15 @@ it("refreshes legacy ACP-coerced ordinary bindings without dropping target metad
   });
 });
 
+it.each([false, true])("declares durable bindings only when they persist: %s", async (persist) => {
+  const manager = await createTestThreadBindingManager({ persist });
+  try {
+    expect(service.getCapabilities(conversation).durable).toBe(persist ? true : undefined);
+  } finally {
+    await manager.stop();
+  }
+});
+
 it("binds a DM with the lifetime requested in metadata", async () => {
   const manager = await createTestThreadBindingManager();
   const targetSessionKey = "agent:main:private:lifetime";

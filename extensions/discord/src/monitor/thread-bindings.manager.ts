@@ -625,6 +625,7 @@ function createLoadedThreadBindingManager(
     accountId,
     manager,
     defaults: { idleTimeoutMs, maxAgeMs },
+    persist,
     resolveCurrentCfg,
     resolveCurrentToken,
     assertCurrent: assertManagerCurrent,
