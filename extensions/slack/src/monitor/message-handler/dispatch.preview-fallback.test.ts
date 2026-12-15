@@ -39,9 +39,7 @@ import {
   contentTaskId,
   emitCompactProgressScenario,
   emitSlackToolProgressTestEvent,
-  expectRecordFields,
   planUpdate,
-  requireMockCall,
   taskUpdate,
   type SlackReplyOptionEvent,
   type TestReplyPayload,
@@ -50,6 +48,8 @@ import {
 } from "./dispatch.compact-progress.test-support.js";
 import {
   expectMockCallArgFields,
+  expectRecordFields,
+  requireMockCall,
   requireRecord,
   type DeliveryParams,
 } from "./dispatch.preview.test-support.js";
