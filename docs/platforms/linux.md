@@ -265,6 +265,10 @@ setup automatically and opens custodian onboarding in the Control UI. The
 custodian prepares available AI access and explains the selection and alternatives.
 **Use a different Gateway** opens Manage Gateways, **Review permissions** opens
 this computer's permissions, and **Open AI setup** opens Models.
+When you finish setup and open chat with a new single agent, **Welcome to
+OpenClaw** opens with a greeting from Molty. The agent has the lobster avatar
+unless you supplied your own name during setup.
+
 The card labels the local Gateway **This computer** and saved remote Gateways
 by name; its native actions retain the selected Gateway's base path.
 

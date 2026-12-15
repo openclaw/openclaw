@@ -55,6 +55,33 @@ it("checks exact user and memory names in one fresh listing per bootstrap", asyn
   }
 });
 
+it("batches local bootstrap reads while preserving missing placeholders and prompt order", async () => {
+  const dir = await workspace();
+  const reads = vi.spyOn(fsSafeFilesystem, "runFsSafeFilesystemTask");
+  const files = await loadBootstrap(dir);
+  expect(files.filter((file) => file.missing).map((file) => file.name)).toEqual([
+    "AGENTS.md",
+    "SOUL.md",
+    "IDENTITY.md",
+    "BOOTSTRAP.md",
+  ]);
+  expect(reads).toHaveBeenCalledOnce();
+  reads.mockClear();
+  await fs.writeFile(path.join(dir, "agents.md"), "fresh instructions");
+  await fs.writeFile(path.join(dir, "SOUL.md"), "persona");
+  await fs.writeFile(path.join(dir, "USER.md"), "preferences");
+  const expected = await fs.readFile(path.join(dir, "AGENTS.md"), "utf8").catch(() => undefined);
+  const loaded = await loadBootstrap(dir);
+  expect(loaded.map((file) => file.content)).toEqual([
+    expected,
+    "persona",
+    undefined,
+    "preferences",
+    undefined,
+  ]);
+  expect(reads).toHaveBeenCalledOnce();
+});
+
 function mockBridge(overrides: Partial<Bridge> = {}): Bridge {
   return { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn(), ...overrides };
 }

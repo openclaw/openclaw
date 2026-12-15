@@ -46,7 +46,7 @@ extension ChatTranscriptRow {
             switch row {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
-            case .systemNotice, .historyDivider: false
+            case .systemNotice, .historyDivider, .delegatedActivity: false
             }
         }) else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
@@ -159,6 +159,7 @@ extension ChatTranscriptRow {
         }
         #if os(iOS)
         var parentCalls = Set<String>()
+        var groupingLaunches = false
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
             message.isActivityRow || (message.isNestedToolActivity &&
                 (runID(message).map(liveToolRunIDs.contains) == true ||
@@ -176,6 +177,7 @@ extension ChatTranscriptRow {
                 run.removeAll(keepingCapacity: true)
                 #if os(iOS)
                 parentCalls.removeAll(keepingCapacity: true)
+                groupingLaunches = false
                 #endif
             }
             // Hidden yield context rides along without counting as an operation.
@@ -199,6 +201,21 @@ extension ChatTranscriptRow {
         }
         for row in rows {
             #if os(iOS)
+            if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
+               message.recordsSessionLaunch
+            {
+                let launches = ChatToolActivity.items(message: message).filter(\.isVisible)
+                if !launches.isEmpty, launches.allSatisfy({ item in
+                    item.sessionLaunch.map { $0.kind == .subagent && ($0.phase == .succeeded || $0.phase == .running) }
+                        ?? false
+                }) {
+                    if !groupingLaunches || run.last.flatMap(runID) != runID(message) { flush() }
+                    groupingLaunches = true
+                    run.append(message)
+                    continue
+                }
+            }
+            if groupingLaunches { flush() }
             // Some CLI histories retain a thinking signature without any reasoning to display.
             // No visible reasoning separates the surrounding operations in a live run either.
             if !row.startsTurn, case let .message(message) = row, message.role == "assistant",
@@ -224,7 +241,11 @@ extension ChatTranscriptRow {
             flush()
             result.append(row)
         }
+        #if os(iOS)
+        flush(atTail: !groupingLaunches)
+        #else
         flush(atTail: true)
+        #endif
         return result
     }
 
@@ -360,7 +381,7 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where !message.isForwardedTurnBoundary {
                 guard let runID = message.workRunID else { continue }
@@ -571,7 +592,7 @@ extension ChatTranscriptRow {
             let messages: [OpenClawChatMessage] = switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
-            case .systemNotice, .historyDivider: []
+            case .systemNotice, .historyDivider, .delegatedActivity: []
             }
             for message in messages where message.role.lowercased() == "assistant" &&
                 message.provider?.lowercased() != "openclaw" && message.streamSegmentID == nil &&
@@ -631,8 +652,12 @@ extension OpenClawChatMessage {
         return value.hasSuffix(":user") ? ChatPayloadDecoding.trimmedNonEmptyString(String(value.dropLast(5))) : value
     }
 
+    var hasRecommendation: Bool {
+        self.role.lowercased() == "assistant" && self.content.contains { $0.pluginRecommendation != nil }
+    }
+
     private var hasWorkMedia: Bool {
-        self.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+        self.hasRecommendation || self.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
     }
 
     var hasWorkReplyContent: Bool {

@@ -493,6 +493,10 @@ extension ChatTranscriptPresentation.Inputs {
             runDurations: runDurations,
             isMessageVisible: isMessageVisible)
         let inspectionRows = rows
+        #if os(iOS)
+        // Before folding: a line that says what picked the turn up bounds the work on each side of it.
+        rows = ChatDelegatedActivity.inserting(in: rows, isVisible: isMessageVisible)
+        #endif
         var narratedStretch: (run: String, messages: Set<UUID>)?
         if state.collapsesWork {
             var liveToolRunIDs = state.activeRunIDs

@@ -1,6 +1,7 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { TRANSCRIPT_FTS_ROW_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { withoutSessionEntrySnapshotsSchema } from "./openclaw-agent-session-snapshots-schema.js";
+import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
 import { withDeployedTranscriptFtsRowSchema } from "./openclaw-agent-transcript-fts-schema-source.js";
 
 const LEGACY_STORAGE_TABLES = {
@@ -44,8 +45,8 @@ export function withoutAgentOptionalReferencesIndex(schema: string): string {
 }
 
 export function withLegacyAgentStorageSchema(schema: string, version = 21): string {
-  let historicalSchema = withoutAgentOptionalReferencesIndex(
-    withoutSessionEntrySnapshotsSchema(schema),
+  let historicalSchema = withoutAgentColdCleanupMarks(
+    withoutAgentOptionalReferencesIndex(withoutSessionEntrySnapshotsSchema(schema)),
   );
   for (const [table, legacySchema] of Object.entries(LEGACY_STORAGE_TABLES)) {
     historicalSchema = historicalSchema.replace(

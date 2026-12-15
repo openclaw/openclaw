@@ -22,8 +22,6 @@ import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js"
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
-import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
-import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
@@ -34,6 +32,7 @@ import { readPositiveIntegerParam, type AnyAgentTool } from "./common.js";
 import {
   coerceImageModelConfig,
   type ImageModelConfig,
+  resolveCatalogVisionDefaultModel,
   resolveConfiguredImageModelRefs,
   resolveProviderVisionModelFromConfig,
 } from "./image-tool.helpers.js";
@@ -164,16 +163,10 @@ function resolveImageModelConfigForTool(params: {
     return decision.kind === "keep" ? decision.ref : null;
   };
 
-  const catalog =
-    params.preparedModelRuntime &&
-    (readCapturedPreparedModelRuntimeCatalog(params.preparedModelRuntime) ??
-      params.preparedModelRuntime.modelCatalog);
-  const primaryVisionModelId =
-    primary &&
-    !isMinimaxVlmProvider(primary.provider) &&
-    modelSupportsVision(findModelInCatalog(catalog?.entries ?? [], primary.provider, primary.model))
-      ? primary.model
-      : undefined;
+  const primaryVisionModelId = resolveCatalogVisionDefaultModel(
+    params.cfg,
+    params.preparedModelRuntime,
+  )?.model;
   const providerVisionFromConfig =
     primary &&
     resolveProviderVisionModelFromConfig({
