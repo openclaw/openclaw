@@ -9,7 +9,7 @@ import type {
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 
-type PlacementChange = Pick<SidebarSessionPatch, "sidebarRoot" | "sidebarParentKey" | "category">;
+type PlacementChange = Pick<SidebarSessionPatch, "sidebarRoot" | "sidebarParentKey">;
 
 export function showSessionMoveUndo(
   host: SessionActionHost,
@@ -17,7 +17,6 @@ export function showSessionMoveUndo(
   scope: SidebarSessionMutationScope,
   change: PlacementChange,
   message: string,
-  unpin?: () => void,
 ) {
   if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
     return;
@@ -28,31 +27,20 @@ export function showSessionMoveUndo(
   const index = navigation.snapshot.sidebarEntries.indexOf(entry);
   if (nested) {
     host.pruneSidebarSessionEntry(session.key);
-  } else {
-    unpin?.();
   }
+  const restoreRoot = session.visibleSidebarParentKey === null || session.sidebarRoot === true;
   const undo = {
-    expectedSidebarRoot: nested ? false : (change.sidebarRoot ?? session.sidebarRoot === true),
-    expectedSidebarParentKey: change.sidebarRoot
-      ? null
-      : (change.sidebarParentKey ?? session.sidebarParentKey ?? null),
-    expectedCategory: nested
-      ? null
-      : change.category === undefined
-        ? (session.category ?? null)
-        : change.category,
+    expectedSidebarRoot: !nested,
+    expectedSidebarParentKey: change.sidebarParentKey ?? null,
+    expectedCategory: nested ? null : (session.category ?? null),
     expectedArchived: session.archived === true,
-    ...(session.sidebarParentKey
+    ...(session.sidebarParentKey && !restoreRoot
       ? { sidebarParentKey: session.sidebarParentKey }
       : nested
         ? { sidebarParentKey: null }
         : {}),
-    ...(change.sidebarRoot || (nested && session.sidebarRoot)
-      ? { sidebarRoot: session.sidebarRoot === true }
-      : {}),
-    ...(change.category !== undefined || (nested && session.category)
-      ? { category: session.category ?? null }
-      : {}),
+    ...(change.sidebarRoot || (nested && restoreRoot) ? { sidebarRoot: restoreRoot } : {}),
+    ...(nested && session.category ? { category: session.category } : {}),
   } satisfies Partial<SessionsPatchParams>;
   showToast({
     severity: "success",
@@ -65,7 +53,7 @@ export function showSessionMoveUndo(
         onConfirmed: () => {
           const entries = navigation.snapshot.sidebarEntries;
           if (
-            (nested || unpin) &&
+            nested &&
             index >= 0 &&
             !entries.includes(entry) &&
             host.sessionData.isSessionMutationScopeCurrent(scope)

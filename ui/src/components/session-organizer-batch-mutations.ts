@@ -45,6 +45,7 @@ export type SessionActionRow = Pick<
   pinnable?: boolean;
   sidebarRoot?: boolean;
   sidebarParentKey?: string;
+  visibleSidebarParentKey?: string | null;
   hasArchiveDescendants?: boolean;
   hasAutomation?: boolean;
   archiveGuard?: Pick<

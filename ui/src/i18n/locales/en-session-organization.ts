@@ -207,8 +207,6 @@ const enSessionOrganization = {
     searchParents: "Search sessions",
     noParents: "No eligible sessions found.",
     sessionMovedUnder: "Moved under {name}",
-    sessionMovedToGroup: "Moved to {name}",
-    sessionRemovedFromGroup: "Removed from group",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",

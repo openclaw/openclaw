@@ -154,6 +154,7 @@ export type SidebarRecentSession = Readonly<{
   involvementParentKeys?: readonly string[];
   sidebarRoot?: boolean;
   sidebarParentKey?: string;
+  visibleSidebarParentKey?: string | null;
   snoozedUntil?: number;
   archived?: boolean;
   visibility?: SessionVisibility;

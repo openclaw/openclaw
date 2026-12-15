@@ -138,11 +138,11 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         }
         const archived = target.entry.archivedAt !== undefined;
         const hidden = isSubagentSessionKey(target.canonicalKey);
-        if (!params.move && !source && archived && hidden) {
+        if (!params.move && !source && archived) {
           throw changed();
         }
         const expected =
-          !params.move && !source && !hidden && !archived ? params.ancestors[matched++] : undefined;
+          !params.move && !source && !hidden ? params.ancestors[matched++] : undefined;
         if (
           expected &&
           (expected.key.trim() !== target.canonicalKey ||

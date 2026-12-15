@@ -169,7 +169,7 @@ function archiveTreeTargets(
     hasAutomation: row.hasAutomation,
     archiveGuard: {
       expectedSidebarRoot: row.sidebarRoot === true,
-      ...(row.sidebarParentKey ? { expectedSidebarParentKey: row.sidebarParentKey } : {}),
+      expectedSidebarParentKey: row.sidebarParentKey ?? null,
       expectedCategory: row.category ?? null,
       expectedArchived: false,
       ...(ancestors.length > 0
@@ -179,9 +179,7 @@ function archiveTreeTargets(
               agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
               expectedSessionId: ancestor.sessionId!,
               expectedSidebarRoot: ancestor.sidebarRoot === true,
-              ...(ancestor.sidebarParentKey
-                ? { expectedSidebarParentKey: ancestor.sidebarParentKey }
-                : {}),
+              expectedSidebarParentKey: ancestor.sidebarParentKey ?? null,
               expectedCategory: ancestor.category ?? null,
             })),
           }

@@ -293,11 +293,7 @@ export function indexSessionRow(
   );
   const sidebarIndex = (candidate: Row | undefined) => {
     const entry = candidate?.entry;
-    const parent =
-      entry &&
-      !entry.sidebarRoot &&
-      (entry.sidebarParentKey ??
-        (entry.archivedAt !== undefined ? (entry.parentSessionKey ?? entry.spawnedBy) : undefined));
+    const parent = entry?.sidebarParentKey;
     return parent ? `sidebar:${parent}` : undefined;
   };
   replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));

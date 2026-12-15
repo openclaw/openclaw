@@ -2,10 +2,8 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import { t } from "../../i18n/index.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
-  isPinnableUiSessionRow,
   resolveUiDefaultAgentId,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -25,15 +23,12 @@ export function createSessionsArchive(host: {
   const loadOperations = () =>
     retryControlUiImport(() => import("../../components/session-organizer-archive.runtime.ts"));
 
-  function actionHost(
-    scope: SessionsPageRequestScope,
-    report = (error: unknown) => host.publishError(scope, error),
-  ) {
+  function actionHost(scope: SessionsPageRequestScope) {
     return {
       sessionData: {
         isSessionMutationScopeCurrent: () => host.isCurrent(scope),
         publishSessionMutationError: (_candidate: unknown, error: unknown) => {
-          report(error);
+          host.publishError(scope, error);
         },
         refreshSidebarSessions: async () => {
           await host.refresh(scope);
@@ -155,33 +150,5 @@ export function createSessionsArchive(host: {
       host.publishError(scope, error);
     }
   }
-  async function moveToGroup(
-    row: GatewaySessionRow,
-    category: string | null,
-    scope: SessionsPageRequestScope,
-  ): Promise<SessionsPageMutationResult> {
-    host.clearError();
-    try {
-      const operations = await retryControlUiImport(
-        () => import("../../components/session-organizer-operations.runtime.ts"),
-      );
-      if (!host.isCurrent(scope)) {
-        return "stale";
-      }
-      let failure: SessionsPageMutationResult | undefined;
-      const action = actionHost(scope, (error) => (failure = host.publishError(scope, error)));
-      const result = await operations.moveToGroup(
-        action,
-        { ...actionRow(row), pinnable: isPinnableUiSessionRow(row) },
-        category,
-        mutationScopeFor(scope, row),
-      );
-      return result === "failed"
-        ? (failure ?? host.publishError(scope, t("sessionsView.newGroupFailed")))
-        : result;
-    } catch (error) {
-      return host.publishError(scope, error);
-    }
-  }
-  return { archive, archiveMany, move, moveToGroup };
+  return { archive, archiveMany, move };
 }

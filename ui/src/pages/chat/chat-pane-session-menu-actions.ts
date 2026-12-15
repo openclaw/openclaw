@@ -373,6 +373,7 @@ export async function runHeaderSessionMutation(
         category: actionRow.category,
         sidebarRoot: actionRow.sidebarRoot,
         sidebarParentKey: actionRow.sidebarParentKey,
+        visibleSidebarParentKey: actionRow.visibleSidebarParentKey,
         isChild:
           !isSubagentSessionKey(actionRow.key) &&
           Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),

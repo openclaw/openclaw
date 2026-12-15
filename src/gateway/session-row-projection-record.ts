@@ -190,26 +190,8 @@ export function visibleSidebarParent(
   if (!key) {
     return undefined;
   }
-  let parent = lookup(key);
-  if (parent?.archivedAt === undefined) {
-    return undefined;
-  }
-  const seen = new Set([key]);
-  while (parent && parent.archivedAt !== undefined) {
-    const next =
-      parent.sidebarRoot || parent.category
-        ? undefined
-        : (parent.sidebarParentKey ?? parent.parentSessionKey ?? parent.spawnedBy);
-    if (!next || seen.has(next)) {
-      return null;
-    }
-    seen.add(next);
-    parent = lookup(next);
-    if (parent && parent.archivedAt === undefined) {
-      return next;
-    }
-  }
-  return null;
+  const parent = lookup(key);
+  return parent?.archivedAt !== undefined || (!parent && entry.sidebarParentKey) ? null : undefined;
 }
 
 export type Query = {

@@ -357,16 +357,15 @@ it("maintains list order across metadata changes and archived-row rematerializat
       const middle = "agent:main:dashboard:middle";
       writeMain(middle, { updatedAt: 5, parentSessionKey: second, archivedAt: 5 });
       writeMain(first, { updatedAt: 6, sidebarParentKey: middle });
-      const lifted = await listRows(projection, {
-        spawnedBy: second,
-        sidebarChildren: true,
-        archived: false,
-      });
-      expect(rowKeys(lifted)).toEqual([first]);
-      expect(lifted.sessions[0]).toMatchObject({
-        sidebarParentKey: middle,
-        visibleSidebarParentKey: second,
-      });
+      expect(
+        rowKeys(
+          await listRows(projection, { spawnedBy: second, sidebarChildren: true, archived: false }),
+        ),
+      ).toEqual([]);
+      const survivor = (await listRows(projection, { archived: false })).sessions.find(
+        (row) => row.key === first,
+      );
+      expect(survivor).toMatchObject({ sidebarParentKey: middle, visibleSidebarParentKey: null });
       writeMain(middle, { updatedAt: 7, parentSessionKey: second });
       expect(
         rowKeys(await listRows(projection, { spawnedBy: middle, sidebarChildren: true })),

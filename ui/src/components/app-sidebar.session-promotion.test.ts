@@ -211,60 +211,71 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(true)).toEqual(["pinned"]);
 });
 
-it("moves a promoted chat via search and guards Undo against a newer placement", async () => {
-  const { sidebar, family, patches } = await mountFamily({
-    activeParent: true,
-    destinations: true,
-    promoted: true,
-  });
-  const modal = createModalDialogTestFixture();
-  const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
-  onTestFinished(() => show.mockRestore());
-  try {
-    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
-    const operation = modal.track(
-      runSessionAction(
-        sidebar.sessionOrganizer,
-        { ...row, pinned: true },
-        { kind: "move-under-session" },
-      ),
-    );
-    const choices = () =>
-      Array.from(
-        document.querySelectorAll<HTMLButtonElement>(".session-parent-picker__results button"),
+it.each(["promoted", "archived parent"])(
+  "restores top-level placement for a %s chat after a picker move",
+  async (previous) => {
+    const { sidebar, family, patches } = await mountFamily({
+      activeParent: true,
+      destinations: true,
+      promoted: true,
+    });
+    const modal = createModalDialogTestFixture();
+    const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    onTestFinished(() => show.mockRestore());
+    try {
+      const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+      const operation = modal.track(
+        runSessionAction(
+          sidebar.sessionOrganizer,
+          previous === "promoted"
+            ? { ...row, pinned: true }
+            : {
+                ...row,
+                sidebarRoot: false,
+                sidebarParentKey: family.parent.key,
+                visibleSidebarParentKey: null,
+              },
+          { kind: "move-under-session" },
+        ),
       );
-    await expect
-      .poll(() => choices().map((button) => button.textContent))
-      .toEqual(["Archived parent", "Release planning"]);
-    const input = document.querySelector<HTMLInputElement>(".session-parent-picker input")!;
-    input.value = "planning";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await expect
-      .poll(() => choices().map((button) => button.textContent))
-      .toEqual(["Release planning"]);
-    choices()[0]!.click();
-    await operation;
-    expect(patches).toEqual([
-      expect.objectContaining({
-        key: family.child.key,
-        expectedSessionId: "child-id",
-        sidebarParentKey: "agent:main:planning",
-      }),
-    ]);
-    show.mock.calls.at(-1)?.[0].onAction?.();
-    await expect
-      .poll(() => patches[1])
-      .toMatchObject({
-        sidebarRoot: true,
-        expectedSidebarParentKey: "agent:main:planning",
-        expectedSidebarRoot: false,
-        expectedSessionId: "child-id",
-      });
-    expect(patches[1]).not.toHaveProperty("pinned");
-  } finally {
-    await modal.cleanup();
-  }
-});
+      const choices = () =>
+        Array.from(
+          document.querySelectorAll<HTMLButtonElement>(".session-parent-picker__results button"),
+        );
+      await expect
+        .poll(() => choices().map((button) => button.textContent))
+        .toEqual(["Archived parent", "Release planning"]);
+      const input = document.querySelector<HTMLInputElement>(".session-parent-picker input")!;
+      input.value = "planning";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await expect
+        .poll(() => choices().map((button) => button.textContent))
+        .toEqual(["Release planning"]);
+      choices()[0]!.click();
+      await operation;
+      expect(patches).toEqual([
+        expect.objectContaining({
+          key: family.child.key,
+          expectedSessionId: "child-id",
+          sidebarParentKey: "agent:main:planning",
+        }),
+      ]);
+      show.mock.calls.at(-1)?.[0].onAction?.();
+      await expect
+        .poll(() => patches[1])
+        .toMatchObject({
+          sidebarRoot: true,
+          expectedSidebarParentKey: "agent:main:planning",
+          expectedSidebarRoot: false,
+          expectedSessionId: "child-id",
+        });
+      expect(patches[1]).not.toHaveProperty("pinned");
+      expect(patches[1]?.sidebarParentKey).toBeNull();
+    } finally {
+      await modal.cleanup();
+    }
+  },
+);
 
 it("previews the eligible parent row and does not fall through to a section drop", async () => {
   const { sidebar, family, patches } = await mountFamily({
@@ -297,33 +308,24 @@ it("previews the eligible parent row and does not fall through to a section drop
     ]);
 });
 
-it.each(["top level", "group"])(
-  "restores the chosen parent when undoing a move to %s",
-  async (destination) => {
-    const { sidebar, family, patches } = await mountFamily({
-      activeParent: true,
-      destinations: true,
-      chosenParent: true,
+it("restores the chosen parent when undoing a move to top level", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    activeParent: true,
+    destinations: true,
+    chosenParent: true,
+  });
+  const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  onTestFinished(() => show.mockRestore());
+  const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+  await runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-to-top-level" });
+  expect(patches[0]).toMatchObject({ sidebarRoot: true });
+  show.mock.calls.at(-1)?.[0].onAction?.();
+  await expect
+    .poll(() => patches[1])
+    .toMatchObject({
+      sidebarParentKey: "agent:main:planning",
+      expectedSidebarRoot: true,
+      expectedCategory: null,
+      expectedSidebarParentKey: null,
     });
-    const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    onTestFinished(() => show.mockRestore());
-    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
-    await runSessionAction(
-      sidebar.sessionOrganizer,
-      row,
-      destination === "group"
-        ? { kind: "move-to-group", category: "Projects" }
-        : { kind: "move-to-top-level" },
-    );
-    expect(patches[0]).toMatchObject({ sidebarRoot: true });
-    show.mock.calls.at(-1)?.[0].onAction?.();
-    await expect
-      .poll(() => patches[1])
-      .toMatchObject({
-        sidebarParentKey: "agent:main:planning",
-        expectedSidebarRoot: true,
-        expectedCategory: destination === "group" ? "Projects" : null,
-        expectedSidebarParentKey: null,
-      });
-  },
-);
+});

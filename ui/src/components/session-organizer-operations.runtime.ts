@@ -253,7 +253,7 @@ function needsGroupPromotion(session: SessionActionRow): boolean {
   return (
     !isSubagentSessionKey(session.key) &&
     !session.sidebarRoot &&
-    (Boolean(session.sidebarParentKey) || session.isChild === true || session.pinnable === false)
+    (session.isChild === true || session.pinnable === false)
   );
 }
 
@@ -446,8 +446,12 @@ export async function createSessionGroup(
   if (sessions.length > 0) {
     if (sessions.length === 1) {
       const session = sessions[0]!;
-      return moveToGroup(deps, session, name, scope, () =>
-        deps.pruneSidebarSessionEntry(session.key),
+      return patchSession(
+        deps,
+        session,
+        { category: name, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) },
+        scope,
+        { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
       );
     }
     const successful = await moveSessionRowsToCategory(deps, sessions, name, scope);
@@ -494,31 +498,13 @@ export async function assignSessionCategory(
     unpin?.();
     return "completed";
   }
-  return moveToGroup(deps, currentSession, category, scope, unpin);
-}
-
-export function moveToGroup(
-  host: SessionActionHost,
-  session: SessionActionRow,
-  category: string | null,
-  scope: SidebarSessionMutationScope,
-  unpin?: () => void,
-) {
-  const change = { category, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) };
-  return patchSession(host, session, change, scope, {
-    onConfirmed: () => {
-      showSessionMoveUndo(
-        host,
-        session,
-        scope,
-        change,
-        category
-          ? t("sessionsView.sessionMovedToGroup", { name: category })
-          : t("sessionsView.sessionRemovedFromGroup"),
-        unpin,
-      );
-    },
-  });
+  return patchSession(
+    deps,
+    currentSession,
+    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
+    scope,
+    { onConfirmed: unpin },
+  );
 }
 
 export async function createChildSession(

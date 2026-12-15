@@ -713,8 +713,7 @@ export function prepareProjectedSessionPresentation(
       .map((child) => child.key);
     recipientFacts[13] = chosenChildren?.length ? JSON.stringify(chosenChildren) : undefined;
     recipientFacts[14] = movedAway?.length ? JSON.stringify(movedAway) : undefined;
-    const visibleParent = projection.visibleSidebarParent?.(record);
-    const visibleKey = hidesParent(visibleParent) ? null : visibleParent;
+    const visibleKey = projection.visibleSidebarParent?.(record);
     recipientFacts[15] = visibleKey;
     recipientFacts.length = 16;
     const variants = signature === undefined ? undefined : views?.get(signature);

@@ -689,33 +689,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       if (!ids?.size) {
         return undefined;
       }
-      const children: records.EntryRow[] = [];
-      const pending = new Set(ids);
-      for (const id of pending) {
-        const child = rows.get(id);
-        if (!records.hasEntry(child) || child.entry.sidebarRoot) {
-          continue;
-        }
-        if (child.entry.archivedAt === undefined) {
-          children.push(child);
-          continue;
-        }
-        if (!child.entry.category) {
-          for (const next of records.dependents(child, byParent, referenced)) {
-            const nested = rows.get(next)?.entry;
-            if (
-              nested &&
-              (nested.sidebarParentKey ?? nested.parentSessionKey ?? nested.spawnedBy) === child.key
-            ) {
-              pending.add(next);
-            }
-          }
-          for (const next of byKey.get(`sidebar:${child.key}`) ?? []) {
-            pending.add(next);
-          }
-        }
-      }
-      return children;
+      return Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry);
     },
     visibleSidebarParent: (row: records.EntryRow) =>
       records.visibleSidebarParent(

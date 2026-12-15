@@ -173,6 +173,10 @@ it("drains an archive behind an unrelated writer, then commits after that writer
 
 it.each([
   { change: { sidebarRoot: true }, name: "promotion" },
+  {
+    change: { sidebarParentKey: "agent:main:dashboard:destination" },
+    name: "move under another chat",
+  },
   { change: { category: "Independent" }, name: "category" },
   { change: { archivedAt: 42 }, name: "archive" },
 ])("rejects a $name race before drain and in the drain's live guard", async ({ change }) => {
@@ -180,6 +184,7 @@ it.each([
   const entry = { sessionId: "archive-cas", updatedAt: 1, lifecycleRevision: "unchanged" };
   const patch = {
     ...organizationTarget(key, entry.sessionId),
+    expectedSidebarParentKey: null,
     expectedLifecycleRevision: entry.lifecycleRevision,
     archived: true,
   };
@@ -292,7 +297,7 @@ it("moves a persistent chat without rerouting work and archives only through its
   expect(readSession(key)?.sidebarParentKey).toBeUndefined();
 });
 
-it("rejects nonpersistent and archived destinations and follows active placement past archived rows", async () => {
+it("rejects archived destinations and keeps surviving chats outside the archived branch", async () => {
   const key = "agent:main:dashboard:child";
   const archived = "agent:main:dashboard:archived";
   const root = "agent:main:dashboard:active";
@@ -315,8 +320,8 @@ it("rejects nonpersistent and archived destinations and follows active placement
       { key: root, expectedSessionId: root, expectedSidebarRoot: false, expectedCategory: null },
     ],
   });
-  expect(result[0]?.[0]).toBe(true);
-  expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
+  expectChanged(result);
+  expect(readSession(key)?.archivedAt).toBeUndefined();
 });
 
 it("moves under a surviving chat and restores an orphaned origin without accepting a missing destination", async () => {
