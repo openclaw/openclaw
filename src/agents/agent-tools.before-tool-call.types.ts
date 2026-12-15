@@ -72,6 +72,7 @@ export type BeforeToolCallFailureDisposition = "blocked" | DiagnosticToolTermina
 type PluginApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 
 export type DeferredPluginToolApproval = {
+  followingApproval?: PluginApprovalRequest;
   approval: PluginApprovalRequest;
   toolName: string;
   toolCallId?: string;

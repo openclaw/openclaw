@@ -10,6 +10,7 @@ import { createHookRunner, type HookRunner } from "../plugins/hooks.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { PluginApprovalResolutions } from "../plugins/types.js";
+import { requestDeferredPluginToolApproval } from "./agent-tools.before-tool-call.approval.js";
 import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 
 vi.mock("../plugins/hook-runner-global.js", async (importOriginal) => {
@@ -72,6 +73,7 @@ describe("trusted approval rewrite isolation", () => {
       };
       runBeforeToolCallMock.mockResolvedValue(hookResult);
       const trustedRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
+      const replacementPolicyEvent = Promise.withResolvers<PluginApprovalRequest>();
       const rewriteRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
       let onRequest = trustedRequestEvent.resolve;
       const broker = new EmbeddedPluginApprovalBroker((event) => {
@@ -94,9 +96,13 @@ describe("trusted approval rewrite isolation", () => {
         const trustedRequest = await trustedRequestEvent.promise;
         expect(trustedRequest.request.title).toBe("Policy approval");
         expect(runBeforeToolCallMock).not.toHaveBeenCalled();
-        onRequest = rewriteRequestEvent.resolve;
+        onRequest = replacementPolicyEvent.resolve;
         expect(broker.resolve(trustedRequest.id, "allow-once")).toBe(true);
 
+        const replacement = await replacementPolicyEvent.promise;
+        expect(replacement.request.title).toBe("Policy approval");
+        onRequest = rewriteRequestEvent.resolve;
+        expect(broker.resolve(replacement.id, "allow-once")).toBe(true);
         const rewriteRequest = await rewriteRequestEvent.promise;
         expect(rewriteRequest.id).not.toBe(trustedRequest.id);
         expect(rewriteRequest.request.title).toBe("Rewrite approval");
@@ -378,4 +384,66 @@ describe("trusted approval rewrite isolation", () => {
       params: { command: "echo rewritten:p2" },
     });
   });
+
+  it.each(["deny", "allow-once"] as const)(
+    "resumes deferred replacement approvals in order: %s",
+    async (decision) => {
+      const registry = createEmptyPluginRegistry();
+      registry.trustedToolPolicies = [
+        {
+          pluginId: "trusted-policy",
+          source: "test",
+          policy: {
+            id: "review",
+            description: "Review changes",
+            evaluate: (event) =>
+              event.params.value === "updated"
+                ? {
+                    requireApproval: { title: "Trusted", description: "Review update" },
+                    params: { value: "normalized" },
+                  }
+                : undefined,
+          },
+        },
+      ];
+      setActivePluginRegistry(registry);
+      runBeforeToolCallMock.mockResolvedValue({
+        params: { value: "updated" },
+        requireApproval: { title: "Ordinary", description: "Confirm update" },
+      });
+      const outcome = await runBeforeToolCallHook({
+        toolName: "example",
+        params: { value: "original" },
+        approvalMode: "defer",
+      });
+      if (outcome.blocked || !outcome.deferredApproval) {
+        throw new Error("Expected deferred approval");
+      }
+      const titles: string[] = [];
+      const broker = new EmbeddedPluginApprovalBroker((event) => {
+        if (event.event === "plugin.approval.requested") {
+          const { id, request } = event.payload;
+          titles.push(request.title);
+          queueMicrotask(() =>
+            broker.resolve(id, request.title === "Trusted" ? decision : "allow-once"),
+          );
+        }
+      });
+      setEmbeddedMode(true);
+      setEmbeddedPluginApprovalBroker(broker);
+      try {
+        const result = await requestDeferredPluginToolApproval({
+          deferredApproval: outcome.deferredApproval,
+        });
+        expect(titles).toEqual(decision === "deny" ? ["Trusted"] : ["Trusted", "Ordinary"]);
+        expect(result).toMatchObject(
+          decision === "deny"
+            ? { blocked: true }
+            : { blocked: false, params: { value: "normalized" } },
+        );
+      } finally {
+        broker.stop();
+      }
+    },
+  );
 });

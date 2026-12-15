@@ -480,7 +480,9 @@ describe("plugin service registration identity", () => {
       await handle.stop();
     }
   });
+});
 
+describe("typed hook registration diagnostics", () => {
   it("ignores non-finite typed hook priorities and emits a registration warning", () => {
     const { builder, createRecord } = createRegistrationFixture();
     const record = createRecord("bad-priority-plugin");

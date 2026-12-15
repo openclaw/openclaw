@@ -340,12 +340,8 @@ export async function runBeforeToolCallHookForRun(
           trustedApprovalBoundary ? approvedParamsSnapshot : policyAdjustedParams,
           postHookCandidateParams,
         );
-      let didReEvaluateTrustedPolicies = false;
-      if (shouldRunTrustedPolicies && hookMutatedParams) {
-        didReEvaluateTrustedPolicies = true;
-        const reEvalNormalizedParams = isPlainObject(postHookCandidateParams)
-          ? postHookCandidateParams
-          : {};
+      const evaluatePostHookCandidate = async (candidate: unknown): Promise<HookOutcome> => {
+        const reEvalNormalizedParams = isPlainObject(candidate) ? candidate : {};
         const reEvalToolIdentity =
           getCodeModeExecBeforeHookMetadataForToolKind({
             toolKind: args.toolKind,
@@ -369,34 +365,41 @@ export async function runBeforeToolCallHookForRun(
             reason:
               postHookTrustedPolicyResult.blockReason ||
               "Tool call blocked by trusted plugin policy",
-            params: postHookCandidateParams,
+            params: candidate,
           };
           markPrivateDecision(outcome, "genericDecision");
           return outcome;
         }
-        if (!trustedApprovalBoundary && postHookTrustedPolicyResult?.requireApproval) {
-          const approvalOutcome = await resolveBeforeToolCallApprovalOutcome({
+        if (postHookTrustedPolicyResult?.requireApproval) {
+          const approval = await resolveBeforeToolCallApprovalOutcome({
             result: postHookTrustedPolicyResult,
             approvalMode: args.approvalMode,
             toolName,
             ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
             ...(args.ctx ? { ctx: args.ctx } : {}),
             signal: args.signal,
-            baseParams: postHookCandidateParams,
+            baseParams: candidate,
           });
-          if (approvalOutcome) {
-            if (approvalOutcome.blocked) {
-              return approvalOutcome;
-            }
-            if (approvalOutcome.deferredApproval) {
-              return approvalOutcome;
-            }
-            postHookCandidateParams = approvalOutcome.params;
-            finalApprovalResolution = approvalOutcome.approvalResolution ?? finalApprovalResolution;
+          if (approval) {
+            return approval;
           }
-        } else if (postHookTrustedPolicyResult?.params) {
-          postHookCandidateParams = postHookTrustedPolicyResult.params;
         }
+        return { blocked: false, params: postHookTrustedPolicyResult?.params ?? candidate };
+      };
+      const didReEvaluateTrustedPolicies = shouldRunTrustedPolicies && hookMutatedParams;
+      if (didReEvaluateTrustedPolicies) {
+        const outcome = await evaluatePostHookCandidate(postHookCandidateParams);
+        if (outcome.blocked) {
+          return outcome;
+        }
+        if (outcome.deferredApproval) {
+          if (hookResult?.requireApproval) {
+            outcome.deferredApproval.followingApproval = hookResult.requireApproval;
+          }
+          return outcome;
+        }
+        postHookCandidateParams = outcome.params;
+        finalApprovalResolution = outcome.approvalResolution ?? finalApprovalResolution;
       }
 
       if (hookResult?.requireApproval) {

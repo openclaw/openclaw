@@ -301,6 +301,11 @@ parameters blocks the call; on the allow path, a trusted policy can also require
 approval or adjust the rewritten parameters. Unchanged parameters do not trigger
 a second trusted-policy pass.
 
+Approval of the original parameters does not satisfy a new trusted approval
+request for the replacement. If both policies and ordinary hooks request
+approval for the replacement, both must approve, trusted first. Deferred
+requests preserve this order; a trusted denial cancels the ordinary request.
+
 When trusted-policy approval completes inline, ordinary `before_tool_call`
 hooks receive an isolated copy of the approved parameters. Calls with unchanged
 parameters remain allowed, subject to ordinary vetoes and later execution

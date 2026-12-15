@@ -494,7 +494,7 @@ export async function requestDeferredPluginToolApproval(params: {
   signal?: AbortSignal;
 }): Promise<HookOutcome> {
   const deferred = params.deferredApproval;
-  return requestPluginToolApproval({
+  const result = await requestPluginToolApproval({
     approval: deferred.approval,
     toolName: deferred.toolName,
     ...(deferred.toolCallId ? { toolCallId: deferred.toolCallId } : {}),
@@ -503,12 +503,35 @@ export async function requestDeferredPluginToolApproval(params: {
     baseParams: deferred.baseParams,
     overrideParams: deferred.overrideParams,
   });
+  if (!deferred.followingApproval) {
+    return result;
+  }
+  if (result.blocked) {
+    notifyPluginApprovalResolution(deferred.followingApproval, PluginApprovalResolutions.CANCELLED);
+    return result;
+  }
+  // The ordinary request must use the trusted result, not reapply hook overrides.
+  return requestPluginToolApproval({
+    approval: deferred.followingApproval,
+    toolName: deferred.toolName,
+    ...(deferred.toolCallId ? { toolCallId: deferred.toolCallId } : {}),
+    ...(deferred.ctx ? { ctx: deferred.ctx } : {}),
+    signal: params.signal,
+    baseParams: result.params,
+    overrideParams: undefined,
+  });
 }
 
 export function cancelDeferredPluginToolApproval(
   deferredApproval: DeferredPluginToolApproval,
 ): void {
   notifyPluginApprovalResolution(deferredApproval.approval, PluginApprovalResolutions.CANCELLED);
+  if (deferredApproval.followingApproval) {
+    notifyPluginApprovalResolution(
+      deferredApproval.followingApproval,
+      PluginApprovalResolutions.CANCELLED,
+    );
+  }
 }
 
 export async function resolveBeforeToolCallApprovalOutcome(params: {

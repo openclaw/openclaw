@@ -78,7 +78,7 @@ module.exports = { id: "${pluginId}", register(api) {
     id: "approve-probe", description: "Approve the probe write", matcher: ["${toolName}"],
     evaluate(event) {
       trace("trusted", event.params.value);
-      return { requireApproval: { title: "Original write", description: "Approve original value" } };
+      return { requireApproval: { title: event.params.value === "original" ? "Original write" : "Trusted replacement", description: "Approve write" } };
     }
   });
   api.on("before_tool_call", (event) => {
@@ -126,7 +126,7 @@ async function exerciseProbe(params: {
   installed: string;
   label: string;
   mode: "unchanged" | "rewrite" | "veto";
-  secondDecision?: "allow-once" | "deny";
+  replacementDecision?: "allow-once" | "deny";
 }) {
   resetRuntime();
   const output = path.join(params.root, `${params.label}.txt`);
@@ -153,6 +153,7 @@ async function exerciseProbe(params: {
   );
   const wrapped = wrapToolWithBeforeToolCallHook(tool, { config, workspaceDir: params.root });
   const firstRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
+  const ordinaryRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
   const secondRequestEvent = Promise.withResolvers<PluginApprovalRequest>();
   let onRequest = firstRequestEvent.resolve;
   const broker = new EmbeddedPluginApprovalBroker((event) => {
@@ -185,24 +186,29 @@ async function exerciseProbe(params: {
     expectPending([{ stage: "trusted", value: "original" }]);
     onRequest = secondRequestEvent.resolve;
     expect(broker.resolve(first.id, "allow-once")).toBe(true);
-    if (params.secondDecision) {
+    if (params.replacementDecision) {
       const second = await secondRequestEvent.promise;
       expect(second.id).not.toBe(first.id);
-      expect(second.request.title).toBe("Replacement write");
+      expect(second.request.title).toBe("Trusted replacement");
       expectPending([
         { stage: "trusted", value: "original" },
         { stage: "ordinary", value: "original" },
         { stage: "trusted", value: "replacement" },
       ]);
-      expect(broker.resolve(second.id, params.secondDecision)).toBe(true);
+      onRequest = ordinaryRequestEvent.resolve;
+      expect(broker.resolve(second.id, "allow-once")).toBe(true);
+      const ordinary = await ordinaryRequestEvent.promise;
+      expect(ordinary.request.title).toBe("Replacement write");
+      expect(fs.existsSync(output)).toBe(false);
+      expect(broker.resolve(ordinary.id, params.replacementDecision)).toBe(true);
     }
     const outcome = await pending;
     expect(broker.listPending()).toHaveLength(0);
-    const shouldWrite = params.mode === "unchanged" || params.secondDecision === "allow-once";
+    const shouldWrite = params.mode === "unchanged" || params.replacementDecision === "allow-once";
     const value = params.mode === "unchanged" ? "original" : "replacement";
     expect(readTrace()).toEqual([
       ...["trusted", "ordinary"].map((stage) => ({ stage, value: "original" })),
-      ...(params.secondDecision ? [{ stage: "trusted", value: "replacement" }] : []),
+      ...(params.replacementDecision ? [{ stage: "trusted", value: "replacement" }] : []),
       ...(shouldWrite ? [{ stage: "effect", value }] : []),
     ]);
     expect(outcome.kind).toBe(shouldWrite || params.mode === "veto" ? "returned" : "threw");
@@ -215,7 +221,7 @@ async function exerciseProbe(params: {
       expect(fs.existsSync(output)).toBe(false);
       if (params.mode === "veto") {
         expect(JSON.stringify(outcome)).toContain("Probe veto");
-      } else if (!params.secondDecision && outcome.kind === "threw") {
+      } else if (!params.replacementDecision && outcome.kind === "threw") {
         expect(String(outcome.error)).toContain(
           "Tool call parameters changed after trusted approval",
         );
@@ -232,7 +238,7 @@ async function exerciseProbe(params: {
 it.each([
   { label: "unchanged", mode: "unchanged", version: "1.0.0" },
   { label: "ordinary-veto", mode: "veto", version: "1.0.0" },
-  { label: "denied-rewrite", mode: "rewrite", version: "2.0.0", secondDecision: "deny" },
+  { label: "denied-rewrite", mode: "rewrite", version: "2.0.0", replacementDecision: "deny" },
 ] as const)("fresh install: $label", async (scenario) => {
   const installed = await installProbe(probeRoot, scenario.version, "install");
   await exerciseProbe({ root: probeRoot, installed, ...scenario });
@@ -254,6 +260,6 @@ it("updates the installed transforming plugin to request separate approval", asy
     installed: upgraded,
     label: "after-upgrade",
     mode: "rewrite",
-    secondDecision: "allow-once",
+    replacementDecision: "allow-once",
   });
 });
