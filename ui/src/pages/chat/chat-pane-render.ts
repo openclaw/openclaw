@@ -585,7 +585,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...composerAvailability,
       disabledReasonAction: catalogReason?.action,
       error: providerPaused
-        ? null
+        ? state.pausedError
         : (state.lastError ??
           (selectedSession?.workflowResultUnavailable
             ? t("chat.toolCards.workflowResultUnavailable")
@@ -698,7 +698,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
       onDismissError:
-        !state.lastError && selectedSession?.workflowResultUnavailable
+        !providerPaused && !state.lastError && selectedSession?.workflowResultUnavailable
           ? undefined
           : () => dismissChatError(state),
       onDismissRealtimeTalkError: () => dismissRealtimeTalkError(state),
