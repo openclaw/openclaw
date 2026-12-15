@@ -23,7 +23,19 @@ const PROJECT_ONLY_INSTALL_SCRIPTS = [
 function isNpmPackIdleTimeout(stderr: string): boolean {
   return stripAnsi(stderr)
     .split(/\r?\n/u)
-    .some((line) => /^(?:.*?\s)?(?:error|ERR!) code EIDLETIMEOUT\s*$/u.test(line));
+    .some((line) => {
+      const match = /^(?:(.*?)\s)?(?:error|ERR!) code ([A-Z0-9_]+)\s*$/u.exec(line);
+      if (!match) {
+        return false;
+      }
+      // Message lines can quote arbitrary registry text (including "error code ...").
+      // Reject any prefix that already contains a diagnostic level so only npm's
+      // explicit code field is considered.
+      if (/(?:^|\s)(?:error|ERR!)(?=\s|$)/u.test(match[1] ?? "")) {
+        return false;
+      }
+      return match[2] === "EIDLETIMEOUT";
+    });
 }
 
 export async function preparePackage(params: {

@@ -95,6 +95,11 @@ describe("release preparation", () => {
       "custom heading error code EIDLETIMEOUT",
     ],
     ["npm ERR! EIDLETIMEOUT", "package-download-timeout", "npm ERR! code EIDLETIMEOUT"],
+    [
+      "E404 with misleading EIDLETIMEOUT message suffix",
+      "package-install-failed",
+      "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/openclaw - upstream error code EIDLETIMEOUT",
+    ],
     ["plain EACCES", "package-install-failed", "npm error code EACCES"],
     [
       "colored EACCES",
