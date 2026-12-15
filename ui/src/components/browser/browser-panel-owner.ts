@@ -668,7 +668,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     async finishLogin(cancel: boolean): Promise<void> {
       const login = panel.login;
       const client = operations.captureClient();
-      if (!client || !login || login.sending) {
+      if (!client || !login || login.sending || (!cancel && panel.controlling)) {
         return;
       }
       if (cancel && panel.loginUnavailable) {
@@ -694,13 +694,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("login", null);
           panel.setState(
             "noticeText",
-            t(
-              cancel
-                ? "browser.loginCancelled"
-                : panel.controlling
-                  ? "browser.loginReturnedHeld"
-                  : "browser.loginReturned",
-            ),
+            t(cancel ? "browser.loginCancelled" : "browser.loginReturned"),
           );
         }
       } catch {

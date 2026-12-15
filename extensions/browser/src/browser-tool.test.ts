@@ -2343,6 +2343,25 @@ it.each(["read failure", "cancelled", "access lost"])(
   },
 );
 
+it("declines sign-in when the panel cannot address the requesting conversation", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  for (const sessionKey of ["global", `agent:main:${"x".repeat(502)}`]) {
+    const tool = registeredTool({ agentId: "main", sessionKey });
+    await client.browserTabs.withImplementation(
+      async () => ({
+        running: true as const,
+        tabs: [{ targetId: "live", url: "https://example.test/" }],
+      }),
+      async () => {
+        await expect(
+          tool.execute("login", { action: "requestLogin", target: "host", targetId: "live" }),
+        ).rejects.toThrow("Browser panel");
+      },
+    );
+    expect(getBrowserStateRuntime().loginRequests?.size ?? 0).toBe(0);
+  }
+});
+
 it("declines sign-in before opening the panel on a connection-scoped tab", async () => {
   setResolvedBrowserProfiles({ user: existingSessionProfile }, "user");
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });

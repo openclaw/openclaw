@@ -802,6 +802,16 @@ describe("browser tab selection and ownership", () => {
   });
 });
 
+it("keeps the active tab when checking another tab for a sign-in form", async () => {
+  const { openclaw } = await labeled();
+  await openclaw.ensureTabAvailable("ABCDEF123456");
+  await withBrowserRequestScope(
+    { observed: { read: false, startedOrOpened: false, signInForm: "probe" } },
+    () => openclaw.ensureTabAvailable("ABC999"),
+  );
+  expect((await openclaw.ensureTabAvailable()).targetId).toBe("ABCDEF123456");
+});
+
 it("accepts a confirmed Playwright sign-in close without another discovery request", async () => {
   const { pwAi } = await import("./pw-ai.js");
   const { remote, fetchMock } = createRemoteRouteHarness();

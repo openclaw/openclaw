@@ -260,9 +260,12 @@ describe("Browser panel", () => {
       }
       await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
       expect(held).toBe(true);
+      expect(button("Hand back to agent").hasAttribute("disabled")).toBe(true);
       button("Release control").click();
       await waitForSolid(() => expect(held).toBe(false));
-      expect(button("Hand back to agent")).toBeTruthy();
+      await waitForSolid(() =>
+        expect(button("Hand back to agent").hasAttribute("disabled")).toBe(false),
+      );
     },
   );
 

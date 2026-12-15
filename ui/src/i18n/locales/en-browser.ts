@@ -18,7 +18,8 @@ const enBrowser = {
     signInAccess: "The agent’s browser tool can’t view or use this tab until you hand it back.",
     handBack: "Hand back to agent",
     loginReturned: "Tab handed back. A message is queued for the agent.",
-    loginReturnedHeld: "Tab handed back. Release control to let the agent click and type.",
+    signInRelease:
+      "Release control first. The agent’s browser tool can’t use this tab until you hand it back.",
     loginCancelled:
       "Sign-in cancelled. The requested sign-in tab stays hidden from the agent’s browser tool.",
     loginNotifyFailed: "Couldn’t notify the agent. Try again.",

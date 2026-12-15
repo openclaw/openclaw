@@ -20,7 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
-import { finishBrowserLogin } from "../browser-login.js";
+import { finishBrowserLogin, resolveBrowserPanelSessionKey } from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
@@ -56,7 +56,6 @@ import {
 } from "../browser/request-policy.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
-import { resolveBrowserSessionKey } from "../browser/session-tab-identity.js";
 import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
@@ -75,9 +74,8 @@ const browserTabScopeSchema = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .max(512)
     .refine(
-      (value) => Boolean(resolveBrowserSessionKey(value)),
+      (value) => Boolean(resolveBrowserPanelSessionKey(value)),
       "Browser tab scope requires an agent-qualified session key",
     ),
   referencedTabs: z
@@ -171,7 +169,9 @@ export async function handleBrowserGatewayRequest({
   const operatorUi =
     client?.internal?.authenticatedControlUi === true && client.internal.syntheticClient !== true;
   const panelSessionKey =
-    operatorUi && connectionSignal ? resolveBrowserSessionKey(tabScope?.sessionKey) : undefined;
+    operatorUi && connectionSignal
+      ? resolveBrowserPanelSessionKey(tabScope?.sessionKey)
+      : undefined;
 
   const signInStatus = (sessionKey: string) => {
     const login = browserLoginForSession(sessionKey);

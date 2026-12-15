@@ -20,7 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
-import { createBrowserToolTabGuard } from "./browser-login.js";
+import { createBrowserToolTabGuard, resolveBrowserPanelSessionKey } from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
@@ -626,7 +626,7 @@ export function createBrowserTool(
         !browserDashboard &&
         capabilities.actions.includes("requestLogin") &&
         opts?.agentId &&
-        opts.agentSessionKey &&
+        resolveBrowserPanelSessionKey(opts.agentSessionKey) &&
         (profileCapabilities?.mode === "local-managed" ||
           profileCapabilities?.mode === "remote-cdp"),
       );

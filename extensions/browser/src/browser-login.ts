@@ -22,6 +22,10 @@ import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 const logger = createSubsystemLogger("browser");
 
+export function resolveBrowserPanelSessionKey(key?: string) {
+  return key && key.trim().length <= 512 ? resolveBrowserSessionKey(key) : undefined;
+}
+
 export function createBrowserToolTabGuard() {
   const runtime = getOptionalBrowserStateRuntime();
   const controller = new AbortController();
@@ -58,7 +62,7 @@ export async function requestBrowserLogin(params: {
   signal?: AbortSignal;
 }) {
   const { agentId, profile, targetId, signal } = params;
-  const sessionKey = resolveBrowserSessionKey(params.sessionKey, agentId);
+  const sessionKey = resolveBrowserPanelSessionKey(params.sessionKey);
   const runtime = getBrowserStateRuntime();
   const system = runtime.system;
   if (!system || !sessionKey) {

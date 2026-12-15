@@ -225,13 +225,14 @@ export async function filterTrackedSessionBrowserTabs<
   }
   const route = params.route ?? { kind: "browser-control" };
   const profile = normalizeOptionalLowercaseString(params.profile);
+  const opening = params.action === "open";
   const durableKeys = new Set<string>();
   const nativeIdentities = new Set<string>();
   if (!isVolatileRoute(route) && profile) {
     for (const record of await readDurableTabs(undefined, params.authority, { readOnly: true })) {
       if (
         record.sessionKey !== sessionKey ||
-        (params.action === "open" && record.dashboard) ||
+        (opening && record.dashboard) ||
         (record.profile !== profile && !record.profileAliases?.includes(profile))
       ) {
         continue;
@@ -241,16 +242,18 @@ export async function filterTrackedSessionBrowserTabs<
     }
   }
   return params.tabs.filter((tab) =>
-    [tab.targetId, tab.tabId].some((targetId) => {
+    (opening ? [tab.targetId] : [tab.targetId, tab.tabId]).some((targetId) => {
       const identity = resolveInteractionIdentity({ sessionKey, route, profile, targetId });
       if (!identity) {
         return false;
       }
-      if (resolveVolatile(identity, { readOnly: true })) {
+      const volatile = resolveVolatile(identity, { readOnly: true });
+      if (volatile && (!opening || volatile.isExact)) {
         return true;
       }
       const storageKey =
-        readDurableTabAlias(identity, "exact").target ?? readDurableTabAlias(identity).target;
+        readDurableTabAlias(identity, "exact").target ??
+        (opening ? undefined : readDurableTabAlias(identity).target);
       return (
         (storageKey !== undefined && durableKeys.has(storageKey)) ||
         (profile !== undefined &&

@@ -120,9 +120,16 @@ describe("Browser dashboard lifetime", () => {
     );
     await fixture.installRuntime();
     expect((await requestBrowserDashboard(request)).browserTab).toEqual(first.browserTab);
-    const match = { sessionKey, profile: "openclaw", tabs: [{ targetId: "target-1" }] };
+    const match = {
+      sessionKey,
+      profile: "openclaw",
+      tabs: [{ targetId: "target-1", tabId: "t1" }],
+    };
+    const other = { sessionKey, profile: match.profile, targetId: "ordinary" };
+    await trackSessionBrowserTab({ ...other, aliases: ["t1"] });
     expect(await filterTrackedSessionBrowserTabs(match)).toEqual(match.tabs);
     expect(await filterTrackedSessionBrowserTabs({ ...match, action: "open" })).toEqual([]);
+    await untrackSessionBrowserTab(other);
     await sweepTrackedBrowserTabs({
       idleMs: 1,
       maxTabsPerSession: 1,

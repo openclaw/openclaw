@@ -180,8 +180,10 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
-    getBrowserRequestScope()?.toolTab?.select(chosen.targetId);
+    const scope = getBrowserRequestScope();
+    scope?.toolTab?.select(chosen.targetId);
     if (
+      scope?.observed?.signInForm !== "probe" &&
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
     ) {

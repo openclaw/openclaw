@@ -547,7 +547,9 @@ export function BrowserPanelChrome(
                 {t("browser.signIn")} ·{" "}
                 {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
               </strong>
-              <span>{t("browser.signInAccess")}</span>
+              <span>
+                {t(props.controller.controlling ? "browser.signInRelease" : "browser.signInAccess")}
+              </span>
             </div>
           )}
           {loginHere() && props.controller.controlling ? (
@@ -566,6 +568,7 @@ export function BrowserPanelChrome(
             <button
               class="btn primary"
               disabled={
+                props.controller.controlling ||
                 props.controller.view?.targetId !== props.controller.activeTargetId ||
                 props.controller.login?.sending
               }
