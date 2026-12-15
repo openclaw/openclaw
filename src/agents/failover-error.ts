@@ -239,6 +239,13 @@ function readDirectProvider(err: unknown): string | undefined {
   return normalizeOptionalString(asOptionalObjectRecord(err)?.provider);
 }
 
+function readDirectRateLimitResetAt(err: unknown): number | undefined {
+  const candidate = asOptionalObjectRecord(err)?.rateLimitResetAt;
+  return typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0
+    ? candidate
+    : undefined;
+}
+
 function readDirectErrorDetails(err: unknown): string[] | undefined {
   const candidate = asOptionalObjectRecord(err);
   if (!candidate) {
@@ -577,9 +584,13 @@ export function describeFailoverError(err: unknown): {
   }
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
+  const reason = resolveFailoverReasonFromError(err) ?? undefined;
+  const rateLimitResetAt =
+    reason === "rate_limit" ? findErrorProperty(err, readDirectRateLimitResetAt) : undefined;
   return {
     message,
-    reason: resolveFailoverReasonFromError(err) ?? undefined,
+    ...(rateLimitResetAt !== undefined ? { rateLimitResetAt } : {}),
+    reason,
     status: signal.status,
     code: signal.code,
     provider: signal.provider,
@@ -666,8 +677,12 @@ export function coerceToFailoverError(
   const message = signal.message ?? String(err);
   const code = signal.code;
   const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const structuredResetAt =
+    reason === "rate_limit" ? findErrorProperty(err, readDirectRateLimitResetAt) : undefined;
   const retryAfterMs =
-    reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
+    reason === "rate_limit" && structuredResetAt === undefined
+      ? resolveRetryAfterMs(message, Date.now(), err)
+      : undefined;
 
   const shouldSuspend =
     Boolean(context?.sessionId) && (reason === "rate_limit" || reason === "billing");
@@ -678,7 +693,8 @@ export function coerceToFailoverError(
       {
         reason,
         rateLimitRetriesExhausted: context?.rateLimitRetriesExhausted,
-        rateLimitResetAt: retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs,
+        rateLimitResetAt:
+          structuredResetAt ?? (retryAfterMs === undefined ? undefined : Date.now() + retryAfterMs),
         provider: context?.provider ?? signal.provider,
         model: context?.model,
         profileId: context?.profileId,
