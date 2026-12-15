@@ -168,11 +168,29 @@ describe("complete CI failure reporting", () => {
         dist_build_cache: { outputs: {} },
       },
     };
-    expectAdmission(check.if, admitted, [
-      {
-        ...admitted,
-        steps: { ...admitted.steps, dist_build: { outputs: {}, outcome: "failure" } },
+    const withInlineReadiness = (context: WorkflowContext) => ({
+      ...context,
+      steps: {
+        ...context.steps,
+        built_verification_ready: {
+          outputs: {},
+          outcome: evaluateWorkflowExpression(
+            ciStep("build-artifacts", "Select in-job built artifact checks").if,
+            context,
+          )
+            ? ("success" as const)
+            : ("skipped" as const),
+        },
       },
+    });
+    expectAdmission(check.if, withInlineReadiness(admitted), [
+      withInlineReadiness({
+        ...admitted,
+        steps: {
+          ...admitted.steps,
+          dist_build: { outputs: {}, outcome: "failure" },
+        },
+      }),
     ]);
   });
 
@@ -222,7 +240,12 @@ describe("complete CI failure reporting", () => {
 });
 
 function runChecks(job: string, name: string, env: Record<string, string> = {}) {
-  const script = ciStep(job, name).run!.replaceAll(
+  const command = ciStep(job, name).run!;
+  const source =
+    command === "bash .ci-harness/scripts/ci-check-shard.sh"
+      ? readFileSync(new URL("../../scripts/ci-check-shard.sh", import.meta.url), "utf8")
+      : command;
+  const script = source.replaceAll(
     "source .ci-harness/scripts/ci-collect-checks.sh",
     `source '${path.resolve("scripts/ci-collect-checks.sh")}'`,
   );
@@ -1148,7 +1171,11 @@ describe("PR failure reporting", () => {
       const hosted = workflow.jobs["check-test-types-hosted-core-shard"].steps.find(
         (step: WorkflowStep) => step.name === "Run hosted core test-types stripe",
       );
-      const root = checkFixture("ci-type-groups-", ["ci-static-step.sh", "ci-collect-checks.sh"]);
+      const root = checkFixture("ci-type-groups-", [
+        "ci-static-step.sh",
+        "ci-collect-checks.sh",
+        "ci-check-shard.sh",
+      ]);
       const calls = path.join(root, "calls");
       mkdirSync(path.join(root, "scripts"));
       writeFileSync(path.join(root, "scripts/run-oxlint-shards.mts"), "// --extension-stripe\n");

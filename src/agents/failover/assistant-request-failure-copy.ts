@@ -19,6 +19,7 @@ import {
   API_KEY_EXPIRED_USER_TEXT,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
+  ERROR_DETAILS_SEPARATOR,
   ITEM_CONFLICT_USER_TEXT,
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderClassifiedAssistantRequestFailureCopy,
@@ -27,6 +28,7 @@ import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
+import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
   isRejectedApiKeyMessage,
@@ -281,10 +283,11 @@ type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
 };
 
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
-    extractErrorHttpStatus(trimmed)?.rest ?? trimmed.replace(ERROR_PREFIX_RE, "").trim();
+    extractErrorHttpStatus(trimmed)?.rest ??
+    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
   for (let depth = 0; depth < 4; depth++) {
     candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
@@ -297,6 +300,110 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     }
     candidate = parsedMessage;
   }
+  return candidate;
+}
+
+function sanitizeProviderErrorMessage(message: string): string {
+  const detail = redactSensitiveText(message, { mode: "tools" })
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .trim();
+  return detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
+}
+
+const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
+  undefined,
+  "unknown",
+  "unclassified",
+  "auth",
+  "auth_permanent",
+  "billing",
+  "rate_limit",
+  "overloaded",
+  "server_error",
+  "route_unavailable",
+]);
+
+const ECHOED_OUTPUT_PATTERN =
+  /```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu;
+
+const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
+  [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
+  [
+    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\da-f]{0,4}(?::[\da-f]{0,4}){2,7}:[\da-f]{1,4}\b/giu,
+    "[ip]",
+  ],
+  [/(?:\b[a-z]:\\|~\/|\.{0,2}\/)[^\s/\\]+(?:[/\\][^\s/\\]+)+/giu, "[path]"],
+  [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
+  [
+    /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
+    "[id]",
+  ],
+];
+
+function stripIdentifiers(detail: string): string {
+  return IDENTIFIER_PATTERNS.reduce(
+    (value, [pattern, label]) => value.replace(pattern, label),
+    detail,
+  );
+}
+
+function sanitizeSharedErrorMessage(message: string): string {
+  const sentence = sanitizeProviderErrorMessage(message.split(/\r?\n/u)[0] ?? "").split(
+    /(?<=[.!?])\s/u,
+  )[0];
+  const detail = stripIdentifiers((sentence ?? "").replace(ECHOED_OUTPUT_PATTERN, "[output]"));
+  return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
+}
+
+export function appendProviderErrorDetail(
+  copy: string,
+  raw: unknown,
+  reason?: FailoverReason | null,
+  code?: string,
+  shared = false,
+): string {
+  if (
+    typeof raw !== "string" ||
+    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    renderAssistantRequestFailureCopy({ code }) ||
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      code,
+      status: extractErrorHttpStatus(raw)?.code,
+    }) ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    formatTransportErrorCopy(raw)
+  ) {
+    return copy;
+  }
+  const message = shared ? parseApiErrorInfo(raw)?.message : readProviderErrorMessage(raw, false);
+  const detail =
+    !message || /^[{[<]|\{"/u.test(message)
+      ? ""
+      : shared
+        ? sanitizeSharedErrorMessage(message)
+        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+    ? copy
+    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
+}
+
+export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
+  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
+    return text;
+  }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  return attempt?.errorIsProviderDiagnostic
+    ? appendProviderErrorDetail(text, attempt.error, attempt.reason, attempt.code, shared)
+    : appendProviderErrorDetail(text, error.rawError, error.reason, error.code, shared);
+}
+
+export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+  const candidate = readProviderErrorMessage(raw);
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
@@ -328,14 +435,8 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    const detail = redactSensitiveText(candidate, { mode: "tools" })
-      .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-      .trim();
-    if (!detail) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return formatProviderRejectionMarkdown(bounded);
+    const detail = sanitizeProviderErrorMessage(candidate);
+    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
