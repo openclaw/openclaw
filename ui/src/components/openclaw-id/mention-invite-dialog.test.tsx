@@ -84,13 +84,14 @@ async function inviteDana() {
   };
   const request = vi.fn(async () => ({ link }));
   const client = { request } as unknown as GatewayBrowserClient;
-  createInvite.mockResolvedValue({
+  const registered = {
     inviteId: "invite-dana",
     email: "dana@example.test",
     url: "https://claw.example.test/join#secret",
     expiresAt,
     profileId: "placeholder-dana",
-  });
+  };
+  createInvite.mockResolvedValue(registered);
   const dana: UsersMentionableResult["users"][number] = {
     profileId: "placeholder-dana",
     displayName: "dana@example.test",
@@ -110,11 +111,24 @@ async function inviteDana() {
   await ready("Invite as administrator");
   expect(createInvite).not.toHaveBeenCalled();
   const create = () => button("Invite as administrator")!.click();
-  return { create, done, request, resolvePerson, dana, link, invite: link.invites[0]!, expiresAt };
+  return { create, done, request, resolvePerson, dana, link, invite: link.invites[0]!, registered };
 }
 
+it("does not start a recipient lookup when registration finishes after Cancel", async () => {
+  const { create, done, registered, resolvePerson } = await inviteDana();
+  const pending = Promise.withResolvers<typeof registered>();
+  createInvite.mockReturnValueOnce(pending.promise);
+  create();
+  await waitForSolid(() => expect(createInvite).toHaveBeenCalledOnce());
+  button("Cancel")!.click();
+  await expect(done).resolves.toBeUndefined();
+  pending.resolve(registered);
+  await nextTurn();
+  expect(resolvePerson).not.toHaveBeenCalled();
+});
+
 it("shares the registered link while lookup is pending or failed and retries without recreating it", async () => {
-  const { create, done, resolvePerson, link, dana, expiresAt } = await inviteDana();
+  const { create, done, resolvePerson, link, dana, registered } = await inviteDana();
   const pending = Promise.withResolvers<typeof dana>();
   resolvePerson.mockReturnValueOnce(pending.promise);
   create();
@@ -134,7 +148,7 @@ it("shares the registered link while lookup is pending or failed and retries wit
   expect(document.querySelector(".ocid-access__url")?.textContent).toBe(
     "https://claw.example.test/join#secret",
   );
-  const expiry = new Date(expiresAt * 1000).toLocaleDateString("en", {
+  const expiry = new Date(registered.expiresAt * 1000).toLocaleDateString("en", {
     month: "short",
     day: "numeric",
   });
@@ -220,7 +234,7 @@ it("hides a link whose status could not be checked until Retry confirms it", asy
 it.each(["denied", "expired"] as const)(
   "offers Close after the invitation is %s even during a slow lookup",
   async (status) => {
-    const { create, done, invite, resolvePerson, dana, expiresAt } = await inviteDana();
+    const { create, done, invite, resolvePerson, dana, registered } = await inviteDana();
     if (status === "expired") {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     }
@@ -230,7 +244,7 @@ it.each(["denied", "expired"] as const)(
     resolvePerson.mockReturnValueOnce(pending.promise);
     button("Mention them")!.focus();
     if (status === "expired") {
-      await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
+      await vi.advanceTimersByTimeAsync(registered.expiresAt * 1000 - Date.now());
     } else {
       invite.status = status;
       peopleChanged();
@@ -281,7 +295,7 @@ it.each(["approved", "pending", "another invite", "denied"] as const)(
 );
 
 it("uses one eligibility check when Mention them starts", async () => {
-  const { create, done, request, resolvePerson, dana, expiresAt } = await inviteDana();
+  const { create, done, request, resolvePerson, dana, registered } = await inviteDana();
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   create();
   await ready("Mention them");
@@ -290,7 +304,7 @@ it("uses one eligibility check when Mention them starts", async () => {
   request.mockClear();
   button("Mention them")!.click();
   await nextTurn();
-  await vi.advanceTimersByTimeAsync(expiresAt * 1000 - Date.now());
+  await vi.advanceTimersByTimeAsync(registered.expiresAt * 1000 - Date.now());
   expect(copy()).toBeNull();
   peopleChanged();
   await vi.advanceTimersByTimeAsync(300);

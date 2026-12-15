@@ -253,6 +253,9 @@ export function showMentionInviteDialog(params: {
           const made = await createInvite(request, current, address, chosen.name, confirmedAdmin, {
             placeholder: true,
           });
+          if (modal.settled) {
+            return;
+          }
           if (!made.profileId) {
             throw new Error("This Gateway cannot mention invitees yet. Update it and try again.");
           }
