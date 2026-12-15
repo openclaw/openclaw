@@ -353,26 +353,31 @@ describe("scripts/test-group-report", () => {
     expect(comparison.runs).toHaveLength(configs.length);
   });
 
-  it("retains same-named imported reports in grouped comparisons", () => {
-    const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
-    const inputs = ["first", "second"].map((directory, index) => {
-      const file = path.join(root, directory, "unit.json");
-      writeJson(file, {
-        testResults: [testResult("src/example.test.ts", [0, (index + 1) * 100], [["fixture", 1]])],
+  it.each(["unit.json", "unit.config.ts.json"])(
+    "retains colliding imported report %s in grouped comparisons",
+    (secondName) => {
+      const root = makeTempDir(tempDirs, "openclaw-test-group-report-");
+      const inputs = ["first", "second"].map((directory, index) => {
+        const file = path.join(root, directory, index === 0 ? "unit.json" : secondName);
+        writeJson(file, {
+          testResults: [
+            testResult("src/example.test.ts", [0, (index + 1) * 100], [["fixture", 1]]),
+          ],
+        });
+        return file;
       });
-      return file;
-    });
-    const output = path.join(root, "output.json");
-    const result = runReportCli([
-      ...inputs.flatMap((input) => ["--report", input]),
-      "--output",
-      output,
-    ]);
-    expect(result.status, result.stderr).toBe(0);
-    const report = JSON.parse(fs.readFileSync(output, "utf8"));
-    expect(report.configs).toHaveLength(2);
-    expect(buildGroupedTestComparison({ before: report, after: report }).files).toHaveLength(2);
-  });
+      const output = path.join(root, "output.json");
+      const result = runReportCli([
+        ...inputs.flatMap((input) => ["--report", input]),
+        "--output",
+        output,
+      ]);
+      expect(result.status, result.stderr).toBe(0);
+      const report = JSON.parse(fs.readFileSync(output, "utf8"));
+      expect(report.configs).toHaveLength(2);
+      expect(buildGroupedTestComparison({ before: report, after: report }).files).toHaveLength(2);
+    },
+  );
 
   it("aggregates file durations by group and config", () => {
     const report = buildGroupedTestReport({

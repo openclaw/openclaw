@@ -998,7 +998,7 @@ async function main() {
   for (const { reportPath, label } of withUniqueLabels(
     args.reports.map((reportPath) => ({
       reportPath,
-      label: path.basename(reportPath).replace(/\.json$/u, ""),
+      label: normalizeConfigLabel(path.basename(reportPath).replace(/\.json$/u, "")),
     })),
   )) {
     runEntries.push({
