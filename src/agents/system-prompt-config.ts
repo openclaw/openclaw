@@ -7,6 +7,7 @@ import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { buildTtsSystemPromptHintAsync } from "../tts/tts-settings.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { resolveMainSessionDelegationMode } from "./delegation-guidance.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
@@ -42,11 +43,24 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   } = params;
   const agentId = explicitAgentId ?? (tools ? params.runtimeInfo?.agentId : undefined);
   if (tools) {
-    renderParams.toolNames = tools.map((tool) => tool.name);
+    renderParams.toolNames = [];
+    renderParams.directMcpToolNames = [];
     renderParams.messageTool = tools.find((tool) => tool.name.trim().toLowerCase() === "message");
     const byServer = new Map<string, string>();
     for (const tool of tools) {
-      const mcp = classifyAgentToolSource(tool).mcp;
+      const { source, mcp } = classifyAgentToolSource(tool);
+      if (source !== "mcp") {
+        renderParams.toolNames.push(tool.name);
+        continue;
+      }
+      if (!isAgentToolExecutionAvailable(tool)) {
+        continue;
+      }
+      if (renderParams.capabilityToolNames) {
+        renderParams.directMcpToolNames.push(tool.name);
+      } else {
+        renderParams.toolNames.push(tool.name);
+      }
       const server = mcp?.serverName?.trim();
       const instructions = mcp?.instructions?.trim();
       if (!server || !instructions || byServer.has(server)) {

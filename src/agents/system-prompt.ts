@@ -191,6 +191,7 @@ export type AgentSystemPromptParams = {
   toolSchemaDirectoryPrompt?: string;
   workerPlacement?: boolean;
   deferredToolsDirectlyCallable?: boolean;
+  directMcpToolNames?: string[];
   mcpServerInstructions?: readonly McpServerInstruction[];
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
@@ -252,6 +253,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     promptSurface,
     acpSpawnRuntimeEnabled,
   });
+  for (const name of normalizeUniqueStringEntries(params.directMcpToolNames).toSorted()) {
+    toolLines.push(`- ${name}`);
+  }
   const toolSchemaDirectoryPrompt = params.toolSchemaDirectoryPrompt?.trim();
   const renderOpenClawToolWorkflowHints =
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
@@ -282,9 +286,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       .filter(([, value]) => Boolean(value)),
   ) as Partial<Record<ProviderSystemPromptSectionId, string>>;
   const isMinimal = promptMode === "minimal";
-  const hasTools = availableTools.size > 0 || promptSurface === "cli_backend";
-  const includeToolGuidance =
-    !isMinimal || hasTools || toolLines.length > 0 || Boolean(toolSchemaDirectoryPrompt);
+  const hasTools =
+    availableTools.size > 0 || toolLines.length > 0 || promptSurface === "cli_backend";
+  const includeToolGuidance = !isMinimal || hasTools || Boolean(toolSchemaDirectoryPrompt);
   const ownerDisplay = params.ownerDisplay === "hash" ? "hash" : "raw";
   const ownerLine = isMinimal
     ? undefined

@@ -219,14 +219,25 @@ describe("embedded system prompt MCP server instructions", () => {
       async ({ tools }) => {
         const initial = await buildAttemptSystemPrompt({
           isRawModelRun: false,
-          embeddedSystemPrompt: { workspaceDir: "/workspace", tools },
+          embeddedSystemPrompt: {
+            workspaceDir: "/workspace",
+            tools,
+            promptMode: "minimal",
+            capabilityToolNames: [],
+          },
           transformSystemPrompt: (value) => value,
         });
+        expect(initial.systemPrompt).toContain(`- ${tools[0]?.name}`);
         expect(initial.systemPrompt).toContain("Leaked guidance.");
 
         const revoked = await buildAttemptSystemPrompt({
           isRawModelRun: false,
-          embeddedSystemPrompt: { workspaceDir: "/workspace", tools: [] },
+          embeddedSystemPrompt: {
+            workspaceDir: "/workspace",
+            tools: [],
+            promptMode: "minimal",
+            capabilityToolNames: [],
+          },
           transformSystemPrompt: (value) => value,
         });
         const refreshed = revoked.refreshSystemPrompt(initial.systemPrompt);
