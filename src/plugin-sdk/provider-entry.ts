@@ -13,6 +13,7 @@ import type {
 } from "../plugins/manifest-types.js";
 import { createProviderApiKeyAuthMethod } from "../plugins/provider-api-key-auth.js";
 import {
+  applyProviderManifestModelDefaults,
   buildManifestModelProviderConfig,
   buildSingleProviderApiKeyCatalog,
   readManifestProviderDefaultModelRef,
@@ -322,36 +323,52 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
           const buildProvider = provider.catalog.buildProvider ?? buildManifestProvider;
           catalog = {
             order: "simple",
-            run: (ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> => {
+            run: async (ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> => {
               if (
                 ctx.providerIds !== undefined &&
                 !ctx.providerIds.some((id) => catalogProviderIds.has(id))
               ) {
-                return Promise.resolve(null);
+                return null;
               }
+              const defaults =
+                buildProvider === buildManifestProvider ? ctx.manifestModelDefaults : undefined;
+              let seed: ReturnType<typeof buildManifestProvider> | undefined;
+              const buildCatalogProvider = defaults
+                ? () => (seed = buildManifestProvider())
+                : buildProvider;
+              let result: ProviderCatalogResult;
               if (provider.catalog.liveModelDiscovery) {
-                return buildOpenAICompatibleProviderCatalog({
+                result = await buildOpenAICompatibleProviderCatalog({
                   ctx,
                   providerId,
                   providerAliases: [...(provider.aliases ?? []), ...(provider.hookAliases ?? [])],
-                  buildProvider,
+                  buildProvider: buildCatalogProvider,
                   discoveryMode: provider.catalog.discoveryMode,
                   ...(provider.catalog.allowExplicitBaseUrl ? { allowExplicitBaseUrl: true } : {}),
                   ...(provider.catalog.liveModelDiscovery === true
                     ? {}
                     : { modelDiscovery: provider.catalog.liveModelDiscovery }),
                 });
+              } else {
+                const run = () =>
+                  buildSingleProviderApiKeyCatalog({
+                    ctx,
+                    providerId,
+                    buildProvider: buildCatalogProvider,
+                    ...(provider.catalog.allowExplicitBaseUrl
+                      ? { allowExplicitBaseUrl: true }
+                      : {}),
+                  });
+                result = await (provider.catalog.discoveryMode === "strict"
+                  ? runLiveProviderCatalog({ providerId, run })
+                  : run());
               }
-              const run = () =>
-                buildSingleProviderApiKeyCatalog({
-                  ctx,
-                  providerId,
-                  buildProvider,
-                  ...(provider.catalog.allowExplicitBaseUrl ? { allowExplicitBaseUrl: true } : {}),
-                });
-              return provider.catalog.discoveryMode === "strict"
-                ? runLiveProviderCatalog({ providerId, run })
-                : run();
+              return defaults && result && "provider" in result
+                ? {
+                    ...result,
+                    provider: applyProviderManifestModelDefaults(result.provider, defaults, seed),
+                  }
+                : result;
             },
           };
         }
@@ -371,9 +388,18 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
             : manifestStaticProvider
               ? {
                   order: "simple",
-                  run: async () => ({
-                    provider: await manifestStaticProvider(),
-                  }),
+                  run: async (ctx) => {
+                    const defaults =
+                      manifestStaticProvider === buildManifestProvider
+                        ? ctx.manifestModelDefaults
+                        : undefined;
+                    return {
+                      provider: applyProviderManifestModelDefaults(
+                        await manifestStaticProvider(),
+                        defaults,
+                      ),
+                    };
+                  },
                 }
               : undefined;
         api.registerProvider({
