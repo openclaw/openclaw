@@ -90,12 +90,7 @@ function createFixedThreadRequest(threadId: string, methods: string[]) {
 }
 
 const PREFLIGHT_METHODS = ["config/read", "configRequirements/read"];
-const COLD_RESUME_METHODS = [
-  ...PREFLIGHT_METHODS,
-  "thread/read",
-  "thread/resume",
-  "thread/inject_items",
-];
+const COLD_RESUME_METHODS = [...PREFLIGHT_METHODS, "thread/read", "thread/resume"];
 const WARM_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
   "thread/start",
@@ -103,7 +98,6 @@ const WARM_RESUME_METHODS = [
   "thread/read",
   "thread/unsubscribe",
   "thread/resume",
-  "thread/inject_items",
 ];
 const START_THEN_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
@@ -967,7 +961,11 @@ describe("Codex app-server thread lifecycle bindings", () => {
         threadId: `thread-warm-${denied}-deny`,
         lifecycle: { action: "resumed" },
       });
-      expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(
+        denied === "ask_user"
+          ? [...WARM_RESUME_METHODS, "thread/inject_items"]
+          : WARM_RESUME_METHODS,
+      );
       const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
       expect(resumeParams).toMatchObject({ config: expected });
       if (denied === "ask_user") {
@@ -1269,7 +1267,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         return respond(method);
       });
-      const starting = fixture.start();
+      const starting = fixture.start({ developerInstructions: "updated policy" });
       const settledStart = Promise.allSettled([starting]);
       let mutation: Promise<unknown> | undefined;
       try {
@@ -1558,7 +1556,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
       lifecycle: { action: "resumed" },
     });
     expect(resumed.liveThreadConfigFingerprint).not.toBe(started.liveThreadConfigFingerprint);
-    expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...WARM_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
     expect(resumeParams).toMatchObject({
       developerInstructions: expect.stringContaining(
@@ -2723,7 +2724,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1] as
       | Record<string, unknown>
       | undefined;
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(resumeParams?.model).toBe("openai/gpt-oss-20b");
     expect(resumeParams?.modelProvider).toBe("lmstudio");
     expect(binding.threadId).toBe("thread-existing");
@@ -3344,7 +3348,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
       },
     });
 
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toEqual(
       expect.objectContaining({
         config: {
