@@ -193,14 +193,13 @@ export function createSessionProjectTool(
             return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
           }
           if (workError instanceof ProjectMoveDeclinedError) {
-            if (workError.reason && workError.reason !== "project-unavailable") {
+            if (workError.reason === "project-unavailable") {
+              return "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.";
+            }
+            if (workError.reason) {
               return `This conversation didn’t move. ${BLOCKER_NEXT_STEP[workError.reason]} before asking to move again.`;
             }
-            const outcome =
-              workError.reason === "project-unavailable"
-                ? "This conversation didn’t move because that project isn’t available."
-                : "This conversation didn’t move.";
-            return outcome + " Send a message here to continue where you are.";
+            return "This conversation didn’t move. Send a message here to continue where you are.";
           }
           return "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.";
         },

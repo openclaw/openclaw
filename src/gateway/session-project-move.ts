@@ -160,7 +160,7 @@ export async function moveSessionIntoProject(params: {
       }
       const projectRoot = await resolveSessionProjectRootForRecord(project, true);
       if (!projectRoot.ok) {
-        throw new ProjectMoveDeclinedError(projectRoot.error.message);
+        throw new ProjectMoveDeclinedError(projectRoot.error.message, "project-unavailable");
       }
       const oldFiles = await prepareSessionFileWorkspace(
         cfg,

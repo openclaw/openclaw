@@ -166,7 +166,13 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
       const commitWorkspace = workspaceCommit.commitPreparedSessionWorkspace;
       using commit = vi.spyOn(workspaceCommit, "commitPreparedSessionWorkspace");
       const notices: string[][] = [];
-      for (const outcome of ["moved", "declined", "unknown", "terminal"] as const) {
+      for (const outcome of [
+        "moved",
+        "declined",
+        "unknown",
+        "terminal",
+        "missing-checkout",
+      ] as const) {
         continuation.mockClear();
         commit.mockClear();
         if (outcome === "unknown") {
@@ -202,6 +208,12 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
               )
             : undefined;
         const projectId = outcome === "declined" ? "unavailable-project" : project.id;
+        const missingCheckout =
+          outcome === "missing-checkout" ? await fs.realpath(repository) : undefined;
+        if (missingCheckout) {
+          // Keep the registration; make only the registered checkout path unavailable.
+          await fs.rename(repository, path.join(state.root, "relocated-project"));
+        }
         const prompt = `Move this conversation into the sample project (${outcome}).`;
         let moveRequests = 0;
         providerReplies.reply = (body, response) => {
@@ -248,7 +260,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         notices.push(readNotice(history));
         expect(history.sessionId).toBe(sessionId);
         const recordedBinding = loadSessionEntryReadOnly(target)?.projectId;
-        const didNotMove = outcome === "declined" || outcome === "terminal";
+        const didNotMove = outcome !== "moved" && outcome !== "unknown";
         expect(recordedBinding).toBe(didNotMove ? undefined : project.id);
         expect(moveRequests).toBe(1);
         expect(commit).toHaveBeenCalledTimes(didNotMove ? 0 : 1);
@@ -293,7 +305,9 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
                   ? "Project unavailable-project is not available to you; nothing was moved."
                   : outcome === "terminal"
                     ? `${terminalDiagnostic} Finish that work, then move again; nothing was stopped or moved.`
-                    : terminalDiagnostic,
+                    : missingCheckout
+                      ? `project ${project.id} is unavailable (project path does not exist: ${missingCheckout}); update the agent workspace path or re-register the project`
+                      : terminalDiagnostic,
             }),
           );
         }
@@ -303,12 +317,15 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
           "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.",
         ],
         [
-          "This conversation didn’t move because that project isn’t available. Send a message here to continue where you are.",
+          "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.",
         ],
         [
           "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.",
         ],
         ["This conversation didn’t move. Close its open terminal before asking to move again."],
+        [
+          "This conversation didn’t move because that project isn’t available. Choose another project, or ask whoever manages this one to make it available.",
+        ],
       ]);
     },
     { tools: { profile: "minimal", alsoAllow: ["session_project"] } },
