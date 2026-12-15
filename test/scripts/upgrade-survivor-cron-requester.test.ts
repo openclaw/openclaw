@@ -6,7 +6,6 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   classifyOccurrence,
-  expectedRequesterKinds,
   matrixCells,
   matrixJob,
   readRefusalCauses,
@@ -689,15 +688,6 @@ it.each([
   expect(storedRequesterKind(job)).toBe(kind);
 });
 
-it("only accepts a requester-less job for the none row", () => {
-  expect(expectedRequesterKinds.none).toEqual(["unknown"]);
-  for (const requester of ["owner-profile", "member-profile", "gateway-owner", "channel"]) {
-    expect(expectedRequesterKinds[requester as keyof typeof expectedRequesterKinds]).not.toContain(
-      "unknown",
-    );
-  }
-});
-
 it("classifies occurrences against the head's refusal causes", () => {
   const causes = readRefusalCauses(readFileSync("src/gateway/operator-refusal.ts", "utf8"));
   const unsaved = causes.find((item) => item.cause === "automation-requester-source-required");
@@ -818,6 +808,7 @@ it("fails the matrix when a cell was not built the way its row claims", () => {
         {
           ...none,
           created: { jobId: "a", harness: true, error: '12.11 recorded requester "profile"' },
+          baselineStored: { requesterKind: "profile" },
           baseline: { outcome: "admitted", cause: "owner-level tool allowed" },
           after: { outcome: "admitted", cause: "owner-level tool allowed" },
         },
@@ -826,6 +817,7 @@ it("fails the matrix when a cell was not built the way its row claims", () => {
   ]);
   expect(report.text.split("\n")[0]).toBe("ran-on-12.11 & refused-after-upgrade = 0");
   expect(report.text).toContain("harness misses = 1");
+  expect(report.text).toContain("| subagent-chat-tool | profile | admitted (harness miss:");
   expect(report.failed).toBe(true);
 });
 

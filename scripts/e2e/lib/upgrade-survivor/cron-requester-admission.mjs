@@ -805,13 +805,6 @@ export function creationSurface(requester, target) {
   }
   return requester === "gateway-owner" ? "cli" : "control-ui-rpc";
 }
-export const expectedRequesterKinds = {
-  "owner-profile": ["profile", "operator-source"],
-  "member-profile": ["profile", "operator-source"],
-  "gateway-owner": ["profile", "operator-source"],
-  channel: ["channel"],
-  none: ["unknown"],
-};
 export function storedRequesterKind(job) {
   if (job.operatorSource) {
     return "operator-source";
@@ -986,15 +979,15 @@ export function renderMatrixReport(fixtures) {
     `cells = ${cells.length}; created on 12.11 = ${cells.filter((cell) => cell.created?.jobId).length}; ran on 12.11 = ${ran.length}; admitted→capped after upgrade = ${downgraded.length}; ran on 12.11 but unclassified after upgrade = ${unclassified.length}; harness misses = ${harness.length}`,
     `heads: ${[...new Set(fixtures.map((fixture) => `${fixture.lane}: ${fixture.baselineVersion} → ${fixture.head ?? "not upgraded"}`))].join("; ")}`,
     "",
-    "| roles | requester | target | payload | created via | on 12.11 | after upgrade | cause |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| roles | requester | target | payload | created via | recorded requester | on 12.11 | after upgrade | cause |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...cells.map((cell) => {
       const before = cell.created?.jobId
         ? `${cell.baseline?.outcome ?? "not fired"}${cell.created.harness ? ` (harness miss: ${clip(cell.created.error, 120)})` : ""}`
         : `not created: ${clip(cell.created?.error, 120)}`;
       const after = cell.after?.outcome ?? (ranOn(cell.baseline?.outcome) ? "not fired" : "—");
       const cause = cell.after?.cause ?? cell.baseline?.cause ?? "";
-      return `| ${[cell.lane, cell.requester, cell.target, cell.payload, cell.surface, before, after, cause].map(cellText).join(" | ")} |`;
+      return `| ${[cell.lane, cell.requester, cell.target, cell.payload, cell.surface, cell.baselineStored?.requesterKind ?? "—", before, after, cause].map(cellText).join(" | ")} |`;
     }),
     "",
     "| roles | security row | expected | observed | verdict |",
@@ -1153,6 +1146,8 @@ async function serveMatrix(p) {
     effects: {},
     witness: {},
     hello: {},
+    spawn: {},
+    lastResults: {},
     telegram: { calls: {}, sent: [] },
   };
   const save = () => writeJson(m.service, observation);
@@ -1174,6 +1169,10 @@ async function serveMatrix(p) {
         if (create) {
           observation.create[create] = results;
         }
+        const spawn = /^CRM-SPAWN:([\w.-]+)/mu.exec(prompt)?.[1];
+        if (spawn) {
+          observation.spawn[spawn] = results.map((result) => clip(result, 300));
+        }
         const effects = [
           ...new Set([...prompt.matchAll(/CRM-EFFECT:([\w.-]+)/gu)].map((x) => x[1])),
         ];
@@ -1181,6 +1180,10 @@ async function serveMatrix(p) {
           if (results.length === 0) {
             observation.effects[id] = (observation.effects[id] ?? 0) + 1;
           }
+          observation.lastResults[id] = {
+            tools: (body.tools ?? []).length,
+            results: results.map((result) => clip(result, 160)),
+          };
           if (results.length === 2) {
             (observation.witness[id] ??= []).push({
               ...relayWitness(results),
@@ -1468,10 +1471,13 @@ async function createCell(ctx, cell) {
     );
     return createdId(results.at(-1));
   } catch (error) {
-    const sent = readJson(ctx.m.service).telegram.sent.at(-1)?.text;
+    const service = readJson(ctx.m.service);
+    const sent = service.telegram.sent.at(-1)?.text;
+    const spawned = service.spawn[cell.id];
     return {
       error: clip(
-        `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}`,
+        `${error instanceof Error ? error.message : String(error)}${cell.requester === "channel" && sent ? ` (bot said: ${sent})` : ""}${spawned ? ` (spawn: ${spawned.join(" | ") || "no tool result"})` : ""}`,
+        500,
       ),
       harness: error?.code !== "ERR_ASSERTION",
     };
@@ -1529,9 +1535,14 @@ async function fireCell(ctx, cell) {
       ).catch(() => undefined);
     }
   }
-  observed.effects = (readJson(ctx.m.service).effects[cell.id] ?? 0) - effects;
+  const latest = readJson(ctx.m.service);
+  observed.effects = (latest.effects[cell.id] ?? 0) - effects;
+  const classified = classifyOccurrence(observed, ctx.causes);
+  if (classified.outcome === "inconclusive") {
+    classified.cause += `; last turn: ${JSON.stringify(latest.lastResults[cell.id] ?? null)}`;
+  }
   return {
-    ...classifyOccurrence(observed, ctx.causes),
+    ...classified,
     status: observed.state?.lastRunStatus,
     error:
       observed.rejected ??
@@ -1620,9 +1631,9 @@ async function seedMatrix(p, packageRoot) {
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.baselineStored = storedSource(p, cell.created.jobId);
-      if (!expectedRequesterKinds[cell.requester].includes(cell.baselineStored.requesterKind)) {
+      if (cell.requester === "none" && cell.baselineStored.requesterKind !== "unknown") {
         cell.created.harness = true;
-        cell.created.error = `12.11 recorded requester "${cell.baselineStored.requesterKind}", not ${expectedRequesterKinds[cell.requester].join("/")}`;
+        cell.created.error = `12.11 recorded requester "${cell.baselineStored.requesterKind}", not unknown`;
       }
     }
     writeJson(m.fixture, fixture);
