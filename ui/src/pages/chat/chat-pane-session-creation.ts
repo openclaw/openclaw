@@ -1,10 +1,11 @@
+import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive-hold.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
-import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -18,22 +19,26 @@ import {
   resolveAgentIdFromSessionKey,
   resolveUiSessionNavigationParentKey,
 } from "../../lib/sessions/session-key.ts";
+import { canOpenModelProviderSettings } from "../model-providers/settings-action-access.ts";
 import { pluginDetailLocation } from "../plugins/detail-tabs.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { canContinueBillingFailure } from "./chat-billing-recovery.ts";
+import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import type { bindChatPaneRunRecovery } from "./chat-pane-run-recovery.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
   resolveChatAgentId,
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
-/** Creates or resets a conversation while guarding its asynchronous ownership. */
 registerSessionOrganizationSharedEnglish();
 
 export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentation {
@@ -43,8 +48,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected async continueCatalogSession(key: CatalogSessionKey) {
     const scope = this.captureConnectionScope();
-    // Attachments count as composed content: an image-only continuation must
-    // send, not silently no-op while the send button looks live.
     if (!scope || !this.history.catalogSession?.canContinue) {
       return;
     }
@@ -68,8 +71,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       resolveChatAgentId(state) === sourceAgentId;
     state.chatSending = true;
     try {
-      const { continueCapturedCatalogSession } =
-        await import("./chat-pane-catalog-continuation.runtime.ts");
+      const { continueCapturedCatalogSession } = await retryControlUiImport(
+        () => import("./chat-pane-catalog-continuation.runtime.ts"),
+      );
       await continueCapturedCatalogSession({
         state,
         client,
@@ -87,8 +91,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         state.lastError = formatUiError(error);
       }
     } finally {
-      // Loading and handoff can yield to a newer continuation or scoped send.
-      // Only the captured token may release its own unscoped sending flag.
       if (this.activeCatalogContinuation === continuation) {
         this.activeCatalogContinuation = null;
         if (state.chatSendingScopeKey == null && state.chatSending) {
@@ -100,7 +102,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected catalogComposerReason(catalogKey: CatalogSessionKey | null) {
     const { catalogHost, catalogLoading, catalogSession } = this.history;
-    // Avoid flashing view-only while metadata loads; failed lookups still explain the gate.
     if (!catalogKey || catalogLoading || catalogSession?.canContinue === true) {
       return null;
     }
@@ -113,7 +114,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     if (catalogSession?.continuationUnavailableReason) {
       return { text: catalogSession.continuationUnavailableReason };
     }
-    // Archivable local Codex rows withhold continuation only when supervision is off.
     if (catalogKey.catalogId !== "codex" || catalogSession?.canArchive !== true) {
       return { text: t("chat.catalog.unsupportedViewOnly") };
     }
@@ -191,8 +191,6 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       };
     }
     if (this.state && this.isCurrentSessionArchivePending(this.state)) {
-      // Inside the Undo window nothing was sent, so Unarchive cancels the held archive
-      // like the notice's Undo. Once the archive is sending, it waits for the outcome.
       const sessionKey = params.selectedSession?.key ?? params.sessionKey;
       return {
         kind: "composer-replacement" as const,
@@ -225,15 +223,69 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     return params.onModelSetup ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
-  /** Failure recovery for the visible run; "Start a new session" uses this owner's creation path. */
+  /** General recovery opens a fresh composer; harness updates keep their existing creation path. */
   protected runRecoveryActions(
-    state: Parameters<typeof createChatPaneRunRecoveryActions>[0],
-    options: Omit<Parameters<typeof createChatPaneRunRecoveryActions>[1], "onStartNewSession">,
+    state: ChatPageHost,
+    options: Omit<
+      Parameters<typeof bindChatPaneRunRecovery>[2],
+      "isCurrent" | "canContinue" | "readConfirmedModel"
+    > & {
+      isCurrentAgent: () => boolean;
+      sessionId?: string;
+      cachedSessionStatePending: () => boolean;
+      isArchived: () => boolean;
+    },
   ) {
-    return createChatPaneRunRecoveryActions(state, {
-      ...options,
-      onStartNewSession: (summary) => this.createSession(summary),
-    });
+    const selected = () => selectedChatSessionRow(state);
+    const isCurrent = () =>
+      options.isCurrentAgent() &&
+      !hasDirectSessionRun(state) &&
+      selected()?.sessionId === options.sessionId;
+    const readConfirmedModel = () =>
+      state.chatModelSwitchPromises[state.sessionKey] || options.cachedSessionStatePending()
+        ? undefined
+        : selected();
+    const canContinue = () => {
+      const row = selected();
+      return (
+        !options.isArchived() &&
+        row?.sharingRole !== "viewer" &&
+        !row?.sendDisabledReason &&
+        !row?.providerReview &&
+        this.context.placementStartup.get(state.sessionKey) === null &&
+        readSessionMethodAccess(this.context.gateway.snapshot, {
+          method: "chat.send",
+          requiredScope: "operator.write",
+          sessionScope: true,
+          session: row,
+        }).allowed
+      );
+    };
+    return {
+      ...readFailedReply()?.bindChatPaneRunRecovery(
+        state,
+        this.context,
+        { ...options, isCurrent, canContinue, readConfirmedModel },
+        options.canSend &&
+          !this.sessionCreation.creatingIncognito &&
+          !this.sessionCreation.creatingHarnessUpdate
+          ? this.createSession
+          : undefined,
+      ),
+      hasFreeTierFailureRecovery: (notice: RunFailureNotice) =>
+        Boolean(
+          options.openFailureModelPicker ||
+          (isCurrent() &&
+            !state.chatRunId &&
+            state.chatStream == null &&
+            ((options.modelSettingsAgentId &&
+              canOpenModelProviderSettings(this.context.gateway.snapshot)) ||
+              (options.canSend &&
+                options.canRetry !== false &&
+                canContinueBillingFailure(notice, readConfirmedModel()) &&
+                canContinue()))),
+        ),
+    };
   }
 
   protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
@@ -296,42 +348,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     this.sessionCreation.creatingHarnessUpdate = harnessUpdateSummary !== undefined;
     const signal = this.headerSessionMutationAbortController.signal;
     try {
-      const { createCapturedChatSession, createHarnessUpdateSession } =
-        await import("./chat-pane-session-operations.runtime.ts");
-      if (harnessUpdateSummary !== undefined) {
-        const access = readCreateAccess();
-        if (!access.allowed) {
-          if (isCurrent()) {
-            setChatError(state, access.reason);
-          }
-          return false;
-        }
-        // The composer's model, not the roster row: incognito chats are not in the roster.
-        const selection = resolveChatModelSelectValues({
-          activeSession: selectedChatSessionRow(state),
-          agentDefaultModel: state
-            .readChatAgentsList()
-            ?.agents.find((row) => row.id === createParams.agentId)?.model?.primary,
-          modelOverrides: state.sessions.state.modelOverrides,
-          sessionKey: previousSessionKey,
-          sessionsResult: state.sessionsResult ?? null,
-          chatModelCatalog: state.chatModelCatalog,
-          modelSelectionPolicy: state.chatModelSelectionPolicy,
-        });
-        return await createHarnessUpdateSession(
-          {
-            agentId: createParams.agentId,
-            sourceSessionKey: previousSessionKey,
-            model: selection.currentOverride || selection.defaultModel || undefined,
-            create: sessions.createResult,
-            open: (key) => this.onPaneSessionChange?.(this.paneId, key),
-            signal,
-            isCurrent: () =>
-              isCurrent() && state.sessionKey === previousSessionKey && canCreateChatSession(state),
-          },
-          harnessUpdateSummary,
-        );
-      }
+      const { createCapturedChatSession } = await retryControlUiImport(
+        () => import("./chat-pane-session-operations.runtime.ts"),
+      );
       return await createCapturedChatSession({
         state,
         context,
@@ -340,6 +359,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         expiredIncognito,
         preservesBoard,
         createParams,
+        harnessUpdateSummary,
         readCreateAccess,
         signal,
         isCurrent,

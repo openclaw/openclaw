@@ -4,7 +4,6 @@ import fsp from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
@@ -17,13 +16,17 @@ import { extractErrorCode, hasErrnoCode, isMissingPathError } from "../infra/err
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { resolveRuntimeDeployEntrypointUrl } from "../infra/runtime-process-url.js";
-import { resolveRuntimeArgs, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import {
+  resolveRuntimeDeployEntrypointUrl,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { spawnCommand, withCommandProcessScope } from "../process/exec-spawn.js";
 import { withWorkspaceNeutralProcessExecution } from "../process/process-execution-witness.js";
+import { supportsNodeWorkerProcessOwner } from "../process/supervisor/service-child-protocol.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
   extractWorkerBundleArchive,
@@ -97,9 +100,7 @@ async function readErrorResponseCode(response: IncomingMessage): Promise<string>
       if (isRecord(details) && details.error === "transfer_in_progress") {
         return "TRANSFER_IN_PROGRESS";
       }
-    } catch {
-      // Proxy errors need not carry the Gateway's structured busy response.
-    }
+    } catch {}
   }
   return `HTTP_${response.statusCode ?? 0}`;
 }
@@ -192,7 +193,6 @@ async function acquireBundle(
       const root = await fsSafeRoot(packageRoot);
       opened = await root.open(workerBundleArchiveRelativePath(params.input.archive.sha256));
     } catch (error) {
-      // The current package is authoritative preparation; older runtimes are optional cache sources.
       if (
         !(error instanceof FsSafeError) ||
         (packageRoot === params.packageRoot && error.code !== "not-found")
@@ -202,7 +202,6 @@ async function acquireBundle(
     }
     if (opened) {
       try {
-        // Root.open pins a contained regular file; its streaming API does not enforce maxBytes.
         if (
           opened.stat.size !== params.input.archive.bytes ||
           opened.stat.size > MAX_WORKER_BUNDLE_ARCHIVE_BYTES
@@ -261,7 +260,6 @@ async function downloadBundle(params: BundleDownloadParams): Promise<"archive" |
   let noProgressFailures = 0;
   for (;;) {
     params.signal?.throwIfAborted();
-    // A reset after the final bytes needs whole-file verification, not a Range past EOF.
     if (representationPrepared && offset === archive.bytes) {
       break;
     }
@@ -327,7 +325,6 @@ async function downloadBundle(params: BundleDownloadParams): Promise<"archive" |
           }
           const start = status === 200 ? 0 : offset;
           if (status === 200) {
-            // A proxy may ignore Range. Never append a full response to the retained prefix.
             await fsp.rm(params.destination, { force: true });
           }
           if (Number(response.headers["content-length"]) !== archive.bytes - start) {
@@ -362,7 +359,6 @@ async function downloadBundle(params: BundleDownloadParams): Promise<"archive" |
             throw statError;
           },
         );
-        // Replayed bytes from a proxy ignoring Range do not count as retained progress.
         noProgressFailures = retainedBytes > offset ? 0 : noProgressFailures + 1;
         offset = retainedBytes;
       }
@@ -385,7 +381,6 @@ async function readReceipt(bundleDir: string): Promise<WorkerAdmissionHandshake 
     ) as unknown;
     return validateWorkerAdmissionHandshake(raw) ? raw : undefined;
   } catch (error) {
-    // Missing or malformed cache receipts are repaired by the next installation.
     if (!isMissingPathError(error) && !(error instanceof SyntaxError)) {
       log.warn(
         "Worker bundle receipt read failed; treating installation as missing. Check node-host storage permissions and disk health.",
@@ -421,7 +416,6 @@ async function validateInstalledBundle(
     const entry = await fsp.realpath(path.join(root, WORKER_BUNDLE_ENTRY_PATH));
     return isPathInside(root, entry) && (await fsp.stat(entry)).isFile();
   } catch (error) {
-    // Invalid inventory is regenerable; filesystem failures still need a diagnostic.
     const errorCode = extractErrorCode(error);
     if (errorCode && !isMissingPathError(error)) {
       log.warn(
@@ -494,13 +488,11 @@ export class NodeWorkerBundleInstaller {
       this.#foreground++;
       this.#prefetch?.abort(new Error("worker bundle prefetch yielded to a session"));
     }
-    // One namespace owns every staging sibling, so serialize it before sweeping crash residue.
     const key = input.gatewayNamespace;
     const bundlesRoot = path.join(this.#root, key, "bundles");
     const destination = path.join(bundlesRoot, input.build.bundleHash);
     try {
       params.signal?.throwIfAborted();
-      // Share read-only checks after prewarm; downloads and child execution keep caller custody.
       if (!input.prefetch && this.#prewarmedBundles.has(destination)) {
         const validationBuild = input.build;
         const validationDestination = destination;
@@ -518,7 +510,6 @@ export class NodeWorkerBundleInstaller {
         try {
           valid = await pending.result;
         } finally {
-          // Installed files remain mutable: only overlapping readers share this scan.
           if (this.#pendingValidations.get(key) === pending) {
             this.#pendingValidations.delete(key);
           }
@@ -530,11 +521,9 @@ export class NodeWorkerBundleInstaller {
           return input.build;
         }
       }
-      // New callers must queue behind this possible replacement, not join an earlier read.
       this.#pendingValidations.delete(key);
       return await this.#operations.enqueue(key, async () => {
         params.signal?.throwIfAborted();
-        // Prefetch never repairs or activates an existing bundle; the session owns that work.
         if (input.prefetch) {
           try {
             await fsp.lstat(destination);
@@ -593,7 +582,6 @@ export class NodeWorkerBundleInstaller {
             );
             if (input.prefetch) {
               params.signal?.throwIfAborted();
-              // No extraction or native execution: foreground cancellation only drains I/O.
               await replaceNodeWorkerDirectory(destination, operationRoot, "bundle", params.signal);
               return input.build;
             }
@@ -627,26 +615,29 @@ export class NodeWorkerBundleInstaller {
         if (input.bundlePrewarm) {
           const prewarmSignal = params.signal;
           if (!this.#prewarmedBundles.has(destination)) {
-            const entry = resolveRuntimeDeployEntrypointUrl("worker", destination);
+            const entries = [resolveRuntimeDeployEntrypointUrl("worker", destination)];
+            if (supportsNodeWorkerProcessOwner()) {
+              entries.unshift(resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"));
+            }
             const prewarmStarted = performance.now();
             try {
-              // Prewarm receives only the runtime bundle, never a workspace assignment.
               await withWorkspaceNeutralProcessExecution(() =>
                 withCommandProcessScope(async () => {
-                  await spawnCommand(
-                    [
-                      process.execPath,
-                      ...resolveRuntimeArgs(),
-                      fileURLToPath(entry),
-                      "--internal-worker-prewarm",
-                    ],
-                    {
-                      cwd: destination,
-                      preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
-                      timeout: WORKER_PREWARM_TIMEOUT_MS,
-                      maxBuffer: 1024 * 1024,
-                    },
-                  );
+                  for (const entry of entries) {
+                    await spawnCommand(
+                      [
+                        process.execPath,
+                        ...resolveRuntimeWorkerArgv(entry),
+                        "--internal-worker-prewarm",
+                      ],
+                      {
+                        cwd: destination,
+                        preparedEnv: resolveRuntimeWorkerEnv(entry, this.#workerEnv),
+                        timeout: WORKER_PREWARM_TIMEOUT_MS,
+                        maxBuffer: 1024 * 1024,
+                      },
+                    );
+                  }
                 }, prewarmSignal),
               );
             } catch (error) {

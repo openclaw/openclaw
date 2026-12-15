@@ -6,7 +6,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
-import { gatewayRequest } from "../request-frame.test-support.js";
+import { gatewayHandlerRequest, gatewayRequest } from "../request-frame.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { restartHandlers } from "./restart.js";
@@ -42,9 +42,11 @@ async function invokeHandler(
 ) {
   const respond = vi.fn();
   const handler = expectDefined(restartHandlers[method], "restart handler");
-  await handler({ respond, params, sessionMutationCommitGuard } as unknown as Parameters<
-    typeof handler
-  >[0]);
+  await handler({
+    ...gatewayHandlerRequest(method, params),
+    respond,
+    sessionMutationCommitGuard,
+  } as unknown as Parameters<typeof handler>[0]);
   return respond;
 }
 

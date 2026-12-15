@@ -1,4 +1,3 @@
-// Microsoft Teams monitor tests inject a durable-ingress boundary without ambient state.
 import { vi } from "vitest";
 import type { Mock } from "vitest";
 

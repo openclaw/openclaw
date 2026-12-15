@@ -31,7 +31,6 @@ import { preparePersonalModelAccountSelection } from "./users-model-account-acce
 import { prepareAuthenticatedProfile } from "./users-profile-access.js";
 import { assertValidParams } from "./validation.js";
 
-/** Resolve saved-session grants or capture a new draft's current human authority. */
 export async function resolveChatMetadataReadParams(
   options: GatewayRequestHandlerOptions,
   params: ChatMetadataParams,
@@ -40,9 +39,7 @@ export async function resolveChatMetadataReadParams(
   const { respond, context, client, signal } = options;
   const cfg = context.getRuntimeConfig();
   draftAccountSelection?.assertCurrent();
-  // The requester is checked once here; a started read publishes with this captured profile.
   const requester = await prepareAuthenticatedProfile(options);
-  // A started read publishes even if config changes meanwhile; the next request sees the change.
   const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
     if (!isRequestCurrent()) {
@@ -64,7 +61,6 @@ export async function resolveChatMetadataReadParams(
       respond(false, undefined, requested.error);
       return undefined;
     }
-    // Persisted session state owns account pins; a caller cannot replace them with a draft id.
     const requesterProfileId = requester.profileId;
     const read = await prepareChatMetadataSessionRead({
       cfg,

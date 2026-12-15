@@ -302,7 +302,6 @@ it.each([
       await expect(fs.readFile(targetPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(result.success).toBe(false);
       expect(beforeToolCall).not.toHaveBeenCalled();
-      // The session lists the coding tools; the conversation policy refuses the writers.
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
@@ -432,7 +431,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -1182,7 +1180,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }

@@ -112,6 +112,7 @@ export type SessionTranscriptHydrationWorkerInput = {
   resolvedScope: ResolvedTranscriptReadScope;
   expectedIdentity?: DatabaseFileIdentity;
   afterSeq?: number;
+  messageIdempotencyKey?: string;
   includeEventJson?: boolean;
   compaction?: true;
   limits?: SessionTranscriptContextSelection;

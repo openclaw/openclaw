@@ -5,6 +5,7 @@ import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CronServiceDeps } from "../cron/service/state.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { captureSessionGeneration } from "../sessions/session-notice.js";
@@ -43,20 +44,18 @@ async function shownNoticeRoles(
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
-  // Roles of what chat shows; JSON escapes the notice's quotes, so match its unquoted tail.
   return projectChatDisplayMessages(entries.map((entry) => entry.message))
     .filter((message) => JSON.stringify(message).includes(noticeTail))
     .map((message) => message.role);
 }
 
-async function createNoticeFixture() {
-  // The owner conversation runs on a provider with no usable account, like a signed-out one.
+async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2]) {
   const config = {
     agents: { entries: { main: { model: "openai/gpt-4.1" } } },
     plugins: { enabled: false },
   } as OpenClawConfig;
   setRuntimeConfigSnapshot(config);
-  const { context } = createCronFixture(undefined, config);
+  const { context } = createCronFixture(undefined, config, deps);
   const job = await context.cron.add({
     name: "Health check",
     enabled: true,
@@ -70,8 +69,37 @@ async function createNoticeFixture() {
   const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() }, () => context);
   const enqueueNotice = (text = NOTICE) =>
     resolver.enqueueSessionEvent(text, { agentId: "main", sessionKey: SESSION, jobId: job.id });
-  return { context, job, enqueueNotice };
+  return { context, job, enqueueNotice, resolver };
 }
+
+it("posts a scheduled job's sign-in notice to its owner without starting another model turn", async () => {
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const { context, job, resolver } = await createNoticeFixture({
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      error: "Sign in again.",
+      errorClassification: { kind: "reason", reason: "auth" },
+    }),
+    enqueueSessionEvent: enqueue,
+  });
+  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+  using handoff = vi
+    .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+    .mockImplementation(() => {
+      throw new Error("Sign-in notice started another model turn");
+    });
+  expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+  expect(context.cron.getJob(job.id)?.state).toMatchObject({
+    lastRunStatus: "error",
+    lastErrorReason: "auth",
+  });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+  expect(await shownNoticeRoles(SESSION, "Couldn't sign in to the AI service.")).toEqual([
+    "assistant",
+  ]);
+  expect(handoff).not.toHaveBeenCalled();
+});
 
 it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
   const { enqueueNotice } = await createNoticeFixture();
@@ -81,9 +109,7 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     const receipt = expectDefined(handoff.mock.results[0]?.value, "notice receipt");
     const settled = await receipt.settled;
     expect(settled.status).not.toBe("completed");
-    // Shown once, as the posted notice rather than the turn's input.
     expect(await shownNoticeRoles()).toEqual(["assistant"]);
-    // The failed repair turn recorded no input, so the next turn gets the notice as context.
     expect(peekSystemEvents(SESSION)).toEqual([NOTICE]);
   } finally {
     handoff.mockRestore();
@@ -100,7 +126,6 @@ it.each(["session replaced", "job removed"] as const)(
       sessionKey: SESSION,
       context,
     });
-    // Return the actual captured target after invalidating it, without racing the notice writer.
     const capture = vi
       .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
       .mockResolvedValue(target);

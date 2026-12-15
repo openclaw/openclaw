@@ -38,6 +38,31 @@ private actor VoiceWakeCommandBarrier {
 }
 
 @Suite(.serialized) struct VoiceWakeManagerStateTests {
+    @Test @MainActor func `audio engine stays unallocated until capture is admitted`() async {
+        let manager = VoiceWakeManager()
+        #expect(!manager._test_hasAudioEngine)
+
+        await manager.start()
+        #expect(!manager._test_hasAudioEngine)
+
+        manager.setSuppressed(true, reason: .talk)
+        manager.setEnabled(true)
+        await manager._test_waitForScheduledStart()
+        #expect(manager.statusText == "Paused")
+        #expect(!manager._test_hasAudioEngine)
+
+        manager.discardCaptureForRouteChange()
+        #expect(!manager._test_hasAudioEngine)
+
+        manager.setSuppressed(false, reason: .talk)
+        await manager._test_waitForScheduledStart()
+        #expect(manager.statusText == "Voice Wake isn’t supported on Simulator")
+        #expect(!manager._test_hasAudioEngine)
+
+        manager.stop()
+        #expect(!manager._test_hasAudioEngine)
+    }
+
     @Test @MainActor func `handle recognition callback restarts on error`() async {
         let manager = VoiceWakeManager._test_withoutRestartDelays()
         manager.isEnabled = true
@@ -244,10 +269,14 @@ private actor VoiceWakeCommandBarrier {
                     transcript: transcript,
                     segments: [
                         WakeWordSegment(
-                            text: "openclaw", start: 0, duration: 0.2,
+                            text: "openclaw",
+                            start: 0,
+                            duration: 0.2,
                             range: #require(transcript.range(of: "openclaw"))),
                         WakeWordSegment(
-                            text: command, start: 0.8, duration: 0.2,
+                            text: command,
+                            start: 0.8,
+                            duration: 0.2,
                             range: #require(transcript.range(of: command))),
                     ],
                     errorText: nil,

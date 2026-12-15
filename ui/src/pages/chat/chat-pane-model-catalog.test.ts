@@ -29,7 +29,7 @@ import { installModelPickerLayout } from "../../test-helpers/model-picker-layout
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
+import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { renderPaneModelControl } from "./chat-pane-model-control.test-support.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
@@ -97,7 +97,10 @@ function mountPicker(state: ChatPageHost, manualRefresh = false, cleanup?: () =>
 }
 
 describe("chat pane composer controls", () => {
-  const cachedModels = [{ id: "cached-model", name: "Cached Model", provider: "openai" }];
+  const cachedModel = { id: "cached-model", name: "Cached Model", provider: "openai" };
+  const cachedModels = [cachedModel];
+  const freshModel = { id: "fresh-model", name: "Fresh Model", provider: "openai" };
+
   it("uses the current row's name, not its choices, before a scoped catalog arrives", async () => {
     const htmlStyle = document.documentElement.style.cssText;
     const { state } = createRefreshChatPane(createTestGatewayClient(makeRequestMock({})));
@@ -345,7 +348,6 @@ describe("chat pane composer controls", () => {
       state.sessionKey = "agent:main:main";
       state.chatModelCatalogInitialized = false;
       state.chatModelPickerOpenSessionKey = state.sessionKey;
-      // The test owns refresh admission; opening only exposes the live state.
       const container = mountPicker(state, true, () => checking.resolve({ models: [] }));
       if (retained) {
         const scope = seedCatalog(client, state.sessionKey, { models: cachedModels });
@@ -357,7 +359,7 @@ describe("chat pane composer controls", () => {
       expect(state.chatModelCatalogError).toContain("Previous runtime preparation failed");
       expect(state.chatModelCatalog).toEqual(retained ? cachedModels : []);
       const failureLabel = retained
-        ? "Couldn’t refresh some models. Open Models to try again."
+        ? "Couldn’t refresh the model list. Reopen the model picker to try again."
         : "Models unavailable";
       await menuReady(container);
 
@@ -415,7 +417,6 @@ describe("chat pane composer controls", () => {
   ])(
     "revalidates the $label configured model catalog when the picker opens",
     async ({ cachedCatalog }) => {
-      const container = document.body.appendChild(document.createElement("div"));
       const catalog = createDeferred<ModelCatalogResult>();
       const session: GatewaySessionRow = {
         key: "main",
@@ -425,25 +426,14 @@ describe("chat pane composer controls", () => {
         updatedAt: 1,
         contextTokens: 8192,
       };
-      const request = vi.fn((method: string) =>
-        method === "sessions.describe"
-          ? Promise.resolve({ session: { ...session, contextTokens: 262144 } })
-          : catalog.promise,
-      );
-      const client = createTestGatewayClient(request);
-      const state = makeChatHost({
-        client,
-        connectionEpoch: 1,
-        sessionKey: "main",
-        sessionsResult: { ...createSessionsListResult(), sessions: [session] },
-      }) as unknown as ChatPageHost;
-      state.chatModelCatalogInitialized = false;
-      state.chatModelSwitchPromises = {};
-      onTestFinished(() => {
-        container.remove();
-        retireChatMetadataRequests(state);
-        state.sessions.dispose();
+      const request = makeRequestMock({
+        "sessions.describe": { session: { ...session, contextTokens: 262144 } },
+        "models.list": () => catalog.promise,
       });
+      const client = createTestGatewayClient(request);
+      const { state } = createRefreshChatPane(client);
+      state.sessionKey = session.key;
+      state.sessionsResult = { ...createSessionsListResult(), sessions: [session] };
       if (cachedCatalog) {
         const scope = seedCatalog(client, "main", cachedCatalog);
         const initialized = refreshChatModelCatalogOnDemand(state);
@@ -455,7 +445,8 @@ describe("chat pane composer controls", () => {
         await refreshChatModelCatalogOnDemand(state);
         invalidateModelCatalogCache(client, scope);
       }
-      renderPaneModelControl(composerControls(state), container);
+      const container = mountPicker(state);
+      flush();
 
       const picker = container.querySelector<HTMLDetailsElement>(".chat-controls__model-picker");
       picker!.open = true;
@@ -468,7 +459,7 @@ describe("chat pane composer controls", () => {
         sessionKey: "main",
       });
       expect(state.chatModelsLoading).toBe(!cachedCatalog);
-      const freshModels = [{ id: "fresh-model", name: "Fresh Model", provider: "openai" }];
+      const freshModels = [freshModel];
       catalog.resolve({
         models: freshModels,
         ...(cachedCatalog?.modelSelectionPolicy
@@ -493,18 +484,14 @@ describe("chat pane composer controls", () => {
     host.sessionKey = "agent:main";
     host.hello = gatewayHelloForMethods(["chat.metadata", "chat.startup"], []);
     onTestFinished(() => retireChatMetadataRequests(host));
-    const cachedModel = {
-      available: true,
-      id: "cached-model",
-      name: "Cached Model",
-      provider: "openai",
-    };
+    const previous = [{ ...cachedModel, available: true }];
+    const replacement = [{ ...freshModel, available: true }];
     const scope = { agentId: "main", sessionKey: host.sessionKey };
     const release = subscribeChatMetadata(client, scope, () => {});
     beginChatMetadataPublication(client, scope).publish({
       commands: [],
     });
-    seedCatalog(client, host.sessionKey, { models: [cachedModel] });
+    seedCatalog(client, host.sessionKey, { models: previous });
     await refreshChatModelCatalogOnDemand(host);
     invalidateChatMetadataStore(
       client,
@@ -522,7 +509,7 @@ describe("chat pane composer controls", () => {
     });
     release();
 
-    expect(host.chatModelCatalog).toEqual([cachedModel]);
+    expect(host.chatModelCatalog).toEqual(previous);
     expect(host.chatModelsLoading).toBe(false);
 
     startup.resolve({
@@ -531,12 +518,8 @@ describe("chat pane composer controls", () => {
         commands: [],
       },
     });
-    catalog.resolve({ models: [{ ...cachedModel, id: "fresh-model", name: "Fresh Model" }] });
+    catalog.resolve({ models: replacement });
     await expect(refresh).resolves.toBeUndefined();
-    await waitForFast(() =>
-      expect(host.chatModelCatalog).toEqual([
-        { ...cachedModel, id: "fresh-model", name: "Fresh Model" },
-      ]),
-    );
+    await waitForFast(() => expect(host.chatModelCatalog).toEqual(replacement));
   });
 });

@@ -12,7 +12,6 @@ import { createTelegramDraftStream } from "./draft-stream.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { editMessageTelegram } from "./send.js";
 
-// These fixtures exercise direct delivery; durable-owner proof has its own fixture.
 export const telegramDirectDeliveryDepsForTest = {
   recordChannelActivity,
   loadWebMedia,

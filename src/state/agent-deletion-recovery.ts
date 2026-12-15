@@ -4,7 +4,6 @@ import type { AgentDeletionRecoveryHoldPredicate } from "./agent-deletion-journa
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
 
-/** Resolve the captured recovery holds while creation retains its original path authority. */
 export async function resolveAgentDeletionRecoveryHoldsInWorker(
   predicate: AgentDeletionRecoveryHoldPredicate,
   paths: string[],

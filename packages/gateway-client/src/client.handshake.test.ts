@@ -57,6 +57,45 @@ const {
   proxy = undefined;
 });
 
+it("records node frame receipt bytes before delivering an invocation without logging its content", async () => {
+  const { server, url } = await startWebSocketServer();
+  const received = createDeferred();
+  const logs: string[] = [];
+  let receiptAtDelivery: string | undefined;
+  const event = {
+    type: "event",
+    event: "node.invoke.request",
+    payload: { paramsJSON: JSON.stringify({ prompt: "private frame content 🦞" }) },
+  };
+  server.on("connection", (socket) => {
+    sendChallenge(socket, { nonce: "frame-receipt", ts: Date.now() });
+    socket.once("message", (raw) => {
+      const { id } = JSON.parse(rawDataToString(raw)) as { id: string };
+      sendResponse(socket, id, { type: "hello-ok", protocol: PROTOCOL_VERSION });
+      sendFrame(socket, event);
+    });
+  });
+  startClient({
+    url,
+    role: "node",
+    deviceIdentity: null,
+    hostDeps: { logDebug: (line) => logs.push(line) },
+    onEvent: () => {
+      receiptAtDelivery = logs.at(-1);
+      received.resolve();
+    },
+    onConnectError: received.reject,
+  });
+  await received.promise;
+  const prefix = "gateway node socket message received: ";
+  expect(receiptAtDelivery?.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(receiptAtDelivery?.slice(prefix.length) ?? "null")).toEqual({
+    atMs: expect.any(Number),
+    bytes: Buffer.byteLength(JSON.stringify(event)),
+  });
+  expect(logs.join("\n")).not.toContain("private frame content");
+});
+
 it("rejects oversized UTF-8 requests without disconnecting or losing a smaller retry", async () => {
   const { server, url } = await startWebSocketServer();
   server.options.maxPayload = 8_192;
@@ -64,7 +103,7 @@ it("rejects oversized UTF-8 requests without disconnecting or losing a smaller r
   const onClose = vi.fn();
   const received: string[] = [];
   server.on("connection", (socket) => {
-    socket.on("error", () => {}); // ws reports its payload rejection before closing with 1009.
+    socket.on("error", () => {});
     sendChallenge(socket, { nonce: "payload-limit", ts: Date.now() });
     socket.on("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string; method: string };
@@ -370,8 +409,6 @@ it("keeps a hello received during WebSocket closing in the pre-hello failure pat
     sendChallenge(socket, { nonce: "synthetic-nonce", ts: Date.now() });
     socket.once("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string };
-      // Write both frames before admitting the peer's close reply, preserving
-      // their wire order without waiting for retired application callbacks.
       socket.pause();
       client.updateNodeManifest(structuredClone(nodeManifest));
       sendResponse(socket, frame.id, { type: "hello-ok" });
@@ -437,7 +474,6 @@ describe("GatewayClient", () => {
   });
 
   afterEach(() => {
-    // Timer spies must restore their fake functions before the clock uninstalls them.
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -480,7 +516,6 @@ describe("GatewayClient", () => {
       onHelloOk: () => {
         helloCount += 1;
         if (helloCount === 1) {
-          // Keep the real reconnect lifecycle fast without changing production defaults.
           const { protocol } = client as unknown as {
             protocol: { reconnectSupervisor: { reset(delay: number): void } };
           };

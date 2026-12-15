@@ -12,6 +12,7 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
     public let connectionID: String?
     /// More than one person can sign in to this Gateway. Nil when it doesn't say.
     public let hasMultiplePeople: Bool?
+    public let hasOperatorWriteAccess: Bool
     public let isCurrent: @Sendable () async -> Bool
     private let send: @Sendable (OpenClawChatGatewayRequest) async throws -> Data
 
@@ -21,6 +22,7 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
         userID: String?,
         connectionID: String? = nil,
         hasMultiplePeople: Bool? = nil,
+        hasOperatorWriteAccess: Bool = false,
         isCurrent: @escaping @Sendable () async -> Bool,
         send: @escaping @Sendable (OpenClawChatGatewayRequest) async throws -> Data)
     {
@@ -29,6 +31,7 @@ public struct OpenClawChatCollaborationRouteLease: Sendable {
         self.userID = userID
         self.connectionID = connectionID
         self.hasMultiplePeople = hasMultiplePeople
+        self.hasOperatorWriteAccess = hasOperatorWriteAccess
         self.isCurrent = isCurrent
         self.send = send
     }

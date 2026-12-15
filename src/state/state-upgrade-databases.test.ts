@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -64,13 +65,11 @@ it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep"
       using db = new DatabaseSync(shared);
       db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1}`);
     }
-    // Upgrading shared state does not copy or restrict an unchanged agent store.
     await preflightStateUpgrade(env, {});
     {
       using db = new DatabaseSync(file);
       db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
     }
-    // The derived nullable-column steps since v43 retain the agent's existing floor.
     await preflightStateUpgrade(env, {});
     {
       using db = new DatabaseSync(file);
@@ -153,6 +152,109 @@ it("inspects current stores on ordinary boot without allocating a private whole-
   expect(prepare).not.toHaveBeenCalled();
 });
 
+function openCurrentStores(root: string, sql: string) {
+  function open(id: string) {
+    const file =
+      id === "state"
+        ? path.join(root, "state", "openclaw.sqlite")
+        : path.join(root, "agents", id, "agent", "openclaw-agent.sqlite");
+    const version = id === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    db.exec(`${sql}; ${id === "state" ? OPENCLAW_STATE_SCHEMA_SQL : ""}`);
+    db.exec(`PRAGMA user_version = ${version}`);
+    return { file, db, version };
+  }
+  const state = open("state");
+  const main = open("main");
+  const catalogs = [state, main, open("openclaw"), open("crestodian")];
+  return {
+    state,
+    main,
+    stores: catalogs.map(({ db }) => db),
+    expected: new Map(catalogs.map(({ file, version }) => [file, version])),
+  };
+}
+
+it("inventories live stores in place during the update check while a writer commits", async () => {
+  const root = dirs.make("state-boundary-in-place-");
+  const sql = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE rig (v)";
+  const { stores, main, expected } = openCurrentStores(root, sql);
+  try {
+    const statSync = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof statSync>) => {
+      main.db.exec("INSERT INTO rig VALUES (1)");
+      return statSync(...args);
+    }) as typeof statSync);
+    const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+    const { targets } = await preflightStateUpgrade({ OPENCLAW_STATE_DIR: root }, {});
+    expect(prepare).not.toHaveBeenCalled();
+    expect(main.db.prepare("SELECT count(*) AS n FROM rig").get()).not.toEqual({ n: 0 });
+    expect(new Map(targets.map((target) => [target.path, target.version]))).toEqual(expected);
+  } finally {
+    stores.forEach((db) => db.close());
+  }
+});
+
+it.each([
+  { legacyAuthScan: false, symlink: false },
+  { legacyAuthScan: true, symlink: false },
+  { legacyAuthScan: false, symlink: true },
+  { legacyAuthScan: true, symlink: true },
+])(
+  "still inspects a hot rollback journal through a private copy (legacy-auth scan: $legacyAuthScan, symlink: $symlink)",
+  async ({ legacyAuthScan, symlink }) => {
+    const root = dirs.make("state-boundary-hot-journal-");
+    const { state, main, stores, expected } = openCurrentStores(root, "CREATE TABLE rig (b BLOB)");
+    if (legacyAuthScan) {
+      state.db
+        .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+        .run(JSON.stringify({ location: "legacy-main" }));
+      main.db.exec(`
+      CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO auth_profile_state VALUES ('primary', '{"version":1}', 1);
+    `);
+      expected.set(path.join(root, "agents", "pending", "agent", "openclaw-agent.sqlite"), 0);
+    }
+    main.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64)
+    INSERT INTO rig SELECT zeroblob(4096) FROM n`);
+    stores.forEach((db) => db.close());
+    const crash = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(main.file)});
+    db.exec("PRAGMA cache_size = 1; BEGIN; UPDATE rig SET b = randomblob(4096)");
+    process.kill(process.pid, "SIGKILL");`;
+    spawnSync(process.execPath, ["-e", crash]);
+    let journalPath = `${main.file}-journal`;
+    if (symlink) {
+      const physicalFile = path.join(dirs.make("state-boundary-hot-target-"), "physical.sqlite");
+      fs.renameSync(main.file, physicalFile);
+      fs.renameSync(journalPath, `${physicalFile}-journal`);
+      fs.symlinkSync(physicalFile, main.file);
+      journalPath = `${physicalFile}-journal`;
+    }
+    const bytes = () => ({
+      database: fs.readFileSync(main.file),
+      journal: fs.readFileSync(journalPath),
+    });
+    const before = bytes();
+    expect(before.journal.length).toBeGreaterThan(0);
+    const prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+    const inventory = await preflightStateUpgrade(
+      { OPENCLAW_STATE_DIR: root },
+      legacyAuthScan ? { agents: { entries: { main: {}, pending: {} } } } : {},
+    );
+    expect(prepare.mock.calls.filter(([file]) => file === main.file)).toHaveLength(
+      legacyAuthScan ? 2 : 1,
+    );
+    expect(new Map(inventory.targets.map((target) => [target.path, target.version]))).toEqual(
+      expected,
+    );
+    if (legacyAuthScan) {
+      expect(inventory.legacySources).toBe(true);
+    }
+    expect(bytes()).toEqual(before);
+  },
+);
+
 it("does not refuse an unrelated upgrade for a missing unconfigured retained registration", async () => {
   const root = dirs.make("state-boundary-missing-");
   const outside = dirs.make("state-boundary-missing-external-");
@@ -214,8 +316,6 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     const held = [{ length: 510, pid: process.pid, start: 1073741826, type: "read" }];
     expect(readMainDatabasePosixLocks(shared)).toEqual(held);
     await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
-    // A raw close of any descriptor of this file releases the process's POSIX locks,
-    // while SQLite still believes the reader holds them.
     expect(readMainDatabasePosixLocks(shared)).toEqual(held);
   },
 );

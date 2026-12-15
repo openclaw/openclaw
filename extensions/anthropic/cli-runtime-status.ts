@@ -3,7 +3,6 @@ import type {
   CliBackendTurnStatus,
 } from "openclaw/plugin-sdk/cli-backend";
 
-// Structural views keep this adapter a leaf of cli.runtime.ts.
 type StatusContext = Pick<CliBackendExecuteContext, "abortSignal" | "assertCurrent">;
 type StatusTurn = {
   promptInputUuid: string;
@@ -19,7 +18,6 @@ type StatusSession = {
   hasInputLifecycle: boolean;
 };
 
-/** Local facts only: this adapter never writes to the native transport. */
 export function createClaudeTurnStatus(
   context: StatusContext,
   session: StatusSession,
@@ -53,11 +51,9 @@ export function createClaudeTurnStatus(
           if (!isCurrent()) {
             return { state: "unknown", basis: "status_unsupported" };
           }
-          // closeSession also records host cancellation and startup failures, not just fatal errors.
           if (session.closed) {
             return { state: "closed", basis: "transport_closed" };
           }
-          // This adapter issues no fresh status request; process presence is not model progress.
           return {
             state: "unknown",
             basis:

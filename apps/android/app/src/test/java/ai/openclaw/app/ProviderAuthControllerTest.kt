@@ -1,7 +1,9 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -131,6 +133,37 @@ class ProviderAuthControllerTest {
         assertTrue(body.contains("Return to OpenClaw to check your sign-in."))
         assertEquals(denial, answer.await())
       }
+    }
+
+  @Test
+  fun billingRouteNoticeShowsWithASuccessfulSaveInsteadOfARefreshPrompt() =
+    runTest {
+      val fixture = Fixture(this)
+      val notice = "Billing route changed for fixture/model: subscription -> metered API key."
+      fixture.reply = { method, _ ->
+        when (method) {
+          "models.authStatus" -> {
+            """{"ts":1,"providers":[{"provider":"fixture","displayName":"Fixture","status":"static","profiles":[]}],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true,"quickApiKeySetup":true}]}"""
+          }
+
+          "models.authSetApiKey" -> {
+            """{"provider":"fixture","profileId":"fixture:manual","billingRouteWarnings":["$notice"]}"""
+          }
+
+          else -> {
+            error("Unexpected method: $method")
+          }
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      fixture.controller.setApiKey("fixture", "fixture-secret")
+      runCurrent()
+      assertEquals(
+        joinedNativeText("\n", listOf(nativeText("API key saved"), verbatimText(notice))),
+        fixture.controller.state.value.noticeText,
+      )
+      assertNull(fixture.controller.state.value.errorText)
     }
 
   @Test

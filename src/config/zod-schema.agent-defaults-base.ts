@@ -3,6 +3,7 @@ import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
   AgentModelMapSchema,
+  AgentModelProfileSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
@@ -43,9 +44,9 @@ const AgentOwnerTargetSchema = z
   .optional();
 
 export const AgentDefaultsBaseSchema = z.strictObject({
-  /** Global default provider params applied to all models before per-model and per-agent overrides. */
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
@@ -80,7 +81,6 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   bootstrapTotalMaxChars: z.number().int().positive().optional(),
   experimental: z
     .strictObject({
-      /** Global opt-in for automatic Decision experiments; model selection is separate. */
       decisionAssistance: z.boolean().optional(),
       usageRankedToolIndex: z.boolean().optional(),
       localModelLean: z.boolean().optional(),
@@ -89,90 +89,53 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   userTimezone: z.string().optional(),
   startupContext: z
     .strictObject({
-      /** Enable runtime-owned startup-context prelude on bare session resets (default: true). */
       enabled: z.boolean().optional(),
-      /** Which bare reset commands should receive startup context (default: ["new", "reset"]). */
       applyOn: z.array(z.union([z.literal("new"), z.literal("reset")])).optional(),
-      /** How many dated memory files to load counting backward from today (default: 2). */
       dailyMemoryDays: z.number().int().min(1).max(14).optional(),
-      /** Max bytes to read from each daily memory file before skipping (default: 16384). */
       maxFileBytes: z
         .number()
         .int()
         .min(1)
         .max(64 * 1024)
         .optional(),
-      /** Max characters retained from each daily memory file (default: 1200). */
       maxFileChars: z.number().int().min(1).max(10_000).optional(),
-      /** Max total characters retained across the startup prelude (default: 2800). */
       maxTotalChars: z.number().int().min(1).max(50_000).optional(),
     })
     .optional(),
   contextPruning: z
     .strictObject({
-      /** Pruning mode for old tool results in model context. */
       mode: z.union([z.literal("off"), z.literal("cache-ttl")]).optional(),
-      /** TTL to consider cache expired (duration string, default unit: minutes). */
       ttl: z.string().optional(),
       tools: z
         .strictObject({
-          /** Tool names eligible for context pruning. */
           allow: z.array(z.string()).optional(),
-          /** Tool names excluded from context pruning. */
           deny: z.array(z.string()).optional(),
         })
         .optional(),
       hardClear: z
         .strictObject({
-          /** Replace oversized old tool results with a placeholder at high pressure. */
           enabled: z.boolean().optional(),
-          /** Placeholder text inserted when a tool result is hard-cleared. */
           placeholder: z.string().optional(),
         })
         .optional(),
     })
     .optional(),
-  /**
-   * Keep an idle interactive session's prompt cache warm with read-only prewarm requests sent
-   * shortly before the provider's known cache lifetime ends. Default: true.
-   */
   promptCacheKeepWarm: z.boolean().optional(),
   compaction: z
     .strictObject({
-      /** Enable embedded proactive auto-compaction. Default: true. */
       enabled: z.boolean().optional(),
-      /** Embedded OpenClaw keepRecentTokens budget used for cut-point selection. */
+      idle: z.boolean().optional(),
       keepRecentTokens: z.number().int().positive().optional(),
-      /** Post-compaction session memory index sync mode. */
       postIndexSync: z.enum(["off", "async", "await"]).optional(),
-      /** Safety window in seconds for each built-in compaction model request (default: 180). */
       timeoutSeconds: z.number().int().positive().optional(),
-      /** Pre-compaction memory flush (agentic turn). Default: enabled. */
       memoryFlush: z
         .strictObject({
-          /** Enable the pre-compaction memory flush (default: true). */
           enabled: z.boolean().optional(),
-          /** Run the memory flush when context is within this many tokens of the compaction threshold. */
           softThresholdTokens: z.number().int().nonnegative().optional(),
-          /**
-           * Force a memory flush when transcript size reaches this threshold
-           * (bytes, or byte-size string like "2mb"). Set to 0 to disable.
-           */
           forceFlushTranscriptBytes: NonNegativeByteSizeSchema.optional(),
         })
         .optional(),
-      /**
-       * History seed bound for runtimes that start a fresh thread from OpenClaw
-       * history (bytes, or a byte-size string like "20mb"). Set to 0 or leave
-       * unset to disable.
-       */
       maxActiveTranscriptBytes: NonNegativeByteSizeSchema.optional(),
-      /**
-       * Send brief context-maintenance notices to the user: when compaction starts
-       * and completes, and when a pre-compaction memory flush is exhausted so the
-       * reply continues in a degraded state.
-       * Default: false (silent by default).
-       */
       notifyUser: z.boolean().optional(),
     })
     .optional(),
@@ -187,7 +150,6 @@ export const AgentDefaultsBaseSchema = z.strictObject({
     .optional(),
   blockStreamingDefault: z.union([z.literal("off"), z.literal("on")]).optional(),
   blockStreamingBreak: z.union([z.literal("text_end"), z.literal("message_end")]).optional(),
-  // 0 = unlimited run budget; stream liveness watchdogs still apply.
   timeoutSeconds: z.number().int().nonnegative().optional(),
   mediaMaxMb: z.number().positive().optional(),
   imageMaxDimensionPx: z.number().int().positive().optional(),
@@ -196,6 +158,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   systemAgent: AgentOwnerTargetSchema,
   authInheritance: AgentOwnerTargetSchema,
   sessionStore: AgentOwnerTargetSchema,
+  cliLiveSessionMinFreeMiB: z.number().int().nonnegative().optional(),
   maxConcurrent: z.number().int().positive().optional(),
   subagents: z
     .strictObject({
@@ -222,7 +185,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .number()
         .int()
         .min(1)
-        .max(20)
+        .max(100)
         .optional()
         .describe(
           "Maximum number of active children a single agent session can spawn (default: 5).",

@@ -137,7 +137,6 @@ describe("qa scenario catalog causality", () => {
           options: unknown,
         ) => {
           observations.push(options);
-          // Aggregate counts can include an unrelated pending wait after checkpoint 1.
           return {
             assistantToolCallCounts: { exec: 2, wait: 2 },
             completedToolCallCounts: { wait: 1 },

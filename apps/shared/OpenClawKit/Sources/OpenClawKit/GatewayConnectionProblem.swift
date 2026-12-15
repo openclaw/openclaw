@@ -1,6 +1,5 @@
 import Foundation
 
-/// Ingress authorization belongs to the app, independently from Gateway device credentials.
 public struct GatewayExternalAuthorizationError: Error, LocalizedError, Sendable {
     public init() {}
 
@@ -18,6 +17,8 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
 
     public enum Kind: String, Equatable, Sendable {
         case externalAuthorizationRequired
+        case proxyLoginRequired
+        case proxyAccessRejected
         case gatewayAuthTokenMissing
         case gatewayAuthTokenMismatch
         case gatewayAuthTokenNotConfigured
@@ -148,6 +149,10 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
         }
     }
 
+    public var commandIsTheFix: Bool {
+        self.actionCommand != nil && self.owner != .network
+    }
+
     public var suggestsOnboardingReset: Bool {
         self.kind == .gatewayAuthTokenMismatch
     }
@@ -222,6 +227,21 @@ public enum GatewayConnectionProblemMapper {
                 actionLabel: "Sign in",
                 retryable: true,
                 pauseReconnect: true)
+        }
+        if let proxyError = error as? GatewayProxyLoginError {
+            let needsLogin = proxyError == .loginRequired || proxyError == .loginRejected ||
+                proxyError == .authorizationConflict || proxyError == .accountLocked
+            return GatewayConnectionProblem(
+                kind: proxyError
+                    .retryable ? .reachabilityFailed : (needsLogin ? .proxyLoginRequired : .proxyAccessRejected),
+                owner: proxyError.retryable ? .network : .iphone,
+                title: proxyError
+                    .retryable ? "Gateway unavailable" :
+                    (needsLogin ? "Proxy login required" : "Proxy access rejected"),
+                message: proxyError.localizedDescription,
+                actionLabel: proxyError.retryable ? "Retry" : "Edit proxy login",
+                retryable: proxyError.retryable,
+                pauseReconnect: !proxyError.retryable)
         }
         if let authError = error as? GatewayConnectAuthError {
             return self.map(authError)
@@ -311,6 +331,14 @@ public enum GatewayConnectionProblemMapper {
                 actionLabel: "Repair pairing",
                 actionCommand: self.approvalCommand(requestId: authError.requestId),
                 docsURLString: "https://docs.openclaw.ai/gateway/pairing")
+        case .authDeviceTokenStale, .authDeviceTokenLegacy:
+            AuthProblemDefaults(
+                kind: .deviceTokenMismatch,
+                owner: .both,
+                title: "Pair this device again",
+                message: "Get a new setup code from the Gateway owner, then pair this device again.",
+                actionLabel: "Pair again",
+                docsURLString: "https://docs.openclaw.ai/gateway/pairing")
         case .authScopeMismatch:
             AuthProblemDefaults(
                 kind: .deviceTokenScopeMismatch,
@@ -397,7 +425,6 @@ public enum GatewayConnectionProblemMapper {
                 identityKind: .deviceIdMismatch,
                 message: "The gateway rejected the device identity because the device ID did not match.")
         default:
-            // The exhaustive dispatcher admits only signature, public-key, and device-ID failures.
             AuthProblemDefaults(
                 identityKind: .deviceSignatureInvalid,
                 message: "The gateway could not verify the identity this device presented.")
@@ -424,7 +451,6 @@ public enum GatewayConnectionProblemMapper {
                 message: "The gateway could not verify this Tailscale client identity.",
                 actionLabel: "Review Tailscale setup")
         default:
-            // The exhaustive dispatcher admits only the four Tailscale identity failures.
             AuthProblemDefaults(
                 tailscaleKind: .tailscaleIdentityMismatch,
                 message: "The forwarded Tailscale identity did not match the verified identity.",
@@ -457,7 +483,6 @@ extension GatewayConnectionProblemMapper {
                 : " This device could not verify the new certificate."
             let message = "The saved TLS certificate pin for \(failure.host) "
                 + "no longer matches the gateway certificate.\(trustedSuffix)"
-            // Keep the extraction keys contiguous for the native localization inventory.
             // swiftlint:disable line_length
             let messagePresentation: GatewayConnectionProblem.PresentationText = failure.systemTrustOk
                 ? .localizedFormat(

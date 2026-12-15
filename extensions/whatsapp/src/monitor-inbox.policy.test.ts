@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox policy behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
@@ -70,7 +69,6 @@ describe("web monitor inbox", () => {
 
     const { onMessage, listener, sock } = await startWebInboxMonitor({ config });
 
-    // Message from unauthorized sender +999 (not in allowFrom)
     emitMessage(sock, {
       id: "unauth1",
       remoteJid: "999@s.whatsapp.net",
@@ -78,9 +76,7 @@ describe("web monitor inbox", () => {
     });
     await waitForPairingPromptSent(sock, "999@s.whatsapp.net", "+999");
 
-    // Should NOT call onMessage for unauthorized senders
     expect(onMessage).not.toHaveBeenCalled();
-    // Should NOT send read receipts for blocked senders (privacy + avoids Baileys Bad MAC churn).
     expect(sock.readMessages).not.toHaveBeenCalled();
 
     await listener.close();

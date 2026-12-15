@@ -31,7 +31,6 @@ async function stopHandles() {
 afterEach(async () => {
   releases.splice(0).forEach((release) => release());
   const settled = Promise.allSettled(operations.splice(0));
-  // Raw service cleanup must run before joining a plugin instance's retirement.
   await stopHandles();
   await settled;
   handles.clear();

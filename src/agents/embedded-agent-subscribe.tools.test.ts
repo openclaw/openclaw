@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { buildExecApprovalDeniedToolResult } from "./bash-tools.exec-approval-output.js";
+import { buildGatewayExecApprovalDeniedToolResult } from "./bash-tools.exec-host-gateway.output.js";
+import { formatNodeInvokeFailureToolResult } from "./bash-tools.exec-host-node-failure.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
@@ -94,6 +98,71 @@ describe("tool errors", () => {
     expect(extractToolErrorMessage(result)).toBe(
       "UNAVAILABLE: SYSTEM_RUN_DENIED: approval required",
     );
+  });
+
+  it("extracts denial codes from immediate exec denial results", () => {
+    const gatewayAllowlistMiss = buildGatewayExecApprovalDeniedToolResult({
+      deniedReason: "allowlist-miss",
+      command: "echo fixture",
+      cwd: "/tmp",
+    });
+    const gatewayApprovalTimeout = buildGatewayExecApprovalDeniedToolResult({
+      deniedReason: "approval-timeout: allowlist-miss",
+      command: "echo fixture",
+      cwd: "/tmp",
+    });
+    const approvalDenied = buildExecApprovalDeniedToolResult(
+      "Exec denied (gateway id=probe, approval-required): echo fixture",
+      "/tmp",
+      "approval_required",
+    );
+    const nodePolicyDenied = formatNodeInvokeFailureToolResult({
+      failure: {
+        reason: "policy-denied",
+        retrySafe: false,
+        code: "SYSTEM_RUN_DENIED",
+        message: "SYSTEM_RUN_DENIED: node execution denied",
+      },
+      nodeId: "probe-node",
+      command: "echo fixture",
+      startedAt: 0,
+      cwd: "/tmp",
+    });
+    const thrownNodeDenial = buildToolLifecycleErrorResult(
+      execDeniedError("exec denied: host=node allowlist miss (ask=off)"),
+    );
+
+    for (const result of [
+      gatewayAllowlistMiss,
+      gatewayApprovalTimeout,
+      approvalDenied,
+      nodePolicyDenied,
+      thrownNodeDenial,
+    ]) {
+      expect(extractToolErrorCode(sanitizeToolResult(result))).toBe("SYSTEM_RUN_DENIED");
+    }
+  });
+
+  it("keeps node transport codes in nested diagnostics only", () => {
+    const result = formatNodeInvokeFailureToolResult({
+      failure: {
+        reason: "not-dispatched",
+        retrySafe: true,
+        code: "NOT_CONNECTED",
+        message: "node offline",
+        nodeCommandDispatched: false,
+      },
+      nodeId: "fixture-node",
+      command: "echo fixture",
+      startedAt: 0,
+      cwd: "/tmp",
+    });
+
+    expect(result.details).toMatchObject({
+      reason: "not-dispatched",
+      nodeInvokeFailure: { failureCode: "NOT_CONNECTED", nodeCommandDispatched: false },
+    });
+    expect(extractToolErrorCode(sanitizeToolResult(result))).toBeUndefined();
   });
 
   it("preserves native permission details through lifecycle error projection", () => {

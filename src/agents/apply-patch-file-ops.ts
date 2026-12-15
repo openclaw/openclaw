@@ -22,17 +22,14 @@ const closeFileDescriptor = promisify(callbackFs.close);
 export type SandboxApplyPatchConfig = {
   root: string;
   bridge: SandboxFsBridge;
-  /** Prepared workspace admission mappings; legacy SDK bridges may omit them. */
   workspaceMounts?: readonly { containerRoot: string; hostRoot: string }[];
 };
 
 export type ApplyPatchFileOptions = {
   signal?: AbortSignal;
   cwd: string;
-  /** Containment boundary when relative paths resolve from a nested cwd. */
   root?: string;
   sandbox?: SandboxApplyPatchConfig;
-  /** Restrict patch paths to the workspace root (cwd). Host default: false; sandbox default: true. */
   workspaceOnly?: boolean;
   strictWorkspaceRoot?: boolean;
   prepareHostFileMutation?: HostFileMutationPreparer;
@@ -45,7 +42,6 @@ export type PatchFileOps = {
   writeFile: (filePath: string, content: string) => Promise<void>;
   createFileExclusive: (filePath: string, content: string) => Promise<PatchCreateOutcome>;
   remove: (filePath: string) => Promise<void>;
-  /** Omit when exclusive creation owns parent directories. */
   mkdirp?: (dir: string) => Promise<void>;
 };
 
@@ -175,8 +171,6 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       options.signal,
     );
   };
-  // Rebase only the admitted root spelling. Root owns parent-alias resolution;
-  // absolute paths keep a literal "~" component from becoming home expansion.
   return {
     readFile: async (filePath) => {
       const selectedRoot = await resolveHostRootAsync(
@@ -221,7 +215,6 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
 }
 
 function rethrowHostMutationError(error: unknown): never {
-  // Root also uses path-alias for non-boundary failures; only escapes get a remedy.
   if (
     error instanceof FsSafeError &&
     (error.code === "outside-workspace" ||
@@ -252,7 +245,6 @@ function assertBoundaryRead(
       ? opened.error.code
       : undefined;
   if (sourceCode === "ENOENT" || sourceCode === "ENOTDIR") {
-    // Preserve the producer's error classification.
     error.code = sourceCode;
   }
   if (

@@ -1,4 +1,3 @@
-// Featherless live tests prove text generation and a complete tool-call round trip.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { extractNonEmptyAssistantText, isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { describe, expect, it } from "vitest";

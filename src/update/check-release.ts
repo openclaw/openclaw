@@ -1,4 +1,3 @@
-// Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
@@ -24,6 +23,7 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { describeStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
@@ -32,17 +32,14 @@ export type CheckReleaseResult = {
   ok: boolean;
   reason?: string;
   surfaces: ReleaseSurface[];
-  // Older releases do not include warnings in their result.
   warnings?: { code: string; message: string }[];
+  stateDatabase?: ReturnType<typeof describeStateDatabaseCheck>;
 };
 
-/** The upgrade inventory owns schema and recovery admission before the old Gateway stops. */
 export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
-    /** The whole check's budget; restoring bundled files may use half of it. */
-    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -57,7 +54,7 @@ export async function checkRelease(
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
-      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+      await restoreBundledFiles(root);
     } catch (error) {
       return refuse(
         `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,
@@ -129,7 +126,7 @@ export async function checkRelease(
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, targets } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -167,7 +164,9 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
+        return coreError
+          ? refuse(coreError.error!)
+          : { ok: true, surfaces, warnings, stateDatabase: describeStateDatabaseCheck(targets) };
       });
     });
   } catch (error) {

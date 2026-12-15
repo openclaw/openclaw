@@ -147,14 +147,12 @@ it("closing the sign-in dialog stops the sign-in without enabling", async () => 
 it("ends a pending sign-in and its login process when the setup session expires", async () => {
   let login: ChildProcess | undefined;
   harness.signIn = async (ctx) => {
-    // Like a CLI login waiting for its pasted code, bound to the sign-in signal.
     login = spawn(process.execPath, ["-e", "process.stdin.resume()"], { signal: ctx.signal });
     login.on("error", () => {});
     await ctx.openUrl("https://accounts.example.test/sign-in");
     await ctx.prompt("Paste the code");
   };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  // The Gateway's runtime setup session limit (system-agent.ts PROVIDER_AUTH_SESSION_TIMEOUT_MS).
   const session = new WizardSession(
     (prompter, signal) => setupNativeRuntime({ ...params, prompter, signal }),
     { timeoutMs: 25 * 60_000 },
@@ -163,7 +161,6 @@ it("ends a pending sign-in and its login process when the setup session expires"
   await session.answer(consent.step!.id, "continue");
   expect((await session.next()).step?.type).toBe("text");
   expect(login?.exitCode).toBeNull();
-  // An aborted spawn reports AbortError on "error"; the exit itself is what matters here.
   const exited = Promise.withResolvers<void>();
   login!.once("exit", () => exited.resolve());
 

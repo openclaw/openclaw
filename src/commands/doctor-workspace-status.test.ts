@@ -1,4 +1,3 @@
-// Doctor workspace status tests cover workspace inspection and status output.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -182,7 +181,7 @@ describe("collectWorkspaceStatusHealthFindings", () => {
       }),
     ]);
     expect(findings[0]?.fixHint).not.toContain("openclaw plugins update");
-    expect(findings[0]?.fixHint).not.toContain("openclaw gateway restart");
+    expect(findings[0]?.fixHint).not.toContain("openclaw gateway stop");
   });
 
   it("collects compatibility warnings and plugin diagnostics", async () => {

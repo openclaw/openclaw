@@ -186,7 +186,6 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           assertCurrent() {},
         });
       }
-      // Real engine bootstrap adds these seal and extension fields beyond the transport metadata.
       await runtimeClient.query(
         `ALTER TABLE "${namespace}".openclaw_schema_meta
            ADD COLUMN fingerprint TEXT,
@@ -257,7 +256,6 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
         retainedAgentIds: ["retained"],
       });
       await preflightPostgresUpgrade([sourcePath], config);
-      // The ordinary tree copy has already placed the original anchor in the shadow.
       await fs.copyFile(sourcePath, shadowPath);
       const clone = await clonePostgresUpgrade(sourcePath, shadowPath, config);
       namespaces.add(clone.namespace);
@@ -267,7 +265,6 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
         storeId,
         namespace: clone.namespace,
       });
-      // This is an actual reader query: a missing private-schema grant must fail with permission denied.
       expect(await asRole(reader, () => readRows(clone.namespace))).toEqual(expectedRows);
       await asRole(reader, async () => {
         expect(
@@ -377,7 +374,6 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           ])
         ).rows,
       ).toEqual([{ present: true }]);
-      // Historical convergence anchors must retire their namespace before removal.
       const convergenceImage = `${sourcePath}.pre-old.convergence`;
       await fs.rename(sourcePath, convergenceImage);
       expect(
@@ -397,7 +393,6 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           ])
         ).rows,
       ).toEqual([{ present: false }]);
-      // This extra table models a later schema migration after retiring the original namespace.
       await runtimeClient.query(
         `CREATE TABLE "${clone.namespace}".future_reader_data (value TEXT NOT NULL);
        INSERT INTO "${clone.namespace}".future_reader_data VALUES ('future private row')`,

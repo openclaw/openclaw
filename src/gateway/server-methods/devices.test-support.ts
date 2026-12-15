@@ -50,7 +50,6 @@ export function createClient(
       scopes,
       ...(deviceId ? { device: { id: deviceId } } : {}),
     },
-    // A paired WebSocket session records its accepted or issued token, whatever the auth method.
     ...(deviceId
       ? { internal: { operatorDeviceTokenIdentity: { deviceId: deviceId.trim(), key: "key" } } }
       : {}),

@@ -183,7 +183,6 @@ afterAll(async () => {
 });
 
 async function start() {
-  // Extra callbacks remain a valid variable argument on the vulnerable base, which ignores them.
   const options = {
     target: saved,
     stateDir,
@@ -279,7 +278,6 @@ unixTest.each(["missing", "stale", "invalid", "future", "node omitted"] as const
       );
       expect(refusal).not.toHaveBeenCalled();
     } else {
-      // Each distinct refusal reaches the operator once, not on every bridged request.
       expect(refusal).toHaveBeenCalledTimes(1);
     }
     expect(reads).toBeGreaterThan(0);
@@ -310,19 +308,16 @@ unixTest(
   "refuses a snapshot naming a binding it was not verified under, and keeps nothing of it (J5)",
   async () => {
     const tunnel = await start();
-    // A K_gw-signed claim of binding 2 under binding 1 never raises the high-water.
     served = await responseFor(world.binding, { seq: 4, binding_seq: 2 });
     expect(await requestThrough(tunnel)).toBe(502);
     expect(connect).not.toHaveBeenCalled();
     expect(saved.freshness?.snapshot?.binding_seq ?? 1).toBe(1);
-    // The honest binding still dials.
     served = await responseFor();
     await requestThrough(tunnel);
     expect(connect).toHaveBeenCalled();
   },
 );
 
-// Built at runtime so secret scanners do not mistake the synthetic userinfo for a credential.
 const relayWithUserinfo = Object.assign(new URL("https://relay.example/"), {
   username: "user",
   password: "fixture",
@@ -347,7 +342,6 @@ unixTest.each(["ftp://relay.example/", relayWithUserinfo])(
     expect(refusal.mock.calls.map(([error]) => error.message)).toEqual([
       expect.stringContaining("invalid relay URL"),
     ]);
-    // The older but still fresh evidence is refused after the routing failure.
     served = await responseFor(world.binding, { seq: 2 });
     expect(await requestThrough(tunnel)).toBe(502);
     expect(connect).not.toHaveBeenCalled();
@@ -366,3 +360,27 @@ unixTest("explains an unsigned Discovery refusal once without stopping or dialin
     expect.stringContaining("If the owner removed this node, re-join it"),
   ]);
 });
+
+unixTest.each(["relay_unreachable", "claw_unreachable"])(
+  "re-resolves Discovery after %s and dials its updated relay",
+  async (failure) => {
+    connect.mockRejectedValue(new Error(failure));
+    const tunnel = await start();
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay.example/" }),
+    );
+    served.descriptor.relay_url = "https://relay2.example/";
+    expect(await requestThrough(tunnel)).toBe(502);
+    expect(reads).toBe(2);
+    expect(connect).toHaveBeenLastCalledWith(
+      world.binding.body.k_srv.slice(5),
+      expect.any(Buffer),
+      expect.objectContaining({ relayUrl: "https://relay2.example/" }),
+    );
+    expect(saved.relayUrl).toBe("https://relay2.example/");
+    expect(signatureErrors).toEqual([]);
+  },
+);

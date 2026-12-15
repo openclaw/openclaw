@@ -14,7 +14,6 @@ afterEach(() => vi.restoreAllMocks());
 test.skipIf(process.platform !== "linux").each([false, true])(
   "kills a memory-hog descendant and preserves the background diagnostic (PTY=%s)",
   async (usePty) => {
-    // Scale the real host-derived default, never allocate the machine's actual budget.
     vi.spyOn(os, "totalmem").mockReturnValue(512 * 1024 ** 2);
     vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
     vi.spyOn(process.memoryUsage, "rss").mockReturnValue(64 * 1024 ** 2);
@@ -117,6 +116,7 @@ test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async ()
 test.skipIf(process.platform === "win32").each([
   { term: "xterm-256color", mode: "", cursorBytes: "1b5b411b5b481b5b46" },
   { term: "screen-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
+  { term: "tmux-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
 ])(
   "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a $term PTY",
   async ({ term, mode, cursorBytes }) => {

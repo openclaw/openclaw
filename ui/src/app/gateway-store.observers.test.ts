@@ -119,7 +119,6 @@ describe("createApplicationGateway connection ownership", () => {
       const catalog = { models: [{ id: "current", provider: "fixture", name: "Current" }] };
       ({ gateway, current } = createStore({ getModelCatalogTarget: () => scope }));
       gateway.start();
-      // Authentication is unrelated to whether this peer negotiated catalog publication.
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
@@ -630,7 +629,6 @@ describe("createApplicationGateway connection ownership", () => {
           }
         });
       }
-      // The protocol drops the gapped frame and owns socket reconnection.
       stale.testOptions.onGap?.({ expected: 2, received: 5 });
       expect(clients).toHaveLength(observer ? 2 : 1);
       if (observer) {

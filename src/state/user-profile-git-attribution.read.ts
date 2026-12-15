@@ -82,7 +82,6 @@ export function readUserProfileGitAttribution(
   ).rows;
   const canonicalBySource = new Map(rows.map((row) => [row.source_id, row.profile_id] as const));
   const canonicalIds = [...new Set(canonicalBySource.values())];
-  // Key by the requested alias so multiple aliases cannot duplicate a primary's accounts.
   const identities = projectStoredGitHubIdentities(
     rows.map((row) => ({ ...row, profile_id: row.source_id })),
   );

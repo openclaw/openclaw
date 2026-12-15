@@ -70,6 +70,8 @@ An older Gateway UI, a readiness timeout, or a load failure selects the existing
 Swift chat view. Authentication, TLS, and network failures remain visible errors.
 Pending native outbox work keeps its Swift owner until it drains; items are never
 copied into web storage. Quick Chat and iOS keep the Swift chat UI.
+If the Gateway asks for a short retry while you open a chat, the Swift view
+retries the history read automatically.
 
 For comparison, enable **Use native conversation view** in the developer-only
 **Debug** tab, then open a new chat window. The Swift rendering details below apply
@@ -508,7 +510,7 @@ Use the microphone button to dictate into the composer. Partial speech results r
 
 The model control shows the target session's current model. The separate **Effort** control opens a stepped thinking slider with the levels advertised by that model, plus Fast mode when supported. Drag the slider or use its arrow keys to choose a level; **Use session default** restores inherited settings. The context ring shows the conversation's usage when available and offers **Compact Thread**. A model choice updates that session and therefore persists there, while a reasoning choice applies only to each message sent from the current Quick Chat presentation. Local choices reset when the bar hides. Switching agents or choosing a recent session keeps explicit choices but reloads the newly targeted session's underlying model state.
 
-Click the history button to choose from the five most recently updated sessions or return to **New message to &lt;agent&gt;**. A recent selection sends to that exact session and changes the placeholder to **Reply in &lt;session&gt;**. Hiding Quick Chat resets this temporary target to the selected agent's main session; switching agents from the avatar menu also clears it.
+Click the history button to choose from the five most recently updated sessions or return to **New message to &lt;agent&gt;**. A recent selection sends to that exact session and changes the placeholder to **Reply in &lt;session&gt;**. When you hide Quick Chat, it reopens on the selected agent's main session with that conversation's draft or an empty composer. To resume a reply you left in a recent conversation, pick it again from history. Switching agents from the avatar menu also clears the recent target.
 
 Command-Return opens the conversation of the agent that received the send in the selected Web or Native experience, including when session scope is global.
 

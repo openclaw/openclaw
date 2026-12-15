@@ -173,7 +173,6 @@ it.each([undefined, "replace"] as const)(
 it.each([undefined, "off", "high", "adaptive"] as const)(
   "preserves per-call thinking and the %s factory default",
   async (thinkingLevel) => {
-    // Preserve managed-serializer defaults while exercising the real transport.
     const send = capture(await registerModel("zai-org/GLM-5.2"), thinkingLevel, true);
     const payloads = [];
     for (const reasoning of ["off", "max", undefined] as const) {

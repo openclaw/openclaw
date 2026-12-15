@@ -5,8 +5,6 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup as MessageGroupData, ToolCard } from "../../../lib/chat/chat-types.ts";
-import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
-import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
 import {
   readToolApprovalReviewOutcome,
   readToolApprovalReviews,
@@ -34,7 +32,8 @@ import {
 import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
-  collectActivityGroup,
+  collectRenderableActivityGroup,
+  hasActivityMedia,
   type ActivityGroupData,
   type ProjectedActivity,
 } from "./chat-activity-projection.ts";
@@ -106,7 +105,6 @@ function prepareActivityGroup(
   const activityExpanded = opts.isToolMessageExpanded?.(activityDisclosureId) ?? false;
   const ownLaunches = ownSessionLaunchCalls(cards);
   const summaryByCard = rawFallback ? new Map(preparedByCard) : preparedByCard;
-  // Older/raw-only pages still have canonical call and result facts, but no prepared labels.
   const rawSummaryActivity = rawFallback
     ? cardGroups.map(({ card }) => {
         const call = unwrapToolCallForDisplay(card);
@@ -185,8 +183,6 @@ function prepareActivityGroup(
         continue;
       }
       const operations = [group.card, ...descendantCards(group)];
-      // A running child owns the current activity. Only bridge the gap between
-      // command children; do not revive completed reads or edits in a mixed batch.
       for (const card of operations) {
         const call = unwrapToolCallForDisplay(card);
         if (resolveToolCallInput(call.name, asNullableRecord(call.args)).kind !== "command") {
@@ -229,8 +225,6 @@ function prepareActivityGroup(
     return outcome ? [outcome] : [];
   });
   const reviewOutcome = resolveToolApprovalReviewOutcome(approvalReviews, recordedReviewOutcomes);
-  // A live container can be retired before its children join this narrative segment.
-  // Its producer's hidden receipt must not become an empty activity disclosure.
   if (
     cardGroups.length === 0 &&
     visibleActivity.length === 0 &&
@@ -240,7 +234,6 @@ function prepareActivityGroup(
   ) {
     return undefined;
   }
-  // An isolated step keeps its direct row, except for image inspections.
   const [step] = cardGroups;
   const stepActivity = step ? preparedByCard.get(step.card) : undefined;
   const stepCall = step && unwrapToolCallForDisplay(step.card);
@@ -267,8 +260,6 @@ function prepareActivityGroup(
     activityKeys,
     headline,
     resolveHeadline: (key: string) => {
-      // A displayed operation keeps its current outcome when its execution
-      // container disappears from the visual group after children arrive.
       const matches = (item: ReturnType<typeof readPreparedActivity>[number]) =>
         activeRunActivity.has(item) && (item.toolCallId ?? item.itemId) === key;
       const recorded =
@@ -293,13 +284,6 @@ function prepareActivityGroup(
     nestedOnly: cardGroups.length > 0 && cardGroups.every(({ card }) => card.parentToolCallId),
     soleStep,
   };
-}
-
-function hasActivityMedia(entries: ActivityGroupData["entries"]) {
-  return entries.some(
-    ({ message }) =>
-      resolveMessageVisibleContent(message, normalizeMessage(message)) === "non-text",
-  );
 }
 
 type ActivityState = NonNullable<ReturnType<typeof prepareActivityGroup>>;
@@ -414,7 +398,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
   const segments = createMemo(() => {
     const { data, groups, options } = props;
     const source = segmentActivityGroup(groups, options, data);
-    // Segments have distinct disclosure keys; the original group owns run membership.
     const activeGroup = Boolean(
       options.runActive &&
       (options.activityGroupKey === undefined ||
@@ -454,8 +437,6 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
     });
   });
   const activeSegment = () => segments().at(-1);
-  // Inline layout can split the same work into new DOM groups. Its active
-  // headline keeps one clock; recorded standalone events establish new boundaries.
   const headlinePresentation = createActivityHeadlinePresentation({
     get scope() {
       const active = activeSegment();
@@ -574,22 +555,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
 }
 
 export function ActivityGroupContent(props: ActivityGroupContentProps) {
-  const data = createMemo(() => {
-    const group = collectActivityGroup(props.groups, props.options);
-    if (
-      group &&
-      (group.cardGroups.length ||
-        group.visibleActivity.length ||
-        group.cards.some(
-          ({ details }) =>
-            readToolApprovalReviews(details).length || readToolApprovalReviewOutcome(details),
-        ) ||
-        hasActivityMedia(group.entries))
-    ) {
-      return group;
-    }
-    return undefined;
-  });
+  const data = createMemo(() => collectRenderableActivityGroup(props.groups, props.options));
   const body = () => <ActivityOperationSegments {...props} data={data()!} />;
 
   return (

@@ -40,10 +40,6 @@ export function describeResolvedContextEngineContractError(
   if (!info) {
     issues.push("missing info");
   } else {
-    // Engines own their internal info.id; it is metadata, not a handle into the
-    // registry. The registered id (plugin slot id) and the engine's own id are
-    // allowed to differ, so we only require that info.id is a non-empty string
-    // for display/logging purposes and do not enforce equality with engineId.
     for (const field of ["id", "name"]) {
       const value = info[field];
       if (typeof value !== "string" || !value.trim()) {

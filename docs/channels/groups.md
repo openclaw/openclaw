@@ -129,6 +129,8 @@ the shared [thread mention policy](/plugins/sdk-channel-plugins/mention-policy).
 
 For normal group/channel requests, OpenClaw defaults to `messages.groupChat.visibleReplies: "automatic"`: the final assistant text posts to the room as the visible reply.
 
+Failed replies in groups use generic failure copy. Set `messages.groupChat.providerErrorDetails: true` to also post a short, redacted `Error details:` line with the provider's own error message.
+
 Use `messages.groupChat.visibleReplies: "message_tool"` when visible answers must go through `message(action=send)`. This selects the delivery method, not whether a reply is required. It works best with models that reliably follow tool-only delivery. If the model misses the tool and returns substantive final text, OpenClaw keeps that text private and attempts a bounded delivery recovery rather than posting it directly. Claude CLI runs call the registered tool as `mcp__openclaw__message`; the backend explains this mapping and how to discover deferred tools in the system prompt.
 
 Use `"automatic"` for models or runtimes that do not reliably follow tool-only delivery: normal text finals post directly to the room, and the agent may still call `message(action=send)` for files, images, or other attachments that cannot ride along with the final text.
@@ -136,6 +138,13 @@ Use `"automatic"` for models or runtimes that do not reliably follow tool-only d
 If the message tool is unavailable under the active tool policy, OpenClaw falls back to automatic visible replies instead of silently suppressing the response. `openclaw doctor` warns about this mismatch.
 
 For direct chats and any other source event, `messages.visibleReplies: "message_tool"` applies the same tool-only behavior globally; `messages.groupChat.visibleReplies` remains the more specific override for group/channel rooms. Internal WebChat direct turns default to automatic final-reply delivery so Pi and Codex receive the same visible-reply contract.
+
+With [Decision assistance](/concepts/experimental-features#decision-assistance) enabled,
+a configured [Decision Model](/concepts/decision-models#group-participation), and
+mention gating disabled, embedded harnesses decide whether to reply before
+starting generation. Invitations and useful opportunities use ordinary tools,
+streaming, and delivery; chatter can be recorded without starting an agent run.
+Generic CLI backends and unavailable Decision Models keep ordinary behavior.
 
 Accepted group/channel requests normally receive an answer, but an explicit token-only `NO_REPLY` can end them silently in either delivery mode. `NO_REPLY` discards anything written this turn that was not sent, so send confirmations before ending silently. `agents.defaults.silentReply.group: "allow"` or a `surfaces.<id>.silentReply.group` override permits optional handling of unaddressed requests; it is not needed to honor explicit silence. Empty output still needs recovery. The legacy `HEARTBEAT_OK` marker does not request silence; update workspace instructions that use it to stay quiet to say `NO_REPLY` instead. See [Silent replies](/concepts/messages#silent-replies).
 
@@ -426,7 +435,7 @@ Supported implicit mention facts are channel-specific:
 | Quote of the bot      | LINE, Signal, WhatsApp, Zalo personal            |
 | Bot joined the thread | Mattermost, Slack, Tlon                          |
 
-Signal quote activation is disabled by default and requires [an account opt-in](/channels/signal#access-control-dms--groups).
+Signal quote activation is disabled by default and requires [an account opt-in](/channels/signal#access-control-dms-+-groups).
 
 For the other channels, each fact defaults to enabled when the channel produces it. Among bundled channels, LINE, Mattermost, Slack, and Tlon read the corresponding `implicitMentions` flag; set it to `false` to stop that fact from bypassing mention gating. LINE reads it from the shared `channels.defaults.implicitMentions` block only; it does not accept a channel- or account-scoped `implicitMentions` block of its own. Native explicit mentions remain unaffected. The other bundled producers listed above do not currently read `implicitMentions`, so their facts always count as mentions and the flag cannot turn them off. A flag also has no effect on channels that do not produce that fact.
 

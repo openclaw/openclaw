@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
-/** Wrap schema-parsed channel data through the host config boundary without projecting fields. */
 export async function validateTestChannelConfig(
   channelId: string,
   channelConfig: unknown,

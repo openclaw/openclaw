@@ -1,4 +1,3 @@
-/* Only native mobile presentation opts into these cards and their reading viewport. */
 .sidebar-content:has(> openclaw-session-diff .session-diff--mobile) {
   display: flex;
   overflow: hidden;
@@ -73,7 +72,6 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   padding: 12px;
 }
 
-/* Fade only hidden reading content, leaving the rail and scrollbar untouched. */
 .session-diff-mobile__body::before,
 .session-diff-mobile__body::after {
   position: absolute;
@@ -277,6 +275,7 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   height: 14px;
 }
 
+.session-diff--desktop > .callout,
 .session-diff--mobile > .callout {
   margin: 12px;
 }

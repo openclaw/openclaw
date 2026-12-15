@@ -53,7 +53,6 @@ export async function closeEmbeddingProvider(
   try {
     await provider.close?.();
   } catch (closeErr) {
-    // Failed cleanup blocks this scope until restart instead of speculative close retries.
     FAILED_EMBEDDING_PROVIDER_SCOPES.add(scopeKey);
     logWarn(
       `openai-compat: failed to close embeddings provider; restart the Gateway before retrying: ${formatErrorMessage(closeErr)}`,

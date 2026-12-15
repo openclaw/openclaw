@@ -1,4 +1,3 @@
-/** Reads the selected Gateway catalog or an explicitly identified local published view. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
@@ -20,7 +19,6 @@ import type { ModelRow } from "./list.types.js";
 import { loadModelsConfig } from "./load-config.js";
 import { ensureFlagCompatibility, resolveModelsTargetAgent } from "./shared.js";
 
-// The catalog worker permits three minutes; leave room for connection and result projection.
 const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 210_000;
 
 const MODEL_PAD = 42;
@@ -49,7 +47,6 @@ async function runModelsListCommand(
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
-  // Gateway selection needs connection config, not local provider credentials or plugins.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
     ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
@@ -64,6 +61,7 @@ async function runModelsListCommand(
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
   );
+  let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
       opts.refresh
@@ -106,7 +104,6 @@ async function runModelsListCommand(
           import("../../agents/auth-profiles/sqlite.js"),
           import("../../cli/capability-cli/local-account-secrets.js"),
         ]);
-        // Prepare the catalog's writable store before secrets observe its initial file identity.
         await prepareOpenClawAgentDatabaseExecution(
           { agentId, path: resolveAuthProfileDatabasePath(agentDir), env: refreshOwner.env },
           refreshOwner.assertCurrent,
@@ -127,8 +124,7 @@ async function runModelsListCommand(
           },
           async (snapshot) => {
             const owner = resolvePublishedModelCatalogOwner(snapshot);
-            // Complete row projection and its final readiness reads before releasing a temporary owner.
-            return await buildModelsListResult({
+            const localResult = await buildModelsListResult({
               source: {
                 kind: "published",
                 owner: {
@@ -139,6 +135,8 @@ async function runModelsListCommand(
               agentId,
               params,
             });
+            warnings = getModelCatalogWarnings(localResult, owner.config);
+            return localResult;
           },
         );
       } finally {
@@ -160,7 +158,6 @@ async function runModelsListCommand(
           })
         : await readLocal();
     } catch (error) {
-      // The Gateway answers an unknown provider filter with its message; the local read must too.
       if (error instanceof UnknownModelCatalogProviderError) {
         const message = error.message;
         throw new ExpectedCliError({
@@ -174,7 +171,7 @@ async function runModelsListCommand(
     }
   }
   signal?.throwIfAborted();
-  for (const warning of getModelCatalogWarnings(result)) {
+  for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
   if (result.refreshFailed) {

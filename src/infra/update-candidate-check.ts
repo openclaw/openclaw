@@ -16,18 +16,11 @@ import type { UpdateStepResult } from "./update-step-result.js";
 export type UpdateCandidateCheckResult = {
   status: "ok" | "error";
   steps: UpdateStepResult[];
-  /** Database versions the candidate's recovery writer supports. */
   candidateSchemaVersions?: OpenClawSchemaVersions;
   gatewayRestartCompletion?: boolean;
   doctorConfigWrites?: boolean;
 };
 
-/**
- * Import the candidate's complete recovery graph and read its update contract
- * before anything live changes. Doctor and Gateway startup are proven on real
- * state after activation; a failure there rolls back to the previous release
- * and its pre-activation database baseline.
- */
 export async function checkUpdateCandidate(params: {
   root: string;
   env?: NodeJS.ProcessEnv;
@@ -35,7 +28,6 @@ export async function checkUpdateCandidate(params: {
   nodeRunner?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Refuse candidates without the recovery writer instead of using the installed finalizer. */
   requireRuntime?: boolean;
 }): Promise<UpdateCandidateCheckResult> {
   const started = Date.now();
@@ -77,7 +69,6 @@ export async function checkUpdateCandidate(params: {
     if (params.requireRuntime) {
       return fail("The candidate lacks the runtime required to finish activation.");
     }
-    // Older targets finish through the installed updater's shipped path.
     const message = "This version uses the current updater to finish installation";
     return {
       status: "ok",

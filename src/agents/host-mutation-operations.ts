@@ -45,7 +45,6 @@ export function createHostMutationOperations(root: string, options?: HostWorkspa
   const workspaceOnly = options?.workspaceOnly ?? false;
 
   if (!workspaceOnly) {
-    // When workspaceOnly is false, allow writes anywhere on the host
     return {
       writeFile: (filePath: string, content: string) =>
         writeHostFile(filePath, content, options?.abortSignal, options?.prepareHostFileMutation),
@@ -57,10 +56,6 @@ export function createHostMutationOperations(root: string, options?: HostWorkspa
     } as const;
   }
 
-  // When workspaceOnly is true, enforce workspace boundary. Resolve the fs-safe
-  // root lazily on first use: constructing the tool (e.g. doctor projecting tool
-  // schemas) must not open an fs handle, and a missing workspace dir must not
-  // orphan a rejecting promise as "Unhandled promise rejection: root dir not found".
   const roots = new Map<string, ReturnType<typeof prepareWorkspaceToolRoot>>();
   const getRoot = (selectedRoot: string) => {
     let pending = roots.get(selectedRoot);
@@ -91,7 +86,6 @@ export function createHostMutationOperations(root: string, options?: HostWorkspa
         options?.strictWorkspaceRoot,
       ),
     readFile: async (absolutePath: string) => {
-      // Reads retain the workspace contract of following only symlink parents.
       const selectedRoot = await resolveHostRootAsync(
         root,
         absolutePath,
@@ -118,14 +112,8 @@ export function createHostMutationOperations(root: string, options?: HostWorkspa
       );
       let relative: string;
       try {
-        // Canonicalized like readFile so in-workspace symlink parents pass.
         relative = await toCanonicalRelativeWorkspacePath(selectedRoot, absolutePath);
       } catch {
-        // Path escapes workspace root.  Don't throw here – the upstream
-        // library replaces any `access` error with a misleading "File not
-        // found" message.  By returning silently the subsequent `readFile`
-        // call will throw the same "Path escapes workspace root" error
-        // through a code-path that propagates the original message.
         return;
       }
       try {
@@ -137,8 +125,6 @@ export function createHostMutationOperations(root: string, options?: HostWorkspa
           throw createFsAccessError("ENOENT", absolutePath);
         }
         if (error instanceof FsSafeError && error.code === "outside-workspace") {
-          // Don't throw here – see the comment above about the upstream
-          // library swallowing access errors as "File not found".
           return;
         }
         throw error;

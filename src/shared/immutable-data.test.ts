@@ -38,7 +38,6 @@ describe("immutable plain data", () => {
     const next = [...retained, appended];
     const push = Array.prototype.push;
     let revisited = false;
-    // Spy bookkeeping also uses push; count directly and restore before assertions.
     /* eslint-disable no-extend-native */
     Array.prototype.push = function (this: unknown[], ...items: unknown[]) {
       revisited ||= items.some((item) => item === retained[0]);
@@ -58,7 +57,6 @@ describe("immutable plain data", () => {
   it.each([freezeJson, freezeTrusted])("%s freezes oversized cycles", (freeze) => {
     const leaf: { child?: object } = {};
     let snapshot = leaf;
-    // Eviction must not discard cycle detection during a graph larger than the memo.
     for (let depth = 0; depth < 300_000; depth++) {
       snapshot = { child: snapshot };
     }

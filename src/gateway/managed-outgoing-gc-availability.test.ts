@@ -133,7 +133,6 @@ describe("cleanupManagedOutgoingMediaRecords availability fail-safe", () => {
       expect(first).toBe("paused");
       expect(fs.existsSync(newest)).toBe(false);
       expect(fs.existsSync(oldest)).toBe(true);
-      // Explicit cleanup is not paced and still reclaims the outstanding record.
       await cleanup({ sessionKey: "agent:main:older" });
       expect(fs.existsSync(oldest)).toBe(false);
     } finally {
@@ -248,7 +247,6 @@ describe("cleanupManagedOutgoingMediaRecords availability fail-safe", () => {
         expect(directory).toBe(path.join(stateDir, "media", "outgoing", "records"));
         expect(events).toEqual(["active-run"]);
         events.push("legacy-directory");
-        // Model a corrupt persisted flag only in this synthetic database.
         if (column === "cleanup_pending") {
           database.db.exec("PRAGMA ignore_check_constraints = ON");
         }

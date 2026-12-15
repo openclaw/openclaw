@@ -138,7 +138,6 @@ export async function withStreamApprovalFixture(
   setRuntimeConfigSnapshot(config);
   const fixture = createCronFixture(options.listConfiguredChannels, config);
   fixture.context.getRuntimeConfig = () => config;
-  // The approval and Cron mutation must use the same real state database.
   const manager = new ExecApprovalManager<ExecApprovalRequestPayload>({
     scheduler: createTestGatewayScheduler(),
     persistence: { runtimeEpoch: "stream-approval-fixture" },
@@ -332,7 +331,11 @@ export async function withStreamApprovalFixture(
                 throw new Error("Approval must not launch the stream");
               },
             });
-            bindStreamSandboxContext(sandbox, { agentId: "main", scopeKey: SESSION });
+            bindStreamSandboxContext(sandbox, {
+              agentId: "main",
+              scopeKey: SESSION,
+              operatorAuthority: liveRequester.authority,
+            });
           }
           const transport = await createCreatorTransportTools({
             session,
@@ -411,7 +414,6 @@ export async function withStreamApprovalFixture(
   }
 }
 
-/** A later exec gets its own approval; neither decision changes the refused watcher. */
 export async function expectIndependentExecApproval({
   tools,
   takeApproval,

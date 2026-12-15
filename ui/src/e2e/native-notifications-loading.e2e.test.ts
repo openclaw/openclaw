@@ -67,7 +67,6 @@ suite.define(() => {
           }
           const createdRun = { key: "agent:main:notification-onboarding", runId: "first-reply" };
           const gateway = await installMockGateway(page, {
-            // Observe gesture-free native startup before Playwright readiness evaluation.
             awaitInitialRoster: native ? false : undefined,
             historyMessages: [],
             methodResponses: {
@@ -81,8 +80,6 @@ suite.define(() => {
               : ".agent-chat__composer-combobox textarea",
           );
           if (native) {
-            // A warm composer can render before native startup. Playwright evaluate
-            // grants activation, so observe through CDP before any page interaction.
             const protocol = await context.newCDPSession(page);
             try {
               await expect
@@ -187,7 +184,6 @@ suite.define(() => {
         await composer.fill("Prepare a garden plan in the background.");
         await composer.press("Control+Shift+Enter");
         await gateway.waitForRequest("agent.wait");
-        // Dismiss the creation notice before releasing the separate completion notice.
         await page.getByRole("button", { name: "Dismiss", exact: true }).click();
         await expect.poll(() => page.locator(".app-toast").count()).toBe(0);
         await composer.fill("Keep this unsent draft in the current tab.");
@@ -201,7 +197,6 @@ suite.define(() => {
         await action.click({ button: "right" });
         expect(new URL(page.url()).pathname).toBe("/new");
         expect(await action.isVisible()).toBe(true);
-        // Escape on a focused toast dismisses it; close the context menu from outside.
         await action.blur();
         await page.keyboard.press("Escape");
         for (const activation of [
@@ -250,7 +245,6 @@ suite.define(() => {
         const pending = page.getByRole("button", { name: "Sending test…", exact: true });
         await expect.poll(() => pending.isDisabled()).toBe(true);
         await page.locator('a[href="/settings/appearance"]').first().click();
-        // The title can advance while Solid still retains the old body.
         const themes = page.locator(".settings-theme-card").first();
         await themes.waitFor();
         await expect.poll(() => pending.count()).toBe(0);

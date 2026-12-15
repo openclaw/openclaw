@@ -17,6 +17,7 @@ import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
 import { copyInternalToolResultState } from "./internal-hooks.js";
+import { trailingWhitespaceRun } from "./repetition-guard.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -53,37 +54,19 @@ export type ExecutedToolCallBatch = {
   terminalToolCallIds: string[];
   steeringMessages: AgentMessage[];
   terminate: boolean;
-  /** The repeat guard capped this batch; the turn ends with `tool_repeat_limit`. */
   repeatStop?: ToolRepeatVerdict;
   fatal?: { error: unknown };
 };
 
-// Argument JSON escapes newlines and tabs, so a legitimate argument carries only short runs of
-// literal spaces. The limit sits well above any run a completed call has needed, and low
-// enough that a runaway stops within seconds.
 const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
 const DEGENERATE_OUTPUT_ERROR_MESSAGE =
   "Tool-call argument stream exceeded the consecutive whitespace limit";
-
-/** Trailing whitespace run after `delta`; an all-whitespace delta extends `previous`. */
-function trailingWhitespaceRun(delta: string, previous = 0): number {
-  let tail = 0;
-  while (
-    tail < delta.length &&
-    tail < DEGENERATE_WHITESPACE_RUN_CHARS &&
-    /\s/u.test(delta.charAt(delta.length - 1 - tail))
-  ) {
-    tail += 1;
-  }
-  return tail === delta.length ? previous + tail : tail;
-}
 
 function removeNonExecutableToolCalls(message: AssistantMessage): AssistantMessage {
   if (message.stopReason === "toolUse") {
     return message;
   }
   const failed = message.stopReason === "aborted" || message.stopReason === "error";
-  // Executed async calls already own earlier fragments; a failed tail cannot admit another call.
   const content = message.content.filter(
     (item) => item.type !== "toolCall" || (!failed && item.async),
   );
@@ -98,7 +81,6 @@ function ensureToolTurnIdentity(message: AssistantMessage): AssistantMessage {
   if (!executable || message.responseId?.trim() || message.turnId?.trim()) {
     return message;
   }
-  // message_end persists this local identity before any tool can execute.
   return { ...message, turnId: uuidv7() };
 }
 
@@ -223,7 +205,6 @@ export async function streamAgentResponse(
 
   const streamFunction = resolveAgentCoreStreamFn(runtime, streamFn);
 
-  // Resolve API key (important for expiring tokens)
   const resolvedApiKey =
     (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
@@ -235,7 +216,6 @@ export async function streamAgentResponse(
   const requestSignal = AbortSignal.any([executionSignal, modelAbort.signal]);
   let toolRepeatStopped = false;
   const onTerminalLoop = () => {
-    // Stop sampling before ordered publication waits for already-started effects.
     toolRepeatStopped = true;
     modelAbort.abort(new Error("Tool batch terminated"));
   };
@@ -253,8 +233,6 @@ export async function streamAgentResponse(
   const steering = createStreamSteering(config, executionSignal, async (pending) => {
     requestPrefix ??= JSON.stringify(llmMessages);
     const projected = await convertMessages([...sourceMessages, ...pending], executionSignal);
-    // Live input can only append to the active request. Pruning or rewriting
-    // its prefix needs ordinary queued delivery through a fresh request.
     if (JSON.stringify(projected.slice(0, llmMessages.length)) !== requestPrefix) {
       return [];
     }
@@ -312,11 +290,9 @@ export async function streamAgentResponse(
     });
     const execution = previousAdmission
       .then(async () => {
-        // Later queued batches complete as unstarted calls without cancelling active work.
         let batchSignal = executionSignal;
         if (toolRepeatStopped) {
           batchSignal = AbortSignal.abort(new Error("Tool repeat limit reached"));
-          // Sampling already stopped; keep their synthetic results behind earlier work.
           await previousExecutions;
         }
         const batch = await executeAsyncTools(message, calls, batchSignal, emitToolEvent, {
@@ -344,8 +320,6 @@ export async function streamAgentResponse(
       apiKey: resolvedApiKey,
       signal: requestSignal,
       onActiveResponse: steering.onActiveResponse,
-      // Async results reach the model only when it calls sessions_yield, the result
-      // collector. Without it (cron runs) the model would answer before any result.
       asyncToolExecution: llmContext.tools?.some((tool) => tool.name === "sessions_yield") === true,
     });
 
@@ -353,14 +327,13 @@ export async function streamAgentResponse(
       stream,
       async () => {
         const response = await stream;
-        const repetitionGuard = new AssistantRepetitionGuard();
+        const repetitionGuard = new AssistantRepetitionGuard(config.repetitionGuard);
         const whitespaceRuns = new Map<number, number>();
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
         let streamedTurnId: string | undefined;
 
-        // Result wrappers bind ownership to unchanged content. Only split actual async fragments.
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
             ? message
@@ -383,7 +356,6 @@ export async function streamAgentResponse(
           fragment: AssistantMessage,
           completedToolCall: boolean,
         ) {
-          // Keep completion events isolated: their original fields govern admission after emit.
           if (
             committedContentCount === 0 &&
             !completedToolCall &&
@@ -419,7 +391,6 @@ export async function streamAgentResponse(
             case "toolcall_delta":
             case "toolcall_end":
               if (partialMessage) {
-                // Deltas, not the shared snapshot, give the repetition guard its offsets.
                 const delta =
                   event.type === "text_delta" || event.type === "thinking_delta"
                     ? event.delta
@@ -441,7 +412,8 @@ export async function streamAgentResponse(
                 if (event.type === "toolcall_delta") {
                   const run = trailingWhitespaceRun(
                     event.delta,
-                    whitespaceRuns.get(event.contentIndex),
+                    whitespaceRuns.get(event.contentIndex) ?? 0,
+                    DEGENERATE_WHITESPACE_RUN_CHARS,
                   );
                   if (run >= DEGENERATE_WHITESPACE_RUN_CHARS) {
                     modelAbort.abort(
@@ -455,7 +427,6 @@ export async function streamAgentResponse(
                       stopReason: "error",
                       errorCode: DEGENERATE_OUTPUT_ERROR_CODE,
                       errorMessage: DEGENERATE_OUTPUT_ERROR_MESSAGE,
-                      // The partial call is dropped; keep attribution without its arguments.
                       diagnostics: [
                         ...(message.diagnostics ?? []),
                         {
@@ -493,7 +464,6 @@ export async function streamAgentResponse(
                 await emit({
                   type: "message_update",
                   assistantMessageEvent: fragmentEvent,
-                  // Partial-free text already has a fresh envelope; providers still own snapshots.
                   message:
                     event.type === "text_delta" && !event.partial
                       ? Object.freeze(fragment)
@@ -507,7 +477,6 @@ export async function streamAgentResponse(
                     .slice(committedContentCount, event.contentIndex)
                     .every((item) => item.type !== "toolCall" || item.async === true)
                 ) {
-                  // Persistence takes ownership and freezes nested values. Detach the completed prefix.
                   let prefix = structuredClone({
                     ...message,
                     content: message.content.slice(committedContentCount, event.contentIndex + 1),
@@ -516,12 +485,9 @@ export async function streamAgentResponse(
                     prefix.turnId = streamedTurnId;
                   }
                   prefix.stopReason = "toolUse";
-                  // Usage belongs to the terminal fragment, once per provider response.
                   prefix.usage = createEmptyTransportUsage();
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
-                  // Await transcript persistence before admitting side effects. The model
-                  // may keep sampling, but every executed call has a durable owner.
                   await commitFragment(prefix);
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
@@ -537,13 +503,9 @@ export async function streamAgentResponse(
           }
         }
 
-        // Stream ended without a terminal event: result() either carries an explicit
-        // end(result) value or rejects with the EventStream terminal-contract error,
-        // so a contract-violating producer surfaces loudly instead of hanging here.
         return await finalizeAssistantMessage();
 
         async function finalizeAssistantMessage(terminal?: AssistantMessage) {
-          // Stream-owner stops win over the aborted provider result they caused.
           const stoppedTerminal =
             terminal?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE ||
             terminal?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE
@@ -552,7 +514,6 @@ export async function streamAgentResponse(
           if (stoppedTerminal) {
             modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
           }
-          // Classify first: repetition drains admitted tools even in a provider error snapshot.
           abortFailedResponse(stoppedTerminal ?? terminal);
           const providerResult = await response.result();
           const stopped =
@@ -564,7 +525,6 @@ export async function streamAgentResponse(
           abortFailedResponse(result);
           const outputLimit = isResponsesOutputLimitToolCallError(result);
           if (outputLimit) {
-            // Record one provider terminal, with its original usage, after tool outcomes settle.
             await executions;
           }
           const tail = remainingFragment(result);
@@ -572,8 +532,6 @@ export async function streamAgentResponse(
             ensureToolTurnIdentity(
               removeNonExecutableToolCalls({
                 ...tail,
-                // The provider stop covers the whole response. Its calls were committed
-                // with earlier fragments, so a call-free tail is the response's end.
                 ...(committedContentCount > 0 &&
                 tail.stopReason === "toolUse" &&
                 !tail.content.some((item) => item.type === "toolCall")

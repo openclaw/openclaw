@@ -12,7 +12,6 @@ import {
   type PriorWorkspaceRewriteRows,
 } from "./session-prior-workspace-boundary.js";
 
-/** The existing actor/entry owner supplies the relation inside the rewrite transaction. */
 export function preparePriorWorkspaceRewriteInTransaction(
   database: OpenClawAgentDatabase,
   scope: { sessionId: string; sessionKey?: string },
@@ -47,7 +46,6 @@ export function preparePriorWorkspaceRewriteInTransaction(
     commit(generation: string | null, rows?: PriorWorkspaceRewriteRows) {
       write(rewriteSessionPriorWorkspaceBoundary(entry, previousGeneration, generation, rows));
     },
-    /** Appended copies keep the generation; the caller resolves each copy and source position. */
     commitCopies(copies: readonly { sourceSeq: number; seq: number }[]) {
       write(appendSessionPriorWorkspaceCopies(entry, previousGeneration, copies));
     },

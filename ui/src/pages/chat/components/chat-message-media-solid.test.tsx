@@ -271,7 +271,13 @@ it("cancels an offscreen poster request and releases a parked poster without rep
   const [presented, setPresented] = createSignal(true);
   const view = mountSolid(() => (
     <ContentPresentation value={presented}>
-      <MessageVideoPreview key="video" src="/fixture.mp4" label="Fixture video" onOpen={() => {}} />
+      <MessageVideoPreview
+        key="video"
+        src="/fixture.mp4"
+        native
+        label="Fixture video"
+        onOpen={() => {}}
+      />
     </ContentPresentation>
   ));
   const button = view.getByRole("button");
@@ -309,7 +315,13 @@ it("keeps the focused Play target and original download when the poster fails", 
   vi.mocked(requestVideoPoster).mockResolvedValueOnce(null);
   const play = vi.fn();
   const view = mountSolid(() => (
-    <MessageVideoPreview key="video" src="/fixture.mp4" label="Fixture video" onOpen={play} />
+    <MessageVideoPreview
+      key="video"
+      src="/fixture.mp4"
+      native
+      label="Fixture video"
+      onOpen={play}
+    />
   ));
   const button = view.getByRole("button", { name: "Play: Fixture video" });
   button.focus();

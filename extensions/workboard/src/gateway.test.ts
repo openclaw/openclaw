@@ -91,6 +91,40 @@ describe("workboard gateway methods", () => {
     expect((await invoke("cards.list", {})).data.boards).toEqual([]);
   });
 
+  it("marks only a nonempty board's pre-write delete refusal", async () => {
+    const { store, invoke } = createGateway();
+    const id = "operations";
+    await store.upsertBoard({ id, name: "Operations" });
+    const card = await store.create({ title: "Release checklist", boardId: id });
+    const subscription = await store.subscribeNotifications({
+      boardId: id,
+      target: "session:operator",
+      eventKinds: ["completed"],
+    });
+    const refusal = await invoke("boards.delete", { id });
+    expect(refusal).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+      code: "workboard_error",
+      message: "board still has cards; archive it or move/delete the cards first.",
+      details: { type: "workboard_board_not_empty" },
+    });
+    expect((await store.listBoards()).boards).toContainEqual(
+      expect.objectContaining({ id, total: 1 }),
+    );
+    expect(await store.get(card.id)).toMatchObject({ title: "Release checklist" });
+    expect(await store.listNotificationSubscriptions({ boardId: id })).toEqual({
+      subscriptions: [subscription],
+    });
+
+    const invalid = await invoke("boards.delete", { id: "invalid/board" });
+    expect(invalid.error).toEqual({
+      code: "workboard_error",
+      message: "board id must match [a-z0-9][a-z0-9._-]{0,79}.",
+    });
+    vi.spyOn(store, "deleteBoard").mockRejectedValueOnce(new Error("Storage outcome unknown"));
+    const unknown = await invoke("boards.delete", { id });
+    expect(unknown.error).toEqual({ code: "workboard_error", message: "Storage outcome unknown" });
+  });
+
   it("checks new Sessions board references before persisting a create", async () => {
     const shared = facts("shared");
     const readable = shared.key;
@@ -106,6 +140,46 @@ describe("workboard gateway methods", () => {
     const scope = { includeSessionKeys: [readable] };
     expect((await invoke("boards.upsert", { ...input, scope })).ok).toBe(true);
     expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+  });
+
+  it("retains existing Gateway picks while their facts are unavailable", async () => {
+    const [saved, added, unreadable] = [facts("saved"), facts("added"), facts("unreadable")];
+    let available = true;
+    const gateway = referenceGateway(() => [
+      available ? saved : { ...saved, unavailable: "temporary facts outage" },
+      added,
+    ]);
+    const store = createWorkboardSqliteTestStore();
+    const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
+    const { invoke } = createGateway({ store, sessionsBoard, gateway });
+    expect(
+      (
+        await invoke("boards.upsert", {
+          id: "picked",
+          kind: "sessions",
+          scope: { includeSessionKeys: [saved.key] },
+        })
+      ).ok,
+    ).toBe(true);
+    available = false;
+    const scope = { includeSessionKeys: [saved.key, added.key] };
+    expect((await invoke("sessionsBoard.update", { boardId: "picked", patch: { scope } })).ok).toBe(
+      true,
+    );
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    expect(
+      (
+        await invoke("sessionsBoard.update", {
+          boardId: "picked",
+          patch: { scope: { includeSessionKeys: [...scope.includeSessionKeys, unreadable.key] } },
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    available = true;
+    expect(
+      (await invoke("sessionsBoard.read", { boardId: "picked" })).data.board.sessions.scope,
+    ).toEqual(scope);
   });
 
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
@@ -530,6 +604,40 @@ describe("workboard gateway methods", () => {
     );
   });
 
+  it("returns the persisted card separately from the accepted worker on a recording failure", async () => {
+    let refused = false;
+    const store = createWorkboardSqliteTestStore({
+      beforeCardWrite: (_id, { card }) => {
+        if (!refused && card.metadata?.automation?.launch?.phase === "accepted") {
+          refused = true;
+          throw new Error("fixture acknowledgement write refused");
+        }
+      },
+    });
+    const sessionKey = "agent:main:subagent:accepted-worker";
+    const run = vi.fn<SubagentRun>().mockResolvedValue({ sessionKey, runId: "accepted-run" });
+    const { invoke } = createGateway({ store, run });
+    const card = await store.create({
+      title: "Accepted worker",
+      status: "ready",
+      workspaceAccess: { unrestricted: true },
+    });
+
+    const { ok, data } = await invoke("cards.start", { id: card.id });
+    expect(refused).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(ok).toBe(true);
+    expect(data).toMatchObject({ cardId: card.id, runId: "accepted-run", sessionKey });
+    const persisted = await store.get(card.id);
+    expect(persisted?.metadata?.automation?.launch?.phase).toBe("prepared");
+    expect(data.card).toMatchObject({
+      sessionKey: persisted?.sessionKey,
+      runId: persisted?.runId,
+      execution: persisted?.execution,
+      metadata: { attempts: persisted?.metadata?.attempts },
+    });
+  });
+
   it("returns an actionable exact-card admission failure", async () => {
     const run = vi.fn();
     const { invoke, store } = createGateway({ run });
@@ -756,7 +864,6 @@ describe("workboard card list revisions", () => {
       unchanged: true,
       revision: first.revision,
     });
-    // A revoked grant changes the caller's view without a card-store write.
     readable = [one];
     const changed = await list({ sinceRevision: first.revision });
     expect(changed.unchanged).toBeUndefined();

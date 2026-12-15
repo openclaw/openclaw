@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import SwiftUI
 import TipKit
 
@@ -7,6 +8,7 @@ struct AutomationsScreen: View {
     var header: OpenClawSidebarHeaderAction?
     var gatewayID: String?
     var initialJobID: String?
+    var scope: OpenClawChatSessionTarget?
     @State private var client: AutomationGateway?
     @State private var resolved = false
     @State private var retry = 0
@@ -17,7 +19,10 @@ struct AutomationsScreen: View {
                 if let initialJobID {
                     AutomationDetail(gateway: client, id: initialJobID, changed: {})
                 } else {
-                    AutomationList(gateway: client, agentID: self.app.chatAgentId, sessionKey: self.app.mainSessionKey)
+                    AutomationList(
+                        gateway: client,
+                        agentID: self.scope.map(\.agentID) ?? self.app.chatAgentId,
+                        sessionKey: self.scope?.sessionKey ?? self.app.mainSessionKey)
                 }
             } else if self.resolved {
                 if GatewayStatusBuilder.buildChat(appModel: self.app) == .connected {
@@ -184,10 +189,10 @@ private struct AutomationList: View {
         .safeAreaBar(edge: .bottom) {
             if self.jobs.isEmpty, self.revision != nil, self.errorText == nil, self.gateway.canManage {
                 Button { self.showingEditor = true } label: {
-                    Label { Text("New automation") } icon: { Image(systemName: "plus") }
-                        .font(OpenClawType.headline).padding(.horizontal, 8)
+                    OpenClawFloatingActionLabel("New automation", systemImage: "plus")
+                        .padding(.horizontal, 8)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                .openClawFloatingAction()
                 .accessibilityIdentifier("automation-new")
                 .padding(.bottom, 6)
             }

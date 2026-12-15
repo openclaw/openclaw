@@ -8,7 +8,6 @@ export function collectTerminalAssistantText(result: EmbeddedRunAttemptResult): 
   return result.assistantTexts.join("\n\n").trim();
 }
 
-/** Reports the owner's deadline without guessing whether native work finished. */
 export function buildCodexAppServerPromptTimeoutOutcome(
   timeout: AgentHarnessAttemptTimeout | undefined,
 ): EmbeddedRunAttemptResult["promptTimeoutOutcome"] {

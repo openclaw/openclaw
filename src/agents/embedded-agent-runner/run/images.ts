@@ -87,9 +87,7 @@ function normalizeRefForDedupe(raw: string): string {
 type PromptImageEntry = {
   image: ImageContent;
   factIndex: ImageFactIndex;
-  /** Read from the managed original's stored derivative: already sanitized by us. */
   derivative?: true;
-  /** Loaded from this managed inbound original, so its resized copy can be stored. */
   managedId?: string;
 };
 
@@ -97,12 +95,10 @@ function managedInboundMediaId(source: string): string | undefined {
   try {
     return parseInboundMediaUri(source)?.id;
   } catch {
-    // The loader reports an invalid managed reference; it just has no derivative.
     return undefined;
   }
 }
 
-/** Detects explicit local image paths and file URLs in user prompt text. */
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
@@ -115,7 +111,6 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (!trimmed) {
       return;
     }
-    // An extension-only basename is a dotfile even though the regex accepts it.
     if (!fileUrl && !path.extname(trimmed)) {
       return;
     }
@@ -132,7 +127,6 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (!fileUrl && trimmed.startsWith("~")) {
       resolved = resolveUserPath(trimmed);
     }
-    // A path and its file:// URL name one image: dedupe on the resolved path, not the raw text.
     const dedupeKey = normalizeRefForDedupe(resolved);
     if (seen.has(dedupeKey) || isOpenClawCliImageCachePath(resolved)) {
       return;
@@ -198,10 +192,6 @@ function rawAliasDedupeKey(alias: string): string | undefined {
 
 const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
-/**
- * Names why a media load failed without paths or file content. Error messages carry paths, so
- * only an error code (from the error or its causes) or the error class name is reported.
- */
 function describeMediaLoadFailure(error: unknown): string {
   let current: unknown = error;
   for (let depth = 0; current instanceof Error && depth < 4; depth++) {
@@ -223,7 +213,6 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
-  // Admitted managed originals belong to Gateway; staged and discovered paths stay sandboxed.
   const gatewayAttachment =
     attachment &&
     Boolean(
@@ -271,7 +260,6 @@ async function loadMediaFromRef(
       targetPath = path.resolve(ref.workspaceDir ?? options.workspaceDir, targetPath);
     }
 
-    // Sandbox reads own their boundary; only host reads need the host allowlist.
     const localRoots = sandbox
       ? undefined
       : gatewayAttachment
@@ -312,6 +300,7 @@ export async function detectAndLoadPromptImages(
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
   },
+  signal?: AbortSignal,
 ): Promise<{
   images: ImageContent[];
   imageFactIndexes: ImageFactIndex[];
@@ -321,6 +310,7 @@ export async function detectAndLoadPromptImages(
   loadedCount: number;
   skippedCount: number;
 }> {
+  signal?.throwIfAborted();
   const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
   if (!params.model.input?.includes("image")) {
     return {
@@ -330,9 +320,6 @@ export async function detectAndLoadPromptImages(
       ...counts,
     };
   }
-  // Deferred transcript preparation can carry fresher facts than the recorder's
-  // initial message. Resolve without persisting before choosing image ownership.
-  // Sandbox staging is newer than that snapshot and is the only copy the bridge can read.
   const message = await params.userTurnTranscriptRecorder?.resolveMessage();
   const recordedMedia = message ? readPersistedMediaFacts(message) : undefined;
   const media = applySandboxStagedImagePaths(
@@ -440,8 +427,7 @@ export async function detectAndLoadPromptImages(
   const loadRef = async (ref: MediaFileRef & { workspaceDir?: string }, attachment = false) => {
     const loadedMedia = await loadMediaFromRef(
       ref,
-      // Agent sanitization owns resizing for inline and replayed images alike.
-      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal: undefined },
+      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal },
       "Native image",
       attachment,
     );
@@ -457,24 +443,19 @@ export async function detectAndLoadPromptImages(
     counts.loadedCount++;
     return image;
   };
-  // A managed original's derivative is keyed by the limits it was resized to.
   const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
   const promptImages: PromptImageEntry[] = [];
   const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
-    // Gateway-owned transcripts retain managed facts, not necessarily inline bytes.
-    // A missing inline block must hydrate its exact fact on replay, just like an offloaded slot.
+    signal?.throwIfAborted();
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
     const derivative = managedId
-      ? // An unreadable copy only costs this request a resize of the original.
-        await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
+      ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
       : undefined;
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
     if (derivative && ref) {
-      // Our sanitizer wrote this copy from the managed original at these limits. It replaces any
-      // inline copy of the same fact, such as an earlier hydration pass of this request.
       promptImages.push({
         image: { type: "image", data: derivative.toString("base64"), mimeType: "image/jpeg" },
         factIndex: ref.factIndex,
@@ -515,6 +496,7 @@ export async function detectAndLoadPromptImages(
   const sanitized: PromptImageEntry[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
+    signal?.throwIfAborted();
     if (entry.derivative) {
       sanitized.push({ image: entry.image, factIndex: entry.factIndex });
       continue;
@@ -526,13 +508,11 @@ export async function detectAndLoadPromptImages(
     );
     const image = result.images[0];
     if (image) {
-      // Attachment display metadata never belongs in the provider's image block.
       sanitized.push({
         image: { type: "image", data: image.data, mimeType: image.mimeType },
         factIndex: entry.factIndex,
       });
       if (entry.managedId && image.mimeType === "image/jpeg" && image.data !== entry.image.data) {
-        // Later requests read the resized copy instead of the original.
         await writeInboundImageDerivative(
           entry.managedId,
           derivativeVariant,
@@ -569,7 +549,6 @@ export function formatPromptImageHydrationError(
 
 type PromptMediaOptions = {
   workspaceDir: string;
-  /** Registered agent workspace, when sandbox execution uses a different directory. */
   agentWorkspaceDir?: string;
   model: { input?: string[] };
   maxBytes?: number;
@@ -625,7 +604,6 @@ async function materializeVideoFact(
   return { type: "video", data: loaded.buffer.toString("base64"), mimeType };
 }
 
-/** Hydrates exact-message media facts for canonical replay or one provider call. */
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
@@ -676,7 +654,6 @@ async function materializePromptMediaMessages(
       const projected: ModelInputContent[] = content.filter(
         (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
       );
-      // Hydration already resolved image order, including inline blocks with no managed fact.
       if (!resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
@@ -754,7 +731,6 @@ async function materializePromptMediaMessages(
   return hydrated ?? messages;
 }
 
-/** Hydrates runtime facts carried by queued user turns before canonical replay. */
 export async function hydratePromptMediaMessages(
   messages: AgentMessage[],
   options: Omit<PromptMediaOptions, "provider">,
@@ -762,7 +738,6 @@ export async function hydratePromptMediaMessages(
   return await materializePromptMediaMessages(messages, options);
 }
 
-/** Materializes one transient provider context from exact-message media facts. */
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;

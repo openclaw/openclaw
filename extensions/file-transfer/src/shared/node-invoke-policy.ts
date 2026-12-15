@@ -188,7 +188,6 @@ function validateBoundedReplyRequest(
     };
   }
   if (command === "file.fetch" && transport === "binary") {
-    // Only Gateway-admitted in-process callers can own the start/ACK stream.
     const owner = getPluginRuntimeGatewayRequestScope()?.client?.internal;
     if (
       owner?.syntheticClient !== true ||
@@ -204,8 +203,6 @@ function validateBoundedReplyRequest(
   return undefined;
 }
 
-// A refusal before the node announces readiness must bypass the normal
-// successful payload wrapper so the duplex opener can return its typed error.
 function preserveFileStreamRefusal(
   result: OpenClawPluginNodeInvokePolicyResult,
   boundedFileStream: boolean,
@@ -281,7 +278,6 @@ async function handleFileTransferInvoke(
   let forwardedParams: Record<string, unknown>;
   try {
     const { maxBytes } = gate;
-    // A caller may narrow the configured permission, never expand it.
     const followSymlinks = gate.followSymlinks && params.followSymlinks !== false;
     forwardedParams = {
       ...params,
@@ -295,8 +291,6 @@ async function handleFileTransferInvoke(
     } else if (command === "file.fetch") {
       const binaryMax = readFileFetchBinaryMaxBytes(params);
       if (bounded) {
-        // Forward only the read fields consumed by the node. An ignored caller
-        // field must not inflate the serialized invoke on the paired connection.
         forwardedParams = {
           path: requestedPath,
           followSymlinks,
@@ -351,7 +345,6 @@ async function handleFileTransferInvoke(
   if (!preflight.ok) {
     return preserveFileStreamRefusal(preflight.result, boundedFileStream);
   }
-  // The node must reject target drift before the final filesystem effect.
   forwardedParams.expectedCanonicalPath = preflight.canonicalPath;
   forwardedParams.expectedBinding = preflight.binding;
 

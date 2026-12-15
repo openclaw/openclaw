@@ -177,7 +177,6 @@ it.each([1, 2])("bounds repeated failed cleanup at epoch %s", async (ownerEpoch)
     teardown.mockResolvedValue(undefined);
     await registry.stopAll();
   }
-  // Only the original owner remains to recover, with teardown bracketing initialization.
   expect(teardown).toHaveBeenCalledTimes(2);
   expect(dispose).toHaveBeenCalledOnce();
   await registry.acquire({ ...params, ownerEpoch: 2 });

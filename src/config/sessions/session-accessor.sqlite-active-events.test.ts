@@ -146,7 +146,6 @@ describe("SQLite active transcript event projection", () => {
       const pool = await import("./session-transcript-reconcile-pool.js");
       const runOperation = pool.runSessionTranscriptReconcileOperation;
       const operationSpy = vi.spyOn(pool, "runSessionTranscriptReconcileOperation");
-      // Observe dirty state before the real deferred owner can claim the projection.
       operationSpy.mockImplementationOnce((run, owner, operationSignal) =>
         runOperation(
           async (operation) => {
@@ -342,7 +341,6 @@ describe("SQLite active transcript event projection", () => {
         idempotencyKey: "later:user",
       }),
     ]);
-    // An upgraded transcript keeps its original rows until a payload write.
     runOpenClawAgentWriteTransaction(
       (database) => clearHistoryNavigation(database, scope.sessionId),
       { agentId: scope.agentId, env: scope.env },
@@ -682,7 +680,6 @@ describe("SQLite active transcript event projection", () => {
         eventJson: JSON.stringify({ id: scope.sessionId, type: "session", version: 3 }),
         createdAt: 0,
       });
-      // Cardinality and parent links drive this bound; keep unrelated payload bytes minimal.
       for (let index = 1; index <= 100_000; index += 1) {
         const eventId = `m${index}`;
         const parentId = index === 1 ? null : `m${index - 1}`;
@@ -699,7 +696,6 @@ describe("SQLite active transcript event projection", () => {
       ).run(scope.sessionId);
     });
 
-    // Parse sentinel: any accidental full materialization fails before reaching the bounded tail.
     sessionSql(
       "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
     ).run(scope.sessionId);

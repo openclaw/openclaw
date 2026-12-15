@@ -165,6 +165,28 @@ observation means that owner is no longer current. Once `executionStarted` is
 true, the start watch is complete. See the
 [migration details](/plugins/sdk-migration#agent-turn-start-observation).
 
+### Owning a child follow-up completion
+
+A trusted plugin that already durably owns its own child's follow-up notice can
+pass `{ completionOwner: "caller" }` to
+`api.runtime.gateway.request("tools.invoke", params, options)`, with
+`params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
+the canonical child `params.args.sessionKey`. Other methods, other tools, or an
+invalid `completionOwner` value throw before dispatch.
+
+The declaration belongs only to that plugin's matching own-child invocation;
+nested requests do not inherit it and the existing request lifetime still applies.
+The current child row must carry this plugin's host-recorded ownership. Send
+permission, a trusted installation, or provider/model selection is not ownership.
+An absent or different owner keeps native delivery, including after a session is
+recreated at the same key. Historical native-collector provenance does not grant
+ownership of a later follow-up; registry-owned completions keep their existing path. The host reuses caller-owned completion, not
+a routing hook or new result access. Nonmatching sends keep native delivery.
+Inline, self-send, steering and registry-owned paths are unchanged; inspect the
+returned delivery status. Retain the plugin's obligation across restart and
+submit its notice through `system.enqueueSessionEvent` with a stable
+`idempotencyKey`. That input receipt does not acknowledge the child's result.
+
 ### Session resource methods
 
 A plugin can declare `sessionAccess` when registering an additive Gateway method:
@@ -371,6 +393,32 @@ applicable policy also requires fresh publication admission.
     sender, under the same rules as a typed mention. A retry with the same
     `idempotencyKey` returns the original message with `replayed: true`
     instead of writing another.
+
+    Use `api.runtime.gateway.notifyPage` in a signed-in user's request to
+    mention someone and link the Inbox **Open** action to your plugin's page.
+    Both bundled and user-installed plugins can call it.
+
+    ```typescript
+    await api.runtime.gateway.notifyPage({
+      sessionKey,
+      profileId,
+      page: { id: "report", params: { reportId } },
+      idempotencyKey: requestId,
+    });
+    ```
+
+    The caller needs write access to the existing conversation. Choose someone
+    who can already read it. OpenClaw supplies the plugin identity, writes the
+    mention without running a model, and uses the caller as the Inbox sender.
+    If the message is posted but the Inbox cannot save the notification,
+    `notifyPage` rejects. Retry with the same key, recipient, and page to
+    finish delivery. The retry reuses the original message and mention,
+    even if the recipient has changed their display name.
+
+    Use your registered Control UI page ID and short string parameters.
+    Recipients can see the parameters in the Inbox response and URL. Pass
+    references only and check access when the page requests its content.
+    Ordinary mentions continue to open chat.
 
     `api.runtime.gateway.withSessionFacts(select, async (snapshot) => result)`
     selects immutable facts through the same session-list filtering owner,

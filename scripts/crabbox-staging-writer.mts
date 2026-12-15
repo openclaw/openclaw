@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync } from "node:fs";
+import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { stripNodeStartupHooks } from "../node-runtime-env.mjs";
+import { stagingPrefix } from "./crabbox-staging-location.mts";
 
 export type WriterStart = {
   command: string;
@@ -22,6 +24,7 @@ export async function prepareStagingWriter(
   invocation: WriterStart,
   pipeStderr: boolean,
   graceMs: number,
+  closureTimeoutMs: number,
 ) {
   const generation = randomUUID();
   const entry = new URL(
@@ -30,8 +33,6 @@ export async function prepareStagingWriter(
       : "./crabbox-staging-writer-owner.js",
     import.meta.url,
   );
-  // A linked worktree can reuse the shim's synchronous package resolution
-  // without starting a TSX loader that can reap children concurrently.
   const packageHook = import.meta.url.endsWith(".mts")
     ? process.execArgv.find((arg) =>
         arg.startsWith(import.meta.resolve("./lib/tooling-dependencies.mjs") + "?"),
@@ -49,8 +50,6 @@ export async function prepareStagingWriter(
       {
         detached: true,
         env: { ...process.env, NODE_OPTIONS: stripNodeStartupHooks(process.env.NODE_OPTIONS) },
-        // The witness can outlive the wrapper. It passes these three native
-        // descriptors on at spawn and does not hold the launcher's pipes.
         stdio: ["ignore", "ignore", "pipe", directory, "ipc", 0, 1, pipeStderr ? "pipe" : 2],
       },
     );
@@ -59,17 +58,23 @@ export async function prepareStagingWriter(
   }
   const { promise: exited, resolve: reportExit } = Promise.withResolvers<WriterExit>();
   const { promise: ready, resolve: reportReady } = Promise.withResolvers<boolean>();
+  const { promise: interrupted, resolve: interrupt } = Promise.withResolvers<number>();
   child.on("message", (message: "ready" | WriterExit) => {
     if (message === "ready") {
       reportReady(true);
     } else {
+      if (message.code !== 0 || message.signal) {
+        interrupt(graceMs);
+      }
       reportExit(message);
     }
   });
   child.once("error", () => reportReady(false));
   child.once("exit", (code, signal) => {
     reportReady(false);
-    // An owner crash can leave native output open; start the deadline at exit.
+    if (code !== writerOwnerStatus.closed && code !== writerOwnerStatus.groupFailed) {
+      interrupt(graceMs);
+    }
     reportExit({ code: code === writerOwnerStatus.closed ? 2 : code, signal });
   });
   const closed = new Promise<number | null>((resolve) => {
@@ -79,9 +84,16 @@ export async function prepareStagingWriter(
   if (!(await ready)) {
     return undefined;
   }
+  function cancel(signal: NodeJS.Signals) {
+    interrupt(graceMs * 2 + 1_000);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill(signal);
+    }
+  }
   const stderr = child.stdio.at(writerStdio[2]);
   return {
     child,
+    cancel,
     stderr: stderr instanceof Readable ? stderr : null,
     generation,
     exited,
@@ -93,19 +105,30 @@ export async function prepareStagingWriter(
       });
     },
     async finalize(signal: NodeJS.Signals | undefined, onTerminated: () => void) {
-      if (signal && child.exitCode === null && child.signalCode === null) {
-        child.kill(signal);
+      if (signal) {
+        cancel(signal);
       }
-      // Close joins native output. On timeout the owner keeps reaping and may
-      // still publish durable closure after this producer has gone.
+      const deadline = (ms: number) =>
+        delay(ms, `Timed out after ${ms} ms waiting for the staging writer closure receipt`, {
+          ref: false,
+        });
       const status = await Promise.race([
         closed,
-        delay(signal ? graceMs * 2 + 1_000 : graceMs, undefined, { ref: false }),
+        deadline(closureTimeoutMs),
+        interrupted.then(deadline),
       ]);
       if (status !== writerOwnerStatus.closed && status !== writerOwnerStatus.groupFailed) {
-        throw Object.assign(new Error("Independent staging writer closure was not confirmed"), {
-          processTreeState: "indeterminate",
-        });
+        const reason =
+          typeof status === "string"
+            ? status
+            : "Staging writer exited without confirming its closure receipt";
+        const id = basename(root).slice(stagingPrefix.length);
+        throw Object.assign(
+          new Error(
+            `${reason}. Check with: node scripts/crabbox-wrapper.mjs staging inspect ${id}`,
+          ),
+          { processTreeState: "indeterminate" },
+        );
       }
       onTerminated();
       if (status === writerOwnerStatus.groupFailed) {

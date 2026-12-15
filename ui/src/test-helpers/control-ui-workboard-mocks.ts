@@ -2,7 +2,6 @@ import type { WorkboardCard } from "@openclaw/workboard-contract";
 import type { ControlUiMockGateway, ControlUiMockRequestHandler } from "./control-ui-e2e.ts";
 import type { buildWorkboardMocks } from "./control-ui-workboard-fixtures.ts";
 
-// The launcher serializes this installer into the browser; keep it free of module captures.
 export function installWorkboardBoardMock(seed: ReturnType<typeof buildWorkboardMocks>): void {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;

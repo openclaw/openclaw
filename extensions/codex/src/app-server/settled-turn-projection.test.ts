@@ -68,6 +68,15 @@ describe("projectSettledCodexMessages", () => {
     ]);
   });
 
+  it("replays tool call ids longer than Responses accepts under one short paired id", () => {
+    const longId = `call_${"a".repeat(36)}|fc_${"b".repeat(38)}`;
+    const items = projectSettledCodexMessages([toolCall(longId), toolResult(longId)]);
+    const callIds = items.flatMap((item) =>
+      typeof item === "object" && item && "call_id" in item ? [item.call_id] : [],
+    );
+    expect(callIds).toEqual([expect.stringMatching(/^call_[0-9a-f]{59}$/), callIds[0]]);
+  });
+
   it("accepts Codex's enriched mirrored tool-result block", () => {
     expect(
       projectSettledCodexMessages([

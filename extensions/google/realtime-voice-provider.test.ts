@@ -623,7 +623,6 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
 
     content(audio(240));
     content({ turnComplete: true });
-    // Live sends the next model turn as plain serverContent; nothing on the wire precedes it.
     content(audio(480));
 
     expect(onResponseDone.mock.calls).toEqual([[{ status: "completed" }]]);
@@ -793,26 +792,33 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     expect(onResponseDone.mock.calls).toEqual([[{ status: "cancelled" }]]);
   });
 
-  it("finalizes Gemini 3.8 input transcriptions without a finished flag", async () => {
-    await openBridge({ providerConfig: { model: "gemini-3.8-live" }, onTranscript });
-    for (const [question, answer] of [
-      ["What color is the sky?", "Blue."],
-      ["Name a yellow fruit.", "A banana."],
-    ]) {
-      content({ inputTranscription: { text: question } });
-      expect(onTranscript).toHaveBeenLastCalledWith("user", question, true);
-      content({ outputTranscription: { text: answer } });
-      content({ generationComplete: true });
-      content({ turnComplete: true, interactionStatus: "IDLE" });
-    }
+  it.each([
+    ["gemini-3.8-live", {}],
+    ["gemini-4-live", {}],
+    ["models/gemini-4-live", { thinkingLevel: "high" }],
+  ] as const)(
+    "finalizes %s input transcriptions without a finished flag",
+    async (model, settings) => {
+      await openBridge({ providerConfig: { model, ...settings }, onTranscript });
+      for (const [question, answer] of [
+        ["What color is the sky?", "Blue."],
+        ["Name a yellow fruit.", "A banana."],
+      ]) {
+        content({ inputTranscription: { text: question } });
+        expect(onTranscript).toHaveBeenLastCalledWith("user", question, true);
+        content({ outputTranscription: { text: answer } });
+        content({ generationComplete: true });
+        content({ turnComplete: true, interactionStatus: "IDLE" });
+      }
 
-    expect(finalTranscripts(onTranscript)).toEqual([
-      ["user", "What color is the sky?", true],
-      ["assistant", "Blue.", true],
-      ["user", "Name a yellow fruit.", true],
-      ["assistant", "A banana.", true],
-    ]);
-  });
+      expect(finalTranscripts(onTranscript)).toEqual([
+        ["user", "What color is the sky?", true],
+        ["assistant", "Blue.", true],
+        ["user", "Name a yellow fruit.", true],
+        ["assistant", "A banana.", true],
+      ]);
+    },
+  );
 
   it("omits tool names that Google Live cannot accept", async () => {
     await connectBridge({

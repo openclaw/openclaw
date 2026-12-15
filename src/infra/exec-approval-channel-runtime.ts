@@ -33,7 +33,6 @@ export type ExecApprovalChannelRuntimeAdapter<
   clientDisplayName: string;
   cfg: OpenClawConfig;
   gatewayUrl?: string;
-  /** Defaults to exec-only; include plugin when the adapter can handle plugin approvals. */
   eventKinds?: readonly ChannelApprovalKind[];
   isConfigured: () => boolean;
   shouldHandle: (request: NormalizedApprovalRequest<TRequest>) => boolean;
@@ -89,7 +88,6 @@ type ApprovalReplayClient = {
   ) => Promise<T>;
 };
 
-/** Error raised when the gateway pauses approval reconnects after a terminal startup failure. */
 export class ExecApprovalChannelRuntimeTerminalStartError extends Error {
   readonly detailCode: string | null;
 
@@ -104,7 +102,6 @@ export class ExecApprovalChannelRuntimeTerminalStartError extends Error {
   }
 }
 
-/** Narrows terminal approval runtime startup failures for bootstrap retry policy. */
 export function isExecApprovalChannelRuntimeTerminalStartError(
   error: unknown,
 ): error is ExecApprovalChannelRuntimeTerminalStartError {
@@ -129,7 +126,6 @@ function readGatewayConnectErrorDetailCode(error: unknown): string | null {
   return readConnectErrorDetailCode((error as { details?: unknown }).details);
 }
 
-/** Creates the gateway-backed approval runtime that tracks pending requests and finalization. */
 export function createExecApprovalChannelRuntime<
   TPending,
   TRequest extends ApprovalRequestEvent = ExecApprovalRequest,
@@ -337,7 +333,6 @@ export function createExecApprovalChannelRuntime<
         if (configuredGatewayRuntime) {
           await adapter.beforeGatewayClientStart?.();
           gatewayRuntime = configuredGatewayRuntime;
-          // Subscribe before replay so a request created during the list calls is not lost.
           unsubscribeGatewayRuntime = gatewayRuntime.subscribe({
             eventKinds,
             shouldHandle: (request) => {

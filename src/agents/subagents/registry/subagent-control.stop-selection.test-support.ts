@@ -184,8 +184,6 @@ export function registerQueuedStopControlTests({
             controller,
             runs: [running, queued],
           });
-          // Natural terminal cleanup calls this same capacity owner while kill
-          // admission is pending; no synthetic execution outcome is needed.
           expect(releaseSwarmRun(running.runId)).toBe(true);
           expect(await cancellation).toMatchObject({ status: "ok", killed: 2 });
         } else if (duringLookup) {

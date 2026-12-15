@@ -49,7 +49,6 @@ export type AuthStoreUpdateCommitted = {
   store: AuthProfileStore;
   authorizationLifetimes: AuthProfileAuthorizationLifetimes;
   publication: AuthStoreUpdatePublication;
-  /** JSON-safe owner metadata; native settlement carries the credential receipt. */
   credentialOwner?: { identity: string; canonicalPath?: string };
   compensation?: AuthStoreCompensation;
 };
@@ -63,7 +62,6 @@ export type AuthStoreUpdateResponse =
   | {
       save: true;
       store: AuthProfileStore;
-      /** Compensation may restore an originally absent credential row. */
       deleteEmptyStore?: boolean;
       captureCompensation?: boolean;
       scopedSharedStore?: AuthProfileStore;
@@ -85,7 +83,6 @@ export type AuthStoreUpdateResponseWire =
       authorizationIntents: AuthProfileAuthorizationWriteIntents;
     });
 
-/** A definite mismatch needs no write lock; possible matches reread inside the transaction. */
 export function authProfilePeerGenerationMayMatch(
   database: EngineConnection,
   input: AuthStoreUpdateInput,
@@ -119,7 +116,6 @@ export function authProfilePeerGenerationMayMatch(
   );
 }
 
-/** Run under the owning transaction: callbacks see its current rows exactly once. */
 export function updateAuthProfileStoreInDatabase(
   database: EngineConnection,
   kind: "agent" | "shared-state",
@@ -157,7 +153,6 @@ export function updateAuthProfileStoreInDatabase(
         );
     return { existingRaw, existingState, loaded, localStore, mainStore };
   };
-  // Env-only callbacks receive no stored facts. An explicit save still uses canonical rows.
   const prepared = input.envOnly ? undefined : prepareStores();
   const { port1, port2 } = new MessageChannel();
   try {
@@ -191,7 +186,6 @@ export function updateAuthProfileStoreInDatabase(
     }
     const { existingRaw, existingState, localStore, mainStore } = prepared ?? prepareStores();
     const restoring = "restore" in response ? response.restore : undefined;
-    // Each cell is restored only while this removal still owns its exact postimage.
     const restoredRaw = restoring
       ? isDeepStrictEqual(existingRaw ?? null, restoring.after.store)
         ? restoring.before.store
@@ -228,7 +222,6 @@ export function updateAuthProfileStoreInDatabase(
         ...next.profiles,
       },
     });
-    // Compensation restores credential bytes, not a previously revoked authorization.
     const payload = restoring
       ? restoredRaw === null &&
         Object.keys(readAuthProfileAuthorizationLifetimes(existingRaw)).length === 0

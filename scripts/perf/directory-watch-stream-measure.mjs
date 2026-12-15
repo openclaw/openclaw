@@ -1,7 +1,3 @@
-/** Full host source + real stdout/MessagePort transport, with fixed native-protocol replay.
- * node --expose-gc scripts/perf/directory-watch-stream-measure.mjs --base <sha> --output <new-dir>
- * Five A1/A2/B arms, separate timing/allocation. --native characterizes real file churn first.
- */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -229,7 +225,6 @@ if (workerData) {
   const keepAlive = setInterval(() => {}, 60_000);
   try {
     if (values.native) {
-      // 62,400 real files, 1.1 GB logical payload; no database contents are read by this flow.
       const payload = Buffer.alloc(17_628, "x");
       for (let index = 0; index < roots; index++) {
         for (let file = 0; file < 78; file++) {
@@ -302,7 +297,6 @@ if (workerData) {
       );
       const [churnCode] = await once(churn, "exit");
       assert.equal(churnCode, 0);
-      // A fixed drain window characterizes native delivery, never production freshness polling.
       await delay(1000);
       const elapsedMs = performance.now() - start;
       const result = {
@@ -407,7 +401,6 @@ if (workerData) {
       });
       const sendWorker = worker.postMessage.bind(worker);
       await once(worker, "message");
-      // Equal full-flow warmup, excluded from measurements.
       sendWorker("start");
       await once(worker, "message");
       helper.stdin.write('{"run":true}\n');

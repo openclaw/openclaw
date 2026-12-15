@@ -177,7 +177,6 @@ export async function runTemplatesInspectCommand(
   }
 }
 
-// Preview inspects existing state; only Add acquires mutation ownership.
 export async function runTemplatesAddCommand(
   sourcePath: string,
   opts: TemplatesAddOptions,
@@ -187,7 +186,6 @@ export async function runTemplatesAddCommand(
       request.mode === "preview"
         ? readCurrentConfigForPolicyCheck({ configPath: resolveConfigPath(), env: process.env })
         : getRuntimeConfig();
-    // Preserve the shipped JSON error code; Labs no longer owns availability.
     if (!isTemplatesEnabled(config)) {
       emitTemplateFailure(opts.json, TEMPLATES_DISABLED_MESSAGE, {
         schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
@@ -220,7 +218,6 @@ export async function runTemplatesAddCommand(
         },
       });
     } catch (error) {
-      // Cleanup must not replace an already reported Add outcome.
       if (sourceRunFinished) {
         runtime.error("Template source cleanup failed after Add; temporary files may remain.");
         return;
@@ -490,7 +487,6 @@ async function runTemplatesAddFromSource(
           }),
         );
         if (applied.agentRetained && applied.status !== "complete") {
-          // Offline Add has no resume, so the package BOOTSTRAP.md stays held.
           await seedDeferredWorkspaceDefaults(
             plan.agent.workspace,
             getRuntimeConfig().agents?.defaults,

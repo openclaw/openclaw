@@ -21,7 +21,7 @@ export const PHASES = [
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export type FakeStep = {
-  bin: "git" | "gh" | "npm" | "pnpm";
+  bin: "git" | "gh" | "npm" | "pnpm" | "node";
   match: string[];
   stdout?: string;
   stderr?: string;
@@ -235,6 +235,7 @@ export const publishPreparation = (createTag = false): FakeStep[] => [
   ),
   ...(createTag
     ? [
+        step("node", ["scripts/check-release-notes-range.mts", `v${RELEASE}`, CUT_SHA, REPOSITORY]),
         step("git", ["tag", "-s", `v${RELEASE}`, CUT_SHA, "-m", `OpenClaw ${RELEASE}`]),
         step("git", ["push", "origin", `refs/tags/v${RELEASE}`]),
       ]
@@ -263,11 +264,11 @@ export const gateApproval = (id: number, environment: number, repo = REPOSITORY)
     `environment_ids[]=${environment}`,
   ]);
 
-export const npmVisibility = (visible = true): FakeStep =>
+export const npmVisibility = (visible = true, shape: "string" | "array" = "string"): FakeStep =>
   step(
     "npm",
     ["view", `openclaw@${RELEASE}`, "version", "--json", "--prefer-online"],
-    visible ? JSON.stringify(RELEASE) : "",
+    visible ? JSON.stringify(shape === "array" ? [RELEASE] : RELEASE) : "",
     visible ? {} : { exit: 1, stderr: "E404 not published yet" },
   );
 
@@ -321,7 +322,7 @@ process.stdout.write(expected.stdout ?? '');
 process.stderr.write(expected.stderr ?? '');
 process.exit(expected.exit ?? 0);
 `;
-  for (const bin of ["gh", "git", "npm", "pnpm"]) {
+  for (const bin of ["gh", "git", "npm", "pnpm", "node"]) {
     writeFileSync(join(binDir, bin), fake, { mode: 0o755 });
   }
   writeFileSync(join(root, "calls.log"), "");
@@ -397,7 +398,6 @@ process.exit(expected.exit ?? 0);
   };
 }
 
-// Shape written by probeCapabilities before strict publication removed waiver support.
 export const legacyCapabilities = (closeoutResolvesWaivers: boolean) => ({
   parentSyncsBetaDistTag: false,
   parentSweepsStaleChildren: false,

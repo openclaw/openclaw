@@ -1,4 +1,4 @@
-// Preserve module setup before modules that consume it.
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { setImmediate } from "node:timers/promises";
@@ -63,8 +63,6 @@ async function publishSettledCatalogBatch(
     expect(batchSizes).toEqual([2]);
     expect(observe).toHaveBeenCalledTimes(2);
     expect(pending).toHaveLength(4);
-    // Join only startup's existing discovery and foreground observers. Their deadline
-    // callbacks legitimately retain owners until settlement, independent of batch custody.
     settlements = await Promise.allSettled(pending);
     expect(settlements.map(({ status }) => status)).toEqual(Array(4).fill("fulfilled"));
     expect(observe).toHaveBeenCalledTimes(2);
@@ -82,7 +80,6 @@ function capturePublishedOwner(input: Parameters<typeof getPreparedModelRuntimeS
   if (!snapshot || !owner) {
     throw new Error("Expected a published owner for the retention fixture");
   }
-  // Keep retired objects out of the async test frame while retaining their live sibling.
   return { owner: new WeakRef(owner), snapshot: new WeakRef(snapshot) };
 }
 
@@ -92,17 +89,11 @@ it("releases a retired settled batch sibling while the surviving catalog and aut
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   await publishSettledCatalogBatch(config);
   const survivorInput = fixture.agentInput("survivor", config);
   const retiringInput = fixture.agentInput("retiring", config);
@@ -116,7 +107,6 @@ it("releases a retired settled batch sibling while the surviving catalog and aut
     agentDirs: [retiringInput.agentDir],
   });
   expect(getPreparedModelRuntimeSnapshot(retiringInput)).toBeUndefined();
-  // The worker factory's mock arguments otherwise retain both batch generations.
   vi.clearAllMocks();
   await collectForRetentionCheck("retired batch sibling");
   const retained = {
@@ -143,17 +133,11 @@ it("releases superseded catalog inventories across neutral reloads", async () =>
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   const inventories: WeakRef<object>[] = [];
   const generations = 6;
   for (let generation = 0; generation < generations; generation++) {
@@ -167,7 +151,6 @@ it("releases superseded catalog inventories across neutral reloads", async () =>
     const inventory = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)?.catalogInventory;
     expect(inventory?.providers.has("custom")).toBe(true);
     inventories.push(new WeakRef(inventory!));
-    // Mock call records would otherwise retain every generation's catalog owner.
     vi.clearAllMocks();
   }
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -177,7 +160,6 @@ it("releases superseded catalog inventories across neutral reloads", async () =>
       break;
     }
   }
-  // Each refresh seeds from its predecessor; only the published generation may remain.
   expect(inventories.map((inventory) => inventory.deref() !== undefined)).toEqual([
     ...Array.from({ length: generations - 1 }, () => false),
     true,
@@ -356,17 +338,11 @@ it("keeps retained catalog auth facts without retaining a superseded build snaps
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = {
-    models: {
-      providers: {
-        custom: {
-          baseUrl: "https://retention.invalid/v1",
-          api: "openai-completions" as const,
-          models: [],
-        },
-      },
-    },
-  };
+  const config = providerConfig("custom", {
+    baseUrl: "https://retention.invalid/v1",
+    api: "openai-completions" as const,
+    models: [],
+  });
   await refreshPreparedModelRuntimeSnapshots(config, {
     gatewayLifecycle: true,
     catalogMode: "static",

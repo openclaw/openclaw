@@ -9,7 +9,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
 
-// Load the real public plugin API without pulling bundled implementation into core type graphs.
 const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
@@ -49,7 +48,6 @@ it.each(["agent", "worktree", "roster-less worktree"] as const)(
       const load = async () => {
         const { contextFiles } = await resolveBootstrapContextForRun({
           workspaceDir: bootstrapDir,
-          // CLI runs may carry only agents.defaults.workspace.
           config:
             mode === "roster-less worktree"
               ? { agents: { defaults: { workspace: workspaceDir } } }

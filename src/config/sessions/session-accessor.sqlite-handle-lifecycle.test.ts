@@ -52,7 +52,6 @@ const archiveMaterializationHook = vi.hoisted(() => ({
   afterMaterialize: undefined as (() => void) | undefined,
 }));
 
-// Close the cached handle after the real archive worker yields back to its caller.
 vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-accessor.sqlite-archive.js")>();
   return {
@@ -133,7 +132,6 @@ describe("SQLite session handle lifecycle", () => {
 
     expect(() => loadTranscriptEventsSync(scope)).toThrow(SyntaxError);
     expect(database.db.isTransaction).toBe(false);
-    // A leaked iterator can retain a read lock even after the transaction rolls back.
     expect(database.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
       busy: 0,
     });
@@ -209,7 +207,6 @@ describe("SQLite session handle lifecycle", () => {
           }
         });
       if (route === "native") {
-        // Released opaque guards retain the synchronous reader used by this batching proof.
         await withSessionTranscriptWriteAssertion(scope, () => {}, read);
       } else {
         await read();
@@ -336,7 +333,6 @@ describe("SQLite session handle lifecycle", () => {
         {
           message: { role: "user", content: "append after close" },
           shouldAppend: async () => {
-            // The callback owns writer admission; evict only its cached host handle.
             evictHandle(planningDatabase);
             return true;
           },
@@ -515,7 +511,6 @@ describe("SQLite session handle lifecycle", () => {
         }),
       ]);
       assert(outcome.kind === "rejected", "Projection wait must reject after cancellation");
-      // Status reads keep the reason; native timer cancellation wraps it.
       if (outcome.error !== abortReason) {
         assert(outcome.error instanceof Error);
         expect(outcome.error.name).toBe("AbortError");

@@ -9,7 +9,6 @@ import {
   CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG,
 } from "./thread-requests.js";
 
-/** Native config for a side fork, which inherits the parent's dynamic tool declarations. */
 export async function buildCodexSideForkThreadConfig(params: {
   webSearchThreadConfig: JsonObject;
   nativeToolSurfaceEnabled: boolean;
@@ -27,7 +26,6 @@ export async function buildCodexSideForkThreadConfig(params: {
     nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
     nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
   });
-  // Older bindings may not describe their catalog. Disable code mode only for known direct tools.
   const useDirectTools =
     params.nativeToolSurfaceEnabled &&
     !params.appServer.codeModeOnly &&
@@ -39,8 +37,6 @@ export async function buildCodexSideForkThreadConfig(params: {
       cwd: params.cwd,
       request: params.request,
     }));
-  // Fork reloads native config; refresh ask overrides before replaying the
-  // bound app policy, including when /btw is the first run after restart.
   return (
     mergeCodexThreadConfigs(
       params.nativeHookRelayConfig,

@@ -26,8 +26,6 @@ vi.mock("node:child_process", async () => {
     vi.importActual<typeof import("node:child_process")>("node:child_process"),
   );
 });
-// Do not mock doctor-whatsapp-responsiveness: its actual owner reads mocked ps
-// and queues the advisory through the real contribution runner.
 
 beforeEach(() => vi.clearAllMocks());
 

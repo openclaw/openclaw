@@ -1,14 +1,3 @@
-// Synthetic state only. Run with node --import ./scripts/tsx.mjs.
-// --seed-usage --seed-months 6 records May–October usage on the default fixture.
-// Cache expiry proof: --projection detail --same-query --pause-ms 31000 --rounds 6.
-// --method usage.cost samples the Gateway-wide cost summary over the same range.
-// Interleave A1/B/A2 with --owner-dir containing only the baseline owner. Require
-// identical resultDigest/totals and zero usage reads on unchanged candidate polls.
-// elapsedMs is RPC latency; settledMs and CPU also charge post-response owner work.
-// Run allocation separately. --cold evicts the Linux file cache before each poll;
-// retained SQLite pages can remain warm. readers.readBytes is kernel storage I/O,
-// unavailable on macOS; it is neither returned payload bytes nor logical pager I/O.
-// After priming rollups, --stale-cache-stats models growth since a sparse ANALYZE.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -45,7 +34,6 @@ const { values } = parseArgs({
     "reset-usage": { type: "boolean", default: false },
     "seed-usage": { type: "boolean", default: false },
     "seed-months": { type: "string", default: "1" },
-    // Mixed seed: rotating providers/models, two quarters per month, one unpriced model.
     "seed-mixed": { type: "boolean", default: false },
     "start-date": { type: "string", default: "2026-09-01" },
     "end-date": { type: "string", default: "2026-10-30" },
@@ -88,7 +76,6 @@ config.agents = {
   ...config.agents,
   defaults: { ...config.agents?.defaults, model: "synthetic/model" },
 };
-// Keep the historical fixture fixed while measuring its report readers.
 config.session = {
   ...config.session,
   maintenance: { ...config.session?.maintenance, mode: "warn", coldStorage: { enabled: false } },
@@ -181,8 +168,6 @@ if (values["seed-usage"]) {
                 ? MIXED_MODELS[(spread + index) % MIXED_MODELS.length]!
                 : (["synthetic", "model", true] as const);
               if (values["seed-mixed"]) {
-                // Spread sessions over three weeks; the second entry lands 5h30m earlier,
-                // so IST and UTC day and quarter boundaries differ.
                 timestamp.setTime(
                   timestamp.getTime() - (spread % 1_814_400) * 1000 - (index % 2) * 19_800_000,
                 );
@@ -236,7 +221,6 @@ const enteredOwners = new Set<string>();
 Reflect.set(globalThis, Symbol.for("usage-measure-entered"), enteredOwners);
 const pendingOwners = new Set<Promise<unknown>>();
 Reflect.set(globalThis, Symbol.for("usage-measure-pending"), pendingOwners);
-// Preserve source URLs and apply the same baseline to every database worker.
 const preload = `${values.output}.preload.mjs`;
 writeFileSync(
   preload,
@@ -396,7 +380,6 @@ try {
     lastResult?.cacheStatus?.status === "fresh" &&
     lastResult.cacheStatus.pendingFiles === 0 &&
     !lastResult.partial;
-  // Later rounds shift the start by one day so each sample misses the outer report cache.
   const usageQuery = (shiftDays: number) => {
     const start = new Date(`${values["start-date"]}T00:00:00Z`);
     start.setUTCDate(start.getUTCDate() + shiftDays);
@@ -447,7 +430,6 @@ try {
       usageQuery(values["same-query"] ? 0 : round),
     )) as SessionsUsageResult;
     const elapsedMs = performance.now() - started;
-    // Expired detail results can return before their refresh. Charge that work to this poll.
     while (pendingOwners.size) {
       await Promise.all(pendingOwners);
     }

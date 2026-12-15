@@ -1,5 +1,3 @@
-// Regression: input_file callers declare their MIME; a cosmetic filename must
-// not reroute classification past an operator-configured allowlist.
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { describe, expect, it } from "vitest";
@@ -138,7 +136,6 @@ describe("extractFileContentFromSource", () => {
     (["windows-1252", "utf8"] as const).flatMap((encoding) =>
       [32, 4095, 16_383].map((offset): [string, Buffer, undefined, string] => {
         const prefix = "Café notes: ";
-        // Keep a legacy byte inside the 4 KiB sniff window even when the probe is past it.
         const prefixBytes =
           encoding === "windows-1252"
             ? Buffer.concat([Buffer.from("Caf"), Buffer.from([0xe9]), Buffer.from(" notes: ")])

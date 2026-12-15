@@ -10,7 +10,6 @@ import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { workerTaskPoolEntrypoints } from "./worker-task-pool-runtime.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Collection prepares one compiled generation, shared by every fresh Node lifetime.
 const parent = resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.compileCacheParent);
 
 it.each(["owned", "absent", "foreign", "disabled-empty", "disabled-zero", "cache-empty"])(

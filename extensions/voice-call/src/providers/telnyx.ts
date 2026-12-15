@@ -22,7 +22,6 @@ import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.j
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface TelnyxProviderOptions {
-  /** Skip webhook signature verification (development only, NOT for production) */
   skipVerification?: boolean;
 }
 

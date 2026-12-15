@@ -45,7 +45,6 @@ it("compacts with the model window beside the sent tools, not the deferred regis
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
   await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
-  // About 40k tokens of deferred definitions: registered, but never sent to the provider.
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
   createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
