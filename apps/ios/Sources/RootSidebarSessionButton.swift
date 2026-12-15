@@ -23,7 +23,7 @@ struct RootSidebarSessionButton: View, Equatable {
     let isConnected: Bool
     var needsApproval: Bool = false
     let open: (OpenClawChatSessionEntry) -> Void
-    let performMutation: (String?, @escaping CommandSessionActionsModifier.Mutation) -> Void
+    let refresh: () async -> Void
     let fork: (OpenClawChatSessionEntry) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -87,7 +87,7 @@ struct RootSidebarSessionButton: View, Equatable {
             canDelete: ChatSessionSidebarModel.canDeleteSession(
                 key: session.key,
                 mainSessionKey: self.mainSessionKey),
-            performMutation: self.performMutation,
+            refresh: self.refresh,
             fork: { self.fork(session) },
             preview: {
                 AnyView(RootSidebarSessionPreview(session: session, appModel: self.appModel))

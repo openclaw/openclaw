@@ -62,19 +62,18 @@ final class CommandSessionsMutationUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Couldn’t load sessions"].exists)
         XCTAssertFalse(app.buttons["Sessions.Group.pinned"].exists)
 
-        second.tap()
-        XCTAssertTrue(app.staticTexts["Opened agent:main:navigation-2"].waitForExistence(timeout: 10))
-        self.openSessions(in: app)
-        XCTAssertTrue(first.waitForExistence(timeout: 10))
-
-        // A rejected action must still offer Pin, not an optimistic Unpin.
-        self.pin(first, in: app)
+        app.buttons["Toast.Action"].tap()
         XCTAssertTrue(app.buttons["Sessions.Group.pinned"].waitForExistence(timeout: 10))
         XCTAssertEqual(first.value as? String, "Pinned")
         XCTAssertTrue(rejection.waitForNonExistence(timeout: 10))
         XCTAssertTrue(first.exists)
         XCTAssertTrue(second.exists)
         self.capture("successful-pin", app: app)
+
+        second.tap()
+        XCTAssertTrue(app.staticTexts["Opened agent:main:navigation-2"].waitForExistence(timeout: 10))
+        self.openSessions(in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
         first.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.1)).tap()
