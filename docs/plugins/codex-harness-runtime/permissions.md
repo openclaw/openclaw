@@ -20,6 +20,11 @@ Codex app-server approval modes omit this native hook by default. This
 applies unless `permission_request` is explicitly included in
 `nativeHookRelay.events` or a compatibility runtime installs it.
 
+When a local Codex subagent keeps working after its parent yields, you can
+approve or deny its commands in the original chat. Choose **Allow once** or
+**Deny**. If you leave the request unanswered, the command times out without
+running.
+
 When an operator chooses `allow-always` for a Codex native permission
 request, OpenClaw remembers that exact provider/session/tool input/cwd
 fingerprint for a bounded session window. The remembered decision is

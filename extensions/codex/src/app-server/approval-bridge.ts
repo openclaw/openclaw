@@ -64,12 +64,23 @@ type SanitizedApprovalPreview = {
 type ApprovalNativeHookRelay = Pick<
   NativeHookRelayRegistrationHandle,
   "allowedEvents" | "generation" | "relayId"
->;
+> & { parentThreadId?: string };
+
+type ApprovalRun = Pick<CodexRunAttemptParams, "workspaceDir" | "onAgentEvent"> & {
+  hostCapabilities: Pick<
+    CodexRunAttemptParams["hostCapabilities"],
+    | "assertActive"
+    | "prepareMutableFileApproval"
+    | "runBeforeToolCall"
+    | "requestApproval"
+    | "waitForApproval"
+  >;
+};
 
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: CodexRunAttemptParams;
+  paramsForRun: ApprovalRun;
   threadId: string;
   turnId: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
@@ -480,7 +491,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: CodexRunAttemptParams;
+  paramsForRun: ApprovalRun;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
@@ -542,9 +553,11 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       return undefined;
     }
     const turnId = readString(params.requestParams, "turnId");
+    const threadId = readString(params.requestParams, "threadId") ?? "";
     const payload: JsonObject = {
       hook_event_name: "PreToolUse",
-      session_id: readString(params.requestParams, "threadId") ?? "",
+      session_id: nativeHookRelay.parentThreadId ?? threadId,
+      ...(nativeHookRelay.parentThreadId ? { agent_id: threadId } : {}),
       openclaw_approval_mode: "report",
       tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),

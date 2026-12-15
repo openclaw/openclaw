@@ -1769,6 +1769,18 @@ class Monitor {
     return runId ? this.childStates.get(runId) : undefined;
   }
 
+  isCurrentChildTurn(threadId: string, turnId: string): boolean {
+    const child = this.currentChild(threadId);
+    return Boolean(
+      child?.directOwner &&
+      child.nativeTurnId === turnId &&
+      !child.terminal &&
+      !child.cancellationRequested &&
+      !child.directOwner.descendantsCancelled &&
+      !this.disposed,
+    );
+  }
+
   private isCurrentParent(state: ParentState): boolean {
     return (
       !this.disposed &&

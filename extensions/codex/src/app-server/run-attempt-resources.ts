@@ -1,6 +1,7 @@
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -12,7 +13,7 @@ import {
   isCodexAppServerLiveThreadProtected,
   protectCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import type { CodexAppServerClient } from "./client.js";
+import { isCodexAppServerApprovalRequest, type CodexAppServerClient } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
@@ -61,7 +62,11 @@ import {
 } from "./thread-ownership.js";
 import { isCodexNativeDelegationDisabledForRun } from "./thread-requests.js";
 import { createCodexTrajectoryRecorder } from "./trajectory.js";
-import type { CodexAppServerTurnRouter, CodexThreadRouteReservation } from "./turn-router.js";
+import {
+  getCodexAppServerTurnRouter,
+  type CodexAppServerTurnRouter,
+  type CodexThreadRouteReservation,
+} from "./turn-router.js";
 
 const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
   exitTimeoutMs: 6_000,
@@ -335,7 +340,46 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
           retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
           retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
-          claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
+          claimDirectChild: (threadId) => {
+            if (!nativeHookRelay) {
+              return undefined;
+            }
+            const route = getCodexAppServerTurnRouter(client).reserveThread({
+              threadId,
+              releaseOn: nativeHookRelay.childRouteSignal,
+              onRequest: async (request, { turnId }, signal) => {
+                if (!turnId || !isCodexAppServerApprovalRequest(request.method)) {
+                  return undefined;
+                }
+                const isCurrent = () =>
+                  codexNativeSubagentMonitorRuntime.isCurrentChildTurn(client, threadId, turnId);
+                await submissionStore?.assertCurrentAsync();
+                if (!isCurrent()) {
+                  return undefined;
+                }
+                const decision = await nativeHookRelay.withChildApproval(
+                  threadId,
+                  signal,
+                  (hostCapabilities) =>
+                    handleCodexAppServerApprovalRequest({
+                      method: request.method,
+                      requestParams: request.params,
+                      threadId,
+                      turnId,
+                      paramsForRun: { workspaceDir: params.workspaceDir, hostCapabilities },
+                      nativeHookRelay: { ...nativeHookRelay, parentThreadId },
+                      signal,
+                    }),
+                );
+                return isCurrent() ? decision : undefined;
+              },
+            });
+            const release = nativeHookRelay.claimDirectChild(threadId);
+            return () => {
+              route.release();
+              release();
+            };
+          },
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
           ...(params.sessionKey && params.agentHarnessCompletionScope
