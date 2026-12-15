@@ -517,11 +517,22 @@ it.runIf(process.platform === "linux")(
     transaction(db, () =>
       db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
         INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
-          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n;
+          SELECT 'agent:main:temp-' || i, 'temp-' || i, '{}', 1 FROM n ORDER BY i * 7919 % 40000;
         INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
-          SELECT current_session_id, session_key, 1, 1 FROM session_nodes;`),
+          SELECT current_session_id, session_key, 1, 1 FROM session_nodes ORDER BY rowid;`),
     );
     maintain(db);
+    const ids = db
+      .prepare("SELECT session_id FROM session_windows ORDER BY session_id LIMIT 128")
+      .all()
+      .map((row) => (row as { session_id: string }).session_id);
+    transaction(db, () =>
+      db
+        .prepare(
+          `DELETE FROM session_windows WHERE session_id IN (${ids.map(() => "?").join(", ")})`,
+        )
+        .run(...ids),
+    );
     const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
       try {
         return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
