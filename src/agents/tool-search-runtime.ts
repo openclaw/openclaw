@@ -16,7 +16,11 @@ import {
   finalizeToolTerminalPresentation,
   getBeforeToolCallFailureDisposition,
 } from "./agent-tools.before-tool-call.js";
-import { recordDispatchedTargetForToolCall } from "./agent-tools.before-tool-call.state.js";
+import {
+  consumePreExecutionBlockedToolCall,
+  consumeTrackedToolExecutionStarted,
+  recordDispatchedTargetForToolCall,
+} from "./agent-tools.before-tool-call.state.js";
 import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
@@ -42,7 +46,7 @@ import {
 import { readGatewaySubagentNotice } from "./subagents/registry/subagent-pending-notice.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { readToolEffectReceipt, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
@@ -738,6 +742,8 @@ export class ToolSearchRuntime {
       }
     };
     let acceptedResult: AgentToolResult<unknown> | undefined;
+    let executionError: unknown;
+    let hasExecutionError = false;
     try {
       const result = validateExecution
         ? await runWithToolExecutionValidation(
@@ -809,10 +815,25 @@ export class ToolSearchRuntime {
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
+    } catch (error) {
+      executionError = error;
+      hasExecutionError = true;
+      throw error;
     } finally {
       if (pendingRecording) {
         settleReadAudioMarker(pendingRecording);
       }
+      const innerTrackedStarted = consumeTrackedToolExecutionStarted(toolCallId, this.ctx.runId);
+      const innerBlocked = consumePreExecutionBlockedToolCall(toolCallId, this.ctx.runId);
+      const innerEffectReceipt =
+        readToolEffectReceipt(acceptedResult) ??
+        (hasExecutionError ? readToolEffectReceipt(executionError) : undefined);
+      const targetImplementationStarted =
+        targetExecutionStarted &&
+        (innerTrackedStarted ?? true) &&
+        !innerBlocked &&
+        innerEffectReceipt?.state !== "not_started" &&
+        !(hasExecutionError && getBeforeToolCallFailureDisposition(executionError) !== undefined);
       if (delivery === "dispatch" && targetExecutionStarted && options?.parentToolCallId) {
         recordDispatchedTargetForToolCall(
           options.parentToolCallId,
@@ -821,6 +842,7 @@ export class ToolSearchRuntime {
             name: entry.name,
             source: entry.source,
             input: executedInput ?? normalizedInput,
+            executionStarted: targetImplementationStarted,
             ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
           },
           this.ctx.runId,

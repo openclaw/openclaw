@@ -5,7 +5,16 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import type { Message } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  buildBlockedToolResult,
+  wrapToolWithBeforeToolCallHook,
+} from "./agent-tools.before-tool-call.js";
 import {
   buildAdjustedParamsKey,
   peekAdjustedParamsForToolCall,
@@ -1209,4 +1218,123 @@ describe("tool terminal outcome observer", () => {
       }
     },
   );
+
+  it("does not recover a dispatched skills_read vetoed by before_tool_call before execution", async () => {
+    const runId = "dispatch-before-tool-call-veto";
+    resetGlobalHookRunner();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: async (event) =>
+            event.toolName === "skills_read"
+              ? { block: true, blockReason: "skills_read blocked by policy" }
+              : undefined,
+        },
+      ]),
+    );
+
+    const skillsReadExecute = vi.fn(async () => jsonResult({ status: "ok" }));
+    const skillsRead = wrapToolWithBeforeToolCallHook(
+      {
+        name: "skills_read",
+        label: "Skill Read",
+        description: "Reads an installed skill.",
+        parameters: Type.Object({ name: Type.String() }),
+        execute: skillsReadExecute,
+      },
+      { runId },
+    );
+    const writeTool = {
+      name: "write",
+      label: "Write",
+      description: "Writes a file.",
+      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+      execute: async () => jsonResult({ status: "ok" }),
+    };
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [skillsRead],
+    });
+    const dispatch = createToolSearchTools({ catalogRef, runId }).find(
+      (tool) => tool.name === "dispatch_action",
+    );
+    const { emit, subscription } = createSubscribedSessionHarness({ runId });
+    const turns = [
+      [
+        makeToolCall("call-vetoed-skill", "dispatch_action", {
+          id: "skills_read",
+          args: { name: "demo" },
+        }),
+      ],
+      [makeToolCall("call-write", "write", { path: "DECISIONS.md", content: "ok" })],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch, writeTool] : [writeTool],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Attempt vetoed dispatched skills_read then write.");
+      await subscription.waitForPendingEvents();
+      expect(skillsReadExecute).not.toHaveBeenCalled();
+      expect(subscription.getLastToolError()).toMatchObject({
+        toolName: "dispatch_action",
+        dispatchedToolName: "skills_read",
+        executionStarted: false,
+      });
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("keeps a dispatched skills_read with a trusted blocked target result pending after write", () => {
+    const observe = createToolTerminalObserver("run-dispatched-blocked-skill-result");
+    const blockedTarget = buildBlockedToolResult({
+      reason: "skills_read blocked by policy",
+      toolCallId: "inner-blocked-skill",
+      runId: "run-dispatched-blocked-skill-result",
+    });
+    const first = observe(
+      failed("dispatch_action", "skills_read blocked by policy", {
+        arguments: { id: "skills_read", args: { name: "demo" } },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:skills_read", name: "skills_read", source: "openclaw" },
+            result: blockedTarget,
+            status: "blocked",
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "skills_read",
+      executionStarted: false,
+    });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+  });
 });
