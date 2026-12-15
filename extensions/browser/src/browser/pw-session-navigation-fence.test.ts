@@ -22,6 +22,7 @@ async function fence(
     browserSession?: EventEmitter & {
       send: (method: string, params?: unknown) => Promise<unknown>;
     };
+    browser?: { newBrowserCDPSession: () => Promise<unknown> };
   } = {},
 ) {
   const send = vi.fn(async (method: string, _params?: unknown) => {
@@ -41,9 +42,10 @@ async function fence(
   const page = Object.assign(new EventEmitter(), {
     context: () => ({
       browser: () =>
-        options.browserSession
+        options.browser ??
+        (options.browserSession
           ? { newBrowserCDPSession: async () => options.browserSession }
-          : null,
+          : null),
       newCDPSession: async () => session,
     }),
     isClosed: options.isClosed ?? (() => false),
@@ -241,7 +243,8 @@ describe("navigation authority fence lifecycle", () => {
   describe("browser-level iframe documents", () => {
     const browserSession = () => {
       const send = vi.fn(async (_method: string, _params?: unknown) => ({}));
-      return { send, session: Object.assign(new EventEmitter(), { send, detach: async () => {} }) };
+      const detach = vi.fn(async () => {});
+      return { send, detach, session: Object.assign(new EventEmitter(), { send, detach }) };
     };
     const document = (requestId: string, url: string) => ({
       requestId,
@@ -273,6 +276,22 @@ describe("navigation authority fence lifecycle", () => {
         }),
       );
       expect(browser.send).not.toHaveBeenCalledWith("Fetch.continueRequest", expect.anything());
+    });
+
+    it("releases the browser-level session with the last fenced tab and starts a fresh one", async () => {
+      const sessions = [browserSession(), browserSession()];
+      let opened = 0;
+      const browser = { newBrowserCDPSession: async () => sessions[opened++]?.session };
+      const first = await fence({ browser });
+      expect(await first.dispose()).toBeUndefined();
+      expect(sessions[0]?.detach).not.toHaveBeenCalled();
+      first.page.emit("close");
+      expect(sessions[0]?.detach).toHaveBeenCalled();
+      const second = await fence({ browser });
+      expect(opened).toBe(2);
+      expect(sessions[1]?.send).toHaveBeenCalledWith("Fetch.enable", expect.anything());
+      expect(sessions[1]?.detach).not.toHaveBeenCalled();
+      expect(await second.dispose()).toBeUndefined();
     });
 
     it("fences the tab without the browser-level session when its startup never answers", async () => {

@@ -101,7 +101,8 @@ const tabFences = new WeakMap<Page, ReturnType<typeof createTabFence>>();
 // navigate before its own target is attached. One browser-level session catches such requests
 // and hands them to the owning tab fence, which decides and settles them exactly like requests
 // from its own targets. Requests the tab fence already continued pass straight through; main
-// frames and frames outside fenced tabs are never decided here.
+// frames and frames outside fenced tabs are never decided here. The session is released when
+// the last fenced tab retires, and the next fenced tab starts a fresh one.
 type BackstopTab = {
   owns: (frameId: string) => boolean;
   intercept: (event: PausedRequest) => void;
@@ -110,6 +111,8 @@ type Backstop = {
   tabs: Set<BackstopTab>;
   handled: Set<string>;
   send: NavigationTargetSession["send"];
+  released: boolean;
+  release: () => void;
 };
 const backstops = new WeakMap<Browser, Promise<Backstop | undefined>>();
 const MAX_HANDLED_KEYS = 256;
@@ -164,6 +167,12 @@ async function openBackstop(
     tabs: new Set(),
     handled: new Set(),
     send: session.send.bind(session),
+    released: false,
+    release: () => {
+      backstop.released = true;
+      backstops.delete(browser);
+      void session.detach().catch(() => {});
+    },
   };
   const route = (event: PausedRequest) => {
     try {
@@ -672,6 +681,9 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
   }
   const retire = () => {
     backstop?.tabs.delete(backstopTab);
+    if (backstop?.tabs.size === 0 && !backstop.released) {
+      backstop.release();
+    }
     tabFences.delete(page);
     for (const state of states.values()) {
       state.removeListeners();
@@ -739,7 +751,8 @@ export async function installNavigationAuthorityFence(
     if (tab) {
       void session.detach().catch(() => {});
     } else {
-      tab = createTabFence(page, session, started);
+      // A tab that starts while the last other fenced tab retires keeps only tab interception.
+      tab = createTabFence(page, session, started?.released ? undefined : started);
       tabFences.set(page, tab);
     }
   }
