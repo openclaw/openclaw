@@ -397,6 +397,12 @@ openclaw-pending-session-create {
   white-space: nowrap;
 }
 
+.chat-provider-policy-notice[role="alert"] .chat-composer-neighbor-card__copy > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
 .chat-composer-neighbor-card__copy strong {
   color: var(--text);
   font-weight: 600;

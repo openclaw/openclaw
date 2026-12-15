@@ -32,6 +32,8 @@ describe("toPublicCronJob", () => {
       restartRetryConsumed: true as const,
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
+      unreadNoticeThroughMs: 1_500,
+      exposedNoticeThroughMs: 1_250,
       runningScheduleChangeId: "pending-run-edit",
       failureAlertIncident: { signature: "internal-incident", scope: "run" as const },
       lastFailureNotificationId: "internal-notification",
