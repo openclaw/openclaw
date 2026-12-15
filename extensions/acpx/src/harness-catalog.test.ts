@@ -1,19 +1,33 @@
+import type { AcpSessionRecord } from "acpx/runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
+
+const catalog = vi.hoisted(() => ({
+  initial: ["big", "haiku"],
+  started: vi.fn<() => void>(),
+  update: vi.fn<(ids: string[]) => Promise<void>>(),
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  catalog.initial = ["big", "haiku"];
+  catalog.started.mockReset();
+});
+afterEach(() => vi.useRealTimers());
 
 const efforts: Record<string, string[] | undefined> = {
   big: undefined,
   haiku: ["high", "max", "default"],
 };
 
-const configOptions = (model: string) => [
+const configOptions = (model: string, ids = Object.keys(efforts)) => [
   {
     id: "model",
     category: "model",
     type: "select",
     currentValue: model,
-    options: Object.keys(efforts).map((value) => ({ value })),
+    options: ids.map((value) => ({ value })),
   },
   ...(efforts[model]
     ? [
@@ -29,21 +43,83 @@ const configOptions = (model: string) => [
 ];
 
 vi.mock("acpx/runtime", () => ({
-  createAcpRuntime: () => ({
-    ensureSession: async () => ({}),
-    getStatus: async () => ({
-      models: {
-        currentModelId: "big",
-        availableModels: Object.keys(efforts).map((modelId) => ({ modelId, name: modelId })),
+  createAcpRuntime: ({
+    sessionStore,
+  }: {
+    sessionStore: {
+      save: (record: Pick<AcpSessionRecord, "acpxRecordId" | "acpx">) => Promise<void>;
+    };
+  }) => {
+    const record = { acpxRecordId: "catalog", acpx: { available_models: catalog.initial } };
+    catalog.update.mockImplementation(async (ids) => {
+      record.acpx.available_models = ids;
+      await sessionStore.save(record);
+    });
+    return {
+      ensureSession: async () => {
+        await sessionStore.save(record);
+        catalog.started();
+        return {};
       },
-      details: { configOptions: configOptions("big") },
-    }),
-    setConfigOption: async ({ value }: { value: string }) => ({
-      configOptions: configOptions(value),
-    }),
-    shutdown: async () => {},
-  }),
+      getStatus: async () => ({
+        models: {
+          currentModelId: "big",
+          availableModels: record.acpx.available_models.map((modelId) => ({
+            modelId,
+            name: modelId,
+          })),
+        },
+        details: { configOptions: configOptions("big", record.acpx.available_models) },
+      }),
+      setConfigOption: async ({ value }: { value: string }) => ({
+        configOptions: configOptions(value, record.acpx.available_models),
+      }),
+      shutdown: async () => {},
+    };
+  },
 }));
+
+function startVibeInspection() {
+  catalog.initial = ["big"];
+  const ready = Promise.withResolvers<void>();
+  catalog.started.mockImplementation(ready.resolve);
+  const controller = new AbortController();
+  const entries = inspectNativeModelCatalog(
+    "vibe",
+    { agentCommand: ["vibe-acp"], cwd: "/workspace", signal: controller.signal },
+    createPluginRuntimeMock().agent.normalizeThinkingLevel,
+  );
+  return { ready: ready.promise, entries, controller };
+}
+
+it("includes models advertised after Vibe opens its discovery session", async () => {
+  const { ready, entries } = startVibeInspection();
+  await ready;
+  await vi.advanceTimersByTimeAsync(0);
+  await catalog.update(["big"]);
+  await vi.advanceTimersByTimeAsync(1);
+  await catalog.update(["big", "haiku"]);
+  expect(await entries).toMatchObject([
+    { id: "big", reasoning: false },
+    { id: "haiku", compat: { thinkingLevels: ["high", "max"] } },
+  ]);
+});
+
+it("keeps the initial Vibe catalog when no update arrives within the discovery window", async () => {
+  const { ready, entries } = startVibeInspection();
+  await ready;
+  await vi.runAllTimersAsync();
+  expect(await entries).toMatchObject([{ id: "big" }]);
+});
+
+it("cancels Vibe discovery without waiting for a model update", async () => {
+  const { ready, entries, controller } = startVibeInspection();
+  const cancelled = new Error("catalog discovery cancelled");
+  const rejected = expect(entries).rejects.toBe(cancelled);
+  await ready;
+  controller.abort(cancelled);
+  await rejected;
+});
 
 it("reads each model's advertised thinking levels for any ACP agent", async () => {
   const entries = await inspectNativeModelCatalog(

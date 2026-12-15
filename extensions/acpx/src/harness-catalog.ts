@@ -17,6 +17,8 @@ export async function inspectNativeModelCatalog(
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
   const records = new Map<string, AcpSessionRecord>();
+  const catalogChanged = Promise.withResolvers<void>();
+  let modelIds: string | undefined;
   const runtime = createAcpRuntime({
     ...environment,
     agentRegistry: { resolve: () => agentCommand, list: () => [agent] },
@@ -24,6 +26,13 @@ export async function inspectNativeModelCatalog(
       load: async (key) => records.get(key),
       save: async (record) => {
         records.set(record.acpxRecordId, record);
+        if (agent === "vibe") {
+          const next = JSON.stringify(record.acpx?.available_models);
+          if (modelIds !== undefined && next !== modelIds) {
+            catalogChanged.resolve();
+          }
+          modelIds = next;
+        }
       },
     },
     permissionMode: "deny-all",
@@ -31,10 +40,22 @@ export async function inspectNativeModelCatalog(
     fs: false,
     terminal: false,
   });
-  const stop = () => void runtime.shutdown().catch(() => {});
+  const stop = () => {
+    catalogChanged.resolve();
+    void runtime.shutdown().catch(() => {});
+  };
   signal.addEventListener("abort", stop, { once: true });
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
+    if (agent === "vibe") {
+      const timer = setTimeout(catalogChanged.resolve, 15_500);
+      try {
+        await catalogChanged.promise;
+        signal.throwIfAborted();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     const status = await runtime.getStatus({ handle });
     const input: ModelCatalogEntry["input"] = [...records.values()].some(
       (record) => record.agentCapabilities?.promptCapabilities?.image,
