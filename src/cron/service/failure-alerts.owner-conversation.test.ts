@@ -578,21 +578,30 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
     expect(await transcript()).not.toContain("Automation");
   });
 });
-it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot"] as const)(
+
+it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot", "stalled"] as const)(
   "posts one local warning and recovers only the original owner transport (%s)",
   async (scenario) => {
     await withOwnerConversation(async ({ cfg, storePath, transcript }) => {
       await recordSession(cfg.session.store, sessionKey, "owner-session", "12345");
       const registry = captureActivePluginRegistrySnapshot();
       const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "ack" }));
-      sendText.mockRejectedValueOnce(
-        scenario === "uncertain"
-          ? Object.assign(new Error("response lost"), { code: "ECONNRESET" })
-          : new PlatformMessageNotDispatchedError("recipient unavailable", {
-              cause: new Error("refused"),
-              retryable: false,
-            }),
-      );
+      const stalled = Promise.withResolvers<void>();
+      if (scenario === "stalled") {
+        sendText.mockImplementationOnce(async () => {
+          await stalled.promise;
+          return { channel: "telegram", messageId: "late" };
+        });
+      } else {
+        sendText.mockRejectedValueOnce(
+          scenario === "uncertain"
+            ? Object.assign(new Error("response lost"), { code: "ECONNRESET" })
+            : new PlatformMessageNotDispatchedError("recipient unavailable", {
+                cause: new Error("refused"),
+                retryable: false,
+              }),
+        );
+      }
       const runIsolatedAgentJob = vi.fn(async () => ({
         status: "error" as const,
         error: "Request failed",
@@ -629,7 +638,7 @@ it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot"] as
       try {
         installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
         await cron.start();
-        const once = scenario === "one-shot";
+        const once = scenario === "one-shot" || scenario === "stalled";
         const job = await cron.add({
           name: "watcher",
           enabled: true,
@@ -652,10 +661,13 @@ it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot"] as
         };
         const first = await run();
         expect(first.lastFailureNotificationDeliveryStatus).toBe(
-          scenario === "uncertain" ? "unknown" : "not-delivered",
+          scenario === "uncertain" || scenario === "stalled" ? "unknown" : "not-delivered",
         );
         expect(sendText).toHaveBeenCalledOnce();
-        if (scenario !== "unverified" && scenario !== "uncertain") {
+        if (
+          scenario !== "unverified" &&
+          first.lastFailureNotificationDeliveryStatus === "not-delivered"
+        ) {
           expect(first.failureAlertIncident?.noticeDestinationHash).toMatch(/^[a-f0-9]{64}$/);
         }
         if (!once) {
@@ -682,9 +694,11 @@ it.each(["same", "changed", "missing", "unverified", "uncertain", "one-shot"] as
         expect(runCronFailureRepair).not.toHaveBeenCalled();
         expect(enqueueSessionEvent).not.toHaveBeenCalled();
       } finally {
+        stalled.resolve();
         cron.stop();
         restoreActivePluginRegistrySnapshot(registry);
       }
     });
   },
+  30_000,
 );

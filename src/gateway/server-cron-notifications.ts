@@ -597,10 +597,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             });
           };
           if (external) {
+            const local = postLocal().catch(() => undefined);
             try {
               return await announce(external);
             } finally {
-              const notice = await postLocal().catch(() => undefined);
+              const notice = await local;
               if (notice?.status !== "posted") {
                 params.logger.warn(
                   { jobId: params.job.id, status: notice?.status },
