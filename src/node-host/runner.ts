@@ -666,7 +666,15 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       throwCollectedErrors(failures, "node host shutdown cleanup failed");
     } finally {
       clearInterval(lifetimeInterval);
-      releasePackageReleaseLease();
+      // Best effort, like the Gateway's lease release (stale-install.ts): a failed
+      // unlink (e.g. Windows EPERM on a mapped native module) must not turn a clean
+      // restart handoff into a non-zero exit, which would stop the supervisor from
+      // starting an accepted candidate. It also must not mask an earlier cleanup
+      // error that throwCollectedErrors is about to surface. A lease left by an
+      // exited process is already reclaimable, so skipping it here is safe.
+      try {
+        releasePackageReleaseLease();
+      } catch {}
     }
   };
   const finish = async (exitCode: number) => {

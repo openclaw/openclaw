@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
+import { existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveNodeProgramArguments } from "../src/daemon/program-args.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../src/daemon/systemd-unit.js";
 import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
@@ -22,12 +23,21 @@ beforeAll(async () => {
     const built = await esbuild({
       bundle: true,
       entryPoints: [path.resolve(entry)],
-      external: ["@openclaw/fs-safe", "@openclaw/fs-safe/*"],
+      // Match the real tsdown build: native loaders stay external. The bootstrap now
+      // reaches the release lease, which pulls in pid-alive's native process helpers.
+      external: [
+        "@openclaw/fs-safe",
+        "@openclaw/fs-safe/*",
+        "@openclaw/proc-safe",
+        "@openclaw/proc-safe/*",
+      ],
       format: "esm",
       platform: "node",
       target: "node24",
       banner: {
-        js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+        // Alias the injected createRequire so it does not collide with the same-named
+        // import that pid-alive's FreeBSD process-identity helper brings into the bundle.
+        js: 'import { createRequire as __ocCreateRequire } from "node:module"; const require = __ocCreateRequire(import.meta.url);',
       },
       write: false,
     });
@@ -657,5 +667,79 @@ const poll = setInterval(async () => {
     await fs.writeFile(releaseFile, "release");
     await completed(first);
     await expectSelection(f.current, candidate.prefix);
+  });
+
+  it("leases the prepared release the supervisor runs from until it exits", async () => {
+    // The supervisor keeps its own prepared release leased as the rollback fallback, so
+    // collection during a candidate trial cannot delete the entry it respawns on failure.
+    // The release layout mirrors a Git install: git-install/releases/<id>/openclaw is the
+    // package root and git-install/openclaw is the slot link that selects it.
+    const root = temporary.make("node-launcher-lease-");
+    const stateDir = path.join(root, "state");
+    const gitInstall = path.join(stateDir, "git-install");
+    const releaseId = "git-lease-fixture";
+    const releasePrefix = path.join(gitInstall, "releases", releaseId);
+    const packageRoot = path.join(releasePrefix, "openclaw");
+    const exitMarker = path.join(root, "exit-marker");
+    // The serving child stays up until the test has observed the lease, then exits 0 so
+    // the supervisor performs a clean shutdown that drops its own lease.
+    await writePackage(
+      packageRoot,
+      "2026.9.1",
+      `
+await ready();
+while (!fs.existsSync(process.env.TEST_EXIT_MARKER)) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+process.exit(0);
+`,
+    );
+    const slot = path.join(gitInstall, "openclaw");
+    await fs.symlink(
+      path.relative(gitInstall, packageRoot),
+      slot,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const leaseDir = path.join(gitInstall, "releases", ".leases", releaseId);
+
+    const child = spawn(process.execPath, [path.join(packageRoot, "openclaw.mjs"), "node", "run"], {
+      cwd: packageRoot,
+      env: {
+        ...process.env,
+        HOME: path.join(stateDir, "home"),
+        OPENCLAW_STATE_DIR: stateDir,
+        TEST_EXIT_MARKER: exitMarker,
+        NODE_DISABLE_COMPILE_CACHE: "1",
+      },
+      stdio: "pipe",
+    });
+    processes.set(child, once(child, "close"));
+    let stdout = "";
+    let stderr = "";
+    assert(child.stdout);
+    assert(child.stderr);
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const closed = once(child, "close");
+    try {
+      // The supervisor acquires the lease while its release is still selected.
+      await vi.waitFor(() => expect(existsSync(leaseDir)).toBe(true), { timeout: 30_000 });
+      const leases = readdirSync(leaseDir);
+      expect(leases.length).toBe(1);
+      // Lease files are named <pid>-<start>-<rand>; the supervisor's own pid owns it.
+      expect(leases[0]).toMatch(/^\d+-\d+-[0-9a-f]+$/);
+      // Let the serving child exit cleanly; the supervisor then drops its own lease.
+      await fs.writeFile(exitMarker, "exit");
+      const [code] = await closed;
+      expect(code, stderr + stdout).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+      await closed;
+    }
+    // On a clean exit the supervisor drops its lease; a leftover lease would keep the
+    // release alive forever, so this proves the release/reclaim pairing.
+    expect(existsSync(leaseDir) ? readdirSync(leaseDir) : []).toEqual([]);
   });
 });

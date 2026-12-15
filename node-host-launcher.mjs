@@ -462,6 +462,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     compareOpenClawReleaseVersions,
     resolveOpenClawStateSqlitePath,
     watchNodeHostParentStdin,
+    acquirePackageReleaseLease,
   } = await import(
     pathToFileURL(path.join(packageRoot, "dist", "node-host-launcher-bootstrap.js")).href
   );
@@ -508,6 +509,19 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         `openclaw: ignoring an invalid managed node runtime: ${error.message}\n`,
       );
     }
+  }
+  // The supervisor keeps the package release it runs from as its fallback until the
+  // process exits: after a serving child accepts an update and exits, this is the only
+  // owner of that release's lease. Without it, collection during the candidate trial can
+  // delete the entry the supervisor respawns when the candidate fails before readiness.
+  // Acquire now while the running release is still selected; the lease file outlives
+  // selection changes. Best effort: a release without a lease still survives 24h, and a
+  // lease left by a dead process is reclaimed by the collector.
+  let releaseSupervisorLease = () => {};
+  try {
+    releaseSupervisorLease = acquirePackageReleaseLease(packageRoot);
+  } catch {
+    // No release slot (e.g. a plain package install): nothing to lease.
   }
   let restartArgs = process.argv.slice(2);
   let childExecArgv = process.execArgv;
@@ -741,6 +755,11 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     stopWatchingParent();
     clearTimeout(shutdownTimer);
     releaseActivation?.();
+    // Best effort: a failed unlink (e.g. Windows EPERM) must not block supervisor
+    // shutdown, and a lease left by an exited process is already reclaimable.
+    try {
+      releaseSupervisorLease();
+    } catch {}
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }
