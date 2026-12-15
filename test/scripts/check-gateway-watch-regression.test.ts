@@ -252,7 +252,9 @@ it.skipIf(process.platform === "win32").each([false, true])(
     fs.writeFileSync(path.join(source, "sub/file.txt"), "run");
     fs.symlinkSync("sub", path.join(source, "alias"));
     fs.symlinkSync("missing", path.join(source, "broken"));
-    if (rootSymlink) fs.symlinkSync(source, path.join(root, "dist"));
+    if (rootSymlink) {
+      fs.symlinkSync(source, path.join(root, "dist"));
+    }
     vi.spyOn(process, "cwd").mockReturnValue(root);
     const output = path.join(root, "evidence");
     const result = writeSnapshot(output);
@@ -286,7 +288,9 @@ it.skipIf(process.platform === "win32")("keeps paths when a root symlink target 
   vi.spyOn(process, "cwd").mockReturnValue(root);
   vi.spyOn(fs, "existsSync").mockImplementation((file) => {
     const present = exists(file);
-    if (String(file) === dist && present) fs.rmSync(target, { recursive: true });
+    if (String(file) === dist && present) {
+      fs.rmSync(target, { recursive: true });
+    }
     return present;
   });
   const output = path.join(root, "evidence");
@@ -328,13 +332,17 @@ it.each(["ENOENT", "ENOTDIR"])("reports %s after directory metadata was collecte
   vi.spyOn(process, "cwd").mockReturnValue(root);
   vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
     const result = lstat(...args);
-    if (String(args[0]) === nested) measured = true;
+    if (String(args[0]) === nested) {
+      measured = true;
+    }
     return result;
   });
   vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
     if (String(args[0]) === nested && measured) {
       fs.rmSync(nested, { recursive: true });
-      if (code === "ENOTDIR") fs.writeFileSync(nested, "file");
+      if (code === "ENOTDIR") {
+        fs.writeFileSync(nested, "file");
+      }
     }
     return readdir(...args);
   });
