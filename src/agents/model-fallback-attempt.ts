@@ -287,6 +287,7 @@ export async function runFallbackAttempt<T>(
         reason: chainStopReason,
         ...context,
         error: err,
+        abortSignal: params.abortSignal,
       });
       throw err;
     }

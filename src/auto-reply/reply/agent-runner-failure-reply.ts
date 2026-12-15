@@ -308,6 +308,7 @@ export function buildExternalRunFailureReply(
       return {
         text: userMessage,
         isGenericRunnerFailure: false,
+        ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
       };
     }
     return buildUnclassifiedReply();

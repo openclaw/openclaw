@@ -102,10 +102,8 @@ function originalMethod<T, K extends keyof T>(owner: T, key: K): T[K] {
 
 // Mirrors the Codex plugin's private CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS.
 const CODEX_UNLOAD_CONFIRMATION_MS = 10_000;
-const RECOVERY_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 const SHUTDOWN_FAILURE_DETAIL =
-  "The previous conversation process did not confirm shutdown; the conversation was preserved.";
+  "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
 
 const cases: Array<{
   name: string;
@@ -343,6 +341,7 @@ module.exports = {
     };
     const readyThreads = new Map<string, ReadyThread>();
     const lifecycleErrors = new Map<string, string[]>();
+    const chatFailures = new Map<string, string>();
     const abortedRuns = new Set<string>();
     const gateway = await startNativeGatewayWithClient({
       cfg,
@@ -355,6 +354,13 @@ module.exports = {
         const { runId, stream, data } = payload;
         if (event === "chat" && payload.state === "aborted") {
           abortedRuns.add(runId);
+        }
+        if (
+          event === "chat" &&
+          payload.state === "error" &&
+          typeof payload.errorMessage === "string"
+        ) {
+          chatFailures.set(runId, payload.errorMessage);
         }
         if (event !== "agent" || !isRecord(data)) {
           return;
@@ -515,11 +521,37 @@ module.exports = {
       } else if (shutdown === "unconfirmed") {
         expect(await wait(continued.runId)).toMatchObject({
           status: "error",
-          error: RECOVERY_FAILURE_TEXT,
+          error: SHUTDOWN_FAILURE_DETAIL,
         });
+        await vi.waitFor(() =>
+          expect(chatFailures.get(continued.runId)).toBe(SHUTDOWN_FAILURE_DETAIL),
+        );
         expect(lifecycleErrors.get(continued.runId)).toEqual(
           expect.arrayContaining([expect.stringContaining(SHUTDOWN_FAILURE_DETAIL)]),
         );
+        const failedHistory = await gateway.client.request<{ messages: unknown[] }>(
+          "chat.history",
+          {
+            sessionKey,
+            limit: 100,
+          },
+        );
+        const failureNotices = failedHistory.messages.filter(
+          (message) =>
+            isRecord(message) &&
+            isRecord(message.openclawRunError) &&
+            message.openclawRunError.runId === continued.runId,
+        );
+        expect(failureNotices).toMatchObject([
+          {
+            openclawRunError: {
+              runId: continued.runId,
+              summary: SHUTDOWN_FAILURE_DETAIL,
+              summaryAsTitle: true,
+              presentation: { title: SHUTDOWN_FAILURE_DETAIL },
+            },
+          },
+        ]);
       }
       exitGate.release();
       await withTestTimeout(exitGate.exited, 10_000, "old native process did not exit");

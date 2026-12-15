@@ -8,6 +8,7 @@ import type {
   ModelFallbackRouteOrigin,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
+import { readAgentRunAbortCause, type ChatAbortDiagnosticReason } from "./run-termination.js";
 
 const decisionLog = createSubsystemLogger("model-fallback").child("decision");
 const AUTH_DECISION_LOG_COALESCE_WINDOW_MS = 30_000;
@@ -303,6 +304,7 @@ export function logModelFallbackChainStopped(params: {
   sessionId?: string;
   lane?: string;
   error?: unknown;
+  abortSignal?: AbortSignal;
 }): void {
   if (!decisionLog.isEnabled("warn")) {
     return;
@@ -314,18 +316,26 @@ export function logModelFallbackChainStopped(params: {
   } catch {
     // Optional diagnostic metadata must not replace the original stop error.
   }
+  let abortCause: ChatAbortDiagnosticReason | undefined;
+  try {
+    if (params.abortSignal?.aborted) {
+      abortCause = readAgentRunAbortCause(params.abortSignal.reason);
+    }
+  } catch {}
   decisionLog.warn("model fallback chain stopped", {
     event: "model_fallback_chain_stopped",
     tags: ["error_handling", "model_fallback", "chain_stopped"],
     sessionId: params.sessionId,
     lane: params.lane,
     reason: params.reason,
+    ...(abortCause ? { abortCause } : {}),
     candidateProvider: params.provider,
     candidateModel: params.model,
     errorName,
     consoleMessage:
       `model fallback chain stopped: reason=${params.reason} ` +
       `candidate=${sanitizeForLog(params.provider)}/${sanitizeForLog(params.model)}` +
-      (errorName ? ` errorName=${sanitizeForLog(errorName)}` : ""),
+      (errorName ? ` errorName=${sanitizeForLog(errorName)}` : "") +
+      (abortCause ? ` abortCause=${abortCause}` : ""),
   });
 }
