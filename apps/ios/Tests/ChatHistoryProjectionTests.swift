@@ -313,6 +313,38 @@ final class ChatHistoryProjectionTests: XCTestCase {
             "[activity]", "The index is ready. I’ll review the two records.", "[activity]",
             "The records are ready. I’ll write the summary.",
         ])
+
+        let final = try JSONDecoder().decode(AnyCodable.self, from: Data(#"""
+        {"role":"assistant","phase":"final_answer","provider":"openai","model":"gpt-4o",
+         "content":"The sample checks are complete.","timestamp":1700000042001,
+         "__openclaw":{"id":"answer","runId":"sample-run","recordTimestampMs":1700000042001}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(.init(
+            runId: "sample-run", sessionKey: "main", state: "final", message: final, errorMessage: nil)))
+        XCTAssertEqual(
+            self.checked(self.inputs(model)).rows.last?.workMessage?.rawText,
+            "The sample checks are complete.")
+        model.clearStreamingActivity()
+        let settled = self.checked(self.inputs(model))
+        let reopened = self.model()
+        defer { reopened.detachTransport() }
+        await reopened.replaceMessages(OpenClawChatViewModel.decodeMessages(wire + [final]))
+        for projection in [settled, self.checked(self.inputs(reopened))] {
+            XCTAssertEqual(projection.rows.count, 3)
+            XCTAssertEqual(projection.rows.last?.workMessage?.rawText, "The sample checks are complete.")
+            guard case let .completedWork(work)? = projection.rows.dropFirst().first else {
+                return XCTFail("Expected one work summary above the answer")
+            }
+            XCTAssertFalse(work.isActivityRun)
+            XCTAssertEqual(work.durationMilliseconds, 42000)
+            XCTAssertEqual(work.messages.compactMap(\.streamSegmentID), ["note-1", "note-2", "note-3"])
+            let items = projection.toolItems(in: work.messages, live: [])
+            XCTAssertEqual(items.map(\.id), steps.flatMap(\.self).map(\.id))
+            XCTAssertEqual(items.filter(\.isError).map(\.id), ["batch-b"])
+        }
+        let filtered = self.checked(self.inputs(reopened, options: [.toolActivity, .hidesFinishedCommentary]))
+        XCTAssertEqual(filtered.rows.count, 3)
+        XCTAssertEqual(filtered.rows.last?.workMessage?.rawText, "The sample checks are complete.")
     }
 
     func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {
