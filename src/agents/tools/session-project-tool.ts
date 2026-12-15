@@ -117,7 +117,8 @@ export function createSessionProjectTool(
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
       };
-      const { moveSessionIntoProject } = await import("../../gateway/session-project-move.js");
+      const { moveSessionIntoProject, ProjectMoveDeclinedError } =
+        await import("../../gateway/session-project-move.js");
       const { handoffSessionTool } = await import("./session-tool-handoff.js");
       return handoffSessionTool({
         name: PROJECT_MOVE_HANDOFF_NAME,
@@ -155,7 +156,7 @@ export function createSessionProjectTool(
                     sandbox.containerWorkdir !== carrySandbox.containerWorkdir
                   ) {
                     sandbox?.[Symbol.dispose]?.();
-                    throw new Error(
+                    throw new ProjectMoveDeclinedError(
                       "This conversation's sandbox checkout is unavailable; nothing was moved.",
                     );
                   }
@@ -179,6 +180,15 @@ export function createSessionProjectTool(
           });
         },
         formatResult: JSON.stringify,
+        formatUndeliveredNotice: (result, workError) => {
+          if (result?.status === "moved") {
+            return "OpenClaw couldn’t continue the turn after the move.";
+          }
+          if (workError instanceof ProjectMoveDeclinedError) {
+            return "This conversation didn’t move. OpenClaw couldn’t continue the turn.";
+          }
+          return "OpenClaw couldn’t continue the turn or confirm whether this conversation moved.";
+        },
         completedToolCall: (result) =>
           result.status === "moved"
             ? { id: toolCallId, result: JSON.stringify(result) }

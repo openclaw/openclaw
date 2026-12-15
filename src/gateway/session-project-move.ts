@@ -37,6 +37,10 @@ import {
 
 const log = createSubsystemLogger("gateway/project-move");
 
+// An explicit refusal before the workspace commit. An unexpected error can lose
+// the result after committing, so it does not establish that nothing moved.
+export class ProjectMoveDeclinedError extends Error {}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
@@ -62,7 +66,7 @@ export async function moveSessionIntoProject(params: {
   });
   const entry = loaded.entry;
   if (!entry) {
-    throw new Error("This conversation could not be found; nothing was moved.");
+    throw new ProjectMoveDeclinedError("This conversation could not be found; nothing was moved.");
   }
   const target = {
     agentId: loaded.agentId,
@@ -72,7 +76,7 @@ export async function moveSessionIntoProject(params: {
   const workspaceDir = resolveAgentWorkspaceDir(cfg, target.agentId);
   const assertUnbound = (current: InternalSessionEntry | undefined) => {
     if (!current || !isUnboundProjectSession(current, target.agentId, workspaceDir)) {
-      throw new Error(
+      throw new ProjectMoveDeclinedError(
         "This conversation already has a project or workspace, and a conversation moves into a project only once. Start a new session in the project instead (sessions_spawn with visible=true and projectId); nothing was moved.",
       );
     }
@@ -80,7 +84,7 @@ export async function moveSessionIntoProject(params: {
   assertUnbound(entry);
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
   if (sandboxBlocker) {
-    throw new Error(sandboxBlocker);
+    throw new ProjectMoveDeclinedError(sandboxBlocker);
   }
   const requiredProfile = cfg.cloudWorkers?.requiredProfile;
   const projectSelection = { projectId: params.projectId, worktree: true };
@@ -133,11 +137,13 @@ export async function moveSessionIntoProject(params: {
         fresh: true,
       });
       if (!project || project.source === "workspace") {
-        throw new Error(`Project ${params.projectId} is not available to you; nothing was moved.`);
+        throw new ProjectMoveDeclinedError(
+          `Project ${params.projectId} is not available to you; nothing was moved.`,
+        );
       }
       const projectRoot = await resolveSessionProjectRootForRecord(project, true);
       if (!projectRoot.ok) {
-        throw new Error(projectRoot.error.message);
+        throw new ProjectMoveDeclinedError(projectRoot.error.message);
       }
       const oldFiles = await prepareSessionFileWorkspace(
         cfg,
@@ -152,7 +158,9 @@ export async function moveSessionIntoProject(params: {
       );
       const fileRoot = oldFiles.root;
       if (!fileRoot || !watermark) {
-        throw new Error("The conversation's earlier files are unavailable; retry the move.");
+        throw new ProjectMoveDeclinedError(
+          "The conversation's earlier files are unavailable; retry the move.",
+        );
       }
       assertCurrent();
       const source = params.carrySource;
@@ -193,12 +201,12 @@ export async function moveSessionIntoProject(params: {
             : undefined,
         });
         if (!prepared.ok) {
-          throw new Error(prepared.error.message);
+          throw new ProjectMoveDeclinedError(prepared.error.message);
         }
         const worktree = prepared.value.worktree;
         if (!worktree) {
           await prepared.value.rollback?.();
-          throw new Error("The project checkout was not allocated.");
+          throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
         await commitPreparedSessionWorkspace({
           prepared: prepared.value,
