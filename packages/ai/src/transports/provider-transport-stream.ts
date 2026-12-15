@@ -63,7 +63,9 @@ function createProviderOwnedGoogleTransportStreamFn(
   return wrapped;
 }
 
-type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
+type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets"> & {
+  hasTools?: boolean;
+};
 type OutputLimit =
   | number
   | { maxTokens: number | null | undefined; contextWindow: number }
@@ -99,6 +101,9 @@ export function resolveWrappedOutputReservation(
   };
 }
 
+export const reserveManagedCompletions: OutputReservation = (model, options) =>
+  resolveManagedCompletionsOutput(model, options.maxTokens);
+
 const reserveResponses: OutputReservation = (model, options) =>
   sanitizeOpenAICodexResponsesParams(model, {
     max_output_tokens: resolveResponsesMaxTokens(model, options),
@@ -121,7 +126,7 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     "openai-completions",
     {
       create: createOpenAICompletionsTransportStreamFn,
-      reserveOutput: (model, options) => resolveManagedCompletionsOutput(model, options.maxTokens),
+      reserveOutput: reserveManagedCompletions,
     },
   ],
   [

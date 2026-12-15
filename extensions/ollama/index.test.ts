@@ -266,7 +266,16 @@ describe("ollama compaction policy", () => {
       expect(resolved.compactionThinkingDefault).toBe(expected);
       expect(await provider.resolveRequestOutputTokens?.(model, {})).toEqual(route.reservation);
       if (route.output === -1) {
-        expect(await provider.resolveRequestOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+        const structured = { ...model, params: { ...model.params, format: { type: "object" } } };
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, { maxTokens: 1_200 }),
+        ).toEqual(route.reservation);
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, {
+            maxTokens: 1_200,
+            hasTools: true,
+          }),
+        ).toEqual({
           maxTokens: 1_200,
           contextWindow: 7_000,
         });

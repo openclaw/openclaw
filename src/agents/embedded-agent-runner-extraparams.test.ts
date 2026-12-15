@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -473,24 +474,31 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.store).toBe(false);
   });
 
-  it.each(["max_tokens", "max_completion_tokens"] as const)(
-    "reserves the final extra_body.%s override",
-    async (field) => {
-      const model = { ...createGoogleCompletionsModel(), compat: { maxTokensField: field } };
-      const payload = { [field]: 1200 };
-      const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
-        (selected, _context, options) => {
-          void options?.onPayload?.(payload, selected);
-          return createAssistantMessageEventStream();
-        },
-        [{ extra_body: { [field]: 3000 } }],
-        () => 1200,
-      );
-      await wrapped(model, { messages: [] });
-      expect(payload[field]).toBe(3000);
-      expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
-    },
-  );
+  it.each([
+    ["max_tokens", 1200, 3000],
+    ["max_completion_tokens", 3000, 1200],
+  ] as const)("reserves the final extra_body.%s override", async (field, before, after) => {
+    const model = {
+      ...createGoogleCompletionsModel(),
+      provider: "openai",
+      id: "gpt-4.1",
+      baseUrl: "https://api.openai.com/v1",
+      maxTokens: before,
+      compat: { maxTokensField: field },
+    };
+    const payload = { [field]: before };
+    const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+      (selected, _context, options) => {
+        void options?.onPayload?.(payload, selected);
+        return createAssistantMessageEventStream();
+      },
+      [{ extra_body: { [field]: after } }],
+      createBoundaryAwareStreamFnForModel(model)?.resolveOutputTokens,
+    );
+    await wrapped(model, { messages: [] });
+    expect(payload[field]).toBe(after);
+    expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
+  });
 
   it("does not price replaced messages or trust a limit without a verified stream", async () => {
     const model = createGoogleCompletionsModel();

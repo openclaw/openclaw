@@ -174,6 +174,7 @@ export function createRequestBoundaryCompaction(params: {
       maxTokens: requestedMaxTokens,
       reasoning: options?.reasoning,
       thinkingBudgets: options?.thinkingBudgets,
+      hasTools: Boolean(context.tools?.length),
     });
     assertActive();
     const { maxTokens, contextWindow } =

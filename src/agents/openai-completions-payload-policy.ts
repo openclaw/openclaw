@@ -1,4 +1,8 @@
-import type { TransportStream } from "@openclaw/ai/transports";
+import {
+  getCompat,
+  reserveManagedCompletions,
+  type TransportStream,
+} from "@openclaw/ai/transports";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -101,8 +105,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     });
   };
   const format = resolveAliasedParamValue(sources, ["response_format", "responseFormat"]);
+  const structured = format !== null && typeof format === "object";
   const replacesInput =
-    (format !== null && typeof format === "object") ||
+    structured ||
     (extraBody &&
       ["model", "messages", "tools", "functions", "response_format"].some((key) =>
         Object.hasOwn(extraBody, key),
@@ -121,16 +126,18 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       override > 0;
     wrapped.resolveOutputTokens = async (model, options) => {
       const base = await resolveOutputTokens?.(model, options);
-      if (!appliesToModel(model)) {
+      if (!structured && !appliesToModel(model)) {
         return base;
       }
-      if (base && typeof base === "object") {
-        return {
-          ...base,
-          maxTokens: bounded && base.maxTokens != null ? Math.max(base.maxTokens, override) : null,
-        };
-      }
-      return bounded && base != null ? Math.max(base, override) : null;
+      const prior = base && typeof base === "object" ? base.maxTokens : base;
+      const maxTokens =
+        !bounded || prior == null
+          ? null
+          : resolveOutputTokens === reserveManagedCompletions &&
+              Object.hasOwn(extraBody, getCompat(model).maxTokensField)
+            ? override
+            : Math.max(prior, override);
+      return base && typeof base === "object" ? { ...base, maxTokens } : maxTokens;
     };
   } else {
     wrapped.resolveOutputTokens = resolveOutputTokens;

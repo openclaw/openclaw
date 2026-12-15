@@ -129,9 +129,9 @@ export default definePluginEntry({
       augmentModelCatalog: ({ config }) =>
         normalizeLmstudioConfiguredCatalogEntries(config?.models?.providers?.lmstudio?.models),
       resolveRequestOutputTokens: (model, options) =>
-        !usesLmstudioChat(model.api) || options.maxTokens === undefined
-          ? undefined
-          : resolveLmstudioReplyLimit(model, options.maxTokens),
+        usesLmstudioChat(model.api)
+          ? resolveLmstudioReplyLimit(model, options.maxTokens)
+          : undefined,
       createStreamFn: ({ model }) =>
         usesLmstudioChat(model.api) ? createLmstudioChatStream() : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,

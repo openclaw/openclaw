@@ -569,6 +569,7 @@ describe("warm text compaction at the request boundary", () => {
     ["openai-chatgpt-responses", "gpt-5.4", 3_000, 256, undefined, 1, pluginStream],
     ["openai-completions", "local", 1_200, 3_000, undefined, 0],
     ["openai-completions", "local", 1_200, undefined, undefined, 0],
+    ["openai-completions", "local", 1_200, undefined, undefined, 0, { provider: "lmstudio" }],
     ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
     ["openai-responses", "local", 3_000, undefined, undefined, 1],
     ["openai-responses", "local", 1_200, undefined, undefined, 0],
