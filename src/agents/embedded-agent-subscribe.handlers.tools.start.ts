@@ -315,7 +315,6 @@ export function handleToolExecutionStart(
     const startedAt = Date.now();
     toolStartData.set(buildToolStartKey(runId, toolCallId), {
       startTime: startedAt,
-      toolName,
       ...(ctx.params.toolUsageRecorder
         ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(rawToolName) }
         : {}),

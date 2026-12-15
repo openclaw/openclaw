@@ -52,6 +52,7 @@ export type ChannelProgressDraftCompositorParams = {
   commentaryLinePrefix?: string;
   toolIcons?: boolean;
   compactToolRuns?: boolean;
+  replaceRunningParentItems?: boolean;
   reasoningGate?: boolean;
   commentaryItalics?: boolean;
   now?: () => number;

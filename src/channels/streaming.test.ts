@@ -770,10 +770,11 @@ it("stores a channel's reasoning rows on a quiet draft but not its tool rows", a
   }
 });
 
-it("replaces superseded running wrapper rows in-place when replacesItemId is supplied", async () => {
+it("replaces superseded running wrapper rows in-place and routes sole-child updates only when opted in", async () => {
   const rendered: string[] = [];
   const progress = createChannelProgressDraftCompositor({
     preparedItems: true,
+    replaceRunningParentItems: true,
     active: true,
     mode: "progress",
     seed: "replaces-item-id",
@@ -824,12 +825,27 @@ it("replaces superseded running wrapper rows in-place when replacesItemId is sup
       progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
     ).toEqual(["tool:inner-1", "tool:other"]);
 
+    // Internal wrapper update (no progressText) is suppressed without resurrecting outer-1.
     await progress.pushItemEvent({
-      itemId: "tool:inner-1",
-      toolCallId: "inner-1",
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
       kind: "tool",
-      name: "web_fetch",
-      title: "Web Fetch",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      phase: "update",
+      status: "running",
+    });
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:inner-1", "tool:other"]);
+
+    // Public wrapper update routes to the sole active replacement child (tool:inner-1).
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
       progressText: "Fetching page content...",
       phase: "update",
       status: "running",
@@ -839,6 +855,110 @@ it("replaces superseded running wrapper rows in-place when replacesItemId is sup
     ).toEqual(["tool:inner-1", "tool:other"]);
     expect(rendered.at(-1)).toContain("Fetching page content...");
     expect(rendered.at(-1)).not.toContain("dispatch_action");
+
+    // Concurrent second child makes wrapper update ambiguous until one child completes.
+    await progress.pushItemEvent({
+      itemId: "tool:inner-2",
+      toolCallId: "inner-2",
+      replacesItemId: "tool:outer-1",
+      kind: "tool",
+      name: "web_search",
+      title: "Web Search",
+      meta: "openclaw",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      progressText: "Ambiguous progress update",
+      phase: "update",
+      status: "running",
+    });
+    expect(rendered.at(-1)).not.toContain("Ambiguous progress update");
+
+    await progress.pushItemEvent({
+      itemId: "tool:inner-2",
+      toolCallId: "inner-2",
+      kind: "tool",
+      name: "web_search",
+      title: "Web Search",
+      phase: "end",
+      status: "completed",
+    });
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      progressText: "Resumed sole child update",
+      phase: "update",
+      status: "running",
+    });
+    expect(rendered.at(-1)).toContain("Resumed sole child update");
+  } finally {
+    progress.cancel();
+  }
+});
+
+it("keeps running wrapper rows intact by default when replaceRunningParentItems is omitted", async () => {
+  const rendered: string[] = [];
+  const progress = createChannelProgressDraftCompositor({
+    preparedItems: true,
+    active: true,
+    mode: "progress",
+    seed: "default-off-replaces-item-id",
+    toolIcons: true,
+    entry: { streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 8 } } },
+    shouldStartNow: () => true,
+    update: (text) => {
+      rendered.push(text);
+      return true;
+    },
+  });
+  try {
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushItemEvent({
+      itemId: "tool:inner-1",
+      toolCallId: "inner-1",
+      replacesItemId: "tool:outer-1",
+      kind: "tool",
+      name: "web_fetch",
+      title: "Web Fetch",
+      meta: "https://example.com",
+      phase: "start",
+      status: "running",
+    });
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:outer-1", "tool:inner-1"]);
+
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      progressText: "Wrapper status",
+      phase: "update",
+      status: "running",
+    });
+    expect(rendered.at(-1)).toContain("Wrapper status");
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:outer-1", "tool:inner-1"]);
   } finally {
     progress.cancel();
   }

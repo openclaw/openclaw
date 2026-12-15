@@ -529,10 +529,9 @@ describe("Discord draft preview REST lifecycle", () => {
 
     await controller.pushItemEvent({
       ...projectAgentToolActivity({
-        name: "web_fetch",
-        toolCallId: "nested-fetch",
+        name: "dispatch_action",
+        toolCallId: "outer-fetch",
         phase: "update",
-        args: { url: "https://example.com" },
       }),
       progressText: "Fetching page content...",
       meta: undefined,

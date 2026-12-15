@@ -3,14 +3,12 @@ import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 type CompletedCall = { toolCallId?: string; activity?: AgentItemEventData };
 type StartOptions = { activity?: AgentItemEventData; hideWhileRunning?: boolean };
 type ActivityNode = {
-  id: string;
   started: boolean;
   parent?: ActivityNode;
   children: Set<ActivityNode>;
   shownChildren: number;
   shown: boolean;
   hideWhileRunning: boolean;
-  replacedWhileRunning: boolean;
   startActivity?: AgentItemEventData;
   call?: CompletedCall;
 };
@@ -28,13 +26,11 @@ export class ToolActivityPresentation {
   private node(id: string): ActivityNode | null {
     if (!this.nodes.has(id)) {
       this.nodes.set(id, {
-        id,
         started: false,
         children: new Set(),
         shownChildren: 0,
         shown: false,
         hideWhileRunning: false,
-        replacedWhileRunning: false,
       });
     }
     return this.nodes.get(id)!;
@@ -57,26 +53,27 @@ export class ToolActivityPresentation {
     node.started = true;
     node.startActivity = options?.activity;
     node.hideWhileRunning = options?.hideWhileRunning === true;
-    node.replacedWhileRunning = false;
     const parent = parentId && parentId !== id ? this.node(parentId) : undefined;
-    if (parent) {
-      node.parent = parent;
-      parent.children.add(node);
-      parent.shownChildren += Number(node.shown);
-      let ancestor: ActivityNode | undefined = node.children.size > 0 ? parent : undefined;
-      while (ancestor && ancestor !== node) {
-        ancestor = ancestor.parent;
-      }
-      if (ancestor) {
-        let member = node;
-        do {
-          const next = member.parent!;
-          this.detach(member);
-          member = next;
-        } while (member !== node);
-      }
+    if (!parent) {
+      return;
     }
-    this.refresh(node);
+    node.parent = parent;
+    parent.children.add(node);
+    parent.shownChildren += Number(node.shown);
+    let ancestor: ActivityNode | undefined = node.children.size > 0 ? parent : undefined;
+    while (ancestor && ancestor !== node) {
+      ancestor = ancestor.parent;
+    }
+    if (ancestor) {
+      let member = node;
+      do {
+        const next = member.parent!;
+        this.detach(member);
+        member = next;
+      } while (member !== node);
+    } else {
+      this.refresh(parent);
+    }
   }
 
   private detach(node: ActivityNode): void {
@@ -103,10 +100,10 @@ export class ToolActivityPresentation {
       if (shown === current.shown) {
         break;
       }
-      if (current.parent) {
-        current.parent.shownChildren += Number(shown) - Number(current.shown);
-      }
       current.shown = shown;
+      if (current.parent) {
+        current.parent.shownChildren += shown ? 1 : -1;
+      }
     }
   }
 
@@ -115,7 +112,6 @@ export class ToolActivityPresentation {
     if (node) {
       node.call = call;
       node.startActivity = undefined;
-      node.replacedWhileRunning = false;
       this.refresh(node);
     }
   }
@@ -130,45 +126,12 @@ export class ToolActivityPresentation {
         !current.call &&
         current.hideWhileRunning &&
         current.startActivity &&
-        !current.startActivity.hideFromChannelProgress &&
-        !current.replacedWhileRunning
+        !current.startActivity.hideFromChannelProgress
       ) {
-        current.replacedWhileRunning = true;
         return current.startActivity.itemId;
       }
     }
     return undefined;
-  }
-
-  isReplacedWhileRunning(id: string): boolean {
-    return this.nodes.get(id)?.replacedWhileRunning === true;
-  }
-
-  resolveRunningProgressTargetId(id: string): string | undefined {
-    const root = this.nodes.get(id);
-    if (!root || root.call) {
-      return undefined;
-    }
-    const queue = [...root.children];
-    const visited = new Set<ActivityNode>([root]);
-    const matches: ActivityNode[] = [];
-    while (queue.length > 0) {
-      const desc = queue.shift()!;
-      if (visited.has(desc)) {
-        continue;
-      }
-      visited.add(desc);
-      if (!desc.call && !desc.hideWhileRunning && isVisibleActivity(desc.startActivity)) {
-        matches.push(desc);
-        if (matches.length > 1) {
-          return undefined;
-        }
-      }
-      for (const child of desc.children) {
-        queue.push(child);
-      }
-    }
-    return matches.length === 1 ? matches[0]!.id : undefined;
   }
 
   *drain(): Iterable<AgentItemEventData> {

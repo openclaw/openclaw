@@ -145,6 +145,7 @@ describe("tool result ordering", () => {
     const deleteCurrent = vi.fn(async () => {});
     const progress = createChannelProgressDraftCompositor({
       preparedItems: true,
+      replaceRunningParentItems: true,
       entry: {
         streaming: {
           mode: "progress",
@@ -305,6 +306,7 @@ describe("tool result ordering", () => {
     const rendered: string[] = [];
     const progress = createChannelProgressDraftCompositor({
       preparedItems: true,
+      replaceRunningParentItems: true,
       entry: {
         streaming: {
           mode: "progress",
@@ -427,30 +429,29 @@ describe("tool result ordering", () => {
       expect(survivingId).toBeDefined();
       expect(survivingId).not.toBe("tool:outer-fetch");
       expect(rendered.at(-1)).toContain("Fetching page content...");
+      expect(rendered.at(-1)).not.toContain("dispatch_action");
+      expect(rendered.at(-1)).not.toContain("Tool Call");
 
       expect(callbackItems).toContainEqual(
         expect.objectContaining({
           itemId: survivingId,
           name: "web_fetch",
-          phase: "update",
-          progressText: "Fetching page content...",
+          phase: "start",
+          replacesItemId: "tool:outer-fetch",
         }),
       );
-      const routedUpdate = callbackItems.find(
-        (item) => item.itemId === survivingId && item.phase === "update",
-      );
-      expect(routedUpdate?.hideFromChannelProgress).toBeFalsy();
       expect(callbackItems).toContainEqual(
         expect.objectContaining({
           itemId: "tool:outer-fetch",
           phase: "update",
-          suppressChannelProgress: true,
+          progressText: "Fetching page content...",
         }),
       );
-      const internalUpdate = callbackItems.find(
-        (item) => item.itemId === "tool:outer-fetch" && item.phase === "update",
+      const publicWrapperUpdate = callbackItems.find(
+        (item) =>
+          item.itemId === "tool:outer-fetch" && item.phase === "update" && item.progressText,
       );
-      expect(internalUpdate?.hideFromChannelProgress).toBeFalsy();
+      expect(publicWrapperUpdate?.hideFromChannelProgress).toBeFalsy();
 
       release.resolve();
       await pending;
