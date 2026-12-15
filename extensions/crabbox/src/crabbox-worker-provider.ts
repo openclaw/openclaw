@@ -29,6 +29,7 @@ import {
   operationSlug,
   parseCrabboxProfile,
   parseCrabboxCleanupProfile,
+  resolveCrabboxNodeRuntimeTarget,
   resolveCrabboxProvisionProfile,
   resolveCrabboxPreparationTarget,
   resolveCrabboxPreparedIdleTimeoutMs,
@@ -793,17 +794,7 @@ export function createCrabboxWorkerProvider(
     supportsCleanupAcceptance: true,
     provisionBeforeInstallation: true,
     requiresNodeEnrollment: true,
-    resolveNodeRuntimeTarget: (profile, machineClass, os) => {
-      const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
-      return {
-        platform:
-          parsed.target === "macos"
-            ? "darwin"
-            : parsed.target === "windows/normal"
-              ? "win32"
-              : "linux",
-      };
-    },
+    resolveNodeRuntimeTarget: resolveCrabboxNodeRuntimeTarget,
     resumeNode: createCrabboxNodeResumer({ resolveBinary, signal: providerAbort.signal }),
     supportsProjectPreparation: supportsCrabboxProjectPreparation,
     resolvePreparedIdleTimeoutMs: resolveCrabboxPreparedIdleTimeoutMs,

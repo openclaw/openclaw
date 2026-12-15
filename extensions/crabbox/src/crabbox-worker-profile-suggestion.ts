@@ -5,64 +5,31 @@ import type {
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
-import { createCrabboxMachineOptionsResolver } from "./crabbox-worker-machine-options.js";
-import { loadCrabboxConfigShow } from "./crabbox-worker-preflight.js";
-import { CRABBOX_ENROLLABLE_TARGETS } from "./crabbox-worker-profile.js";
 import {
-  CRABBOX_DOCTOR_TIMEOUT_MS,
-  CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
-} from "./crabbox-worker-timeouts.js";
+  type CrabboxCatalog,
+  listCrabboxCatalogMachineOptions,
+  listCrabboxCatalogOperatingSystems,
+  loadCrabboxProviderCatalogs,
+} from "./crabbox-worker-machine-options.js";
+import { loadCrabboxConfigShow } from "./crabbox-worker-preflight.js";
+import { parseCrabboxProfile, resolveCrabboxNodeRuntimeTarget } from "./crabbox-worker-profile.js";
+import { CRABBOX_DOCTOR_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const STANDARD_CLASSES = ["tiny", "small", "standard", "fast", "large", "beast"];
 
-type Backend = {
-  provider: string;
-  selectors: string[];
-  linuxClasses: Set<string>;
-};
-
 type BackendSuggestion = {
-  backend: Backend;
+  selectors: string[];
   suggestion: Omit<SuggestedWorkerProfile, "id">;
 };
 
-function parseBackends(stdout: string, accepts: (entry: Record<string, unknown>) => boolean) {
-  const parsed: unknown = JSON.parse(stdout);
-  if (!Array.isArray(parsed)) {
-    throw new Error("Crabbox providers returned invalid JSON");
-  }
-  return parsed.filter(isRecord).flatMap<Backend>((entry) => {
-    const provider = normalizeOptionalString(entry.provider)?.toLowerCase();
-    const features = Array.isArray(entry.features) ? entry.features : [];
-    const targets = Array.isArray(entry.targets) ? entry.targets : [];
-    const catalog = isRecord(entry.classCatalog) ? entry.classCatalog : undefined;
-    const linuxClasses = new Set(
-      (catalog?.disposition === "mapped" && Array.isArray(catalog.profiles)
-        ? catalog.profiles
-        : []
-      ).flatMap((profile) => {
-        const machineClass =
-          isRecord(profile) && profile.target === "linux"
-            ? normalizeOptionalString(profile.class)
-            : undefined;
-        return machineClass ? [machineClass] : [];
-      }),
-    );
-    if (
-      !provider ||
-      !features.includes("fixed-lease-id") ||
-      !CRABBOX_ENROLLABLE_TARGETS.some((target) => targets.includes(target)) ||
-      linuxClasses.size === 0 ||
-      !accepts(entry)
-    ) {
-      return [];
-    }
-    const aliases = (Array.isArray(entry.aliases) ? entry.aliases : []).flatMap((alias) => {
-      const selector = normalizeOptionalString(alias)?.toLowerCase();
-      return selector ? [selector] : [];
-    });
-    return [{ provider, selectors: [provider, ...aliases], linuxClasses }];
-  });
+function defaultSelection(catalog: CrabboxCatalog) {
+  const target = catalog.operatingSystems.includes("linux") ? "linux" : catalog.operatingSystems[0];
+  const classes = catalog.machines
+    .filter((machine) => machine.os === target)
+    .map((machine) => machine.class);
+  const machineClass =
+    STANDARD_CLASSES.find((candidate) => classes.includes(candidate)) ?? classes[0];
+  return target && machineClass ? { target, machineClass } : undefined;
 }
 
 function doctorReadiness(stdout: string): string | undefined {
@@ -142,84 +109,89 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
       isRecord(config.providerStatus) && isRecord(config.providerStatus.providers)
         ? config.providerStatus.providers
         : {};
-    const listing = await runCrabboxProcess([binary, "providers", "--json"], {
-      maxOutputBytes: 1024 * 1024,
-      killProcessTree: true,
-      timeoutMs: CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
-    });
-    if (listing.termination !== "exit" || listing.code !== 0) {
-      throw new Error(
-        `Crabbox providers command failed (${listing.termination}, code ${listing.code})`,
-      );
-    }
-    const backends = parseBackends(listing.stdout, (entry) => {
-      if (coordinator) {
-        return entry.coordinator === "supported";
+    const catalogs = (await loadCrabboxProviderCatalogs(binary)).filter((catalog) => {
+      if (!catalog.features.includes("fixed-lease-id")) {
+        return false;
       }
-      const status = statuses[String(entry.provider)];
+      if (coordinator) {
+        return catalog.coordinatorSupported;
+      }
+      const status = statuses[catalog.provider];
       return (
         isRecord(status) &&
         isRecord(status.configuration) &&
         status.configuration.state === "explicit"
       );
     });
-    const resolver = createCrabboxMachineOptionsResolver({
-      resolveBinary: async () => binary,
-      warn: dependencies.warn,
-    });
-    return await Promise.all(
-      backends.map(async (backend) => {
-        const machineClass =
-          STANDARD_CLASSES.find((candidate) => backend.linuxClasses.has(candidate)) ??
-          [...backend.linuxClasses][0]!;
+    const suggestions = await Promise.all(
+      catalogs.map(async (catalog): Promise<BackendSuggestion | undefined> => {
+        const selection = defaultSelection(catalog);
+        if (!selection) {
+          return undefined;
+        }
         const settings = {
-          provider: backend.provider,
-          target: "linux",
-          class: machineClass,
+          provider: catalog.provider,
+          target: selection.target,
+          class: selection.machineClass,
           ttl: "4h",
           idleTimeout: "45m",
           warmImage: true,
         };
-        const [unavailableReason, machines, operatingSystems] = await Promise.all([
-          checkBackend(binary, backend.provider),
-          resolver.listMachineOptions(settings).catch(() => undefined),
-          resolver.listOperatingSystems(settings).catch(() => undefined),
-        ]);
+        const parsed = parseCrabboxProfile(settings);
+        const machines = listCrabboxCatalogMachineOptions(parsed, catalog);
+        const operatingSystems = listCrabboxCatalogOperatingSystems(parsed, catalog);
+        const unavailableReason = await checkBackend(binary, catalog.provider);
         return {
-          backend,
+          selectors: catalog.selectors,
           suggestion: {
-            providerDisplayId: backend.provider,
+            providerDisplayId: catalog.provider,
             profile: {
               provider: "crabbox",
               install: "bundle",
               suspendAfter: "45m",
               settings,
             },
-            nodeRuntimeTarget: { platform: "linux" },
-            ...(machines?.length ? { machines } : {}),
-            ...(operatingSystems?.length ? { operatingSystems } : {}),
+            resolveNodeRuntimeTarget: ({ os, machine }) =>
+              resolveCrabboxNodeRuntimeTarget(settings, machine, os),
+            ...(machines.length ? { machines } : {}),
+            ...(operatingSystems.length ? { operatingSystems } : {}),
             ...(unavailableReason ? { unavailableReason } : {}),
           },
         };
       }),
     );
+    return suggestions.filter((entry) => entry !== undefined);
+  };
+
+  const load = (refresh: boolean | undefined) => {
+    if (!refresh && cached) {
+      return cached;
+    }
+    const pending = discover().catch((error: unknown) => {
+      dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
+      return undefined;
+    });
+    const current = pending.then((result) => {
+      if (!result || result.some(({ suggestion }) => suggestion.unavailableReason)) {
+        if (cached === current) {
+          cached = undefined;
+        }
+      }
+      return result ?? [];
+    });
+    cached = current;
+    return current;
   };
 
   return async ({ refresh, profiles }) => {
-    if (refresh || !cached) {
-      cached = discover().catch((error: unknown) => {
-        dependencies.warn(`Crabbox profile discovery unavailable: ${String(error)}`);
-        return [];
-      });
-    }
+    const suggestions = await load(refresh);
     const covered = coveredBackends(profiles);
-    return (await cached).flatMap(({ backend, suggestion }) => {
-      if (backend.selectors.some((selector) => covered.has(selector))) {
+    return suggestions.flatMap(({ selectors, suggestion }) => {
+      if (selectors.some((selector) => covered.has(selector))) {
         return [];
       }
-      const id = Object.hasOwn(profiles, backend.provider)
-        ? `crabbox-${backend.provider}`
-        : backend.provider;
+      const provider = suggestion.providerDisplayId!;
+      const id = Object.hasOwn(profiles, provider) ? `crabbox-${provider}` : provider;
       return Object.hasOwn(profiles, id) ? [] : [{ id, ...suggestion }];
     });
   };

@@ -92,7 +92,7 @@ suite.define(() => {
       await standard.click();
       await gateway.waitForRequest("environments.adoptSuggestedProfile");
       expect(await gateway.getRequests("environments.adoptSuggestedProfile")).toEqual([
-        expect.objectContaining({ params: { id: "aws" } }),
+        expect.objectContaining({ params: { id: "aws", machine: "standard" } }),
       ]);
       expect(
         await page.locator("#new-session-where-trigger").getAttribute("data-cloud-profile"),

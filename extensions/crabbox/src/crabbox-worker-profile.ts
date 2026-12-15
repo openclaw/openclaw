@@ -457,6 +457,18 @@ export function resolveCrabboxProvisionProfile(
   return { profile: { ...resolved, class: resolved.class, warmImage: true } };
 }
 
+export function resolveCrabboxNodeRuntimeTarget(
+  profile: WorkerProfile,
+  machineClass?: string,
+  os?: string,
+): { platform: string } {
+  const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
+  return {
+    platform:
+      parsed.target === "macos" ? "darwin" : parsed.target === "windows/normal" ? "win32" : "linux",
+  };
+}
+
 export function listCrabboxMachineOptions(
   configuredClass: string | undefined,
   shapes: readonly CrabboxMachineShape[] = [],

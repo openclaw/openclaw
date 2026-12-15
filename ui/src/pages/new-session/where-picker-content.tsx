@@ -20,6 +20,7 @@ import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { SessionMenuItem, CloudProfileMenuItems } from "./cloud-target-view.tsx";
+import { cloudMachinesForOs, defaultCloudOs } from "./discovery.ts";
 import type { SuggestedProfileAdoption } from "./draft-suggested-cloud-profile.ts";
 import {
   environmentPlacementRuntime,
@@ -83,11 +84,18 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     yield Promise.race([request.completion, request.retired]);
   });
   const [suggestionOs, setSuggestionOs] = createSignal<{ id: string; os: string }>();
+  const findSuggestion = (id: string) =>
+    props.params.gateway.suggestedProfiles.find((entry) => entry.id === id);
+  const suggestionMachines = (id: string, os?: string) => {
+    const suggestion = findSuggestion(id);
+    return suggestion ? cloudMachinesForOs(suggestion, os || defaultCloudOs(suggestion)) : [];
+  };
   const adoptSuggestedProfile = (id: string, machineId?: string) => {
     const pendingOs = suggestionOs();
     const os = pendingOs?.id === id ? pendingOs.os : undefined;
     void props.params.place.suggestedCloudProfile.adopt(
       id,
+      { ...(os ? { os } : {}), ...(machineId ? { machine: machineId } : {}) },
       (profileId) => {
         if (machineId || os) {
           props.params.place.cloudMachines.applyPending(profileId, machineId, os);
@@ -103,11 +111,32 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     );
   };
   const suggestionHasChoices = (id: string) => {
-    const suggestion = props.params.gateway.suggestedProfiles.find((entry) => entry.id === id);
-    return Boolean(suggestion?.machines?.length || (suggestion?.operatingSystems?.length ?? 0) > 1);
+    const pendingOs = suggestionOs();
+    const selectableOs =
+      findSuggestion(id)?.operatingSystems?.filter((option) => !option.disabledReason) ?? [];
+    return (
+      selectableOs.length > 1 ||
+      suggestionMachines(id, pendingOs?.id === id ? pendingOs.os : undefined).length > 1
+    );
   };
-  const suggestionLabel = (profile: { providerId: string; providerDisplayId?: string }) =>
-    resolveCloudProfileIconData(profile).label;
+  const selectSuggestionOs = (os: string, id: string) => {
+    setSuggestionOs({ id, os });
+    const machines = suggestionMachines(id, os);
+    if (machines.length <= 1) {
+      adoptSuggestedProfile(id, machines[0]?.id);
+    }
+  };
+  const suggestionLabel = (profile: {
+    id: string;
+    providerId: string;
+    providerDisplayId?: string;
+  }) => {
+    const label = resolveCloudProfileIconData(profile).label;
+    const shared = props.params.gateway.suggestedProfiles.some(
+      (entry) => entry.id !== profile.id && resolveCloudProfileIconData(entry).label === label,
+    );
+    return shared ? `${label} · ${profile.id}` : label;
+  };
   const selectCloudOption = (kind: "os" | "machine", id: string) =>
     props.params.place.cloudMachines[kind === "os" ? "selectOs" : "select"](
       props.params.place.cloudProfileId,
@@ -172,7 +201,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
       ? props.params.gateway.suggestedProfiles.filter((suggestion) =>
           matches(
             t("newSession.cloud"),
-            t("newSession.crabboxBackends"),
+            t("newSession.suggestedBackends"),
             suggestion.id,
             suggestion.providerId,
             suggestion.providerDisplayId,
@@ -466,7 +495,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
               <Show when={view().cloudProfiles.length}>
                 <MenuHeading
                   class="new-session-page__environment-heading"
-                  label={t("newSession.crabboxBackends")}
+                  label={t("newSession.suggestedBackends")}
                 />
               </Show>
               <CloudProfileMenuItems
@@ -485,7 +514,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                       adoptSuggestedProfile(id);
                     }
                   },
-                  onSelectOs: (os, id) => setSuggestionOs({ id, os }),
+                  onSelectOs: selectSuggestionOs,
                   onSelectMachine: (machineId, id) => adoptSuggestedProfile(id, machineId),
                 }}
               />

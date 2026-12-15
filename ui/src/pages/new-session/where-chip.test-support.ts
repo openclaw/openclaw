@@ -19,7 +19,7 @@ type PickerPresentation = {
   onSelectCloudProfile?: (id: string) => void;
   onApplyCloudDefaults?: (id: string) => void;
   onConnectMachine?: () => void;
-  onAdoptSuggestedProfile?: (id: string) => void;
+  onAdoptSuggestedProfile?: (id: string, selection: { os?: string; machine?: string }) => void;
   cloudProfileDisabledReason?: (profile: DraftCloudProfile) => string | undefined;
 };
 
@@ -73,8 +73,8 @@ export function pickerParams(
   vi.spyOn(place.cloudMachines, "applyPending").mockImplementation(
     presentation.onApplyCloudDefaults ?? vi.fn(),
   );
-  vi.spyOn(place.suggestedCloudProfile, "adopt").mockImplementation(async (id) =>
-    presentation.onAdoptSuggestedProfile?.(id),
+  vi.spyOn(place.suggestedCloudProfile, "adopt").mockImplementation(async (id, choice) =>
+    presentation.onAdoptSuggestedProfile?.(id, choice),
   );
   vi.spyOn(browser, "environmentQuery", "get").mockReturnValue(presentation.environmentQuery ?? "");
   vi.spyOn(browser, "changeEnvironmentQuery").mockImplementation(

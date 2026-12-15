@@ -8,7 +8,10 @@ export type SuggestedWorkerProfile = {
   machines?: readonly WorkerMachineOption[];
   operatingSystems?: readonly WorkerOperatingSystem[];
   unavailableReason?: string;
-  nodeRuntimeTarget?: { platform: NodeJS.Platform; arch?: string };
+  resolveNodeRuntimeTarget?: (selection: {
+    os?: string;
+    machine?: string;
+  }) => { platform: string; arch?: string } | undefined;
 };
 
 export type WorkerProfileSuggestionDiscovery = (params: {

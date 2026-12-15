@@ -1,6 +1,5 @@
 import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
-import type { SuggestedWorkerProfile } from "../../plugins/worker-profile-suggestion.types.js";
 import {
   collectNodeBootstrapDependencyTargets,
   includesNodeBootstrapTarget,
@@ -8,9 +7,9 @@ import {
 import { readPackageManifest } from "./node-bootstrap-package.js";
 
 export async function resolveSuggestedProfileInstall(
-  suggestion: Pick<SuggestedWorkerProfile, "profile" | "nodeRuntimeTarget">,
+  profile: CloudWorkerProfileConfig,
+  target: { platform: string; arch?: string } | undefined,
 ): Promise<CloudWorkerProfileConfig> {
-  const { profile, nodeRuntimeTarget: target } = suggestion;
   if ((profile.install ?? "bundle") !== "bundle" || !target) {
     return profile;
   }

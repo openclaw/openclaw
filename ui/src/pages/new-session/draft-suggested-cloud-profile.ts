@@ -14,6 +14,8 @@ export type SuggestedProfileAdoption = {
   reportError: (error: unknown) => void;
 };
 
+export type SuggestedProfileSelection = { os?: string; machine?: string };
+
 export class DraftSuggestedCloudProfile {
   private adoption: PromiseWithResolvers<void> | null = null;
 
@@ -47,6 +49,7 @@ export class DraftSuggestedCloudProfile {
 
   async adopt(
     id: string,
+    selection: SuggestedProfileSelection,
     afterSelect?: (profileId: string) => void,
     onStarted?: (request: SuggestedProfileAdoption) => void,
   ) {
@@ -68,7 +71,7 @@ export class DraftSuggestedCloudProfile {
     this.adoption = adoption;
     this.callbacks.onError(null);
     this.callbacks.changed();
-    const completion = this.settle(adoption, id, afterSelect);
+    const completion = this.settle(adoption, id, selection, afterSelect);
     onStarted?.({
       completion,
       retired: adoption.promise,
@@ -86,10 +89,11 @@ export class DraftSuggestedCloudProfile {
   private async settle(
     adoption: PromiseWithResolvers<void>,
     id: string,
+    selection: SuggestedProfileSelection,
     afterSelect?: (profileId: string) => void,
   ) {
     try {
-      const profileId = await this.gateway.adoptSuggestedProfile(id);
+      const profileId = await this.gateway.adoptSuggestedProfile(id, selection);
       if (this.adoption === adoption && profileId) {
         this.place.selectCloudProfile(profileId);
         afterSelect?.(profileId);

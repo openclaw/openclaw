@@ -153,6 +153,21 @@ function adoptionHarness(getRuntimeConfig = () => storedConfig) {
   });
 }
 
+function listAsOperator(scopes: string[]) {
+  const harness = createConfigHandlerHarness({
+    method: "environments.list",
+    params: { projection: "profiles" },
+    contextOverrides: { getRuntimeConfig: () => storedConfig },
+  });
+  return {
+    ...harness,
+    options: {
+      ...harness.options,
+      client: { connect: { scopes } } as unknown as typeof harness.options.client,
+    },
+  };
+}
+
 const profileScenarios: {
   profiles: NonNullable<OpenClawConfig["cloudWorkers"]>["profiles"];
   suggested: boolean;
@@ -166,11 +181,7 @@ it.each(profileScenarios)(
   async ({ profiles, suggested: available }) => {
     storedConfig = { cloudWorkers: { profiles } };
     vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue(available ? [suggested] : []);
-    const { options, respond } = createConfigHandlerHarness({
-      method: "environments.list",
-      params: { projection: "profiles" },
-      contextOverrides: { getRuntimeConfig: () => storedConfig },
-    });
+    const { options, respond } = listAsOperator(["operator.admin"]);
     await environmentsHandlers["environments.list"]!(options);
     expectRpcResult(respond, {
       environments: [],
@@ -208,11 +219,7 @@ it("lists every suggested backend beside configured profiles with validated choi
       unavailableReason: "  Daytona snapshot is not active  ",
     },
   ]);
-  const { options, respond } = createConfigHandlerHarness({
-    method: "environments.list",
-    params: { projection: "profiles" },
-    contextOverrides: { getRuntimeConfig: () => storedConfig },
-  });
+  const { options, respond } = listAsOperator(["operator.admin"]);
   await environmentsHandlers["environments.list"]!(options);
   expectRpcResult(respond, {
     environments: [],
@@ -238,6 +245,46 @@ it("lists every suggested backend beside configured profiles with validated choi
       },
     ],
   });
+});
+
+it("hides suggested backends and their diagnostics from non-admin readers", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    { ...suggested, unavailableReason: "Sign in to the coordinator with crabbox login." },
+  ]);
+  const { options, respond } = listAsOperator(["operator.read", "operator.write"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(resolveSuggestedWorkerProfiles).not.toHaveBeenCalled();
+  expectRpcResult(respond, { environments: [] });
+});
+
+it("caps suggested backends at the protocol limit", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue(
+    Array.from({ length: 70 }, (_, index) => ({ ...suggested, id: `backend-${index}` })),
+  );
+  const { options, respond } = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(options);
+  expect(respond.mock.calls[0]?.[1]).toHaveProperty("suggestedProfiles.length", 64);
+});
+
+it("offers and adopts the legacy cloud profile only when one backend is ready", async () => {
+  const hetzner = {
+    id: "hetzner",
+    providerDisplayId: "hetzner",
+    profile: { provider: "crabbox", settings: { provider: "hetzner" } },
+  };
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggested, hetzner]);
+  const listed = listAsOperator(["operator.admin"]);
+  await environmentsHandlers["environments.list"]!(listed.options);
+  expect(listed.respond.mock.calls[0]?.[1]).not.toHaveProperty("suggestedProfile");
+
+  const { options, respond } = adoptionHarness();
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+  );
 });
 
 it("requires admin authority to adopt a profile", () => {
@@ -331,9 +378,9 @@ it.each(["unavailable", "conflict"] as const)(
   },
 );
 
-function adoptById(id: string) {
+function adoptById(id: string, selection: { os?: string; machine?: string } = {}) {
   const harness = adoptionHarness();
-  return { ...harness, options: { ...harness.options, params: { id } } };
+  return { ...harness, options: { ...harness.options, params: { id, ...selection } } };
 }
 
 it("saves the chosen backend under its own profile id beside existing profiles", async () => {
@@ -374,5 +421,61 @@ it("refuses a backend Crabbox reports as not ready without writing config", asyn
       code: "UNAVAILABLE",
       message: "Sign in to the coordinator with crabbox login.",
     }),
+  );
+});
+
+it("resolves the install for the chosen operating system and machine", async () => {
+  const resolveNodeRuntimeTarget = vi.fn(({ os }: { os?: string }) => ({
+    platform: os === "macos" ? "darwin" : "linux",
+  }));
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      machines: [
+        { id: "tiny", label: "tiny", os: "linux" },
+        { id: "mac", label: "mac", os: "macos" },
+      ],
+      operatingSystems: [
+        { id: "linux", label: "Linux", default: true },
+        { id: "macos", label: "macOS" },
+      ],
+      resolveNodeRuntimeTarget,
+    },
+  ]);
+  const { options, respond } = adoptById("aws", { os: "macos", machine: "mac" });
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(resolveNodeRuntimeTarget).toHaveBeenCalledWith({ os: "macos", machine: "mac" });
+  expect(storedConfig.cloudWorkers?.profiles?.aws?.settings).toEqual({ provider: "aws" });
+  expect(respond).toHaveBeenCalledWith(
+    true,
+    { profile: expect.objectContaining({ id: "aws" }) },
+    undefined,
+  );
+});
+
+it.each([
+  { os: "windows/normal", machine: undefined },
+  { os: "linux", machine: "mac" },
+])("refuses a choice discovery no longer offers ($os, $machine)", async (selection) => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      machines: [
+        { id: "tiny", label: "tiny", os: "linux" },
+        { id: "mac", label: "mac", os: "macos" },
+      ],
+      operatingSystems: [
+        { id: "linux", label: "Linux", default: true },
+        { id: "macos", label: "macOS" },
+      ],
+    },
+  ]);
+  const { options, respond } = adoptById("aws", selection);
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "INVALID_REQUEST" }),
   );
 });

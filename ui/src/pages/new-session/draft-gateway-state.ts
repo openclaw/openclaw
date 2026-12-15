@@ -241,7 +241,10 @@ export class DraftGatewayState {
     return this.#suggestedProfilesValue;
   }
 
-  async adoptSuggestedProfile(id: string): Promise<string | undefined> {
+  async adoptSuggestedProfile(
+    id: string,
+    selection: { os?: string; machine?: string } = {},
+  ): Promise<string | undefined> {
     const client = this.#gatewayClientValue;
     const epoch = this.#gatewayConnectionEpochValue;
     const scope = this.sessionCreateScope;
@@ -257,7 +260,7 @@ export class DraftGatewayState {
     }
     const { profile } = await client.request<EnvironmentsAdoptSuggestedProfileResult>(
       "environments.adoptSuggestedProfile",
-      { id },
+      { id, ...selection },
     );
     if (
       client !== this.#gatewayClientValue ||

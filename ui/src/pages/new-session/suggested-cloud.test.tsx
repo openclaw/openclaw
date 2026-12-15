@@ -51,14 +51,18 @@ it("keeps the adopted profile when an older catalog read finishes", async () => 
     return staleCatalog.promise;
   });
   const refreshing = gateway.refreshCloudProfiles();
-  const selecting = place.suggestedCloudProfile.adopt("aws");
+  const selecting = place.suggestedCloudProfile.adopt("aws", { os: "linux", machine: "small" });
   adoption.resolve({ profile });
   await selecting;
   staleCatalog.resolve(emptyCatalog());
   await refreshing;
   expect(place.cloudProfileId).toBe("aws");
   expect(gateway).toMatchObject({ cloudProfiles: [{ id: "aws" }], suggestedProfiles: [] });
-  expect(request).toHaveBeenCalledWith("environments.adoptSuggestedProfile", { id: "aws" });
+  expect(request).toHaveBeenCalledWith("environments.adoptSuggestedProfile", {
+    id: "aws",
+    os: "linux",
+    machine: "small",
+  });
 });
 
 it("accepts a message right after adoption without rereading the catalog", async () => {
@@ -67,7 +71,7 @@ it("accepts a message right after adoption without rereading the catalog", async
     request.mock.calls.filter(([method]) => method === "environments.list").length;
   flow.setMessage("Prepare this repository");
   const readsBefore = catalogReads();
-  const selecting = place.suggestedCloudProfile.adopt("aws");
+  const selecting = place.suggestedCloudProfile.adopt("aws", {});
   adoption.resolve({ profile });
   await selecting;
   expect(catalogReads()).toBe(readsBefore);

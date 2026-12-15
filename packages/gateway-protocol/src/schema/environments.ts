@@ -294,6 +294,8 @@ export const SuggestedWorkerProfileSummarySchema = closedObject({
 
 export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
+  os: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  machine: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 });
 export const EnvironmentsAdoptSuggestedProfileResultSchema = closedObject({
   profile: WorkerEnvironmentProfileSummarySchema,

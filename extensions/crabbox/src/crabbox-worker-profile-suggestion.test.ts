@@ -162,6 +162,7 @@ it("suggests every brokered backend with readiness and machine choices", async (
   expect(runCommand.mock.calls.some(([argv]) => argv[1] === "warmup" || argv[1] === "run")).toBe(
     false,
   );
+  expect(runCommand.mock.calls.filter(([argv]) => argv[1] === "providers")).toHaveLength(1);
 });
 
 it("uses explicitly configured backends without a coordinator", async () => {
@@ -209,15 +210,34 @@ it("reports a stalled readiness check without hiding the backend", async () => {
   ]);
 });
 
-it("caches discovery, including failure, until an explicit refresh", async () => {
+it("retries failed or not-ready discovery and caches a fully ready result", async () => {
   const { discover, runCommand, warn } = fixture();
   runCommand.mockRejectedValueOnce(new Error("CLI unavailable"));
   expect(await discover({ profiles: {} })).toEqual([]);
-  expect(await discover({ profiles: {} })).toEqual([]);
-  expect(runCommand).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("CLI unavailable"));
-  expect(await discover({ profiles: {}, refresh: true })).toHaveLength(3);
+
+  expect(await discover({ profiles: {} })).toHaveLength(3);
+  const afterNotReady = doctorCalls(runCommand).length;
+  expect(await discover({ profiles: {} })).toHaveLength(3);
+  expect(doctorCalls(runCommand).length).toBe(afterNotReady + 3);
+
+  const original = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "doctor"
+      ? commandResult({ stdout: JSON.stringify({ ok: true, checks: [] }) })
+      : original(argv, options),
+  );
+  expect(await discover({ profiles: {} })).toHaveLength(3);
   const calls = runCommand.mock.calls.length;
   expect(await discover({ profiles: {} })).toHaveLength(3);
   expect(runCommand).toHaveBeenCalledTimes(calls);
+  expect(await discover({ profiles: {}, refresh: true })).toHaveLength(3);
+  expect(runCommand.mock.calls.length).toBeGreaterThan(calls);
+});
+
+it("resolves the worker platform from the chosen operating system", async () => {
+  const { discover } = fixture();
+  const aws = (await discover({ profiles: {} }))[0]!;
+  expect(aws.resolveNodeRuntimeTarget?.({})).toEqual({ platform: "linux" });
+  expect(aws.resolveNodeRuntimeTarget?.({ os: "macos" })).toEqual({ platform: "darwin" });
 });

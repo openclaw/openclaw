@@ -93,6 +93,19 @@ function summarizeSuggestedWorkerProfile(
   };
 }
 
+const MAX_SUGGESTED_WORKER_PROFILES = 64;
+
+function legacySuggestedWorkerProfile<T extends { unavailableReason?: string }>(
+  suggestions: readonly T[],
+  config: { cloudWorkers?: { profiles?: Record<string, unknown> } },
+): T | undefined {
+  if (Object.keys(config.cloudWorkers?.profiles ?? {}).length > 0) {
+    return undefined;
+  }
+  const ready = suggestions.filter((suggestion) => !suggestion.unavailableReason);
+  return ready.length === 1 ? ready[0] : undefined;
+}
+
 async function listSuggestedWorkerProfiles(
   context: GatewayRequestContext,
 ): Promise<SuggestedWorkerProfiles> {
@@ -101,11 +114,10 @@ async function listSuggestedWorkerProfiles(
   if (context.getRuntimeConfig() !== config) {
     return { suggestedProfiles: [] };
   }
-  const suggestedProfiles = suggestions.map(summarizeSuggestedWorkerProfile);
-  const legacy =
-    Object.keys(config.cloudWorkers?.profiles ?? {}).length === 0
-      ? suggestedProfiles.find((suggestion) => !suggestion.unavailableReason)
-      : undefined;
+  const suggestedProfiles = suggestions
+    .slice(0, MAX_SUGGESTED_WORKER_PROFILES)
+    .map(summarizeSuggestedWorkerProfile);
+  const legacy = legacySuggestedWorkerProfile(suggestedProfiles, config);
   return {
     suggestedProfiles,
     ...(legacy
@@ -117,6 +129,34 @@ async function listSuggestedWorkerProfiles(
           },
         }
       : {}),
+  };
+}
+
+function resolveSuggestionSelection(
+  suggestion: SuggestedWorkerProfile,
+  params: { os?: string; machine?: string },
+): { os?: string; machine?: string } | string {
+  const operatingSystems = suggestion.operatingSystems ?? [];
+  const os =
+    params.os ??
+    operatingSystems.find((option) => option.default)?.id ??
+    (operatingSystems.length === 1 ? operatingSystems[0]!.id : undefined);
+  if (params.os !== undefined && !operatingSystems.some((option) => option.id === params.os)) {
+    return `${params.os} is no longer offered for this backend. Refresh and choose again.`;
+  }
+  if (
+    params.machine !== undefined &&
+    !(suggestion.machines ?? []).some(
+      (option) =>
+        option.id === params.machine &&
+        (os === undefined || option.os === undefined || option.os === os),
+    )
+  ) {
+    return `${params.machine} is no longer offered for this backend. Refresh and choose again.`;
+  }
+  return {
+    ...(os ? { os } : {}),
+    ...(params.machine ? { machine: params.machine } : {}),
   };
 }
 
@@ -145,9 +185,7 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       authority.assertCurrent();
       const suggestion =
         params.id === undefined
-          ? Object.keys(snapshot.config.cloudWorkers?.profiles ?? {}).length === 0
-            ? suggestions.find((candidate) => !candidate.unavailableReason)
-            : undefined
+          ? legacySuggestedWorkerProfile(suggestions, snapshot.config)
           : suggestions.find((candidate) => candidate.id === params.id);
       if (!suggestion) {
         respond(
@@ -165,7 +203,15 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
         );
         return;
       }
-      const adoptedProfile = await resolveSuggestedProfileInstall(suggestion);
+      const selection = resolveSuggestionSelection(suggestion, params);
+      if (typeof selection === "string") {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, selection));
+        return;
+      }
+      const adoptedProfile = await resolveSuggestedProfileInstall(
+        suggestion.profile,
+        suggestion.resolveNodeRuntimeTarget?.(selection),
+      );
       const hash = resolveConfigSnapshotHash(snapshot);
       const { configHandlers } = await import("./config.js");
       authority.assertCurrent();
@@ -559,15 +605,14 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       }
       const profiles =
         params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
+      const isAdmin = authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, scopes).allowed;
       const suggested =
-        params.includeProfiles === false
+        params.includeProfiles === false || !isAdmin
           ? { suggestedProfiles: [] }
           : await listSuggestedWorkerProfiles(context);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
-      const includeCurrentPreparedDetails =
-        includePreparedDetails &&
-        authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? []).allowed;
+      const includeCurrentPreparedDetails = includePreparedDetails && isAdmin;
       const summarizedAtMs = Date.now();
       environments.push(
         ...workers.map((record) =>

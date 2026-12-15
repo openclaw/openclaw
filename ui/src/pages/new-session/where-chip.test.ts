@@ -116,15 +116,53 @@ describe("Where chip", () => {
       expect(aws?.disabled).toBe(false);
       expect(daytona?.getAttribute("aria-disabled")).toBe("true");
       expect(container.textContent).toContain("Daytona snapshot is not active");
-      expect(container.textContent?.includes("Available through Crabbox")).toBe(
-        profiles.length > 0,
-      );
+      expect(container.textContent?.includes("Available to set up")).toBe(profiles.length > 0);
       expect(container.querySelector('[data-action="manage-cloud-workers"]')).not.toBeNull();
       daytona?.click();
       aws?.click();
-      expect(onAdoptSuggestedProfile.mock.calls).toEqual([["aws"]]);
+      expect(onAdoptSuggestedProfile.mock.calls).toEqual([["aws", {}]]);
     },
   );
+
+  it("adopts a backend directly when it has only one machine to offer", async () => {
+    const onAdoptSuggestedProfile = vi.fn();
+    const container = await renderPicker(
+      true,
+      undefined,
+      { cloudProfiles: [] },
+      {
+        suggestedProfiles: [
+          {
+            id: "hetzner",
+            providerId: "crabbox",
+            providerDisplayId: "hetzner",
+            machines: [{ id: "small", label: "small", os: "linux", default: true }],
+          },
+        ],
+        onAdoptSuggestedProfile,
+      },
+    );
+    option(container, "suggested-cloud:hetzner")?.click();
+    expect(onAdoptSuggestedProfile.mock.calls).toEqual([["hetzner", {}]]);
+  });
+
+  it("tells same-provider suggestions apart by profile id", async () => {
+    const container = await renderPicker(
+      true,
+      undefined,
+      { cloudProfiles: [] },
+      {
+        suggestedProfiles: [
+          { id: "aws", providerId: "crabbox", providerDisplayId: "aws" },
+          { id: "crabbox-aws", providerId: "crabbox", providerDisplayId: "aws" },
+        ],
+      },
+    );
+    expect(option(container, "suggested-cloud:aws")?.textContent).toContain("AWS · aws");
+    expect(option(container, "suggested-cloud:crabbox-aws")?.textContent).toContain(
+      "AWS · crabbox-aws",
+    );
+  });
 
   it("does not offer Crabbox backends without admin authority", async () => {
     const container = await renderPicker(
