@@ -7,9 +7,23 @@ read_when:
 title: "Compaction"
 ---
 
-As a conversation nears the model's context window, OpenClaw **compacts** it: older history is replaced by one checkpoint, the most recent messages stay as they are, and the chat continues.
+When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is called **compaction**. Your agent still sees recent messages in full.
 
 The full conversation stays saved in the session. Compaction only changes what the model sees on later requests.
+
+## Automatic summaries
+
+Keep using the same chat when you return. You don’t need to ask for a summary or open a separate recap. In eligible chats, OpenClaw can prepare a summary for your agent while you’re away.
+
+For example, after a long planning session, ask “What did we decide about the launch date?” Your agent can use the summary and recent messages. If an exact date matters, check the original message. A summary can leave details out.
+
+**Check the setting.** Search Settings for **Idle compaction**. It’s on by default. Turn it off to stop idle summaries. You can still [compact a chat manually](#auto-compaction).
+
+**When it runs.** The last request must have included at least 150,000 tokens. That’s the amount the model saw at once, not everything you’ve ever sent. The chat also needs built-in compaction and [keep-warm support](/reference/prompt-caching#idle-keep-warm). For example, local models don’t use this keep-warm feature.
+
+**When you return.** If the model can still reuse the conversation, OpenClaw discards the prepared summary. Otherwise it can use the summary in place of older messages. Your saved chat stays intact. OpenClaw can also ask the agent to [save lasting notes](#memory-flush). This background work can incur model charges even if you never return.
+
+See [Idle summary](/reference/prompt-caching#idle-summary) for the full eligibility rules and configuration.
 
 <a id="auto-compaction" />
 
