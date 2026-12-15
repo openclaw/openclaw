@@ -34,6 +34,7 @@ import {
 import { resolveCodexDynamicToolsLoadingForRuntime } from "./dynamic-tool-profile.js";
 import { createBridge } from "./dynamic-tools.test-support.js";
 import {
+  type CodexTestToolOptions,
   createCodexTestHostCapabilities,
   setCodexTestToolFactory,
 } from "./host-capability.test-support.js";
@@ -63,7 +64,6 @@ let workspaceDir: string;
 let params: EmbeddedRunAttemptParams;
 const hostCapabilityClosers: Array<() => void> = [];
 
-type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
 const retainedOwnerConfig = {
   agents: {
     entries: {
@@ -104,7 +104,7 @@ function buildTools(options: Parameters<typeof buildDynamicToolsForTest>[2] = {}
 }
 
 function mockTools(names: string[] = [], extra: AnyAgentTool[] = []) {
-  const factory = vi.fn((_options: ToolOptions) => [
+  const factory = vi.fn((_options: CodexTestToolOptions) => [
     ...names.map(createRuntimeDynamicTool),
     ...extra,
   ]);
@@ -201,7 +201,7 @@ it.each([true, false])("requires native paired-node execution: %s", async (nativ
   if (native) {
     await declareWebChatSource(params);
   }
-  const factory = vi.fn((options: Parameters<typeof createOpenClawCodingTools>[0]) =>
+  const factory = vi.fn((options: CodexTestToolOptions) =>
     native
       ? [
           ...createOpenClawCodingTools(options).filter((tool) => tool.name === "message"),
