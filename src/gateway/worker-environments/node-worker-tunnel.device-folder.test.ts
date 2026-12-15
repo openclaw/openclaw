@@ -165,6 +165,7 @@ describe("device-folder tunnel", () => {
         sessionId: "session-1",
         sessionKey,
         ownerEpoch: 2,
+        gatewayNamespace: expect.stringMatching(/^gateway-[0-9a-f]{32}$/u),
         workspaceDir: test.folder,
         cwd: test.folder,
         argv: ["pwd"],

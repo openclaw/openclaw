@@ -113,7 +113,7 @@ export function registerNativeDeviceDispatchTests({
             expect(intent).toMatchObject({
               providerId: "device",
               profileSnapshot: {
-                executionMode: "worker-turn",
+                executionMode: "remote-exec",
                 settings: { device: node.nodeId, inference: "worker" },
               },
             });
@@ -198,7 +198,7 @@ export function registerNativeDeviceDispatchTests({
         expect(dispatch).toHaveBeenCalledOnce();
         expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
           profileId: "dedicated-native",
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           runSetupScript: true,
         });
         expect(provision).toHaveBeenCalledExactlyOnceWith(

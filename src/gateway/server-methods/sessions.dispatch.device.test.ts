@@ -52,6 +52,26 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
+const SLOT_RUNTIME_ID = "slot-runtime";
+
+// OpenClaw device placements run their turn on the Gateway and consume no worker slot; a plugin
+// harness that declares slot use keeps capacity-aware Auto selection reachable.
+function useSlotDeviceSession(sessionId = dispatchTestSessionId): void {
+  registerAgentHarness({
+    id: SLOT_RUNTIME_ID,
+    label: "Slot runtime",
+    cloudPlacement: {
+      mode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+    },
+    supports: () => ({ supported: true }),
+    runAttempt: async () => {
+      throw new Error("not used");
+    },
+  });
+  useDeviceSession(SLOT_RUNTIME_ID, sessionId);
+}
+
 function useDeviceSession(agentRuntimeOverride?: string, sessionId = dispatchTestSessionId): void {
   dispatchTestMocks.resolveTarget.mockReturnValue(
     makeSessionTarget({
@@ -217,6 +237,7 @@ describe("sessions.dispatch device targets", () => {
     );
 
     it("spreads six concurrent Auto dispatches across three two-slot nodes", async () => {
+      useSlotDeviceSession();
       const nodes = ["first", "second", "third"].map((id) => connectedNode(id, 2));
       vi.spyOn(environmentMethods, "listGatewayEnvironments").mockResolvedValue(
         deviceEnvironments(nodes),
@@ -224,6 +245,11 @@ describe("sessions.dispatch device targets", () => {
       dispatchTestMocks.resolveTarget.mockImplementation(({ key }: { key: string }) => {
         const target = makeSessionTarget({
           sessionId: key,
+          agentHarnessId: SLOT_RUNTIME_ID,
+          agentRuntimeOverride: SLOT_RUNTIME_ID,
+          modelSelectionLocked: true,
+          modelOverride: "gpt-test",
+          providerOverride: "openai",
           worktree: { id: key, branch: "test", repoRoot: "/repo" },
         });
         return {
@@ -328,7 +354,7 @@ describe("sessions.dispatch device targets", () => {
     ])(
       "tries the next host when the first $name before dispatch",
       async ({ unavailableReason }) => {
-        useDeviceSession();
+        useSlotDeviceSession();
         const nodes = [connectedNode("first", 3), connectedNode("second", 2)];
         vi.spyOn(environmentMethods, "listGatewayEnvironments").mockResolvedValue(
           deviceEnvironments(nodes),
@@ -470,7 +496,7 @@ describe("sessions.dispatch device targets", () => {
                 : undefined,
         };
         bindDeviceWorkerAvailability(environments, availability);
-        useDeviceSession(undefined, "session-1");
+        useSlotDeviceSession("session-1");
         const respond = await invokeSessionDispatch(
           makeDispatchTestContext({
             nodeRegistry: {
@@ -680,7 +706,7 @@ describe("sessions.dispatch device targets", () => {
       });
       bindDeviceWorkerAvailability(harness.environments, runtime.resolveAvailability);
 
-      useDeviceSession();
+      useSlotDeviceSession();
       const respond = await invokeSessionDispatch(
         makeDispatchTestContext({
           workerPlacementDispatchService: harness.service,

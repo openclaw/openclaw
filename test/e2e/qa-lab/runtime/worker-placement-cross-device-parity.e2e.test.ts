@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
@@ -211,9 +211,15 @@ it.skipIf(process.platform === "win32")(
             return otherNodeId;
           }, WAIT_OPTIONS)
           .not.toBe("");
-        if ((await readNode(gateway, otherNodeId))?.approvalState !== "approved") {
+        // A reconnecting node can replace its pending request between list and approve; retry
+        // until the node itself reports approved.
+        await vi.waitFor(async () => {
+          if ((await readNode(gateway, otherNodeId))?.approvalState === "approved") {
+            return;
+          }
           await approvePairing(gateway, "node", otherNodeId);
-        }
+          expect((await readNode(gateway, otherNodeId))?.approvalState).toBe("approved");
+        }, WAIT_OPTIONS);
         await waitForNode(gateway, otherNodeId);
 
         for (const side of ["local", "paired"] as const) {

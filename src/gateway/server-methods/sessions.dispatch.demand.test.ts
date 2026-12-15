@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/index.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -61,6 +62,20 @@ async function withDemandFixture(
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setRuntimeConfigSnapshot({});
+    // OpenClaw device placements consume no worker slot; demand accounting covers plugin
+    // harnesses that declare slot use.
+    registerAgentHarness({
+      id: "slot-runtime",
+      label: "Slot runtime",
+      cloudPlacement: {
+        mode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
     const sessionRuntime =
       await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js");
     dispatchTestMocks.resolveTarget.mockImplementation(
@@ -197,6 +212,9 @@ async function withDemandFixture(
           updatedAt: Date.now(),
           providerOverride: "anthropic",
           modelOverride: "claude-test",
+          agentHarnessId: "slot-runtime",
+          agentRuntimeOverride: "slot-runtime",
+          modelSelectionLocked: true,
           worktree: { id: key, branch: "test", repoRoot: state.workspaceDir },
         },
       );

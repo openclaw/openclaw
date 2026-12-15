@@ -25,7 +25,7 @@ export function claudeOptOutConfig(modelId: string): OpenClawConfig {
 
 const OPENCLAW_DEVICE_PLACEMENT: NonNullable<GatewayAgentRuntime["devicePlacement"]> = {
   requiredNodeCommands: [],
-  consumesWorkerSlot: true,
+  consumesWorkerSlot: false,
 };
 
 export const EXPECTED_IMPLICIT_CODEX_RUNTIME: GatewayAgentRuntime = {
@@ -38,7 +38,7 @@ export const EXPECTED_IMPLICIT_CODEX_RUNTIME: GatewayAgentRuntime = {
 export const EXPECTED_IMPLICIT_OPENCLAW_RUNTIME: GatewayAgentRuntime = {
   id: "openclaw",
   cloudPlacementSupported: true,
-  cloudPlacementExecutionMode: "worker-turn",
+  cloudPlacementExecutionMode: "remote-exec",
   devicePlacement: OPENCLAW_DEVICE_PLACEMENT,
   devicePlacementSupported: true,
   source: "implicit",

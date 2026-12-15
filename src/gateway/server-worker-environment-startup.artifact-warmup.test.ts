@@ -98,9 +98,10 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
           cloudWorkers: { profiles: { project: { provider: "cloud" } } },
         });
         const clock = createGatewaySchedulerClock();
+        const registry = createRegistry();
         const runtime = await createWorkerStartupRuntime(
           await loadGatewayWorkerEnvironmentStartupState(),
-          createRegistry,
+          () => registry,
           { scheduler: createTestGatewayScheduler(clock.clock) },
         );
         try {

@@ -142,7 +142,7 @@ it.each([
       }));
       const destroy = vi.fn(async () => {});
       const provider = createProvider({
-        supportedExecutionModes: ["worker-turn"],
+        supportedExecutionModes: ["remote-exec"],
         prepareProvision: async () => {
           if (scenario === "provider preparation") {
             await pause();
