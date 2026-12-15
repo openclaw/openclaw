@@ -216,6 +216,10 @@ function failure(stderr: string, fields: Partial<Omit<ExecResult, "stderr">> = {
 
 function mockSystemMarker(name = "openclaw") {
   const sourcePath = `/etc/systemd/system/${name}.service`;
+  const readFile = fs.readFile.bind(fs);
+  vi.spyOn(fs, "readFile").mockImplementation(async (...args) =>
+    args[0] === sourcePath ? "[Service]\nExecStart=/usr/bin/openclaw gateway\n" : readFile(...args),
+  );
   findSystemGatewayServicesMock.mockResolvedValueOnce([
     {
       platform: "linux",
@@ -1670,20 +1674,52 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
-  it("disables and removes the installed legacy profile unit", async () => {
-    const { env, unitPath } = await fixture("user");
-    env.OPENCLAW_PROFILE = "work";
-    const name = "openclaw-work.service";
-    const installed = path.join(path.dirname(unitPath), name);
-    await writeUnit(installed, legacyGatewayUnit("2026.6.35"));
-    execFileMock.mockResolvedValue(nativeExit());
+  it.each(["gateway", "browser", "browser after gateway"])(
+    "only removes the Gateway when a legacy profile name belongs to %s",
+    async (kind) => {
+      const { env, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = "browser";
+      const name = "openclaw-browser.service";
+      const installed = path.join(path.dirname(unitPath), name);
+      const gateway = kind === "gateway";
+      const contents = gateway
+        ? legacyGatewayUnit("2026.6.35")
+        : [
+            "[Unit]",
+            "Description=OpenClaw Browser (Chrome CDP)",
+            "[Service]",
+            "ExecStart=/snap/bin/chromium --headless --no-sandbox --disable-gpu --remote-debugging-port=18800 --user-data-dir=%h/.openclaw/browser/openclaw/user-data about:blank",
+            "[Install]",
+            "WantedBy=default.target",
+          ].join("\n");
+      await writeUnit(installed, contents);
+      await writeUnit(`${installed}.bak`, contents);
+      if (kind === "browser after gateway") {
+        const current = path.join(path.dirname(unitPath), "openclaw-gateway-browser.service");
+        await writeUnit(current, legacyGatewayUnit("2026.6.35"));
+        execFileMock.mockResolvedValue(nativeExit());
+        await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+        await expectFiles({ [current]: null, [installed]: contents });
+      }
+      execFileMock.mockResolvedValue(nativeExit());
+      const warn = vi.fn();
 
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+      await uninstallSystemdService({ env, stdout: captureOutput().stdout, warn });
 
-    const disable = ["--user", "disable", "--now", name];
-    expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
-    await expectFiles({ [installed]: null });
-  });
+      const disable = ["--user", "disable", "--now", name];
+      if (gateway) {
+        expect(execFileMock).toHaveBeenCalledWith("systemctl", disable, expect.anything());
+      } else {
+        expect(execFileMock).not.toHaveBeenCalledWith("systemctl", disable, expect.anything());
+        await expect(findInstalledSystemdGatewayScope(env)).resolves.toBeNull();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("left unchanged"));
+      }
+      await expectFiles({
+        [installed]: gateway ? null : contents,
+        [`${installed}.bak`]: gateway ? null : contents,
+      });
+    },
+  );
 
   it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
     const { env, stateDir, unitPath } = await fixture("user");
@@ -2136,6 +2172,7 @@ describe("systemd service control", () => {
       }
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
+    vi.spyOn(fs, "readFile").mockResolvedValue("[Service]\nExecStart=/usr/bin/openclaw gateway\n");
     systemOwnership.mockRejectedValueOnce(new Error("same-name system ownership"));
     execFileMock.mockResolvedValueOnce(nativeExit());
 

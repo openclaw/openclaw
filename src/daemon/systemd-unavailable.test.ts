@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { execFileUtf8 } from "./exec-file.js";
 import { isLaunchctlNotLoaded } from "./launchd-exec.js";
 import type { GatewayServiceEnv } from "./service-types.js";
@@ -17,7 +18,13 @@ import {
   execSystemctlUser,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import { uninstallUserSystemdGatewayUnit as uninstallUser } from "./systemd-lifecycle.js";
+import { uninstallSystemdService } from "./systemd-install.js";
+import {
+  restartSystemdService,
+  stopSystemdService,
+  uninstallUserSystemdGatewayUnit as uninstallUser,
+} from "./systemd-lifecycle.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   classifySystemdUnavailableDetail as classify,
   isSystemctlMissingDetail,
@@ -114,6 +121,7 @@ printf 's "252.39"\\n'
 printf "%s\\n" "$*" >> "$HOME/systemctl.calls"
 case " $* " in
 *" status "*|*" --version "*) kill -TERM $$ ;;
+*" --property=FragmentPath,LoadState "*) printf 'LoadState=not-found\\n' ;;
 ${enabled}
 *" disable "*) ${disable} ;;
 esac`,
@@ -275,10 +283,144 @@ esac`,
     });
   });
 
+  async function fragmentCommand(unitName: string, fragment: string, inspection?: string) {
+    await commandFixture(
+      "systemctl",
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/systemctl.calls"
+case "$*" in
+"show --property=LoadState --value "*) printf 'not-found\\n' ;;
+"show --property=UnitPath --value") printf '%s/system\\n' "$HOME" ;;
+"--user show ${unitName} --property=FragmentPath,LoadState")
+  ${inspection ?? `printf 'FragmentPath=%s\\nLoadState=loaded\\n' '${fragment}'`} ;;
+"--user show --property=FragmentPath --value ${unitName}") printf '%s\\n' '${fragment}' ;;
+*"--property=FragmentPath,LoadState") printf 'LoadState=not-found\\n' ;;
+*"LoadState,TimeoutStopUSec") printf 'LoadState=loaded\\nTimeoutStopUSec=5s\\n' ;;
+*"is-enabled"*) printf 'enabled\\n' ;;
+esac
+`,
+    );
+  }
+
+  it.each(["uninstall", "stop", "restart"] as const)(
+    "leaves the manager-selected browser unchanged during %s",
+    async (action) => {
+      env = { ...env, OPENCLAW_PROFILE: "browser" };
+      const unitName = "openclaw-browser.service";
+      const gateway = "[Service]\nExecStart=/usr/bin/openclaw gateway\n";
+      const browser =
+        "[Service]\nExecStart=/snap/bin/chromium --headless --remote-debugging-port=18800\n";
+      const local = await writeUnit(unitName, gateway);
+      const fragment = path.join(dir, "not-found", unitName);
+      await fs.mkdir(path.dirname(fragment));
+      await fs.writeFile(`${local}.bak`, gateway);
+      await fs.writeFile(fragment, browser);
+      await fs.writeFile(`${fragment}.bak`, browser);
+      await fragmentCommand(unitName, fragment);
+      const args = { env, stdout: captureOutput().stdout };
+      await withEnvAsync({ PATH: dir, HOME: dir }, async () => {
+        if (action === "uninstall") {
+          await uninstallSystemdService(args);
+        } else if (action === "stop") {
+          await stopSystemdService(args);
+        } else {
+          await restartSystemdService(args);
+        }
+      });
+      const recorded = await calls();
+      for (const mutation of ["disable --now", "stop", "restart"]) {
+        expect(recorded).not.toContain(`--user ${mutation} ${unitName}`);
+      }
+      for (const [file, contents] of [
+        [local, gateway],
+        [fragment, browser],
+      ] as const) {
+        await expect(fs.readFile(file, "utf8")).resolves.toBe(contents);
+        await expect(fs.readFile(`${file}.bak`, "utf8")).resolves.toBe(contents);
+      }
+    },
+  );
+
+  it("removes the manager-selected Gateway instead of a same-name local browser", async () => {
+    env = { ...env, OPENCLAW_PROFILE: "browser" };
+    const unitName = "openclaw-browser.service";
+    const browser = "[Service]\nExecStart=/snap/bin/chromium --headless\n";
+    const local = await writeUnit(unitName, browser);
+    const fragment = path.join(dir, unitName);
+    await fs.writeFile(`${local}.bak`, browser);
+    await fs.writeFile(fragment, "[Service]\nExecStart=/usr/bin/openclaw gateway\n");
+    await fs.writeFile(`${fragment}.bak`, "previous Gateway");
+    await fragmentCommand(unitName, fragment);
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    expect(await calls()).toContain(`--user disable --now ${unitName}`);
+    await absent(fragment);
+    await absent(`${fragment}.bak`);
+    await expect(fs.readFile(local, "utf8")).resolves.toBe(browser);
+    await expect(fs.readFile(`${local}.bak`, "utf8")).resolves.toBe(browser);
+  });
+
+  it.each(["not-found", "missing detail", "missing command"])(
+    "discovers the local legacy Gateway after %s",
+    async (missing) => {
+      env = { ...env, OPENCLAW_PROFILE: "lisa" };
+      const unitName = "openclaw-lisa.service";
+      const unitPath = await writeUnit(
+        unitName,
+        "[Service]\nExecStart=/usr/bin/openclaw gateway\n",
+      );
+      if (missing !== "missing command") {
+        await fragmentCommand(
+          unitName,
+          "",
+          missing === "not-found"
+            ? "printf 'LoadState=not-found\\n'"
+            : "printf 'Unit openclaw-lisa.service could not be found.\\n' >&2; exit 1",
+        );
+      }
+      await expect(findSystemdGatewayScope(env, "user")).resolves.toEqual({
+        scope: "user",
+        unitName,
+        unitPath,
+      });
+      await fs.access(unitPath);
+    },
+  );
+
+  it.each(["empty", "failed", "signal", "unreadable"])(
+    "refuses legacy removal after %s manager inspection",
+    async (scenario) => {
+      env = { ...env, OPENCLAW_PROFILE: "lisa" };
+      const unitName = "openclaw-lisa.service";
+      const gateway = "[Service]\nExecStart=/usr/bin/openclaw gateway\n";
+      const local = await writeUnit(unitName, gateway);
+      await fs.writeFile(`${local}.bak`, gateway);
+      const inspection =
+        scenario === "empty"
+          ? "exit 0"
+          : scenario === "failed"
+            ? "printf 'Access denied\\n' >&2; exit 1"
+            : scenario === "signal"
+              ? "printf 'LoadState=not-found\\n'; kill -TERM $$"
+              : undefined;
+      await fragmentCommand(unitName, path.join(dir, "missing", unitName), inspection);
+
+      await expect(
+        uninstallSystemdService({ env, stdout: captureOutput().stdout }),
+      ).rejects.toThrow();
+
+      expect(await calls()).not.toContain(`--user disable --now ${unitName}`);
+      await expect(fs.readFile(local, "utf8")).resolves.toBe(gateway);
+      await expect(fs.readFile(`${local}.bak`, "utf8")).resolves.toBe(gateway);
+    },
+  );
+
   it.each([false, true])("requires matching profile discovery: %s", async (matches) => {
     env = { ...env, OPENCLAW_PROFILE: "lisa" };
     const unitName = "openclaw-lisa.service";
-    const definition = "[Unit]\nDescription=OpenClaw Gateway (profile: lisa)\n";
+    const definition =
+      "[Unit]\nDescription=OpenClaw Gateway (profile: lisa)\n[Service]\nExecStart=/usr/bin/openclaw gateway\n";
     const unitPath = await writeUnit(unitName, definition);
     await fs.writeFile(`${unitPath}.bak`, "[Unit]\nDescription=Previous gateway\n");
     if (matches) {

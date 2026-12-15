@@ -26,7 +26,10 @@ const native = vi.hoisted(() => ({
 vi.mock("./systemd-exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-exec.js")>()),
   assertSystemdAvailable: native.available,
-  execSystemctlUser: native.exec,
+  execSystemctlUser: (...args: Parameters<typeof native.exec>) =>
+    args[1].at(-1) === "--property=FragmentPath,LoadState"
+      ? Promise.resolve(nativeExit("LoadState=not-found\n"))
+      : native.exec(...args),
   reloadSystemdUserManager: async () => {},
   isSystemdUnitActive: native.active,
 }));

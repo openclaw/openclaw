@@ -465,6 +465,7 @@ export async function readSystemdServiceExecStartAsRoot(
 export async function readSystemdServiceCommandLocation(
   env: GatewayServiceEnv,
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"],
+  inspectionTimeoutMs = 5000,
 ): Promise<
   | { kind: "not-loaded" }
   | {
@@ -476,12 +477,15 @@ export async function readSystemdServiceCommandLocation(
     }
 > {
   return await withServiceInspectionBudget(async (inspectionBudget) => {
-    const deadline = inspectionBudget.now() + 5000;
+    const deadline = inspectionBudget.now() + inspectionTimeoutMs;
     const target =
       systemdReadTarget ??
       (await (
         await import("./systemd-scope.js")
-      ).findInstalledSystemdGatewayScope(env, { requireLoaded: true, timeoutMs: 5000 })) ??
+      ).findInstalledSystemdGatewayScope(env, {
+        requireLoaded: true,
+        timeoutMs: inspectionTimeoutMs,
+      })) ??
       undefined;
     const read = (systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"]) => {
       const timeoutMs = deadline - inspectionBudget.now();

@@ -696,7 +696,7 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
   if (
     !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&

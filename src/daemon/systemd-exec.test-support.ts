@@ -13,6 +13,9 @@ export function createSystemdExecFixture(
   version: { useScenarioResponse: boolean },
 ): typeof import("./exec-file.js").execFileUtf8 {
   return async (command, args, options) => {
+    if (command === "systemctl" && args.at(-1) === "--property=FragmentPath,LoadState") {
+      return nativeExit("LoadState=not-found\n");
+    }
     if (args.includes("Version")) {
       expect(command).toBe("busctl");
       expect(args).toEqual([

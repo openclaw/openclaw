@@ -77,6 +77,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   });
   exec.mockImplementation(async (command, args) => {
     if (command === "systemctl") {
+      if (args.at(-1) === "--property=FragmentPath,LoadState") {
+        return success(`FragmentPath=${unitPath}\nLoadState=loaded\n`);
+      }
       return success(args.includes("is-enabled") ? "enabled\n" : "");
     }
     return await systemdManagerVersionProbe(command, args);

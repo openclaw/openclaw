@@ -28,10 +28,13 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
   GATEWAY_SERVICE_KIND,
   isGatewayServiceEnv,
-  NODE_SERVICE_KIND,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
-import { detectGatewayLauncherMarker } from "./inspect-markers.js";
+import {
+  detectGatewayLauncherMarker,
+  detectMarkerLineWithGateway,
+  hasGatewayServiceMarker,
+} from "./inspect-markers.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
@@ -61,10 +64,12 @@ import {
   isSystemdUnitActive,
   isSystemdUnitMissingDetail,
   readSystemctlDetail,
+  systemdInspectionError,
 } from "./systemd-exec.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
+  readSystemdServiceCommandLocation,
   resolveInstalledSystemdServiceNameCandidates,
   resolveSystemdServiceName,
   resolveSystemdUnitPathForName,
@@ -701,6 +706,74 @@ async function systemdUnitsShareInstallation(
   return true;
 }
 
+async function readLegacySystemdGatewayTarget(
+  env: GatewayServiceEnv,
+  target: SystemdServiceReadTarget,
+  options?: SystemdDiscoveryOptions,
+): Promise<SystemdServiceReadTarget | null> {
+  const timeoutMs = options?.checkDeadline?.() ?? options?.timeoutMs ?? 5000;
+  let unitPath = target.unitPath;
+  if (options?.requireLoaded) {
+    const location = await readSystemdServiceCommandLocation(env, target, timeoutMs);
+    if (location.kind === "command") {
+      if (!location.command.sourcePath) {
+        throw new Error("Systemd Gateway definition could not be inspected.");
+      }
+      unitPath = location.command.sourcePath;
+    }
+  } else {
+    const args = ["show", target.unitName, "--property=FragmentPath,LoadState"];
+    const result =
+      target.scope === "user"
+        ? await execSystemctlUser(env, args, timeoutMs)
+        : await execSystemctl(args, env, timeoutMs);
+    const missing =
+      result.errorCode === "ENOENT" ||
+      (result.termination === "exit" &&
+        result.code !== 0 &&
+        isSystemdUnitMissingDetail(readSystemctlDetail(result)));
+    const unit = parseKeyValueOutput(result.stdout, "=");
+    const fragment = unit.fragmentpath ?? "";
+    const absent =
+      missing ||
+      (result.termination === "exit" &&
+        result.code === 0 &&
+        unit.loadstate === "not-found" &&
+        !fragment);
+    if (
+      !absent &&
+      (result.termination !== "exit" ||
+        result.code !== 0 ||
+        !fragment ||
+        unit.loadstate === "not-found")
+    ) {
+      throw systemdInspectionError(
+        result,
+        `Could not inspect ${target.unitName}. The service was left unchanged.`,
+        target.scope,
+      );
+    }
+    unitPath = absent ? target.unitPath : fragment;
+  }
+  if (
+    !path.posix.isAbsolute(unitPath) ||
+    path.posix.basename(unitPath) !== path.posix.basename(target.unitPath)
+  ) {
+    return null;
+  }
+  options?.checkDeadline?.();
+  const contents = await fs.readFile(unitPath, "utf8");
+  const environment = parseSystemdInlineEnvironment(contents);
+  const kind = environment.OPENCLAW_SERVICE_KIND?.trim();
+  if (
+    (kind && kind !== GATEWAY_SERVICE_KIND) ||
+    (!hasGatewayServiceMarker(environment) && detectMarkerLineWithGateway(contents) !== "openclaw")
+  ) {
+    return null;
+  }
+  return { ...target, unitPath };
+}
+
 async function findMarkerOwnedSystemSystemdUnit(
   env: GatewayServiceEnv,
   options: SystemdDiscoveryOptions | undefined,
@@ -710,6 +783,7 @@ async function findMarkerOwnedSystemSystemdUnit(
   const deadline =
     options?.timeoutMs && options.timeoutMs > 0 ? now() + options.timeoutMs : undefined;
   const allowedNames = new Set(resolveInstalledSystemdServiceNameCandidates(env));
+  const legacyNames = new Set([...allowedNames].slice(1));
   const explicitUnit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
   const matchesIdentity = (label: string) =>
     systemdUnitMatchesIdentity(label, allowedNames, explicitUnit);
@@ -742,6 +816,13 @@ async function findMarkerOwnedSystemSystemdUnit(
         unitPath,
       };
       if (matchesIdentity(svc.label)) {
+        if (!explicitUnit && systemdUnitMatchesIdentity(svc.label, legacyNames, false)) {
+          const legacy = await readLegacySystemdGatewayTarget(env, target, options);
+          if (!legacy) {
+            continue;
+          }
+          return legacy;
+        }
         return target;
       }
       if (allowCustom && !custom.has(target.unitName)) {
@@ -806,20 +887,19 @@ export async function findSystemdGatewayScope(
         continue;
       }
       options?.checkDeadline?.();
-      if (
-        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
-        parseSystemdInlineEnvironment(
-          await fs.readFile(unitPath, "utf8"),
-        ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
-      ) {
-        continue;
-      }
-      return {
+      const target: SystemdServiceReadTarget = {
         scope,
         unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
         unitPath,
       };
+      if (!env.OPENCLAW_SYSTEMD_UNIT?.trim() && name !== candidates[0]) {
+        const legacy = await readLegacySystemdGatewayTarget(env, target, options);
+        if (!legacy) {
+          continue;
+        }
+        return legacy;
+      }
+      return target;
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
@@ -839,7 +919,7 @@ export async function findSystemdGatewayInstallation(
         options?.timeoutMs && options.timeoutMs > 0
           ? inspectionBudget.now() + options.timeoutMs
           : undefined;
-      const user = await findSystemdGatewayScope(env, "user");
+      const user = await findSystemdGatewayScope(env, "user", options);
       const system = await findSystemdGatewayScope(env, "system", options, !user);
       if (user) {
         if (system && (await systemdUnitsShareInstallation(env, user, system, options, deadline))) {
