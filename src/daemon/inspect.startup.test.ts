@@ -712,6 +712,9 @@ describe("inventory projections", () => {
   it.each([
     '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
     'call "C:/npm/openclaw.cmd" status',
+    '@echo Checking & call "C:/npm/openclaw.cmd" status',
+    'rem Checking & call "C:/npm/openclaw.cmd" status',
+    'set "CHECK=1" && call "C:/npm/openclaw.cmd" status',
     'start "" /min "C:/npm/openclaw.cmd" status',
     'start "/d" /min "C:/npm/openclaw.cmd" status',
     'start "Nightly check" /d "C:/npm" /b .\\openclaw.cmd status',
@@ -727,11 +730,13 @@ describe("inventory projections", () => {
     const directory = path.dirname(resolveStartupEntryPath(env));
     await fs.mkdir(directory, { recursive: true });
     const file = path.join(directory, "OpenClaw Node.bat");
-    const commented = command.replaceAll("\r\n", "\r\n@rem ");
+    const commented = command.includes("&")
+      ? 'call "C:/npm/openclaw.cmd" status'
+      : command.replaceAll("\r\n", "\r\n@rem ");
     const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot);
     await fs.writeFile(
       file,
-      `@echo off\r\ntype C:/clawdbot/readme.txt\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
+      `@echo off\r\necho "OpenClaw & tools"\r\ntype C:/clawdbot/readme.txt\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
     );
     await expect(blocked()).resolves.toBe(false);
     await fs.writeFile(file, command);
@@ -818,6 +823,11 @@ describe("inventory projections", () => {
       "CMD runtime",
       "cmd.exe",
       '/d /c node.exe --no-warnings "C:/npm/node_modules/openclaw/dist/entry.js" status',
+    ),
+    task(
+      "Quoted runtime",
+      "cmd.exe",
+      '/d /c "C:/Program Files/nodejs/node.exe" C:/npm/node_modules/openclaw/dist/entry.js status',
     ),
     task("Report executable", "C:/npm/node_modules/openclaw/bin/worker.exe", "status"),
     task("Wrapped report", "cmd.exe", "/d /c C:/npm/node_modules/openclaw/bin/worker.exe status"),

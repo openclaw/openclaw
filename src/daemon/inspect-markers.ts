@@ -341,7 +341,11 @@ export function detectWindowsServiceExecutionMarker(
         );
         const strip = options.some((arg) => /^\/s$/iu.test(arg));
         const inner = command.slice(1, end);
-        if (end > 0 && (strip || invocation.test(inner) || !isOpenClawWindowsShim(inner))) {
+        const quotedPath =
+          isOpenClawWindowsShim(inner) ||
+          (/\.(?:exe|com|cmd|bat)$/iu.test(inner) &&
+            !/[":]/u.test(inner.slice(path.win32.parse(inner).root.length)));
+        if (end > 0 && (strip || invocation.test(inner) || !quotedPath)) {
           command = inner + command.slice(end + 1);
         }
       }
@@ -427,6 +431,13 @@ export function detectLauncherGatewayMarker(
   for (const line of contents.split(/\r?\n/)) {
     const text = npmCommands ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
     const command = normalizeLowercaseStringOrEmpty(text);
+    if (
+      npmCommands &&
+      command.includes("openclaw") &&
+      stripTrailingCmdRedirections(text) === null
+    ) {
+      return "openclaw";
+    }
     if (command.startsWith("set ")) {
       const assignment = parseCmdSetAssignment(text.slice(4), true);
       if (assignment) {
