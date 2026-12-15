@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createExecTool } from "../../agents/bash-tools.exec-run.js";
@@ -38,7 +38,6 @@ import type { GatewayWsClient } from "../server/ws-types.js";
 import { createNodeSandboxBackend, type OpenNodeSandboxProcess } from "./node-sandbox-backend.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(() => clearRuntimeConfigSnapshot());
 
 const nodeConnection = { nodeId: "worker-node", connId: "connection-1" };

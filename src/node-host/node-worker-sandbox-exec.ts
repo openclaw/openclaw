@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { sanitizeEnvVars } from "../agents/sandbox/sanitize-env-vars.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { ExecSecurity } from "../infra/exec-approvals.js";
 import { isPathInside } from "../infra/path-guards.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.node-host.js";
@@ -21,15 +21,16 @@ import type { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
 const MAX_PENDING_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_INPUT_MESSAGES = 64;
 
-function readNodeExecSecurity(agentId: string | undefined): ExecSecurity {
-  return resolveNodeExecConfigPolicy({ cfg: getRuntimeConfig(), agentId }).security;
+async function readNodeExecSecurity(agentId: string | undefined): Promise<ExecSecurity> {
+  const cfg = await captureRuntimeConfigAsyncReader()();
+  return resolveNodeExecConfigPolicy({ cfg, agentId }).security;
 }
 
 export async function runNodeWorkerSandboxExec(params: {
   paramsJSON?: string | null;
   io: OpenClawPluginNodeHostCommandIo;
   workspace: Pick<NodeWorkerWorkspaceRuntime, "acquireManagedWorkspaceAsync">;
-  readExecSecurity?: (agentId: string | undefined) => ExecSecurity;
+  readExecSecurity?: (agentId: string | undefined) => ExecSecurity | Promise<ExecSecurity>;
 }): Promise<NodeWorkerSandboxExecExit> {
   const { io } = params;
   const frames = io.frames;
@@ -39,12 +40,12 @@ export async function runNodeWorkerSandboxExec(params: {
   const request = parseNodeWorkerSandboxExecRequest(params.paramsJSON);
   const agentId = parseAgentSessionKey(request.sessionKey)?.agentId;
   const readExecSecurity = params.readExecSecurity ?? readNodeExecSecurity;
-  const assertExecAllowed = () => {
-    if (readExecSecurity(agentId) === "deny") {
+  const assertExecAllowed = async () => {
+    if ((await readExecSecurity(agentId)) === "deny") {
       throw new Error("SYSTEM_RUN_DISABLED: node-local exec policy is security=deny");
     }
   };
-  assertExecAllowed();
+  await assertExecAllowed();
   io.signal.throwIfAborted();
   const lease = await params.workspace.acquireManagedWorkspaceAsync({
     workspaceDir: request.workspaceDir,
@@ -69,7 +70,6 @@ export async function runNodeWorkerSandboxExec(params: {
     const assertCurrent = () => {
       io.signal.throwIfAborted();
       lease.processEnvironment?.assertCurrent();
-      assertExecAllowed();
     };
     const requested = { ...sanitizeEnvVars(process.env).allowed, ...request.env };
     const env = lease.processEnvironment?.prepare(requested) ?? requested;
@@ -127,6 +127,7 @@ export async function runNodeWorkerSandboxExec(params: {
       captureOutput: false,
       beforeSpawn: assertCurrent,
     };
+    await assertExecAllowed();
     run = await getProcessSupervisor().spawn(
       request.pty && process.platform === "linux"
         ? {
