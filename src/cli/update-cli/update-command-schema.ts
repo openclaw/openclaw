@@ -1,5 +1,4 @@
 import path from "node:path";
-import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
@@ -62,6 +61,7 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { printUpdatePreviewText } from "./update-command-preview-output.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -307,45 +307,7 @@ export async function previewUpdateCommand(params: {
     if (opts.json) {
       defaultRuntime.writeJson(preview);
     } else {
-      defaultRuntime.log(theme.heading("Update dry-run"));
-      defaultRuntime.log(theme.muted("No changes were applied."));
-      defaultRuntime.log("");
-      defaultRuntime.log(`  Root: ${theme.muted(preview.root)}`);
-      defaultRuntime.log(`  Install kind: ${theme.muted(preview.installKind)}`);
-      defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
-      defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
-      defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
-      if (preflight.gitPin && !preview.currentVersion) {
-        defaultRuntime.log("  Current version: unknown");
-      } else if (preview.currentVersion) {
-        defaultRuntime.log(`  Current version: ${theme.muted(preview.currentVersion)}`);
-      }
-      if (preview.targetVersion) {
-        defaultRuntime.log(`  Target version: ${theme.muted(preview.targetVersion)}`);
-      } else if (preview.targetVersionReason) {
-        defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
-      }
-      if (preview.downgradeRisk === null) {
-        defaultRuntime.log(
-          theme.warn(
-            "  Downgrade risk is unknown. Confirmation is required if the versions cannot be compared.",
-          ),
-        );
-      } else if (preview.downgradeRisk) {
-        defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
-      }
-
-      const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
-        defaultRuntime.log("");
-        defaultRuntime.log(theme.heading(heading));
-        for (const line of lines) {
-          defaultRuntime.log(`  - ${format(line)}`);
-        }
-      };
-      printSection("Planned actions:", preview.actions);
-      if (preview.notes.length > 0) {
-        printSection("Notes:", preview.notes, theme.muted);
-      }
+      printUpdatePreviewText(preview, { showUnknownCurrentVersion: Boolean(preflight.gitPin) });
       await printResult(
         {
           runId: params.runId,

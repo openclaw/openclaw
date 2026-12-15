@@ -26,6 +26,7 @@ import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { VERSION } from "../version.js";
 import type * as targetModule from "./target.js";
 
 const native = vi.hoisted(() => ({
@@ -279,6 +280,21 @@ it("previews the system unit's package replacement without opening either accoun
   expect(native.restart).not.toHaveBeenCalled();
   expect(await fs.stat(callerState).catch(() => null)).toBeNull();
   expect(await fs.readdir(serviceState)).toEqual(["openclaw.json"]);
+});
+
+it("shows the installed version and downgrade confirmation in a system service preview", async () => {
+  const program = new Command();
+  registerUpdateCli(program);
+  await program.parseAsync(["update", "--dry-run", "--tag", "2026.11.29"], { from: "user" });
+
+  const output = vi.mocked(defaultRuntime.log).mock.calls.flat().join("\n");
+  expect(output).toContain("Current version:");
+  expect(output).toContain(VERSION);
+  expect(output).toContain("Target version:");
+  expect(output).toContain("2026.11.29");
+  expect(output).toContain("Downgrade confirmation would be required in a real run.");
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
 });
 
 it("previews a system service artifact without packing it or promising a restart", async () => {

@@ -16,6 +16,7 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
+import { printUpdatePreviewText } from "../cli/update-cli/update-command-preview-output.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
@@ -251,49 +252,47 @@ export async function updateSystemServicePackage(
         : "Skip restart (because --no-restart is set)",
     ];
     const notes = admission?.stderrTail ? [`Would refuse update: ${admission.stderrTail}`] : [];
+    const preview = {
+      runId: randomUUID(),
+      dryRun: true,
+      root,
+      installKind: "package",
+      mode: manager,
+      updateInstallKind: "package",
+      switchToGit: false,
+      switchToPackage: false,
+      restart,
+      requestedChannel: channel,
+      storedChannel: null,
+      effectiveChannel,
+      tag: selected,
+      currentVersion: VERSION,
+      targetVersion: target?.version ?? null,
+      ...(!target
+        ? { targetVersionReason: "The package artifact is not staged during a dry-run." }
+        : {}),
+      downgradeRisk: target ? (compareSemverStrings(VERSION, target.version) ?? 0) > 0 : null,
+      actions,
+      notes,
+      ...(admission?.stderrTail
+        ? {
+            failures: [
+              {
+                reason:
+                  admission.name === "package-permissions"
+                    ? UPDATE_GLOBAL_PERMISSION_REASON
+                    : admission.name,
+                message: admission.stderrTail,
+                failureFacts: admission.failureFacts,
+              },
+            ],
+          }
+        : {}),
+    };
     if (opts.json) {
-      defaultRuntime.writeJson({
-        runId: randomUUID(),
-        dryRun: true,
-        root,
-        installKind: "package",
-        mode: manager,
-        updateInstallKind: "package",
-        switchToGit: false,
-        switchToPackage: false,
-        restart,
-        requestedChannel: channel,
-        storedChannel: null,
-        effectiveChannel,
-        tag: selected,
-        currentVersion: VERSION,
-        targetVersion: target?.version ?? null,
-        ...(!target
-          ? { targetVersionReason: "The package artifact is not staged during a dry-run." }
-          : {}),
-        downgradeRisk: target ? (compareSemverStrings(VERSION, target.version) ?? 0) > 0 : null,
-        actions,
-        notes,
-        ...(admission?.stderrTail
-          ? {
-              failures: [
-                {
-                  reason:
-                    admission.name === "package-permissions"
-                      ? UPDATE_GLOBAL_PERMISSION_REASON
-                      : admission.name,
-                  message: admission.stderrTail,
-                  failureFacts: admission.failureFacts,
-                },
-              ],
-            }
-          : {}),
-      });
+      defaultRuntime.writeJson(preview);
     } else {
-      defaultRuntime.log("Update dry-run (no changes applied)");
-      for (const line of [...actions, ...notes]) {
-        defaultRuntime.log(`  - ${line}`);
-      }
+      printUpdatePreviewText(preview);
     }
     return;
   }
