@@ -14,6 +14,7 @@ import {
   invokeDevice as invoke,
   expectPrivate,
 } from "./devices.test-support.js";
+import { nodePairingHandlers } from "./nodes.pairing.js";
 
 const { pairing, approval } = mocks;
 const hash = expect.stringMatching(/^sha256:[a-f0-9]{12}$/u);
@@ -47,6 +48,34 @@ it.each([
       Object.assign({}, entry, { tokens: undefined, connected: false }),
     ),
   });
+});
+
+it("projects pending and paired node listings from the visible device rows", async () => {
+  const node = (id: number, owner?: string) => ({
+    ...device(id),
+    ...(owner ? { tokens: { node: { person: { profileId: owner } } } } : {}),
+    nodeSurface: { createdAtMs: id, approvedAtMs: id },
+    pendingNodeSurface: { requestId: "req-" + id, ts: id },
+  });
+  pairing.listDevicePairing.mockResolvedValue({ paired: [node(1, "owner"), node(2)], pending: [] });
+  for (const [profileId, clientScopes, ids] of [
+    ["other", ["operator.pairing"], ["device-2"]],
+    ["owner", ["operator.pairing"], ["device-2", "device-1"]],
+    ["other", ["operator.admin"], ["device-2", "device-1"]],
+  ] as const) {
+    const client = Object.assign(createClient([...clientScopes]), {
+      authenticatedUserProfile: { profileId },
+    });
+    const method = "node.pair.list";
+    const opts = createOptions(method, {}, client);
+    const handler = nodePairingHandlers[method];
+    if (!handler) {
+      throw new Error("missing node.pair.list handler");
+    }
+    await handler(opts);
+    const rows = ids.map((nodeId) => expect.objectContaining({ nodeId }));
+    expectDeviceSuccess(opts, { pending: rows, paired: rows });
+  }
 });
 
 it("marks live device connections in the pairing list", async () => {
@@ -212,7 +241,10 @@ it.each(["admin", "self", "shared"] as const)(
     if (shared) {
       expect(pairing.getPendingDevicePairing).toHaveBeenCalledWith(requestId);
     }
-    expect(approval.approveDevicePairing).toHaveBeenCalledWith(requestId, { callerScopes });
+    expect(approval.approveDevicePairing).toHaveBeenCalledWith(requestId, {
+      callerScopes,
+      ...(admin ? {} : { isApprovalCurrent: expect.any(Function) }),
+    });
     expectDeviceSuccess(opts, { requestId, device: { ...approved, tokens: undefined } });
     if (mode === "self") {
       expect(opts.context.broadcast).toHaveBeenCalledWith(
@@ -330,7 +362,10 @@ it.each(["self", "admin"] as const)(
       createDeviceClient(admin ? [...scopes, "operator.admin"] : scopes),
     );
     const events = await captureSecurityEvents(() => invoke(opts));
-    expect(pairing.rejectDevicePairing).toHaveBeenCalledWith(requestId);
+    expect(pairing.rejectDevicePairing).toHaveBeenCalledWith(
+      requestId,
+      admin ? {} : { permittedPersonalOwner: null },
+    );
     expectDeviceSuccess(opts, result);
     if (!admin) {
       expect(opts.context.broadcast).toHaveBeenCalledWith(
@@ -361,9 +396,13 @@ it("renames a paired device with an operator label", async () => {
     label: "  Kitchen Mac  ",
   });
   await invoke(opts);
-  expect(pairing.updatePairedDeviceMetadata).toHaveBeenCalledWith("device-1", {
-    operatorLabel: "Kitchen Mac",
-  });
+  expect(pairing.updatePairedDeviceMetadata).toHaveBeenCalledWith(
+    "device-1",
+    {
+      operatorLabel: "Kitchen Mac",
+    },
+    { permittedPersonalOwner: null },
+  );
   expectDeviceSuccess(opts, { deviceId: "device-1", label: "Kitchen Mac" });
   expect(opts.context.logGateway.info).toHaveBeenCalledWith(
     "device pairing renamed device=device-1 label=Kitchen Mac",
@@ -389,9 +428,13 @@ it.each([
   );
   await invoke(opts);
   if (deviceId === "missing-device") {
-    expect(pairing.updatePairedDeviceMetadata).toHaveBeenCalledWith(deviceId, {
-      operatorLabel: label,
-    });
+    expect(pairing.updatePairedDeviceMetadata).toHaveBeenCalledWith(
+      deviceId,
+      {
+        operatorLabel: label,
+      },
+      { permittedPersonalOwner: null },
+    );
     expect(opts.context.broadcast).not.toHaveBeenCalled();
   } else {
     expect(pairing.updatePairedDeviceMetadata).not.toHaveBeenCalled();

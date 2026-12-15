@@ -19,6 +19,7 @@ import {
   type ApprovalDecisionEvent,
 } from "../infra/approval-decision-events.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
+import * as pairing from "../infra/device-pairing-node-state.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
@@ -47,11 +48,16 @@ import {
   nodeCommandsConfig,
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
+import { NodeRegistry } from "./node-registry.js";
+import { createTestNodeSocket, makeClient } from "./node-registry.test-helpers.js";
 import { listPendingOperatorApprovals } from "./operator-approval-store.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
 } from "./server-methods/approval-request.test-support.js";
+import { nodeInvokeHandlers } from "./server-methods/nodes.invoke.js";
+import { invokeNodeRequest } from "./server-methods/nodes.invoke.test-support.js";
+import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 function deliveryFixture(test: TestContext, delegated = false) {
   const fixture = createTestApprovalFixture<PluginApprovalRequestPayload>(test, {
@@ -111,6 +117,78 @@ describe("applyPluginNodeInvokePolicy", () => {
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
+  });
+
+  it("dispatches an approved personal phone command through its installed policy for its owner", async () => {
+    const nodeId = "personal-phone";
+    const connId = "personal-phone-connection";
+    const owner = "phone-owner";
+    const command = "device.status";
+    const { context } = createContext({ getRuntimeConfig: () => ({}) });
+    const registry = new NodeRegistry({ getConfig: context.getRuntimeConfig });
+    const socket = createTestNodeSocket();
+    const phone = makeClient(connId, nodeId, [], {
+      socket: socket as unknown as Parameters<NodeRegistry["register"]>[0]["socket"],
+      platform: "ios",
+      caps: ["device"],
+      commands: [command],
+    });
+    phone.internal = { personalNodeOwnerProfileId: owner };
+    const capture = vi.spyOn(pairing, "captureNodePairingGeneration").mockResolvedValue({
+      nodeId,
+      key: "paired",
+      personalOwnerProfileId: owner,
+    });
+    const current = vi.spyOn(pairing, "isNodePairingGenerationCurrent").mockResolvedValue(true);
+    try {
+      const handle = vi.fn<Parameters<typeof createDemoPolicy>[0]>((ctx) => ctx.invokeNode());
+      const policy = createDemoPolicy(handle);
+      policy.policy.commands = [command];
+      setDangerousDemoCommandRegistry([policy]);
+      registry.register(phone, { pairingIdentity: "identity", pairingGeneration: "paired" });
+      socket.send.mockImplementation((raw: string) => {
+        const frame = JSON.parse(raw);
+        if (frame.event === "node.invoke.request") {
+          queueMicrotask(() =>
+            registry.handleInvokeResult({
+              nodeId,
+              connId,
+              id: frame.payload.id,
+              ok: true,
+              payloadJSON: '{"ready":true}',
+            }),
+          );
+        }
+      });
+      const respond = await invokeNodeRequest(
+        nodeInvokeHandlers["node.invoke"]!,
+        {
+          ...context,
+          nodeRegistry: registry,
+        },
+        sharingPolicyClient({ user: owner }),
+        "node.invoke",
+        {
+          nodeId,
+          command,
+          params: {},
+          timeoutMs: 2000,
+          idempotencyKey: "phone-status",
+        },
+      );
+      expect(handle).toHaveBeenCalledOnce();
+      expect(respond.mock.calls).toMatchObject([
+        [true, { ok: true, nodeId, command, payloadJSON: '{"ready":true}' }, undefined],
+      ]);
+      await expect(registry.invoke({ nodeId, command })).resolves.toMatchObject({
+        ok: false,
+        error: { code: "FORBIDDEN" },
+      });
+    } finally {
+      current.mockRestore();
+      capture.mockRestore();
+      registry.unregister(connId);
+    }
   });
 
   it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {

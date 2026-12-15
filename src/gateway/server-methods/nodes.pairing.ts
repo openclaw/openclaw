@@ -11,10 +11,10 @@ import {
 import {
   approveNodePairing,
   getPendingNodePairing,
-  listNodePairing,
   rejectNodePairing,
   renamePairedNode,
 } from "../../infra/device-pairing-node.js";
+import { projectNodePairing } from "../../infra/device-pairing-node.records.js";
 import {
   getPairedDevice,
   listApprovedPairedDeviceRoles,
@@ -36,6 +36,7 @@ import {
   type DeviceManagementAuthz,
 } from "./device-management-authz.js";
 import { emitDeviceManagementSecurityEvent } from "./device-management-security.js";
+import { permittedPersonalDeviceOwner } from "./devices.personal-reach.js";
 import { refreshConnectedNodeSurfaceCaches } from "./nodes.read.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./shared-types.js";
@@ -130,27 +131,16 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      const hidden = new Set(
-        (await listDevicePairing()).paired
-          .filter((device) => deniesPersonalNodeManagement(client, device))
-          .map((device) => device.deviceId.trim()),
-      );
-      const listed = await listNodePairing();
-      const list = {
-        pending: listed.pending.filter((request) => !hidden.has(request.nodeId.trim())),
-        paired: listed.paired.filter((node) => !hidden.has(node.nodeId.trim())),
-      };
+      const { paired } = await listDevicePairing();
       const authz = resolveDeviceSessionAuthz(client);
-      const visibleList =
-        authz.callerDeviceId && !authz.isAdminCaller
-          ? {
-              pending: list.pending.filter(
-                (request) => request.nodeId.trim() === authz.callerDeviceId,
-              ),
-              paired: list.paired.filter((node) => node.nodeId.trim() === authz.callerDeviceId),
-            }
-          : list;
-      respond(true, visibleList, undefined);
+      const visible = paired.filter(
+        (device) =>
+          !deniesPersonalNodeManagement(client, device) &&
+          (!authz.callerDeviceId ||
+            authz.isAdminCaller ||
+            device.deviceId.trim() === authz.callerDeviceId),
+      );
+      respond(true, projectNodePairing(visible), undefined);
     });
   },
   "node.pair.approve": async ({ params, respond, context, client }) => {
@@ -174,6 +164,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       const promotion: { node: NodeSession | null } = { node: null };
       const approved = await approveNodePairing(requestId, {
         callerScopes,
+        permittedPersonalOwner: permittedPersonalDeviceOwner(client),
         onApproved: (committed) => {
           const session = context.nodeRegistry.get(committed.nodeId);
           promotion.node = session
@@ -255,7 +246,9 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       ) {
         return;
       }
-      const rejected = await rejectNodePairing(requestId);
+      const rejected = await rejectNodePairing(requestId, {
+        permittedPersonalOwner: permittedPersonalDeviceOwner(client),
+      });
       if (!rejected) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown requestId"));
         return;
@@ -297,7 +290,10 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const removed = await removePairedDeviceRole({ deviceId: nodeId });
+      const removed = await removePairedDeviceRole({
+        deviceId: nodeId,
+        permittedPersonalOwner: permittedPersonalDeviceOwner(client),
+      });
       if (!removed) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
         return;
@@ -364,7 +360,9 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "displayName required"));
         return;
       }
-      const updated = await renamePairedNode(nodeId, trimmed);
+      const updated = await renamePairedNode(nodeId, trimmed, {
+        permittedPersonalOwner: permittedPersonalDeviceOwner(client),
+      });
       if (!updated) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "unknown nodeId"));
         return;

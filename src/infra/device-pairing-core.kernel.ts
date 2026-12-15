@@ -7,6 +7,7 @@ import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { revokeDeviceBootstrapTokensForDeviceInDatabase } from "./device-bootstrap.worker-kernel.js";
+import { permitsDeviceManagementTarget } from "./device-pairing-access.js";
 import type {
   RequestDevicePairingResult,
   PairedDeviceMetadataPatch,
@@ -184,10 +185,14 @@ export function rejectDevicePairingInWorker(
   database: OpenClawStateDatabase,
   requestId: string,
   nowMs: number,
+  permittedPersonalOwner?: string | null,
 ): { requestId: string; deviceId: string } | null {
   const state = loadDevicePairingStateForMutation(nowMs);
   const pending = state.pendingById[requestId];
-  if (!pending) {
+  if (
+    !pending ||
+    !permitsDeviceManagementTarget(state.pairedByDeviceId[pending.deviceId], permittedPersonalOwner)
+  ) {
     return null;
   }
   delete state.pendingById[requestId];
@@ -213,11 +218,12 @@ export function removePairedDeviceInWorker(
   database: OpenClawStateDatabase,
   deviceId: string,
   nowMs: number,
+  permittedPersonalOwner?: string | null,
 ): { deviceId: string } | null {
   const state = loadDevicePairingStateForMutation(nowMs);
   const normalized = deviceId.trim();
   const paired = state.pairedByDeviceId[normalized];
-  if (!normalized || !paired) {
+  if (!normalized || !paired || !permitsDeviceManagementTarget(paired, permittedPersonalOwner)) {
     return null;
   }
   removePairedDeviceRecord(state, normalized);
@@ -310,6 +316,7 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
 }
 
 export function removePairedDeviceRoleInWorker(params: {
+  permittedPersonalOwner?: string | null;
   deviceId: string;
   role: string;
   nowMs: number;
@@ -318,7 +325,12 @@ export function removePairedDeviceRoleInWorker(params: {
   const normalizedDeviceId = params.deviceId.trim();
   const role = normalizeDevicePairingRole(params.role);
   const device = state.pairedByDeviceId[normalizedDeviceId];
-  if (!device || !role || !listApprovedPairedDeviceRoles(device).includes(role)) {
+  if (
+    !device ||
+    !role ||
+    !listApprovedPairedDeviceRoles(device).includes(role) ||
+    !permitsDeviceManagementTarget(device, params.permittedPersonalOwner)
+  ) {
     return null;
   }
 
@@ -387,10 +399,12 @@ export function updatePairedDeviceMetadataInWorker(
   deviceId: string,
   patch: Partial<PairedDeviceMetadataPatch>,
   accessIdentity?: import("./device-pairing-access.js").DevicePairingAccessIdentity,
+  permittedPersonalOwner?: string | null,
 ): boolean {
   return updatePairedDeviceInTransaction(deviceId, (device) => {
     if (
       !device ||
+      !permitsDeviceManagementTarget(device, permittedPersonalOwner) ||
       (accessIdentity &&
         (device.publicKey !== accessIdentity.publicKey ||
           device.approvedAtMs !== accessIdentity.approvedAtMs))

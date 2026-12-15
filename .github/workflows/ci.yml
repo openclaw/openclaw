@@ -6199,6 +6199,7 @@ jobs:
             -only-testing:OpenClawTests/GatewayIngressLoginPreparationTests
             -only-testing:OpenClawTests/GatewayAccessDeviceAuthBindingTests
             -only-testing:OpenClawTests/AgentDeepLinkDispatchTests
+            -only-testing:OpenClawTests/GatewaySessionPauseTests
             -only-testing:OpenClawTests/GatewayConnectionControllerTests
             -only-testing:OpenClawTests/LegacyManualGatewayMigrationTests
             -only-testing:OpenClawTests/GatewayOperatorFleetTests
@@ -6274,6 +6275,16 @@ jobs:
             apps/ios/build/LifecycleTestResults/*.log
             apps/ios/build/LifecycleTestResults/Attachment-*
             apps/ios/build/LifecycleTestResults/attachments-*
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/PersonalNode.xcresult
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/gateway.log
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/gateway-result.json
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/native-result.json
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/source.json
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/metadata-diagnostics.json
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/pairing-result.json
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/keyless-confirmation.png
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/explicit-confirmation.png
+            apps/ios/build/LifecycleTestResults/PersonalNode-*/denied-confirmation.png
           if-no-files-found: warn
           retention-days: 14
 

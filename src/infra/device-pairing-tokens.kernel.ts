@@ -1,5 +1,6 @@
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { resolveMissingRequestedScope, roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { permitsDeviceManagementTarget } from "./device-pairing-access.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -138,6 +139,7 @@ export function rotateDeviceTokenInWorker(
     deviceId: string;
     role: string;
     scopes?: string[];
+    permittedPersonalOwner?: string | null;
     callerScopes?: readonly string[];
     nowMs: number;
   },
@@ -152,6 +154,9 @@ export function rotateDeviceTokenInWorker(
     return { ok: false, reason: "unknown-device-or-role" };
   }
   const { device, role, tokens, existing } = context;
+  if (!permitsDeviceManagementTarget(device, params.permittedPersonalOwner)) {
+    return { ok: false, reason: "personal-node-owner-mismatch" };
+  }
   const previousNodeGeneration = resolveNodePairingGeneration(device);
   const requestedScopes = normalizeDeviceAuthScopes(
     params.scopes ?? existing?.scopes ?? device.scopes,
@@ -220,6 +225,7 @@ export function revokeDeviceTokenInWorker(params: {
   deviceId: string;
   role: string;
   expectedIdentity?: PairedDeviceTokenIdentity;
+  permittedPersonalOwner?: string | null;
   callerScopes?: readonly string[];
   nowMs: number;
 }): RevokeDeviceTokenResult {
@@ -232,6 +238,9 @@ export function revokeDeviceTokenInWorker(params: {
     return { ok: false, reason: "unknown-device-or-role" };
   }
   const { device, role, tokens, existing } = context;
+  if (!permitsDeviceManagementTarget(device, params.permittedPersonalOwner)) {
+    return { ok: false, reason: "personal-node-owner-mismatch" };
+  }
   if (
     params.expectedIdentity &&
     !isPairedDeviceTokenIdentityCurrent(device, role, params.expectedIdentity, existing.scopes)

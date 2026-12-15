@@ -15,7 +15,6 @@ import { ApnsRegistrationPairingChangedError } from "../../infra/push-apns-store
 import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-observation.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
 import { operatorRefusalText } from "../operator-refusal.js";
-import { personalNodeSubscriptionId } from "../server-chat-state.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import type { GatewayClient } from "./client-types.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
@@ -111,7 +110,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         personalOwner &&
         !["push.apns.register", "node.presence.alive", "node.presence.activity"].includes(p.event)
       ) {
-        if (!(await isEventConnectionCurrent())) {
+        if (!nodeSession || !(await isEventConnectionCurrent())) {
           respondPairingChanged(respond);
           return;
         }
@@ -158,7 +157,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
         const link = p.event === "agent.request";
         const requestParams = subscription
-          ? { key: payload.sessionKey, subscriptionId: personalNodeSubscriptionId(nodeId) }
+          ? { key: payload.sessionKey }
           : {
               sessionKey: payload.sessionKey,
               message: p.event === "voice.transcript" ? payload.text : payload.message,
@@ -179,6 +178,7 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         await handleGatewayRequest({
           req: { type: "req", id: req.id, method, params: requestParams },
           client: accountClient,
+          ...(subscription ? { personalNodeSubscriptionOwner: nodeSession.client } : {}),
           context,
           signal,
           isWebchatConnect,

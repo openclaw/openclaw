@@ -138,6 +138,7 @@ export type NodeRegistryOptions = {
     preserveSessionState: boolean;
   }) => void;
   onPairingInvalidated?: (params: { nodeId: string; connId: string }) => void;
+  onPersonalNodeRetired?: (client: GatewayWsClient) => void;
   onDesktopAvailabilityChanged?: (nodeId: string) => void;
   persistHostStats?: PersistNodeHostStats;
 };
@@ -491,7 +492,7 @@ export class NodeRegistry {
       skills: [],
       withheldCommands: connect.withheldCommands ?? [],
     });
-    this.mcpPolicy.retire(previousSession);
+    this.retireNodeSession(previousSession, client);
     const replacesPresence = previousSession?.lastActiveAtMs !== undefined;
     forgetNodeRunnerInventory(this, client.connId);
     this.nodesById.set(nodeId, session);
@@ -528,6 +529,13 @@ export class NodeRegistry {
     return session;
   }
 
+  private retireNodeSession(node: NodeSession | undefined, replacement?: GatewayWsClient): void {
+    this.mcpPolicy.retire(node);
+    if (node?.client.internal?.personalNodeOwnerProfileId && node.client !== replacement) {
+      this.options.onPersonalNodeRetired?.(node.client);
+    }
+  }
+
   unregister(connId: string): string | null {
     const nodeId = this.nodesByConn.get(connId);
     if (!nodeId) {
@@ -535,7 +543,7 @@ export class NodeRegistry {
     }
     const node = this.nodesById.get(nodeId);
     const unregistersCurrentNode = node?.connId === connId;
-    this.mcpPolicy.retire(unregistersCurrentNode ? node : undefined);
+    this.retireNodeSession(unregistersCurrentNode ? node : undefined);
     this.nodesByConn.delete(connId);
     this.eventTransportsByConn.delete(connId);
     forgetNodeRunnerInventory(this, connId);
@@ -635,7 +643,7 @@ export class NodeRegistry {
     if (this.nodesById.get(node.nodeId) !== node || node.client.invalidated === true) {
       return false;
     }
-    this.mcpPolicy.retire(node);
+    this.retireNodeSession(node);
     node.client.invalidated = true;
     this.hostStatsCheckpoints.forget(node);
     invalidateNodeCatalog(this);

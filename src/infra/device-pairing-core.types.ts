@@ -42,6 +42,7 @@ export type PairedDeviceMetadataPatch = Pick<
 >;
 
 export type RotateDeviceTokenDenyReason =
+  | "personal-node-owner-mismatch"
   | "unknown-device-or-role"
   | "missing-approved-scope-baseline"
   | "scope-outside-approved-baseline"
@@ -51,7 +52,10 @@ export type RotateDeviceTokenResult =
   | { ok: true; entry: DeviceAuthToken }
   | { ok: false; reason: RotateDeviceTokenDenyReason; scope?: string };
 
-export type RevokeDeviceTokenDenyReason = "unknown-device-or-role" | "caller-missing-scope";
+export type RevokeDeviceTokenDenyReason =
+  | "personal-node-owner-mismatch"
+  | "unknown-device-or-role"
+  | "caller-missing-scope";
 
 export type RevokeDeviceTokenResult =
   | { ok: true; entry: DeviceAuthToken }

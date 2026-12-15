@@ -92,6 +92,7 @@ export async function applyPluginNodeInvokePolicy(params: {
   context: GatewayRequestContext;
   client: GatewayClient | null;
   nodeSession: NodeSession;
+  authorizedPersonalOwnerProfileId?: string;
   command: string;
   params: unknown;
   sessionKey?: string;
@@ -412,6 +413,7 @@ export async function applyPluginNodeInvokePolicy(params: {
       ? await params.privateTransport.invoke(request)
       : await invokeNodeWithReadinessRetry(params.context.nodeRegistry, {
           ...request,
+          authorizedPersonalOwnerProfileId: params.authorizedPersonalOwnerProfileId,
           deadlineAtMs,
         });
     if (!res.ok) {

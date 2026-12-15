@@ -385,6 +385,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             context,
             client,
             nodeSession,
+            authorizedPersonalOwnerProfileId,
             command,
             params: forwardedParams.params,
             ...(sessionKey ? { sessionKey } : {}),

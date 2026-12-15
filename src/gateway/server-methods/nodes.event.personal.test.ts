@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { personalNodeSubscriptionId } from "../server-chat-state.js";
+import type { GatewayWsClient } from "../server/ws-types.js";
 import { NodeEventHarness, personalNode } from "./nodes.event.test-support.js";
 import type { GatewayClient } from "./types.js";
 
@@ -12,11 +12,19 @@ vi.mock("../server-methods.js", async (importOriginal) => ({
     async ({
       req,
       respond,
+      personalNodeSubscriptionOwner,
     }: {
       req: { method: string; params: Record<string, unknown> };
+      personalNodeSubscriptionOwner?: GatewayWsClient;
       respond: (ok: boolean, payload?: unknown) => void;
     }) => {
-      forwarded.push({ method: req.method, params: req.params });
+      forwarded.push({
+        method: req.method,
+        params: req.params,
+        ...(personalNodeSubscriptionOwner
+          ? { ownerConnId: personalNodeSubscriptionOwner.connId }
+          : {}),
+      });
       respond(admission.ok, {});
     },
   ),
@@ -64,11 +72,13 @@ it("gives a personal node its own chat subscription on the owner's connection", 
   expect(forwarded).toEqual([
     {
       method: "sessions.messages.subscribe",
-      params: { key: "agent:main:open", subscriptionId: "personal-node:phone-1" },
+      params: { key: "agent:main:open" },
+      ownerConnId: "node-conn",
     },
     {
       method: "sessions.messages.unsubscribe",
-      params: { key: "agent:main:open", subscriptionId: "personal-node:phone-1" },
+      params: { key: "agent:main:open" },
+      ownerConnId: "node-conn",
     },
   ]);
 });
@@ -76,16 +86,27 @@ it("gives a personal node its own chat subscription on the owner's connection", 
 it("drops a personal node's chat subscription when the node disconnects", () => {
   const harness = new NodeEventHarness();
   const subscribers = harness.runtime.sessionMessageSubscribers;
+  const phone = harness.register("phone-conn", "phone-1");
+  phone.internal = { personalNodeOwnerProfileId: "owner" };
   subscribers.subscribe("operator-conn", "agent:main:open");
   subscribers.subscribe("operator-conn", "agent:main:open", {
-    subscriptionId: personalNodeSubscriptionId("phone-1"),
+    subscriptionId: phone,
   });
   subscribers.subscribe("operator-conn", "agent:main:node-only", {
-    subscriptionId: personalNodeSubscriptionId("phone-1"),
+    subscriptionId: phone,
   });
-  harness.runtime.nodeUnsubscribeAll("phone-1");
+  subscribers.subscribe("independent-conn", "agent:main:node-only", {
+    subscriptionId: "personal-node:phone-1",
+  });
+  const replacement = harness.register("replacement-conn", "phone-1");
+  replacement.internal = { personalNodeOwnerProfileId: "owner" };
+  subscribers.subscribe("operator-conn", "replacement-session", { subscriptionId: replacement });
+  harness.nodeRegistry.unregister(phone.connId);
+  expect([...subscribers.get("replacement-session")]).toEqual(["operator-conn"]);
+  harness.nodeRegistry.unregister(replacement.connId);
+  expect([...subscribers.get("replacement-session")]).toEqual([]);
   expect([...subscribers.get("agent:main:open")]).toEqual(["operator-conn"]);
-  expect([...subscribers.get("agent:main:node-only")]).toEqual([]);
+  expect([...subscribers.get("agent:main:node-only")]).toEqual(["independent-conn"]);
 });
 
 const voiceKeys = () =>

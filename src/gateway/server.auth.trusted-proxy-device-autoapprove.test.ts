@@ -2558,6 +2558,7 @@ test("binds first enrollment to the confirming account proving the same device k
 
 async function nativeProofProxy(gatewayPort: number) {
   const sockets = new Set<Socket>();
+  let blocked = false;
   const headersFor = (request: IncomingMessage) => ({
     ...request.headers,
     "x-forwarded-user": "operator@example.com",
@@ -2585,6 +2586,10 @@ async function nativeProofProxy(gatewayPort: number) {
     request.pipe(upstream);
   });
   proxy.on("connection", (socket) => {
+    if (blocked) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
@@ -2624,6 +2629,14 @@ async function nativeProofProxy(gatewayPort: number) {
   assert(address && typeof address !== "string");
   return {
     port: address.port,
+    setBlocked(value: boolean) {
+      blocked = value;
+      if (blocked) {
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+      }
+    },
     close: async () => {
       for (const socket of sockets) {
         socket.destroy();
@@ -2732,9 +2745,35 @@ test.skipIf(!nativeProofDirectory)(
               { flag: "wx" },
             );
             let pairingRecorded = false;
+            let networkBlocked = false;
+            let networkRecoveries = 0;
             let nativeResult: Record<string, unknown> | undefined;
             await vi.waitFor(
               async () => {
+                const control = await readFile(
+                  nodePath.join(directory, "network-control.json"),
+                  "utf8",
+                ).catch((error: unknown) => {
+                  if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                    return undefined;
+                  }
+                  throw error;
+                });
+                if (control !== undefined) {
+                  const requested = asOptionalRecord(JSON.parse(control))?.blocked;
+                  expect(typeof requested).toBe("boolean");
+                  if (typeof requested === "boolean" && requested !== networkBlocked) {
+                    if (!requested) {
+                      networkRecoveries += 1;
+                    }
+                    networkBlocked = requested;
+                    proxy.setBlocked(networkBlocked);
+                    await writeFile(
+                      nodePath.join(directory, "network-state.json"),
+                      JSON.stringify({ blocked: networkBlocked }),
+                    );
+                  }
+                }
                 if (!before && !pairingRecorded) {
                   const devices = (await listDevicePairing()).paired.filter(
                     (device) => device.tokens?.node?.person,
@@ -2753,9 +2792,7 @@ test.skipIf(!nativeProofDirectory)(
                         accountBound: true,
                         nodeId: phone.deviceId,
                         operatorScopes: phone.tokens?.operator?.scopes,
-                        capabilityConsentPending: (await listNodePairing()).pending.some(
-                          (request) => request.nodeId === phone.deviceId,
-                        ),
+                        stage: "node-role-approved",
                       }),
                       { flag: "wx" },
                     );
@@ -2772,6 +2809,7 @@ test.skipIf(!nativeProofDirectory)(
               { timeout: 480_000, interval: 250 },
             );
             expect(nativeResult?.outcome).toBe(before ? "manual-pairing" : "personal-enrollment");
+            expect(networkBlocked).toBe(false);
             const pairing = await listDevicePairing();
             const personal = pairing.paired.filter((device) => device.tokens?.node?.person);
             if (before) {
@@ -2841,6 +2879,7 @@ test.skipIf(!nativeProofDirectory)(
                 platform,
                 accountBound: !before,
                 capabilityConsentPending: !before,
+                ...(networkRecoveries ? { networkRecoveries } : {}),
               }),
               { flag: "wx" },
             );

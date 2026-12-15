@@ -139,8 +139,8 @@ into a shared node, an administrator must remove its node role and use ordinary
 administrator-approved enrollment.
 
 <Warning>
-Older Gateways and direct state writers do not enforce or preserve personal-node
-ownership. Remove personal node roles before any older Gateway or direct writer
+Older Gateways do not enforce personal-node ownership, and older writers may
+lose the ownership record. Remove personal node roles before any older Gateway or direct writer
 operates on this state, whether through a planned downgrade or a rollback. An
 [automatic update rollback](/install/updating/rollback-and-recovery#protected-release-rollback)
 can start the previous release without an operator step. This matters for a
@@ -151,10 +151,11 @@ otherwise the enrollment stays for the previous release. Existing shared-node pa
 unchanged by this feature.
 </Warning>
 
-An older Gateway that rotates or reissues a personal device's node token drops
-its owner. Upgrading again does not restore the owner: the device stays a
-shared node. To restore it, an administrator removes its node role, and the
-owner enrolls the device again from the app.
+An older Gateway may retain the owner marker when rotating a node token but
+still treat the device as shared. Reissuing the token without its owner can
+erase the marker. Upgrading again does not reconstruct missing ownership. If
+ownership was lost or cannot be verified, an administrator removes the node
+role and the owner enrolls the device again from the app.
 
 ### Who a personal device is protected from
 
@@ -168,6 +169,9 @@ who do not trust each other. These stay trusted, as described in the
 - The verified channel owner's `/pair` commands, which keep Gateway-wide
   pairing reach.
 - Anyone with access to the Gateway host or its state database.
+- Approved shared Macs that receive Gateway connection notifications. A
+  first-connection alert can show a personal device's name (or its node ID if
+  unnamed). That notice does not grant access to list or invoke the device.
 - Trusted plugins running in the Gateway.
 - Shared agents. A message from the device reaches an agent that other people
   may also operate.

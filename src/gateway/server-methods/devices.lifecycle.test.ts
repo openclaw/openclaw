@@ -96,6 +96,7 @@ it.each(
   expect(order).toEqual([...(denial === "service" ? ["service"] : []), "warn", "event", "respond"]);
   if (denial === "service") {
     expect(mutation).toHaveBeenCalledExactlyOnceWith({
+      permittedPersonalOwner: null,
       deviceId,
       role,
       callerScopes: ["operator.pairing"],
@@ -311,7 +312,9 @@ it("treats normalized device ids as self-owned for paired device removal", async
 
   await invokeDevice(opts);
 
-  expect(pairing.removePairedDevice).toHaveBeenCalledWith(" device-1 ");
+  expect(pairing.removePairedDevice).toHaveBeenCalledWith(" device-1 ", {
+    permittedPersonalOwner: null,
+  });
   expectDeviceSuccess(opts, { deviceId: "device-1", removedAtMs: 123 });
 });
 
@@ -356,6 +359,7 @@ it.each(["shared", "self"] as const)("revokes normalized tokens for %s callers",
     deviceId: " device-1 ",
     role,
     callerScopes: shared ? [] : ["operator.pairing"],
+    permittedPersonalOwner: null,
   });
   expectDeviceSuccess(opts, { deviceId: "device-1", role: "operator", revokedAtMs: 456 });
   if (shared) {
@@ -402,6 +406,7 @@ it.each(["shared", "self", "admin"] as const)(
         role,
         scopes,
         callerScopes: scopes,
+        permittedPersonalOwner: null,
       });
     }
     if (mode === "shared") {
@@ -502,6 +507,7 @@ it("rejects rotating a token for a role that was never approved", async () => {
     role: "node",
     scopes: undefined,
     callerScopes: undefined,
+    permittedPersonalOwner: undefined,
   });
   expect(opts.context.disconnectClientsForDevice).not.toHaveBeenCalled();
   expectDeviceError(opts, "device token rotation denied");

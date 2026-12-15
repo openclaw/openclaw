@@ -6,7 +6,6 @@ import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registr
 import { getRuntimeConfig } from "../config/io.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { markGatewaySuspendExiting } from "../infra/gateway-suspend-coordinator.js";
-import { commitPresence, upsertPresence } from "../infra/system-presence.js";
 import { stopGatewayDiagnosticHeartbeat } from "../logging/diagnostic.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import type { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -30,6 +29,7 @@ import { retireDeviceTokenClients } from "./device-token-client-lifecycle.js";
 import { publishHooksTokenEnvKey } from "./hooks.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import { startNodeConnectionNotifications } from "./node-connection-notifications.js";
+import { createNodeLifecyclePresence } from "./node-lifecycle-presence.js";
 import { waitForNodeWorkerSupervisor } from "./node-registry-private.js";
 import { clearNodeWakeState } from "./node-wake-state.js";
 import { measureGatewayCloseStep } from "./restart-trace.js";
@@ -110,6 +110,7 @@ export async function prepareGatewayLifecycle(params: {
   const nodeDesktopServiceRef: {
     current?: import("./desktop/node-source.js").NodeDesktopService;
   } = {};
+  const nodePresence = createNodeLifecyclePresence(runtime.publishPresence);
   const { createGatewayNodeSessionRuntime } = await import("./server-node-session-runtime.js");
   const { nodeWorkerSupervisorTransport, closeHostStats, ...nodeRuntime } =
     createGatewayNodeSessionRuntime({
@@ -127,9 +128,7 @@ export async function prepareGatewayLifecycle(params: {
       },
       onPairingInvalidated: ({ nodeId, connId }) => {
         void nodeDesktopServiceRef.current?.stopNode(nodeId);
-        upsertPresence(nodeId, { reason: "disconnect" });
-        commitPresence(nodeId, connId);
-        runtime.publishPresence();
+        nodePresence.disconnected(nodeId, connId);
         removeRemoteNodeInfoForConnection(nodeId, connId);
       },
       onPairingGenerationChanged: ({ nodeId }) => {
@@ -168,27 +167,7 @@ export async function prepareGatewayLifecycle(params: {
       retireDeviceTokenClients(context, deviceId, roles, "device-token-rotated");
     },
     onNodeConnected: (session) => {
-      upsertPresence(
-        session.nodeId,
-        {
-          connectionId: session.connId,
-          host: session.displayName ?? session.clientId ?? session.nodeId,
-          clientId: session.clientId,
-          ip: session.remoteIp,
-          version: session.version,
-          platform: session.platform,
-          deviceFamily: session.deviceFamily,
-          modelIdentifier: session.modelIdentifier,
-          mode: session.clientMode,
-          deviceId: session.nodeId,
-          roles: ["node"],
-          scopes: [],
-          instanceId: session.nodeId,
-          reason: "connect",
-        },
-        { pending: false },
-      );
-      runtime.publishPresence();
+      nodePresence.connected(session);
       recordRemoteNodeInfo({
         nodeId: session.nodeId,
         connId: session.connId,
@@ -200,9 +179,8 @@ export async function prepareGatewayLifecycle(params: {
         pairingGeneration: session.pairingGeneration,
       });
     },
-    onNodeDisconnected: (nodeId) => {
-      upsertPresence(nodeId, { reason: "disconnect" });
-      runtime.publishPresence();
+    onNodeDisconnected: (nodeId, _reason, connId) => {
+      nodePresence.disconnected(nodeId, connId);
       removeRemoteNodeInfo(nodeId);
       nodeUnsubscribeAll(nodeId);
       clearNodeWakeState(nodeId);

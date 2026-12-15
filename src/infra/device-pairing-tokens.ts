@@ -92,6 +92,7 @@ export async function rotateDeviceToken(params: {
   deviceId: string;
   role: string;
   scopes?: string[];
+  permittedPersonalOwner?: string | null;
   callerScopes?: readonly string[];
   baseDir?: string;
 }): Promise<RotateDeviceTokenResult> {
@@ -106,6 +107,7 @@ export async function revokeDeviceToken(params: {
   deviceId: string;
   role: string;
   expectedIdentity?: PairedDeviceTokenIdentity;
+  permittedPersonalOwner?: string | null;
   callerScopes?: readonly string[];
   baseDir?: string;
   onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;

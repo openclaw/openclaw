@@ -21,10 +21,9 @@ import {
   type SerializedEventPayload,
 } from "./node-registry.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
-import {
-  personalNodeSubscriptionId,
-  type SessionEventSubscriberRegistry,
-  type SessionMessageSubscriberRegistry,
+import type {
+  SessionEventSubscriberRegistry,
+  SessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 
 export type NodeSessionReadPrincipal = (
@@ -186,9 +185,6 @@ export function createGatewayNodeSessionRuntime(params: {
 
   function unsubscribeAll(nodeId: string, pairingGeneration?: string) {
     const normalizedNodeId = nodeId.trim();
-    params.sessionMessageSubscribers.unsubscribeObserver(
-      personalNodeSubscriptionId(normalizedNodeId),
-    );
     const nodeEntry = nodeSubscriptionIndex.get(normalizedNodeId);
     if (
       !nodeEntry ||
@@ -423,6 +419,7 @@ export function createGatewayNodeSessionRuntime(params: {
           params.resolveCurrentPairingState ?? resolveCurrentPairedDeviceNodeBinding,
         isPairingStateCurrent: params.isPairingStateCurrent ?? isPairedDeviceNodeBindingCurrent,
         onPairingInvalidated: params.onPairingInvalidated,
+        onPersonalNodeRetired: params.sessionMessageSubscribers.unsubscribePersonalNode,
         onDesktopAvailabilityChanged: (nodeId) => {
           params.broadcast(
             GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,

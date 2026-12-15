@@ -2,6 +2,7 @@ import type { NodeHostStats } from "../shared/node-host-stats.js";
 import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
+import { permitsDeviceManagementTarget } from "./device-pairing-access.js";
 import type { NodePairingPendingSnapshot } from "./device-pairing-admission.types.js";
 import { devicePairingMutation } from "./device-pairing-dispatch.worker.js";
 import {
@@ -139,6 +140,7 @@ export const nodePairingOperations = {
         requestId: string;
         callerScopes?: readonly string[];
         initialOnly?: boolean;
+        permittedPersonalOwner?: string | null;
         nowMs: number;
       },
       { database, recordNodeApproval },
@@ -149,7 +151,12 @@ export const nodePairingOperations = {
           (entry) => entry.pendingNodeSurface?.requestId === requestId,
         );
         const pending = device?.pendingNodeSurface;
-        if (!device || !pending || (input.initialOnly && device.nodeSurface)) {
+        if (
+          !device ||
+          !pending ||
+          !permitsDeviceManagementTarget(device, input.permittedPersonalOwner) ||
+          (input.initialOnly && device.nodeSurface)
+        ) {
           return { value: null, persist: false };
         }
         requestDevicePairingMutationAdmission({
@@ -219,33 +226,45 @@ export const nodePairingOperations = {
       });
     },
   ),
-  "node.reject": devicePairingMutation((input: { requestId: string }, { database }) => {
-    const { requestId } = input;
-    return mutatePairedDevices(database, (paired) => {
-      const device = Object.values(paired).find(
-        (entry) => entry.pendingNodeSurface?.requestId === requestId,
-      );
-      const pending = device?.pendingNodeSurface;
-      if (!device || !pending) {
-        return { value: null, persist: false };
-      }
-      requestDevicePairingMutationAdmission({
-        kind: "node-pending",
-        ...toPendingSnapshot(device, pending),
+  "node.reject": devicePairingMutation(
+    (input: { requestId: string; permittedPersonalOwner?: string | null }, { database }) => {
+      const { requestId } = input;
+      return mutatePairedDevices(database, (paired) => {
+        const device = Object.values(paired).find(
+          (entry) => entry.pendingNodeSurface?.requestId === requestId,
+        );
+        const pending = device?.pendingNodeSurface;
+        if (
+          !device ||
+          !pending ||
+          !permitsDeviceManagementTarget(device, input.permittedPersonalOwner)
+        ) {
+          return { value: null, persist: false };
+        }
+        requestDevicePairingMutationAdmission({
+          kind: "node-pending",
+          ...toPendingSnapshot(device, pending),
+        });
+        delete device.pendingNodeSurface;
+        return { value: { requestId, nodeId: device.deviceId }, persist: true };
       });
-      delete device.pendingNodeSurface;
-      return { value: { requestId, nodeId: device.deviceId }, persist: true };
-    });
-  }),
+    },
+  ),
   "node.rename": devicePairingMutation(
-    (input: { nodeId: string; displayName: string }, { database }) => {
+    (
+      input: { nodeId: string; displayName: string; permittedPersonalOwner?: string | null },
+      { database },
+    ) => {
       const displayName = input.displayName.trim();
       if (!displayName) {
         throw new Error("displayName required");
       }
       return mutatePairedDevices(database, (paired) => {
         const device = paired[input.nodeId.trim()];
-        if (!device?.nodeSurface) {
+        if (
+          !device?.nodeSurface ||
+          !permitsDeviceManagementTarget(device, input.permittedPersonalOwner)
+        ) {
           return { value: null, persist: false };
         }
         requestDevicePairingMutationAdmission({

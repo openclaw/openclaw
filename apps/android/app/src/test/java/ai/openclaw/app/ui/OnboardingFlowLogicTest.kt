@@ -314,6 +314,27 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun personalPermissionsCompletionWaitsForOperatorReconnect() {
+    val pending = GatewayNodeCapabilityApproval.PendingApproval("capabilities")
+    for (operatorConnected in listOf(false, true)) {
+      val ready = canFinishOnboarding(isConnected = operatorConnected, isNodeConnected = true, nodeCapabilityApproval = pending, isPersonalNode = true)
+      assertEquals(!operatorConnected, permissionContinueNeedsRecovery(ready = ready, requiresNodeApprovalAfterApply = true, nodeCapabilityApproval = pending, isPersonalNode = true))
+    }
+  }
+
+  @Test
+  fun permissionsRecoverAfterDisconnectClearsPersonalClassification() {
+    assertTrue(
+      permissionContinueNeedsRecovery(
+        ready = false,
+        requiresNodeApprovalAfterApply = false,
+        nodeCapabilityApproval = GatewayNodeCapabilityApproval.Loading,
+        isPersonalNode = false,
+      ),
+    )
+  }
+
+  @Test
   fun personalNodeCanEnterChatWithoutApprovingCommands() {
     val pending = GatewayNodeCapabilityApproval.PendingApproval("capabilities")
     assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = pending, isPersonalNode = true))
@@ -322,7 +343,7 @@ class OnboardingFlowLogicTest {
     assertTrue(nodeCapabilityApprovalNeedsUserAction(pending))
     assertEquals(OnboardingStep.Permissions, gatewayPairingContinueDestination(ready = true, nodeCapabilityApproval = pending))
     assertTrue(nodeApprovalShouldAutoContinue(step = OnboardingStep.NodeApproval, ready = true, nodeCapabilityApproval = pending, autoContinueEnabled = true, isPersonalNode = true))
-    assertFalse(permissionContinueNeedsNodeApproval(ready = true, requiresNodeApprovalAfterApply = true, nodeCapabilityApproval = pending, isPersonalNode = true))
+    assertFalse(permissionContinueNeedsRecovery(ready = true, requiresNodeApprovalAfterApply = true, nodeCapabilityApproval = pending, isPersonalNode = true))
   }
 
   @Test
@@ -493,7 +514,7 @@ class OnboardingFlowLogicTest {
     ).forEach { case ->
       assertBoolean(
         case.expected,
-        permissionContinueNeedsNodeApproval(
+        permissionContinueNeedsRecovery(
           ready = case.ready,
           requiresNodeApprovalAfterApply = case.requiresApproval,
           nodeCapabilityApproval = case.approval,

@@ -18,3 +18,22 @@ export function preparePairedDeviceAccessPatch(
   }
   return patch;
 }
+
+export type DeviceManagementOptions = {
+  baseDir?: string;
+  permittedPersonalOwner?: string | null;
+};
+
+export function permitsDeviceManagementTarget(
+  device: Pick<PairedDevice, "tokens"> | null | undefined,
+  permittedPersonalOwner: string | null | undefined,
+): boolean {
+  const owner = device?.tokens?.node?.person?.profileId;
+  return permittedPersonalOwner === undefined || !owner || owner === permittedPersonalOwner;
+}
+
+export function resolveDeviceManagementOptions(
+  options?: string | DeviceManagementOptions,
+): DeviceManagementOptions {
+  return typeof options === "string" ? { baseDir: options } : (options ?? {});
+}

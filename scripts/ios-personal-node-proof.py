@@ -2,12 +2,15 @@
 """Run the installed iPhone app's enrollment and deep links against Gateway handlers."""
 
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -38,6 +41,19 @@ def verify_test_result(result, simulator, identifier):
     devices = details.get("devices", [])
     apple.require(len(devices) == 1 and devices[0].get("deviceId") == simulator,
                   "Native test details used an unexpected device")
+
+
+def verify_capture(image):
+    with tempfile.TemporaryDirectory(prefix=".capture-decode-", dir=image.parent) as scratch:
+        decoded = Path(scratch) / "capture.jpg"
+        apple.run(["sips", "-s", "format", "jpeg", str(image), "--out", str(decoded)], capture=True)
+        properties = apple.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(decoded)], capture=True)
+        width = re.search(r"pixelWidth:\s*(\d+)", properties)
+        height = re.search(r"pixelHeight:\s*(\d+)", properties)
+        apple.require(width is not None and height is not None
+                      and int(width.group(1)) >= 393 and int(height.group(1)) >= 852,
+                      "Capture is smaller than the authored iPhone window")
+        return {"width": int(width.group(1)), "height": int(height.group(1))}
 
 
 def main(simulator):
@@ -108,6 +124,15 @@ def main(simulator):
                 "nonce": nonce, "source": source, "simulator": simulator,
                 "outcome": "personal-enrollment", "platform": "ios",
             }, "Missing or mismatched native receipt")
+            captures = []
+            for name in ["keyless-confirmation", "explicit-confirmation", "denied-confirmation"]:
+                capture = (containers["data"] / "Library/Application Support"
+                           / f"personal-node-{nonce}-{name}.png")
+                dimensions = verify_capture(capture)
+                image = capture.read_bytes()
+                apple.require(image.startswith(b"\x89PNG\r\n\x1a\n"), "Native capture is not PNG")
+                (directory / f"{name}.png").write_bytes(image)
+                captures.append({"name": name, "sha256": hashlib.sha256(image).hexdigest(), **dimensions})
             temporary = directory / "native-result.tmp"
             temporary.write_text(json.dumps(receipt))
             temporary.replace(directory / "native-result.json")
@@ -118,6 +143,7 @@ def main(simulator):
             (directory / "source.json").write_text(json.dumps({
                 "source": source, "simulator": simulator, "bundleID": built_identity[0],
                 "executableSHA256": built_identity[1],
+                "captures": captures,
             }))
             print(f"PERSONAL_NODE passed source={source} evidence={directory}")
         finally:

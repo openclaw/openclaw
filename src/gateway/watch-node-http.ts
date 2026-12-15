@@ -125,7 +125,7 @@ type WatchNodeHttpRuntimeOptions = {
   rateLimiter?: AuthRateLimiter;
   nodeReapprovalCoordinator?: NodeReapprovalCoordinator;
   onNodeConnected?: (session: NodeSession) => void;
-  onNodeDisconnected?: (nodeId: string, reason: string) => void;
+  onNodeDisconnected?: (nodeId: string, reason: string, connId: string) => void;
   onDeviceTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
   onError?: (message: string, error: unknown) => void;
   now?: () => number;
@@ -245,7 +245,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
     if (disconnectedNodeId) {
       const disconnectedAtMs = now();
       try {
-        options.onNodeDisconnected?.(disconnectedNodeId, reason);
+        options.onNodeDisconnected?.(disconnectedNodeId, reason, session.connId);
       } catch (error) {
         options.onError?.("watch node disconnect cleanup failed", error);
       }

@@ -457,6 +457,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   };
 
 export type GatewayRequestOptions = {
+  personalNodeSubscriptionOwner?: import("../server/ws-types.js").GatewayWsClient;
   expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   acceptsSerializedJson?: boolean;
   acceptsDeflatedSegments?: boolean;

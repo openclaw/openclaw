@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
+import {
+  resolveDeviceManagementOptions,
+  type DeviceManagementOptions,
+} from "./device-pairing-access.js";
 import type { NodePairingPendingSnapshot } from "./device-pairing-admission.types.js";
 import type { NodePairingGeneration } from "./device-pairing-identity.js";
 import {
@@ -210,6 +214,7 @@ export async function approveNodePairing(
   options: {
     callerScopes?: readonly string[];
     initialOnly?: boolean;
+    permittedPersonalOwner?: string | null;
     isApprovalCurrent?: () => boolean;
     onApproved?: (approval: NonNullable<DevicePairingCommitReceipt["nodeApproval"]>) => void;
   },
@@ -222,6 +227,7 @@ export async function approveNodePairing(
         requestId,
         callerScopes: options.callerScopes,
         initialOnly: options.initialOnly,
+        permittedPersonalOwner: options.permittedPersonalOwner,
         nowMs: Date.now(),
       },
     },
@@ -259,9 +265,13 @@ export async function approveNodePairing(
 
 export function rejectNodePairing(
   requestId: string,
-  baseDir?: string,
+  options?: string | DeviceManagementOptions,
 ): Promise<{ requestId: string; nodeId: string } | null> {
-  return executeDevicePairingMutation({ type: "node.reject", input: { requestId } }, { baseDir });
+  const { baseDir, permittedPersonalOwner } = resolveDeviceManagementOptions(options);
+  return executeDevicePairingMutation(
+    { type: "node.reject", input: { requestId, permittedPersonalOwner } },
+    { baseDir },
+  );
 }
 
 export async function getPendingNodePairing(
@@ -328,10 +338,11 @@ export function rebindPersonalNodeOwners(params: {
 export function renamePairedNode(
   nodeId: string,
   displayName: string,
-  baseDir?: string,
+  options?: string | DeviceManagementOptions,
 ): Promise<PairedDeviceNode | null> {
+  const { baseDir, permittedPersonalOwner } = resolveDeviceManagementOptions(options);
   return executeDevicePairingMutation(
-    { type: "node.rename", input: { nodeId, displayName } },
+    { type: "node.rename", input: { nodeId, displayName, permittedPersonalOwner } },
     { baseDir },
   );
 }

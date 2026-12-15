@@ -5,6 +5,12 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { approveBootstrapDevicePairing, approveDevicePairing } from "./device-pairing-approval.js";
 import { withDevicePairingLock } from "./device-pairing-lock.js";
+import {
+  approveNodePairing,
+  rejectNodePairing,
+  requestNodePairing,
+  renamePairedNode,
+} from "./device-pairing-node.js";
 import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
@@ -12,7 +18,15 @@ import {
   rotateDeviceToken,
   verifyDeviceToken,
 } from "./device-pairing-tokens.js";
-import { getPairedDevice, listDevicePairing, requestDevicePairing } from "./device-pairing.js";
+import {
+  getPairedDevice,
+  listDevicePairing,
+  rejectDevicePairing,
+  removePairedDevice,
+  removePairedDeviceRole,
+  requestDevicePairing,
+  updatePairedDeviceMetadata,
+} from "./device-pairing.js";
 
 const roots = createSuiteTempRootTracker({ prefix: "openclaw-pairing-approval-policy-" });
 const operator = { deviceId: "browser", role: "operator", scopes: ["operator.read"] };
@@ -200,3 +214,80 @@ it.each([
     ]);
   },
 );
+
+it("applies personal ownership to management of the device's operator token", async () => {
+  const baseDir = await roots.make();
+  const target = { baseDir, deviceId: owner.deviceId, role: "operator", callerScopes };
+  const initial = await requestNode(baseDir, { role: "operator", scopes: callerScopes });
+  assert(
+    (await approveDevicePairing(initial.request.requestId, { callerScopes }, baseDir))?.status ===
+      "approved",
+  );
+  const enrollment = await requestNode(baseDir);
+  assert(
+    (
+      await approveDevicePairing(
+        enrollment.request.requestId,
+        { callerScopes, personalNode: owner },
+        baseDir,
+      )
+    )?.status === "approved",
+  );
+
+  const before = await getPairedDevice(target.deviceId, baseDir);
+  for (const permittedPersonalOwner of [null, "other-person"]) {
+    const input = { ...target, permittedPersonalOwner };
+    const denied = { ok: false, reason: "personal-node-owner-mismatch" };
+    expect(await rotateDeviceToken(input)).toEqual(denied);
+    expect(await revokeDeviceToken(input)).toEqual(denied);
+  }
+  expect(await getPairedDevice(target.deviceId, baseDir)).toEqual(before);
+  const own = { ...target, permittedPersonalOwner: owner.profileId };
+  expect(await rotateDeviceToken(own)).toMatchObject({ ok: true });
+  expect(await revokeDeviceToken(own)).toMatchObject({ ok: true });
+});
+
+it("keeps out-of-reach device and pending node rows unchanged and allows their owner to manage them", async () => {
+  const baseDir = await roots.make();
+  const { deviceId } = owner;
+  const initial = await requestNode(baseDir);
+  assert(
+    (await approveDevicePairing(initial.request.requestId, { personalNode: owner }, baseDir))
+      ?.status === "approved",
+  );
+  const own = { permittedPersonalOwner: owner.profileId, baseDir };
+  const other = { permittedPersonalOwner: "other-person", baseDir };
+  const node = await requestNodePairing({ nodeId: deviceId, displayName: "Test phone" }, baseDir);
+  const scopes = ["operator.pairing"];
+  await expect(
+    approveNodePairing(node.request.requestId, { ...other, callerScopes: scopes }, baseDir),
+  ).resolves.toBeNull();
+  await expect(rejectNodePairing(node.request.requestId, other)).resolves.toBeNull();
+  await expect(
+    approveNodePairing(node.request.requestId, { ...own, callerScopes: scopes }, baseDir),
+  ).resolves.toMatchObject({ node: { nodeId: deviceId } });
+  const upgrade = await requestNode(baseDir, { role: "operator", scopes: callerScopes });
+  const before = await listDevicePairing(baseDir);
+  await expect(rejectDevicePairing(upgrade.request.requestId, other)).resolves.toBeNull();
+  await expect(renamePairedNode(deviceId, "Other", other)).resolves.toBeNull();
+  await expect(
+    updatePairedDeviceMetadata(deviceId, { operatorLabel: "Other" }, other),
+  ).resolves.toBe(false);
+  await expect(
+    withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, () =>
+      removePairedDeviceRole({ deviceId, permittedPersonalOwner: other.permittedPersonalOwner }),
+    ),
+  ).resolves.toBeNull();
+  await expect(removePairedDevice(deviceId, other)).resolves.toBeNull();
+  expect(await listDevicePairing(baseDir)).toEqual(before);
+  await expect(rejectDevicePairing(upgrade.request.requestId, own)).resolves.toMatchObject({
+    deviceId,
+  });
+  await expect(renamePairedNode(deviceId, "My phone", own)).resolves.toMatchObject({
+    displayName: "My phone",
+  });
+  await expect(updatePairedDeviceMetadata(deviceId, { operatorLabel: "Home" }, own)).resolves.toBe(
+    true,
+  );
+  await expect(removePairedDevice(deviceId, own)).resolves.toEqual({ deviceId });
+});

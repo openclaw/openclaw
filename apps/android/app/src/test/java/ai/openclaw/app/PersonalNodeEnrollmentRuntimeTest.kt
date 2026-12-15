@@ -2,7 +2,9 @@ package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.ui.OnboardingStep
 import ai.openclaw.app.ui.canFinishOnboarding
+import ai.openclaw.app.ui.continueOnboardingFromPermissions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -40,11 +42,19 @@ class PersonalNodeEnrollmentRuntimeTest {
   @Test
   fun dropsPersonalFlagOnDisconnectAndReconnectWithoutHelloFact() = verifyEnrollment(nodeFirst = false, reconnectAsShared = true)
 
+  @Test
+  fun personalPermissionsRecoverWhileOnlyOperatorReconnects() = verifyEnrollment(nodeFirst = false, reconnectOperator = true)
+
+  @Test
+  fun permissionsRecoverAfterBothConnectionsDropAndPersonalFlagClears() = verifyEnrollment(nodeFirst = false, disconnectBoth = true)
+
   private fun verifyEnrollment(
     nodeFirst: Boolean,
     advertised: Boolean = true,
     accepted: Boolean = true,
     reconnectAsShared: Boolean = false,
+    reconnectOperator: Boolean = false,
+    disconnectBoth: Boolean = false,
   ) = runBlocking {
     val app = RuntimeEnvironment.getApplication()
     app
@@ -58,6 +68,10 @@ class PersonalNodeEnrollmentRuntimeTest {
     val approved = AtomicBoolean()
     val nodeAccepted = AtomicBoolean()
     val personalHello = AtomicBoolean(true)
+    val holdOperatorHello = AtomicBoolean(false)
+    val releaseOperatorHello = CompletableDeferred<Unit>()
+    val holdNodeHello = AtomicBoolean(false)
+    val releaseNodeHello = CompletableDeferred<Unit>()
     val requests = CopyOnWriteArrayList<GatewayWireRequest>()
     val operatorReady = CompletableDeferred<Unit>()
     val nodeRejected = CompletableDeferred<Unit>()
@@ -74,6 +88,7 @@ class PersonalNodeEnrollmentRuntimeTest {
                   .getValue("role")
                   .jsonPrimitive.content
               if (role == "operator") {
+                if (holdOperatorHello.get()) releaseOperatorHello.await()
                 if (nodeFirst) {
                   nodeRejected.await()
                   await { ReflectionHelpers.getField<GatewayConnectionProblem?>(runtime, "nodeConnectionProblem")?.requestId == requestId }
@@ -81,6 +96,7 @@ class PersonalNodeEnrollmentRuntimeTest {
                 val methods = if (advertised) "\"agents.list\",\"device.pair.approvePersonal\"" else "\"agents.list\""
                 request.reply("""{"server":{"host":"Personal node proof"},"features":{"methods":[$methods]},"auth":{"role":"operator","scopes":["operator.read","operator.write"]}}""")
               } else if (approved.get()) {
+                if (holdNodeHello.get()) releaseNodeHello.await()
                 nodeAccepted.set(true)
                 val personal = if (personalHello.get()) ",\"personalNode\":true" else ""
                 request.reply("""{"server":{"host":"Personal node proof"},"auth":{"role":"node","scopes":[]$personal}}""")
@@ -182,6 +198,53 @@ class PersonalNodeEnrollmentRuntimeTest {
       } else {
         assertEquals(1, connects.count { it.params["role"]?.jsonPrimitive?.content == "node" })
       }
+      if (reconnectOperator || disconnectBoth) {
+        val nodeConnects = requests.count { it.method == "connect" && it.params["role"]?.jsonPrimitive?.content == "node" }
+        holdOperatorHello.set(true)
+        holdNodeHello.set(disconnectBoth)
+        requests.last { it.method == "connect" && it.params["role"]?.jsonPrimitive?.content == "operator" }.socket.close(1000, "operator reconnect fixture")
+        if (disconnectBoth) {
+          requests.last { it.method == "connect" && it.params["role"]?.jsonPrimitive?.content == "node" }.socket.close(1000, "node reconnect fixture")
+        }
+        await {
+          !runtime.gatewayConnectionDisplay.value.isConnected &&
+            runtime.nodeConnected.value == !disconnectBoth && runtime.nodeIsPersonal.value == !disconnectBoth
+        }
+        var refreshes = 0
+
+        fun continuePermissions(): OnboardingStep? =
+          continueOnboardingFromPermissions(
+            transportReady = runtime.gatewayConnectionDisplay.value.isConnected && runtime.nodeConnected.value,
+            ready =
+              canFinishOnboarding(
+                isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
+                isNodeConnected = runtime.nodeConnected.value,
+                nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+                isPersonalNode = runtime.nodeIsPersonal.value,
+              ),
+            requiresNodeApprovalAfterApply = false,
+            nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+            isPersonalNode = runtime.nodeIsPersonal.value,
+            refreshNodeApproval = { runtime.refreshNodesDevices() },
+            refreshGatewayConnection = {
+              refreshes += 1
+              runtime.refreshGatewayConnection()
+            },
+            completeOnboarding = { prefs.setOnboardingCompleted(true) },
+          )
+        assertEquals(OnboardingStep.Recovery, continuePermissions())
+        assertFalse(prefs.onboardingCompleted.value)
+        assertFalse(app.getSharedPreferences("openclaw.node", 0).getBoolean("onboarding.completed", false))
+        assertEquals(0, refreshes)
+        releaseOperatorHello.complete(Unit)
+        releaseNodeHello.complete(Unit)
+        await { runtime.gatewayConnectionDisplay.value.isConnected && runtime.nodeConnected.value && runtime.nodeIsPersonal.value }
+        assertEquals(null, continuePermissions())
+        assertTrue(prefs.onboardingCompleted.value)
+        assertTrue(app.getSharedPreferences("openclaw.node", 0).getBoolean("onboarding.completed", false))
+        assertEquals(0, refreshes)
+        assertEquals(nodeConnects + if (disconnectBoth) 1 else 0, requests.count { it.method == "connect" && it.params["role"]?.jsonPrimitive?.content == "node" })
+      }
       if (reconnectAsShared) {
         runtime.disconnect()
         await { !runtime.nodeConnected.value }
@@ -201,6 +264,8 @@ class PersonalNodeEnrollmentRuntimeTest {
         )
       }
     } finally {
+      releaseNodeHello.complete(Unit)
+      releaseOperatorHello.complete(Unit)
       operatorReady.complete(Unit)
       nodeRejected.complete(Unit)
       closeNodeRuntimeTestFixture(runtime)
