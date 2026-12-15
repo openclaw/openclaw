@@ -1,3 +1,4 @@
+import { normalizeProviderIdForAuth } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
@@ -28,7 +29,11 @@ export function assertAuthProfileProviderMatches(
   requestedProvider: string | undefined,
 ): void {
   const provider = normalizeOptionalString(storedProvider);
-  if (provider && requestedProvider && provider !== requestedProvider.trim()) {
+  if (
+    provider &&
+    requestedProvider &&
+    normalizeProviderIdForAuth(provider) !== normalizeProviderIdForAuth(requestedProvider)
+  ) {
     throw new Error(
       `Auth profile "${profileId}" provider mismatch. Select the existing profile or use a new ID`,
     );

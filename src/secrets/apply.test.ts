@@ -963,6 +963,16 @@ describe("secrets apply", () => {
     },
   );
 
+  it("accepts equivalent provider IDs without changing the stored spelling", async () => {
+    await writeStore({ version: 1, profiles: { work: apiKey("original") } });
+    await apply(targetPlan(createAuthTarget("main", "work", "OpenAI")));
+    expect((await readAuthStore(fixture)).profiles.work).toEqual({
+      type: "api_key",
+      provider: "openai",
+      keyRef: OPENAI_API_KEY_ENV_REF,
+    });
+  });
+
   it("rejects a plan for another provider without changing the existing profile", async () => {
     const profiles = { work: apiKey("original") };
     await writeStore({ version: 1, profiles });

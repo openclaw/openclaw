@@ -14,6 +14,7 @@ import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { readPersistedSharedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
@@ -775,11 +776,12 @@ export async function runSecretsConfigureInteractive(
           : undefined;
 
       const provider = candidate.authProfileProvider;
-      const model =
+      const entry =
         provider && candidate.type === "auth-profiles.api_key.key"
-          ? snapshot.resolved.models?.providers?.[provider]
+          ? resolveMergedModelProviderEntry(snapshot.resolved, provider)
           : undefined;
-      const modelPath = `models.providers.${provider}.apiKey`;
+      const model = entry?.providerConfig;
+      const modelPath = `models.providers.${entry?.providerKey}.apiKey`;
       const modelRef =
         model && (model.auth === undefined || model.auth === "api-key")
           ? (selectedByPath.get(

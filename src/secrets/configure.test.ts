@@ -88,16 +88,24 @@ function selectField(path: string) {
 
 it.each([
   { provider: "mistral", auth: "api-key", literal: false, offered: true },
-  { provider: "mistral", auth: "api-key", literal: false, offered: true, pending: true },
+  {
+    provider: "mistral",
+    auth: "api-key",
+    literal: false,
+    offered: true,
+    pending: true,
+    modelKey: "Mistral",
+  },
   { provider: "other", auth: "api-key", literal: false, offered: false },
   { provider: "mistral", auth: "oauth", literal: false, offered: false },
   { provider: "mistral", auth: "api-key", literal: true, offered: false },
 ])(
   "offers a matching Models reference only for API keys: %o",
-  async ({ provider, auth, literal, offered, pending }) => {
+  async ({ provider, auth, literal, offered, pending, modelKey = "mistral" }) => {
+    const modelPath = `models.providers.${modelKey}.apiKey`;
     const ref = { source: "env", provider: "default", id: "TEST_MODEL_KEY" };
     const config = {
-      models: { providers: { mistral: { auth, apiKey: literal ? "literal" : ref } } },
+      models: { providers: { [modelKey]: { auth, apiKey: literal ? "literal" : ref } } },
     };
     mocks.io.mockReturnValue({
       readConfigFileSnapshotForWrite: async () => ({
@@ -110,16 +118,14 @@ it.each([
     });
     const next = { ...ref, id: "TEST_NEW_KEY" };
     if (pending) {
-      selectField("models.providers.mistral.apiKey");
+      selectField(modelPath);
       mocks.select.mockResolvedValueOnce("env");
       mocks.text.mockResolvedValueOnce(next.provider).mockResolvedValueOnce(next.id);
       mocks.confirm.mockResolvedValueOnce(true);
     }
     selectField("profiles.work.key");
     mocks.select.mockImplementationOnce(({ options }) => {
-      const reuse = options.find(({ label }: { label: string }) =>
-        label.includes("models.providers.mistral.apiKey"),
-      );
+      const reuse = options.find(({ label }: { label: string }) => label.includes(modelPath));
       expect(Boolean(reuse)).toBe(offered);
       return reuse?.value ?? Symbol("cancel");
     });
@@ -135,7 +141,7 @@ it.each([
       expect(plan.targets).toMatchObject(
         pending
           ? [
-              { path: "models.providers.mistral.apiKey", ref: next },
+              { path: modelPath, ref: next },
               { path: "profiles.work.key", ref: next },
             ]
           : [{ path: "profiles.work.key", ref }],
