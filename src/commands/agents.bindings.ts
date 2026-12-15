@@ -206,21 +206,23 @@ function buildChannelBinding(params: {
     } else if (plugin) {
       const accountConfig = { ...params.config, bindings: undefined };
       const accountIds = plugin.config.listAccountIds(accountConfig);
-      const hasWildcardTarget = params.unbindTargets?.has(
-        bindingTargetKey({ agentId: params.agentId, match: { ...match, accountId: "*" } }),
-      );
-      if (
-        accountIds.length > 1 ||
-        (hasWildcardTarget && plugin.config.listAccountIds(params.config).length > 1)
-      ) {
+      const ownsRoute = (id?: string) =>
+        params.unbindTargets?.has(
+          bindingTargetKey({ agentId: params.agentId, match: { ...match, accountId: id } }),
+        );
+      const soleAccount = accountIds[0];
+      if (accountIds.length > 1) {
         accountId = "*";
       } else if (plugin.meta.forceAccountBinding) {
         accountId = resolveChannelDefaultAccountId({ plugin, cfg: accountConfig, accountIds });
       } else if (
-        accountIds[0] !== DEFAULT_ACCOUNT_ID &&
-        !params.unbindTargets?.has(bindingTargetKey({ agentId: params.agentId, match }))
+        ownsRoute("*") &&
+        !(soleAccount && soleAccount !== DEFAULT_ACCOUNT_ID && ownsRoute(soleAccount)) &&
+        plugin.config.listAccountIds(params.config).length > 1
       ) {
-        accountId = accountIds[0];
+        accountId = "*";
+      } else if (soleAccount !== DEFAULT_ACCOUNT_ID && !ownsRoute()) {
+        accountId = soleAccount;
       }
     }
   }
@@ -258,7 +260,13 @@ export function parseBindingSpecs(params: {
   const specs = params.specs ?? [];
   const unbindTargets =
     params.operation === "unbind"
-      ? new Set(listRouteBindings(params.config).map(bindingTargetKey))
+      ? new Set(
+          listRouteBindings(params.config)
+            .filter(
+              ({ match }) => normalizeOptionalAccountId(match.accountId) !== DEFAULT_ACCOUNT_ID,
+            )
+            .map(bindingTargetKey),
+        )
       : undefined;
   const agentId = normalizeAgentId(params.agentId);
   let manifestChannelIds: Set<string> | undefined;

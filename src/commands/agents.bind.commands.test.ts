@@ -162,6 +162,43 @@ describe("agents bind/unbind commands", () => {
   });
 
   it.each([
+    {
+      initial: [],
+      bind: ["telegram:default", "telegram"],
+      keep: [route("telegram", "default", "ops")],
+    },
+    {
+      initial: [route("telegram", "old"), route("telegram", "*", "ops")],
+      bind: ["telegram"],
+      keep: [route("telegram", "old"), route("telegram", "*", "ops")],
+    },
+  ])("removes the newly bound account and preserves $keep", async ({ initial, bind, keep }) => {
+    const config = { agents: explicitAgents, channels: workChannel };
+    setConfig({ ...config, bindings: initial });
+    await update("bind", { agent: "ops", bind });
+    const bound = writeConfigFileMock.mock.lastCall?.[0];
+    assert.isDefined(bound);
+    expect(bound.bindings).toEqual([...keep, route("telegram", "work", "ops")]);
+    setConfig(bound);
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: keep });
+  });
+
+  it.each([{ bind: ["telegram:*", "telegram"] }, { bind: ["telegram", "telegram:*"] }])(
+    "resolves wildcard and inferred account independently for $bind",
+    async ({ bind }) => {
+      const config = { agents: explicitAgents, channels: workChannel };
+      const old = route("telegram", "old");
+      setConfig({
+        ...config,
+        bindings: [old, route("telegram", "*", "ops"), route("telegram", "work", "ops")],
+      });
+      await update("unbind", { agent: "ops", bind });
+      expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: [old] });
+    },
+  );
+
+  it.each([
     { keep: [route("telegram", "*", "ops")] },
     { keep: [route("telegram", "old"), route("telegram", "*")] },
     {
