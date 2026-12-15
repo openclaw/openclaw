@@ -1,3 +1,4 @@
+import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -9,6 +10,7 @@ import {
   hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
+  selectPendingRestartShellCalls,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -248,8 +250,22 @@ export function resolveStartupRestartMarker(
     inCrashWindow || parked
       ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
+  const retainedSource = retained?.requesterOperatorSource;
+  const recoverSavedChildSource =
+    savedMarker &&
+    !savedMarker.operatorSource &&
+    !selectPendingRestartShellCalls(selected, savedMarker)?.notice?.operatorSource &&
+    sameRunAsSnapshot &&
+    retained &&
+    retainedSource &&
+    retainedSource.kind !== "unavailable" &&
+    (!retained.taskRunId || retained.taskRunId === retained.runId) &&
+    savedMarker.sourceRunId === retained.runId &&
+    (selected.lifecycleRunId ?? selected.lastRunId) === retained.runId &&
+    (!selected.activeWriterRunId || selected.activeWriterRunId === retained.runId) &&
+    resolveSubagentChildAuthority(retained, selected).status === "verified";
   const marker =
-    savedMarker ??
+    (recoverSavedChildSource ? { ...savedMarker, operatorSource: retainedSource } : savedMarker) ??
     (parked ||
     (orphanedRun && (inCrashWindow || !skip)) ||
     (selected.mainRestartRecovery &&
