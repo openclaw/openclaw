@@ -25,7 +25,7 @@ import {
 } from "../infra/session-delivery-queue-recovery.js";
 import type { QueuedSessionDelivery } from "../infra/session-delivery-queue.records.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../infra/update-run-conversation-notice.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -44,6 +44,7 @@ import { recordLatestUpdateRestartSentinel } from "./server-update-sentinel.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { runStartupTasks, type StartupTask } from "./startup-tasks.js";
+import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
@@ -152,7 +153,6 @@ async function loadRestartSentinelStartupTask(params: {
   const sessionKey = payload.sessionKey?.trim();
   const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
-  let noticeMessage = updateRun ? renderUpdateRunSummary(updateRun) : message;
   const summary = summarizeRestartSentinel(payload);
 
   const run = async () => {
@@ -202,9 +202,6 @@ async function loadRestartSentinelStartupTask(params: {
       });
       if (updateRunId) {
         updateRun = await finalizeRestartUpdateRun(payload, true, noticeContext);
-        if (updateRun) {
-          noticeMessage = renderUpdateRunSummary(updateRun);
-        }
       }
     }
 
@@ -300,6 +297,13 @@ async function loadRestartSentinelStartupTask(params: {
       await clearRestartSentinelIfRevision(sentinelRevision, env);
       return { status: "ran" as const };
     }
+    const noticeMessage = updateRun
+      ? (renderUpdateRunNotice(
+          updateRun,
+          "finished",
+          resolveUpdateNoticeDetails(cfg, target.kind === "internal" ? "internal" : "channel"),
+        ) ?? message)
+      : message;
     const route = target.kind === "route" ? target.route : undefined;
     let noticeQueueId: string | undefined;
     let noticeQueueCreated = false;

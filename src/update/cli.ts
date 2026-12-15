@@ -490,7 +490,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         noService
           ? `OpenClaw ${record.after?.version} is prepared but not active: no Gateway service is installed. Start the Gateway with ${formatCliCommand("openclaw gateway run")}, or stop and rerun it if it is already running.`
           : !opts.restart
-            ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+            ? `OpenClaw ${record.after?.version} is ready. The OpenClaw launcher will try it the next time it starts the Gateway.`
             : followedActivation
               ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
               : expiredBeforeRestart

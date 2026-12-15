@@ -73,15 +73,16 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
   const servingSha = (await git("rev-parse", "HEAD")).stdout.trim();
   const prefix = resolvePrefix();
   const layout = nested ? ["lib", "node_modules", "openclaw"] : ["openclaw"];
-  let serving = path.join(prefix, "releases", "serving", ...layout);
-  await fs.mkdir(path.dirname(serving), { recursive: true });
-  await git("worktree", "add", "--detach", serving, servingSha);
-  serving = await fs.realpath(serving);
-  await fs.mkdir(path.join(serving, "dist"));
-  await fs.writeFile(
-    path.join(serving, "dist", "build-info.json"),
-    JSON.stringify({ version: servingVersion, commit: servingSha, buildId: "serving-build" }),
-  );
+  const worktree = async (dir: string, commit: string, buildId: string, version?: string) => {
+    await git("worktree", "add", "--detach", dir, commit);
+    const dist = path.join(dir, "dist");
+    await fs.mkdir(dist);
+    const info = { version, commit, buildId };
+    await fs.writeFile(path.join(dist, "build-info.json"), JSON.stringify(info));
+    return fs.realpath(dir);
+  };
+  const release = path.join(prefix, "releases", "serving", ...layout);
+  const serving = await worktree(release, servingSha, "serving-build", servingVersion);
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
   const binding = path.join(irohCrate, irohBinary);
@@ -102,17 +103,10 @@ async function selectedRelease({ nested = false, failBuild = false, native = fal
   await git("commit", "-m", "next release");
   const targetSha = (await git("rev-parse", "HEAD")).stdout.trim();
   await git("push", "origin", "HEAD:main");
-  let updater = path.join(root, "updater");
-  await git("worktree", "add", "--detach", updater, targetSha);
-  updater = await fs.realpath(updater);
+  const updater = await worktree(path.join(root, "updater"), targetSha, "updater-build");
   if (native) {
     await exec(node, ["build-iroh.cjs"], { cwd: updater });
   }
-  await fs.mkdir(path.join(updater, "dist"));
-  await fs.writeFile(
-    path.join(updater, "dist", "build-info.json"),
-    JSON.stringify({ commit: targetSha, buildId: "updater-build" }),
-  );
   if (nested) {
     const slot = path.join(prefix, ...layout);
     await fs.mkdir(path.dirname(slot), { recursive: true });
@@ -1166,9 +1160,7 @@ describe("preparing the selected Git release", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateAlias);
       const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
       await fs.writeFile(launcher, "// resident launcher fixture\n");
-      const slot = nested
-        ? path.join(prefix, "lib/node_modules/openclaw")
-        : path.join(prefix, "openclaw");
+      const slot = path.join(prefix, nested ? "lib/node_modules/openclaw" : "openclaw");
       if (!nested) {
         const current = path.relative(prefix, serving);
         await writeTrial({

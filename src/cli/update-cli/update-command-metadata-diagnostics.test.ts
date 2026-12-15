@@ -15,6 +15,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import * as installationIdentity from "../../update/installation-identity.js";
+import * as preflight from "../../update/preflight.js";
 import { resolvePrefix } from "../../update/store.js";
 import { expectGitMetadataPreview } from "../update-cli-invocation.test-support.js";
 import * as shared from "./shared.js";
@@ -427,12 +428,26 @@ it("previews a local SHA downgrade against the serving release on an untracked b
   const release = path.join(prefix, "releases", "serving", layout);
   await git(fixture.root, "worktree", "add", "--detach", release, "HEAD");
   fs.mkdirSync(path.join(release, "dist"));
-  fs.writeFileSync(
-    path.join(release, "dist/build-info.json"),
-    JSON.stringify({ version: "2026.10.1" }),
-  );
+  const commit = await git(fixture.root, "rev-parse", "HEAD");
+  const build = { version: "2026.11.1", commit };
+  fs.writeFileSync(path.join(release, "dist/build-info.json"), JSON.stringify(build));
   fs.mkdirSync(path.dirname(slot), { recursive: true });
   fs.symlinkSync(release, slot, "junction");
+  const refusal = new shared.UpdatePreMutationError("service-pins-release", "Pinned service");
+  vi.spyOn(preflight, "assertServiceUsesLauncher").mockRejectedValue(refusal);
   await updateCommand({ dryRun: true, json: true, restart: true, sha });
-  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
+  const preview = () => vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0];
+  expect(preview()).toMatchObject({ ...expected, currentVersion: build.version });
+  expect(preview()).toMatchObject({ failures: [{ reason: refusal.reason }] });
+  const canonical = path.join(prefix, "releases/serving/openclaw");
+  await git(fixture.root, "worktree", "move", release, canonical);
+  fs.symlinkSync(canonical, path.join(prefix, "openclaw"), "junction");
+  await git(fixture.root, ...gitIdentity, "tag", "-a", "v2026.11.1", "-m", "release", commit);
+  await git(fixture.root, "remote", "add", "origin", fixture.root);
+  await git(fixture.root, "tag", "v2026.9.3", sha);
+  await updateCommand({ dryRun: true, json: true, tag: "v2026.9.3" });
+  expect(preview()).toMatchObject({ failures: [{ reason: refusal.reason }] });
+  await updateCommand({ dryRun: true, json: true, tag: "v2026.11.1" });
+  expect(preview()).toMatchObject({ targetVersion: build.version, downgradeRisk: false });
+  expect(preview()).not.toHaveProperty("failures");
 });

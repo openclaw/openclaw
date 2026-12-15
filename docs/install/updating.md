@@ -43,8 +43,8 @@ An updater running from another worktree keeps the selected release as the
 current version and rollback target.
 For an older Git installation with releases under `node_modules` and no update
 receipt, pinning a different commit from a newer checkout with `openclaw update --sha <commit>`
-rebuilds the serving commit outside `node_modules` for rollback. The next Gateway
-start tries the requested commit.
+rebuilds the serving commit outside `node_modules` for rollback. The OpenClaw
+launcher tries the requested commit the next time it starts the Gateway.
 When OpenClaw runs under Bun, preparation uses Bun's production installer and
 keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
@@ -81,7 +81,10 @@ On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an insta
 release instead of the resident launcher, the update refuses before it builds or
 stages anything. Restore the launcher path shown in the error in the unit or its
 `ExecStart` drop-in, reload the same systemd manager, then retry. OpenClaw leaves
-your unit and drop-ins unchanged.
+your unit and drop-ins unchanged. If the unit is unloaded, OpenClaw cannot
+verify its effective command during this check. Before starting the service,
+check that `ExecStart` uses `openclaw-launcher.mjs`. Starting a release directly
+leaves the requested update pending.
 
 Outside an update trial, startup's ACP metadata scan skips agents whose stores
 are already refused. The affected agent remains unavailable, with its name and
@@ -138,7 +141,12 @@ not a current health check.
 
 An update requested in a chat can send one completion notice when the successor
 Gateway is ready. A run that finishes while the Gateway watches it can also send
-its completion notice. Startup does not send notices for older finished runs.
+its completion notice. Startup does not send notices for older finished runs. The
+notice gives the outcome. It includes a link only when more details are useful
+and the app has a usable address. Clean successes omit the link. In external
+channels, it reads **Open Updates**; in Control UI Chat, it points to
+**Settings → Updates**. Run `openclaw update status` on the Gateway host for
+terminal diagnostics.
 If no route is available, the result remains in `openclaw update status` and the
 Control UI; no notice retry is added.
 

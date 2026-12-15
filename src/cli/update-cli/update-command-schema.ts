@@ -9,9 +9,10 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { gitCommitPrefixesMatch } from "../../infra/git-commit.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../../infra/git-release-paths.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
+import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
@@ -68,6 +69,8 @@ import type {
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
+
+type GitReleasePreview = { sha?: string; version?: string };
 
 type UpdateDryRunFailure = {
   recoverySteps?: readonly UpdateRecoveryStep[];
@@ -143,16 +146,29 @@ export async function previewUpdateCommand(params: {
     const serving = preflight.gitPin ? await readGitPinInstallation(target.root, env) : null;
     if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
       const prefix = resolvePrefix(env);
-      const currentPin =
-        opts.sha &&
+      let currentPin = false;
+      if (
+        preflight.gitRelease?.sha &&
         serving?.version &&
-        gitCommitPrefixesMatch(opts.sha, (await readBuiltRuntimeCommit(serving.root)) ?? "") &&
-        (await readTrial(prefix))?.phase !== "pending";
+        (!opts.sha || (await readTrial(prefix))?.phase !== "pending")
+      ) {
+        const { gitTargetIsCurrent } = await import("../../update/target.js");
+        const slot = opts.sha ? servingGitReleaseSlot(prefix) : gitReleaseSlot(prefix);
+        currentPin =
+          readPackageReleaseSlotSync(slot)?.releaseRoot === serving.root &&
+          (await gitTargetIsCurrent(
+            { checkout: target.root, sha: preflight.gitRelease.sha },
+            await readBuiltRuntimeCommit(serving.root),
+            params.updateStepTimeoutMs,
+          ));
+      }
       try {
-        if (preflight.gitPin && !currentPin) {
-          await assertServiceUsesLauncher(prefix, env);
+        if (!currentPin) {
+          if (preflight.gitPin) {
+            await assertServiceUsesLauncher(prefix, env);
+          }
+          await assertNoLiveSlotSibling(gitReleaseSlot(prefix), env);
         }
-        await assertNoLiveSlotSibling(path.join(prefix, "openclaw"), env);
       } catch (error) {
         if (!(error instanceof UpdatePreMutationError)) {
           throw error;
@@ -246,7 +262,7 @@ export async function previewUpdateCommand(params: {
         : VERSION
       : (run?.before?.version ?? target.currentVersion);
     const targetVersion = preflight.gitPin
-      ? (preflight.releaseVersion ?? null)
+      ? (preflight.gitRelease?.version ?? null)
       : target.targetVersion;
     const targetVersionReason = targetVersion
       ? undefined
@@ -274,7 +290,7 @@ export async function previewUpdateCommand(params: {
       targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk: preflight.gitPin
-        ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
+        ? gitPinDowngradeRisk(currentVersion, targetVersion)
         : target.downgradeRisk,
       actions,
       notes,
@@ -375,7 +391,7 @@ export async function preflightUpdateCommandSchemas(params: {
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
       gitPin?: string;
-      releaseVersion?: string;
+      gitRelease?: GitReleasePreview;
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -405,7 +421,7 @@ export async function preflightUpdateCommandSchemas(params: {
     );
   }
   const gitPin = releaseTag ?? sha;
-  let releaseVersion: string | undefined;
+  let gitRelease: GitReleasePreview | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
@@ -477,7 +493,7 @@ export async function preflightUpdateCommandSchemas(params: {
                 : packageTargetSchemaVersions,
             };
       if (gitPin && "version" in target) {
-        releaseVersion = target.version;
+        gitRelease = target;
       }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
         preflightNotes.push(
@@ -615,7 +631,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightFailures,
     service,
     gitPin,
-    releaseVersion,
+    gitRelease,
   };
 }
 

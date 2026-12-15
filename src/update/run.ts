@@ -191,7 +191,6 @@ export async function prepareUpdate(params: {
         : new UpdatePreMutationError("no-target", `No update target: ${formatErrorMessage(error)}`);
     });
   let candidateRoot: string | undefined;
-  let trialTarget: string | undefined;
   let rollbackRoot: string | undefined;
   let layoutRebuilt = false;
   const selectsRollback = async (root: string) =>
@@ -573,7 +572,6 @@ export async function prepareUpdate(params: {
       await verifyServingRelease(serving);
       const releaseRoot = await publishStaging(staging);
       candidateRoot = releaseRoot;
-      trialTarget = path.relative(prefix, releaseRoot);
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -674,12 +672,15 @@ export async function prepareUpdate(params: {
       if (rollbackRoot && !(await selectsRollback(rollbackRoot))) {
         return await fail("release-selection-mismatch", "The build changed. Retry the update.");
       }
+      const trialTarget = path.relative(prefix, releaseRoot);
       const pending = { runId, previous, version, buildId, acceptCapabilities };
       let syncFailed = false;
+      candidateRoot = undefined;
       try {
         await createTrialPending({ ...pending, target: trialTarget }, prefix);
       } catch (error) {
         if ((await readTrial(prefix))?.target !== trialTarget) {
+          candidateRoot = releaseRoot;
           throw error;
         }
         syncFailed =
@@ -713,17 +714,16 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const retained = trialTarget && (await readTrial(prefix))?.target === trialTarget;
-      if (candidateRoot && !retained) {
-        await discardBuild(candidateRoot);
-      }
-      if (rollbackRoot && !layoutRebuilt) {
-        layoutRebuilt = await selectsRollback(rollbackRoot).catch(() => false);
-        if (!layoutRebuilt) {
-          await discardBuild(rollbackRoot);
-        }
-      }
       try {
+        if (candidateRoot) {
+          await discardBuild(candidateRoot);
+        }
+        if (rollbackRoot && !layoutRebuilt) {
+          layoutRebuilt = await selectsRollback(rollbackRoot).catch(() => false);
+          if (!layoutRebuilt) {
+            await discardBuild(rollbackRoot);
+          }
+        }
         await undoPinChannel?.();
       } finally {
         await lock.release().catch(() => undefined);

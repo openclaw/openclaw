@@ -243,15 +243,8 @@ it.each(["canonical", "nested", "historical"])(
       await selectNestedGitRelease();
     }
     const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
-    await expect(
-      runReleaseUpdateCli({
-        json: true,
-        restart: true,
-        runningRoot: root,
-        sha,
-        timeoutMs: 5_000,
-      }),
-    ).rejects.toThrow("refused for the test");
+    const request = { json: true, restart: true, runningRoot: root, sha, timeoutMs: 5_000 };
+    await expect(runReleaseUpdateCli(request)).rejects.toThrow("refused for the test");
     expect(discovery).toHaveBeenCalledOnce();
     expect(sent).toEqual([
       {
@@ -573,12 +566,11 @@ it.each(nextStartScenarios)(
       tag: VERSION,
       timeoutMs: 5_000,
     });
-    expect(
-      log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
-    ).toBe(!restart);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output.includes("The OpenClaw launcher will try it")).toBe(!restart);
     if (syncFailed) {
       expect(error).toHaveBeenCalledWith("Check update status first");
-      expect(log.mock.calls.flat().join("\n")).not.toContain("gateway run");
+      expect(output).not.toContain("gateway run");
       expect(sent).toEqual([]);
       expect(process.exitCode).toBe(1);
       return;
@@ -596,7 +588,7 @@ it.each(nextStartScenarios)(
       expect(log).toHaveBeenCalledWith(
         "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
       );
-      expect(log.mock.calls.flat().join("\n")).not.toContain("continues without the CLI");
+      expect(output).not.toContain("continues without the CLI");
       expect(sent).toEqual([expect.objectContaining({ method: "gateway.restart.request" })]);
     } else if (restart) {
       expect(log).toHaveBeenCalledWith(expect.stringContaining("continues without the CLI"));

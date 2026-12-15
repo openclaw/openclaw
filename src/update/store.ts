@@ -110,9 +110,9 @@ async function stagingLinks(staging: Staging) {
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  const source = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+  const raw = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
   // SAFETY: these files are written only by this module's own writers for the same type.
-  return source === undefined ? null : (JSON.parse(source) as T);
+  return raw === undefined ? null : (JSON.parse(raw) as T);
 }
 
 export async function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
