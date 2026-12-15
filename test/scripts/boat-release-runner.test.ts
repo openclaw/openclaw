@@ -37,9 +37,18 @@ if (args[0] === "actions" && args[1] === "register") {
   }
 }
 if (args[0] === "actions" && args[1] === "unregister" && process.env.FIXTURE_MODE === "unregister-failed") process.exit(1);
-if (args.includes("info")) console.log(JSON.stringify({sandbox: {id: "bx_owned", createdAt: process.env.FIXTURE_MODE === "changed-vm" ? "2000-01-01T00:00:00Z" : state.createdAt}}));
+if (args.includes("info")) {
+  if (process.env.FIXTURE_MODE === "info-signal") process.kill(process.pid, "SIGTERM");
+  if (state.deleted || process.env.FIXTURE_MODE.startsWith("info-")) {
+    if (process.env.FIXTURE_MODE === "info-malformed") { console.log("leakmark fixture-secret fixture-private-key not found (404)"); process.exit(1); }
+    console.log(JSON.stringify({event: process.env.FIXTURE_MODE === "info-event" ? "notice" : "error", code: process.env.FIXTURE_MODE === "info-auth" ? "forbidden" : "not_found", status: process.env.FIXTURE_MODE === "info-status" ? 403 : 404}));
+    process.exit(process.env.FIXTURE_MODE === "info-success" ? 0 : 1);
+  }
+  console.log(JSON.stringify({sandbox: {id: "bx_owned", createdAt: process.env.FIXTURE_MODE === "changed-vm" ? "2000-01-01T00:00:00Z" : state.createdAt}}));
+}
 const operation = {id: "bdop_" + "a".repeat(32), kind: "sandbox", targetId: "bx_owned", status: "completed", completedAt: new Date().toISOString()};
 if (args.includes("delete")) {
+  fs.writeFileSync(statePath, JSON.stringify({...state, deleted: true}));
   if (process.env.FIXTURE_MODE.startsWith("delete-")) operation.status = "pending";
   console.log(JSON.stringify({operation}));
 }
@@ -177,7 +186,7 @@ linuxRunnerTest("reports safe registration errors and retains cleanup receipts",
   expect(JSON.parse(f.value("runner")).runnerID).toBe(43);
 });
 
-linuxRunnerTest("deletes the VM even when deregistration fails", () => {
+linuxRunnerTest("retries partial cleanup after the VM was deleted", () => {
   const f = fixture();
   expect(f.run("provision").status).toBe(0);
   const vm = f.value("vm");
@@ -190,6 +199,42 @@ linuxRunnerTest("deletes the VM even when deregistration fails", () => {
     }).status,
   ).not.toBe(0);
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
+  const receipts = {
+    BOAT_VM_RECEIPT: vm,
+    BOAT_RUNNER_RECEIPT: f.value("runner"),
+    GITHUB_RUN_ATTEMPT: "2",
+    BOAT_RUNNER_ATTEMPT: "1",
+  };
+  expect(f.run("cleanup", { ...receipts, FIXTURE_MODE: "unregister-failed" }).status).not.toBe(0);
+  expect(f.run("cleanup", receipts).status).toBe(0);
+  expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
+  expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(3);
+});
+
+linuxRunnerTest.each(["info-auth", "info-status", "info-event", "info-success", "info-malformed"])(
+  "does not accept an unconfirmed missing VM: %s",
+  (mode) => {
+    const f = fixture();
+    expect(f.run("provision").status).toBe(0);
+    const result = f.run("cleanup", { BOAT_VM_RECEIPT: f.value("vm"), FIXTURE_MODE: mode });
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).not.toMatch(
+      /leakmark|fixture-secret|fixture-private-key/,
+    );
+    expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
+  },
+);
+
+linuxRunnerTest("reports safe process metadata when VM inspection is interrupted", () => {
+  const f = fixture();
+  expect(f.run("provision").status).toBe(0);
+  const result = f.run("cleanup", {
+    BOAT_VM_RECEIPT: f.value("vm"),
+    FIXTURE_MODE: "info-signal",
+  });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Boat VM inspection failed (SIGTERM)");
+  expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
 });
 
 linuxRunnerTest("refuses to delete a VM whose creation identity changed", () => {

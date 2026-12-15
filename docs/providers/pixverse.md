@@ -147,6 +147,7 @@ The video provider accepts these optional provider-specific keys:
         providers: {
           pixverse: {
             baseUrl: "https://app-api.pixverse.ai/openapi/v2",
+            models: [],
           },
         },
       },

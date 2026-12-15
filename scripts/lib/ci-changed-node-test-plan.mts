@@ -54,6 +54,7 @@ import {
   nodeTestConfigRequiresCanonicalMetadata,
   resolveCanonicalNodeTestConfig,
   resolveCompleteCanonicalNodeTestConfig,
+  storageModuleWorkFloor,
   isCanonicalNodeTestConfig,
   SOURCE_CHANNEL_TEST_POLICY,
   type NodeTestShard,
@@ -976,15 +977,23 @@ function boundChangedNodeRows(
             ? estimateParallelToolingSeconds(group, [file], runnerBackend)
             : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
+      const priceFiles = (
+        includePatterns: string[],
+        fileSeconds = includePatterns.reduce((sum, file) => sum + costOf(file), 0),
+      ) =>
+        Math.max(
+          fileSeconds,
+          storageModuleWorkFloor({ configs: group.configs, includePatterns }, runnerBackend),
+        );
       if (atomic) {
-        return [{ group, seconds: Math.ceil(files.reduce((sum, file) => sum + costOf(file), 0)) }];
+        return [{ group, seconds: Math.ceil(priceFiles(files)) }];
       }
       const chunks: string[][] = [];
       let chunk: string[] = [];
       let seconds = 0;
       for (const file of files) {
         const cost = costOf(file);
-        if (chunk.length && seconds + cost > PR_NODE_TEST_SECONDS) {
+        if (chunk.length && priceFiles([...chunk, file], seconds + cost) > PR_NODE_TEST_SECONDS) {
           chunks.push(chunk);
           chunk = [];
           seconds = 0;
@@ -1003,7 +1012,7 @@ function boundChangedNodeRows(
       });
       return chunks.map((includePatterns, index) => ({
         group: { ...group, includePatterns, timing_key: timingKeys[index] },
-        seconds: Math.ceil(includePatterns.reduce((sum, file) => sum + costOf(file), 0)),
+        seconds: Math.ceil(priceFiles(includePatterns)),
       }));
     });
     const testSeconds = (entries: readonly (typeof pieces)[number][]) => {
