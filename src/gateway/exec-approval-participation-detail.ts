@@ -7,7 +7,10 @@ export const PARTICIPATION_APPROVAL_DETAIL_REDACTED =
 
 export function revealParticipationApprovalDetail<T extends ApprovalSnapshot>(
   approval: T,
-  record: Pick<ExecApprovalRecord<unknown>, "participation" | "request"> | null | undefined,
+  record:
+    | Pick<ExecApprovalRecord<unknown>, "participation" | "request" | "pluginReviewEvidence">
+    | null
+    | undefined,
 ): T {
   if (approval.presentation.kind !== "plugin" || !record?.participation?.creatorOnly) {
     return approval;
@@ -17,7 +20,16 @@ export function revealParticipationApprovalDetail<T extends ApprovalSnapshot>(
     record.request,
     approval.presentation.allowedDecisions,
   );
-  return live.kind === "plugin" && live.detail
-    ? { ...approval, presentation: { ...approval.presentation, detail: live.detail } }
+  const detail = live.kind === "plugin" ? live.detail : undefined;
+  const hasReviewEvidence = record.pluginReviewEvidence !== undefined;
+  return detail || hasReviewEvidence
+    ? {
+        ...approval,
+        presentation: {
+          ...approval.presentation,
+          ...(detail ? { detail } : {}),
+          ...(hasReviewEvidence ? { hasReviewEvidence } : {}),
+        },
+      }
     : approval;
 }

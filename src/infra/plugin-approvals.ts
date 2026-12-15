@@ -30,6 +30,7 @@ export type PluginApprovalRequestPayload = {
   title: string;
   description: string;
   detail?: string | null;
+  hasReviewEvidence?: boolean;
   severity?: "info" | "warning" | "critical" | null;
   scope?: ApprovalScope | null;
   toolName?: string | null;

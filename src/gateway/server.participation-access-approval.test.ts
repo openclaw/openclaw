@@ -148,6 +148,7 @@ it("holds a participant's call outside their access for the session creator", as
       expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
       expect(detail.endsWith("…[truncated]")).toBe(true);
       expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(allowCard.request.hasReviewEvidence).toBe(true);
       expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
         false,
       );
@@ -160,13 +161,16 @@ it("holds a participant's call outside their access for the session creator", as
         }
       }
       await expect(fs.access(fileA)).rejects.toThrow();
-      type Read = { approval: { presentation: { detail?: string } }; reviewEvidence?: string };
+      type Read = {
+        approval: { presentation: { detail?: string; hasReviewEvidence?: boolean } };
+        reviewEvidence?: string;
+      };
       const pending = await sender.request<Read>(
         "approval.get",
         { id: allowCard.id, includeReviewEvidence: true },
         { signal },
       );
-      expect(pending.approval.presentation.detail).toBe(detail);
+      expect(pending.approval.presentation).toMatchObject({ detail, hasReviewEvidence: true });
       const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
         content: string;
       };
@@ -180,6 +184,7 @@ it("holds a participant's call outside their access for the session creator", as
         "Only the session creator can see the arguments of this call.",
       );
       expect(other).not.toHaveProperty("reviewEvidence");
+      expect(other.approval.presentation).not.toHaveProperty("hasReviewEvidence");
       expect(JSON.stringify(other)).not.toContain("ALLOWED_ONCE");
       await sender.request(
         "plugin.approval.resolve",

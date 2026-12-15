@@ -102,6 +102,7 @@ export async function requestParticipantToolAccess(params: {
     detail: params.detail
       ? truncatePluginApprovalDetail(sanitizeExecApprovalWarningText(params.detail))
       : null,
+    ...(params.reviewEvidence !== undefined ? { hasReviewEvidence: true } : {}),
     severity: "warning",
     scope: null,
     toolName: sanitizeExecApprovalDisplayText(tool),

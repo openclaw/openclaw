@@ -500,12 +500,60 @@ describe("exec approval card", () => {
   });
 
   it.each([
-    ["truncated", `{"content":"${"x".repeat(40)}…[truncated]`, "Show full arguments"],
-    ["complete", '{"content":"x"}', "Details"],
-  ])("links a %s plugin preview to its review page", (_label, detail, linkText) => {
-    const card = renderCard(approval({ id: "plugin:long", pluginDetail: detail }), "inline");
+    ["a truncated participant request with full arguments", true, true, "Show full arguments"],
+    ["a complete participant request", false, true, "Details"],
+    ["a truncated request without full arguments", true, false, "Details"],
+  ])("links %s to its review page", (_label, truncated, hasReviewEvidence, linkText) => {
+    const detail = truncated ? `{"content":"${"x".repeat(40)}…[truncated]` : '{"content":"x"}';
+    const card = renderCard(
+      approval({
+        id: "plugin:long",
+        pluginDetail: detail,
+        pluginHasReviewEvidence: hasReviewEvidence,
+      }),
+      "inline",
+    );
     const link = card?.querySelector<HTMLAnchorElement>("a[href*='plugin%3Along']");
     expect(link?.textContent).toBe(linkText);
+  });
+
+  it("keeps Details on a truncated MCP App approval, which has no full arguments", () => {
+    const request = plugin(
+      {
+        pluginId: "bundle-mcp",
+        title: "Run search?",
+        description: "Allow this MCP App to call docs/search once?",
+        detail: `{\n  "server": "docs",\n  "arguments": "${"x".repeat(40)}…[truncated]`,
+        severity: "warning",
+        toolName: "search",
+      },
+      true,
+    );
+    expect(request.pluginHasReviewEvidence).toBe(false);
+    const card = renderCard(request, "inline");
+    const link = card?.querySelector<HTMLAnchorElement>(
+      `a[href*='${encodeURIComponent(request.id)}']`,
+    );
+    expect(link?.textContent).toBe("Details");
+    expect(card?.textContent).not.toContain("Show full arguments");
+  });
+
+  it("offers full arguments on a parsed participant access request that carries them", () => {
+    const request = plugin(
+      {
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: `{\n  "content": "${"x".repeat(40)}…[truncated]`,
+        hasReviewEvidence: true,
+        severity: "warning",
+        toolName: "write",
+      },
+      true,
+    );
+    const card = renderCard(request, "inline");
+    expect(card?.querySelector(`a[href*='${encodeURIComponent(request.id)}']`)?.textContent).toBe(
+      "Show full arguments",
+    );
   });
 
   it("labels an approval projected from a child session", () => {
