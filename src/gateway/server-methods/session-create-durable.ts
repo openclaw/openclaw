@@ -191,6 +191,14 @@ async function replayCreation(
       entry: projectPublicSessionEntry(entry),
       runStarted: false,
       creationReplayed: true,
+      ...(request.params.backgroundRunId
+        ? {
+            runError: errorShape(
+              ErrorCodes.UNAVAILABLE,
+              "The copy was recovered, but we couldn’t confirm the move. Check the original chat for the result.",
+            ),
+          }
+        : {}),
       publicRead: Boolean(resolveSessionPublicShare(entry)),
       resolved: { modelProvider: model?.provider, model: model?.model },
     },

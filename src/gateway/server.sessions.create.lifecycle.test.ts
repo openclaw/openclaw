@@ -29,7 +29,7 @@ import {
   removeSessionWorktree,
   chatSendOwner,
 } from "./server.sessions.create.test-support.js";
-import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { readSessionGroupCatalog } from "./session-group-catalog.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -568,6 +568,50 @@ test("sessions.create replays an identical creation once and rejects conflicting
   } finally {
     chatSend.mockRestore();
   }
+});
+
+test("durable workflow replay recovers the copy without claiming the handoff succeeded", async () => {
+  const client = {
+    connect: gatewayConnect(["operator.write", "operator.admin"]),
+    authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("workflow@owner.test").id),
+  };
+  const parent = await createSession({}, { client });
+  expectOk(parent);
+  const parentSessionKey = parent.payload!.key;
+  const backgroundRunId = "running-workflow";
+  const workflow = await import("./session-background-turn.js");
+  using _ = vi.spyOn(workflow, "findBackgroundableTurn").mockReturnValue({
+    runId: backgroundRunId,
+    sessionKey: parentSessionKey,
+    skillName: "stock-check",
+  });
+  using bind = vi
+    .spyOn(workflow, "bindWorkflowResult")
+    .mockRejectedValue(new Error("Workflow finished"));
+  const request = () =>
+    createSession(
+      {
+        parentSessionKey,
+        backgroundRunId,
+        fork: true,
+        forkFrom: "last-completed",
+        idempotencyKey: "workflow-copy",
+      },
+      { client, context: { dedupe: new Map() } },
+    );
+  const first = await request();
+  expect(first).toMatchObject({ ok: true, payload: { runError: { code: "UNAVAILABLE" } } });
+  expect(await request()).toMatchObject({
+    ok: true,
+    payload: {
+      key: first.payload!.key,
+      sessionId: first.payload!.sessionId,
+      creationReplayed: true,
+      runStarted: false,
+      runError: { code: "UNAVAILABLE", message: expect.stringContaining("original chat") },
+    },
+  });
+  expect(bind).toHaveBeenCalledOnce();
 });
 
 test("durable creation replays before label claims and refuses a reset incarnation", async () => {
