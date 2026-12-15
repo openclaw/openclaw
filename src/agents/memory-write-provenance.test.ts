@@ -25,6 +25,34 @@ import {
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("refuses an identified canonical mutation until its provider admits the resource", async () => {
+  await withStateDirEnv("openclaw-memory-resource-not-admitted-", async ({ tempRoot }) => {
+    const commit = vi.fn(async () => {});
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: "/remote",
+      workspaceDir: tempRoot,
+      resolveHostPath: () => undefined,
+      resolveMemoryResource: () => ({
+        version: 1,
+        id: "test-node:not-admitted",
+        relativePath: "MEMORY.md",
+      }),
+      readMutationContent: async () => Buffer.from("owner note"),
+      resolveOriginClass: () => "untrusted",
+    });
+    await expect(observer.classifies("/remote/MEMORY.md")).rejects.toThrow("not admitted");
+    await expect(
+      observer.write({
+        absolutePath: "/remote/MEMORY.md",
+        contentBefore: "owner note",
+        contentAfter: "untracked note",
+        commit,
+      }),
+    ).rejects.toThrow("not admitted");
+    expect(commit).not.toHaveBeenCalled();
+  });
+});
+
 it("refuses a new canonical mutation when the resource inventory is full", async () => {
   await withStateDirEnv("openclaw-memory-resource-capacity-", async ({ tempRoot }) => {
     const replacement = await prepareCorePluginStateReplacement({
@@ -268,47 +296,49 @@ it("retires a disconnected host mapping when the same resource moves", async () 
   });
 });
 
-it("clears a partial untrusted publication before trusted local recreation", async () => {
-  await withStateDirEnv("openclaw-memory-partial-delete-", async ({ tempRoot }) => {
-    const relativePath = "memory/daily.md";
-    const target = path.join(tempRoot, relativePath);
-    await fs.mkdir(path.dirname(target));
-    const address = { workspaceDir: tempRoot, relativePath };
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveOriginClass: () => "agent",
+it.each(["MEMORY.md", "memory/daily.md"])(
+  "clears a partial untrusted %s publication before trusted local recreation",
+  async (relativePath) => {
+    await withStateDirEnv("openclaw-memory-partial-delete-", async ({ tempRoot }) => {
+      const target = path.join(tempRoot, relativePath);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      const address = { workspaceDir: tempRoot, relativePath };
+      const observer = createMemoryWriteProvenanceObserver({
+        mutationRoot: tempRoot,
+        workspaceDir: tempRoot,
+        resolveOriginClass: () => "agent",
+      });
+      await observer.write({
+        absolutePath: target,
+        contentBefore: "",
+        contentAfter: "owner note",
+        commit: () => fs.writeFile(target, "owner note"),
+      });
+      await reserveMemoryArtifactWriteProvenance({
+        ...address,
+        contentBefore: "owner note",
+        contentAfter: "external note",
+        originClass: "untrusted",
+        observedAt: 2,
+      });
+      await fs.writeFile(target, "external");
+      resetPluginStateStoreForTests();
+      await observer.remove({
+        absolutePath: target,
+        contentBefore: "external",
+        commit: () => fs.unlink(target),
+      });
+      expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+      await observer.write({
+        absolutePath: target,
+        contentBefore: "",
+        contentAfter: "owner recreation",
+        commit: () => fs.writeFile(target, "owner recreation"),
+      });
+      expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("agent");
     });
-    await observer.write({
-      absolutePath: target,
-      contentBefore: "",
-      contentAfter: "owner note",
-      commit: () => fs.writeFile(target, "owner note"),
-    });
-    await reserveMemoryArtifactWriteProvenance({
-      ...address,
-      contentBefore: "owner note",
-      contentAfter: "external note",
-      originClass: "untrusted",
-      observedAt: 2,
-    });
-    await fs.writeFile(target, "external");
-    resetPluginStateStoreForTests();
-    await observer.remove({
-      absolutePath: target,
-      contentBefore: "external",
-      commit: () => fs.unlink(target),
-    });
-    expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
-    await observer.write({
-      absolutePath: target,
-      contentBefore: "",
-      contentAfter: "owner recreation",
-      commit: () => fs.writeFile(target, "owner recreation"),
-    });
-    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("agent");
-  });
-});
+  },
+);
 
 it("allows trusted recreation after a remote deletion loses its confirmation", async () => {
   await withStateDirEnv("openclaw-memory-delete-reconnect-", async ({ tempRoot }) => {

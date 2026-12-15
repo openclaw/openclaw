@@ -309,7 +309,7 @@ A user message that starts a new run clears the previous run's marker.
 Retrying or steering an active run keeps its marker for later writes.
 Existing file trust records still apply.
 
-A record applies only to the exact content it hashed. A Control UI save, a
+A settled curated-file record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a
 tracked write, so the record no longer matches and counts as no record: the
 file is owner-controlled again. A tracked write on top of unchanged
@@ -346,8 +346,12 @@ settlement. Older releases
 without these resource identities retain their earlier remote-memory behavior;
 use a matching pre-upgrade state backup when rolling back to one of those builds.
 An unresolved untrusted write keeps changed bytes quarantined even if an
-interruption left only part of the intended content. A confirmed absent file can
-be recreated with the new writer's provenance.
+interruption left only part of the intended content. An external edit cannot
+prove which bytes that interrupted write published, so the usual edit-and-save
+recovery does not apply until the write is settled. To recover, keep a reviewed
+copy outside the affected workspace, use a tracked file deletion to remove the
+affected file, and recreate it in a new owner-directed run from the reviewed
+copy. The confirmed absent file receives the new writer's provenance.
 
 Daily `memory/*.md` files stay quarantined: once a memory flush records a
 daily file as `untrusted`, its lines stay out of promotion even after an edit.

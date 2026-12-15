@@ -6,6 +6,7 @@ import { agentsHandlers } from "../gateway/server-methods/agents.js";
 import {
   readMemoryArtifactProvenance,
   recordMemoryArtifactWriteProvenance,
+  reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 import { seedLegacyMemoryArtifactWrite } from "../memory/memory-artifact-provenance.legacy.test-support.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
@@ -328,6 +329,18 @@ it.runIf(process.platform !== "win32")(
           memoryResource: { version: 1, id: "test-node:remote" },
           bridge,
         });
+        expect(await load()).toEqual([]);
+        await reserveMemoryArtifactWriteProvenance({
+          ...address,
+          contentBefore: "sandbox still reachable",
+          contentAfter: "interrupted remote publication",
+          originClass: "untrusted",
+          observedAt: 2,
+        });
+        await fs.writeFile(path.join(remote, "MEMORY.md"), "interrupted remote");
+        resetPluginStateStoreForTests();
+        expect(await load()).toEqual([]);
+        await fs.writeFile(path.join(remote, "MEMORY.md"), "externally reviewed replacement");
         expect(await load()).toEqual([]);
         await call(false, "apply_patch", {
           input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End",

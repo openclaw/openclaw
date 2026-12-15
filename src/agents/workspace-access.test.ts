@@ -169,11 +169,13 @@ describe("host-owned workspace access", () => {
     await expect(prepareAttachments()).resolves.toBeUndefined();
   });
 
-  it("preserves unary array-callback declarations", () => {
+  it("preserves unary collection-callback declarations", () => {
     const forward = (...args: Parameters<typeof declareAgentWorkspaceAccess>) =>
       declareAgentWorkspaceAccess(...args);
     forward(root);
     [root].forEach(declareAgentWorkspaceAccess);
+    new Set([root]).forEach(declareAgentWorkspaceAccess);
+    new Map([[{}, root]]).forEach(declareAgentWorkspaceAccess);
     expectUnavailable();
   });
 

@@ -213,19 +213,20 @@ export function declareAgentWorkspaceAccess(
 export function declareAgentWorkspaceAccess(workspaceDir: string): void;
 export function declareAgentWorkspaceAccess(
   workspaceDir: string,
-  resource?: AgentWorkspaceMemoryResourceV1 | number,
+  resource?: AgentWorkspaceMemoryResourceV1 | number | string,
+  collection?: unknown,
 ): void {
+  const descriptor =
+    collection === undefined && typeof resource === "object" && resource !== null
+      ? resource
+      : undefined;
   const key = path.resolve(workspaceDir);
   const current = bindings.get(key);
   if (!current?.active) {
     const binding = {
       active: false,
       declaration: true as const,
-      ...createMemoryBinding(
-        key,
-        resolveMemoryResource(key, typeof resource === "number" ? undefined : resource),
-        resource !== undefined && typeof resource !== "number",
-      ),
+      ...createMemoryBinding(key, resolveMemoryResource(key, descriptor), descriptor !== undefined),
     };
     bindings.set(key, binding);
   }

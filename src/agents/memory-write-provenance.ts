@@ -13,6 +13,7 @@ import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import {
   prepareAgentWorkspaceMemoryHostTargets,
   prepareAgentWorkspaceMemoryResourceById,
+  WorkspaceAccessUnavailableError,
 } from "./workspace-access.js";
 
 export type MemoryWriteProvenanceObserver = {
@@ -202,7 +203,11 @@ export function createMemoryWriteProvenanceObserver(params: {
       identified.id,
       params.workspaceDir,
     );
-    if (!resource) return targets;
+    if (!resource) {
+      throw new WorkspaceAccessUnavailableError(
+        "Canonical workspace memory resource is not admitted; start its workspace provider first",
+      );
+    }
     const { resourceId, workspaceDir } = resource;
     if (resource.hostRoot) {
       const [, hostPath] = await resolveFilesystemPathPair([
