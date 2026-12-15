@@ -178,6 +178,9 @@ try {
             throw error;
           }
         }
+        if (!db.isOpen || db.isTransaction) {
+          throw new Error("Receipt fixture requires an idle connection before recovery");
+        }
         const recovered = db.prepare("SELECT 1 AS value").get();
         if (recovered?.value !== 1 || !db.isOpen || db.isTransaction) {
           throw new Error("Receipt fixture requires a usable idle connection after transaction");
