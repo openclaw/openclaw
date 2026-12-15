@@ -192,6 +192,7 @@ export type ChatQueueItem = {
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;

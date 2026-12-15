@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
@@ -77,7 +78,9 @@ import {
   hasReleaseUpdateOwner,
   publishStaging,
   readTrial,
+  removeTrial,
   resolvePrefix,
+  type Trial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
@@ -132,8 +135,18 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
+  let supersededTrial: Trial | undefined;
+  const interruptSuperseded = async (runId: string) => {
+    if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
+      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+    }
+  };
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
+    if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+      await interruptSuperseded(supersededTrial.runId);
+      await removeTrial(prefix);
+    }
     const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
       node,
@@ -199,7 +212,8 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
       }
-      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
+      supersededTrial = trial?.phase === "pending" ? trial : undefined;
+      const superseded = supersededTrial?.runId;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
@@ -339,8 +353,7 @@ export async function prepareUpdate(params: {
       if (firstSwitch) {
         const servingPackage =
           residentPackage && serving.selection
-            ? trial &&
-              runningRoot === (await fs.realpath(params.runningRoot)) &&
+            ? runningRoot === (await fs.realpath(params.runningRoot)) &&
               (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
                 "package"
             : globalPackage;
@@ -709,12 +722,8 @@ export async function prepareUpdate(params: {
         }
       }
       undoPinChannel = false;
-      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
-        await finishUpdateRunAsync(
-          superseded,
-          { status: "failed", reason: "interrupted" },
-          { env },
-        );
+      if (superseded) {
+        await interruptSuperseded(superseded);
       }
       return {
         status: "pending",
