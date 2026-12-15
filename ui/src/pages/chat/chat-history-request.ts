@@ -254,6 +254,7 @@ export function requestSharedHistory(
 }
 
 type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };
+type OlderHistoryRead = "compact" | "reader" | "bulk";
 
 export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector | null {
   const pagination = state.chatHistoryPagination;
@@ -275,8 +276,9 @@ export async function requestOlderChatHistoryPage(
   selector: OlderHistorySelector,
   isCurrent: () => boolean,
   signal?: AbortSignal,
-  compactFill = false,
+  read: OlderHistoryRead = "bulk",
 ): Promise<ChatHistoryResult> {
+  const compactFill = read === "compact";
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
@@ -289,9 +291,10 @@ export async function requestOlderChatHistoryPage(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: compactFill
-              ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
-              : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            toolResultMaxChars:
+              compactFill || (read === "reader" && "cursor" in selector)
+                ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
+                : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
             limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
             maxBytes: compactFill
@@ -313,7 +316,7 @@ export async function loadOlderChatHistoryPage(
   state: ChatState,
   selector: OlderHistorySelector,
   signal?: AbortSignal,
-  compactFill = false,
+  read: OlderHistoryRead = "bulk",
 ) {
   const { client, sessions, sessionKey, currentSessionId, chatHistoryPagination } = state;
   if (!client || !state.connected) {
@@ -342,7 +345,7 @@ export async function loadOlderChatHistoryPage(
     selector,
     isCurrent,
     signal,
-    compactFill,
+    read,
   );
   return isCurrent() ? { isCurrent, result } : undefined;
 }

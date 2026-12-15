@@ -27,6 +27,7 @@ import {
 } from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
+  CHAT_HISTORY_OLDER_PAGE_LIMIT,
   chatHistoryOlderSelector,
   loadOlderChatHistoryPage,
   type OlderHistoryPage,
@@ -475,8 +476,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const requestedCursor = pagination.olderCursor;
         if (!page) {
           this.history.loadingOlder = true;
-          page =
-            (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
+          const firstRead =
+            readerIntent &&
+            !this.currentReplyNavigationId(sessionKey) &&
+            (pagination.totalMessages === undefined ||
+              pagination.totalMessages - (pagination.nextOffset ?? 0) >
+                CHAT_HISTORY_OLDER_PAGE_LIMIT);
+          const mode = compactFill ? "compact" : firstRead ? "reader" : "bulk";
+          page = (await loadOlderChatHistoryPage(state, selector, read.signal, mode)) ?? null;
         }
         if (!isCurrent()) {
           return false;
