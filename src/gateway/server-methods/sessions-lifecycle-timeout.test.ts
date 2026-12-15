@@ -1,4 +1,3 @@
-// Preserve the real registry fixture's module setup before importing handlers.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";

@@ -1,4 +1,3 @@
-/** Browser-local boundaries; passed intact to Playwright's evaluateHandle. */
 export function createEngineActionTiming(trace: boolean) {
   let startMs = 0;
   let firstInputMs: number | undefined;
@@ -68,7 +67,6 @@ export function createEngineActionTiming(trace: boolean) {
     } else {
       activationsTruncated = true;
     }
-    // Click/up detail must not change the established input-count boundary.
     if (event.type === "click") {
       mark("input:click", now);
       return;
@@ -77,7 +75,6 @@ export function createEngineActionTiming(trace: boolean) {
     inputSource ??= "native";
     lastInputMs = now;
     inputCount++;
-    // Native value edits need not produce MutationObserver records.
     if (event.type === "input") {
       firstCommitMs ??= now;
       lastCommitMs = now;
@@ -204,7 +201,6 @@ export type EngineActionTiming = ReturnType<ReturnType<typeof createEngineAction
 
 declare global {
   interface Window {
-    /** Harness-only boundary, called immediately before a deferred Gateway response. */
     openclawEngineMarkGatewayInput?: () => void;
   }
 }

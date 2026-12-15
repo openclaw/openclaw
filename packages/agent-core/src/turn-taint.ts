@@ -33,13 +33,10 @@ function unresolvedRecall(message: ToolResultMessage): boolean {
   }
   const details = asOptionalRecord(message.details);
   if (message.toolName === "dispatch_action" || message.toolName === "tool_call") {
-    // The dispatcher records the resolved target, unlike the model's requested id.
     const target = asOptionalRecord(details?.tool)?.name;
     return typeof target !== "string" || memoryRecallTools.has(target);
   }
   if (message.toolName === "exec" || message.toolName === "wait") {
-    // Shell exec and Code Mode share a name. Shell receipts and Code Mode's
-    // host counters survive serialization; the guest's code/output is not evidence.
     if (
       message.toolName === "exec" &&
       ((typeof details?.durationMs === "number" && Object.hasOwn(details, "exitCode")) ||
@@ -62,8 +59,6 @@ function unresolvedRecall(message: ToolResultMessage): boolean {
   return true;
 }
 
-/** Read newest first. A later assistant has already recorded its observed input;
- * only an unsettled result tail needs conservative recovery of private facts. */
 export function createTurnTaintReader() {
   let followingAssistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let overlappingResults: Map<string, string> | undefined;
@@ -84,8 +79,6 @@ export function createTurnTaintReader() {
       }
     }
     if (message.role === "assistant") {
-      // A streamed sibling can follow a result on disk without ever seeing it.
-      // Match the async call and its response, not the order of their writes.
       for (const block of overlappingResults ? message.content : []) {
         if (block.type !== "toolCall") {
           continue;

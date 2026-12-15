@@ -29,8 +29,6 @@ test.skipIf(process.platform === "win32").for(["normal", "uncertain", "rejected"
         "native extinction",
       ).bind(startup.adapter);
       finishNativeCleanup = nativeCleanup;
-      // Real cancellation and extinction still run. Only the adapter's report is
-      // injected; native denied-signal behavior belongs to the subreaper tests.
       vi.spyOn(startup.adapter, "waitForExtinction").mockImplementation(async () => {
         const result = await nativeCleanup();
         if (cleanupReport === "rejected") {

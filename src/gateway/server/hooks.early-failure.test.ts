@@ -496,7 +496,6 @@ describe("gateway hook early-failure recovery", () => {
       };
 
       const result = await dispatcher.dispatchHookAgentTurn(unsafePluginTurn, "imap");
-      // Drain a closed lane after the regression fails; expired admission still fences execution.
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(createConfig(false)));
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
@@ -744,8 +743,6 @@ describe("hook background admission", () => {
 
   it("admits slow fan-out items past the bounded deadline instead of canceling them", async () => {
     mocks.getRuntimeConfig.mockReturnValue(config);
-    // Execution starts well after the 20ms bounded admission deadline,
-    // mirroring cold concurrent workspace prep.
     mocks.runCronIsolatedAgentTurn.mockImplementation(
       async (params: { onExecutionStarted?: () => void; abortSignal?: AbortSignal }) => {
         await delay(60);

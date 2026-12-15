@@ -333,6 +333,33 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
+  it("surfaces a rejected local speed tier as a format failure without empty-error retries", async () => {
+    const errorMessage = "gpt-test does not support Ultrafast. Choose a supported speed.";
+    const input = makeAssistantFailureInput({
+      provider: "openai",
+      model: "gpt-test",
+      content: [],
+      errorMessage,
+      errorType: "invalid_request_error",
+    });
+    const error = await handleEmbeddedAssistantFailure(input).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(FailoverError);
+    expect(error).toMatchObject({ reason: "format" });
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+        },
+      ).text,
+    ).toBe(
+      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+    );
+  });
+
   it.each(["none", "succeeds", "fails"] as const)(
     "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
     async (fallback) => {
@@ -350,7 +377,6 @@ describe("handleEmbeddedAssistantFailure", () => {
         },
         { fallbackConfigured, profileId: "ollama:primary" },
       );
-      // Exercise the real credential-health policy, not the fixture's null stub.
       input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
         resolveAuthProfileFailureReason({ failoverReason, ...options });
       input.failover.advanceAuthProfile = vi.fn(async () => true);
@@ -452,6 +478,34 @@ describe("handleEmbeddedAssistantFailure", () => {
       });
     },
   );
+
+  it("does not renew a provider-declared permanent auth refusal", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "fixture",
+      model: "fixture-model",
+      stopReason: "error",
+      errorMessage: "HTTP 403: OAuth client is not authorized",
+      errorCode: "fixture_client_disabled",
+    });
+    setAttempt(fixture.input, assistant);
+    setRuntimeModel(fixture.input, "fixture", "fixture-model");
+    fixture.input.runInput.fallbackConfigured = false;
+    fixture.input.runtime.lastProfileId = undefined;
+    fixture.input.providerOwner = {
+      id: "fixture",
+      classifyFailoverReason: ({ code }) =>
+        code === "fixture_client_disabled" ? "auth_permanent" : undefined,
+    };
+    fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+
+    const outcome = await handleEmbeddedAssistantFailure(fixture.input);
+
+    expect(outcome).toMatchObject({ authRetryPending: false });
+    expect(
+      fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
+    ).not.toHaveBeenCalled();
+  });
 
   it("uses prepared OpenRouter ownership for custom-provider billing failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();

@@ -1,4 +1,3 @@
-// Diagnostic-only preload: keep traced load timings separate from latency comparisons.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";

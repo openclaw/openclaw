@@ -82,7 +82,6 @@ vi.mock("../../process/exec.js", async (importOriginal) => {
         const [command, ...argv] = args[0];
         return {
           ...(await mocks.command(command, argv, args[1]).catch((error: unknown) => {
-            // The fixture performs no native spawn; preserve its diagnostic rejection.
             throw recordCommandProcessFailure(error, {
               code: 1,
               cleanup: "normal",
@@ -279,7 +278,6 @@ describe("post-plugin update readiness", () => {
   it.each([false, true])(
     "runs an older updater's Doctor through the published CLI (served=%s)",
     async (served) => {
-      // Isolated update-compat workers mark the runtime before loading this module.
       vi.stubGlobal(Symbol.for("openclaw.updateCompat.olderUpdater") as never, served);
       const run = runDoctor({
         opts: { run: { runId: "old-run", env: {}, executorFence: { assertCurrent: vi.fn() } } },
@@ -289,7 +287,6 @@ describe("post-plugin update readiness", () => {
         await run;
         expect(commandArgs()).toEqual([doctorArgs]);
       } else {
-        // This runtime never admitted the foreign executor fence.
         await expect(run).rejects.toThrow("Child continuation requires its live executor.");
         expect(mocks.command).not.toHaveBeenCalled();
       }

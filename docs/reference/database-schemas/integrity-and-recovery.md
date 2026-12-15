@@ -38,7 +38,7 @@ If a session fails with `Active transcript bounded message page is incomplete`
 or a send after `/reset` reports a `UNIQUE constraint failed` error for
 `session_transcript_active_events.message_position`, update OpenClaw and restart
 the Gateway. Startup maintenance rebuilds the affected index from the durable
-chat history when its first row is missing or its positions exceed the saved bounds.
+chat history when rows are missing anywhere in the index or positions exceed the saved bounds.
 The rebuild preserves stored events and healthy sessions. Cold-archived sessions
 must be restored before this maintenance can rebuild their projection.
 
@@ -86,6 +86,14 @@ steps. They do not scan unchanged session tables for startup-additive repairs
 that the version phase does not run. Historical rebuilds and ordinary additive
 convergence retain their affected-table FULL checks. The Gateway startup owner
 still runs whole-file verification in a background worker after preparation.
+
+Any lease release without a confirmed close revokes the file's admission facts,
+so the next open runs schema admission again. A dead owner's reclaim then
+republishes the completed full-verification timestamp, so no new whole-file
+scan is owed; a live owner's unconfirmed release drops it, with a warning. This
+relies on SQLite's crash consistency: agent connections use WAL
+(rollback journal on network volumes) with `synchronous = NORMAL`, so a killed
+process loses at most uncommitted work and never damages committed pages.
 
 Full admission can also repair a missing or drifted canonical unique index that
 backs a foreign key. Physical integrity checks run first. If SQLite then reports
@@ -214,6 +222,13 @@ disables seal reuse. Admitted facts identify agent
 and shared-state databases, including databases at custom paths. A shared-state
 schema change does not invalidate an unchanged agent database's seal, or vice versa.
 Unclassified or mixed admission facts conservatively depend on both schemas.
+For a recognized same-version additive shared-state schema transition, OpenClaw
+can reuse the prior full integrity verification when the checkpointed file and
+catalog still match the clean-close seal. Startup validates the catalog against
+the new schema and applies the additive changes through the schema owner. An
+unknown transition or an invalid seal follows the normal foreground verification
+path. A recovery-quick receipt cannot supply this full verification.
+
 Application versions, commit IDs, and build IDs do not invalidate seals for otherwise
 compatible storage stacks. Maintainers must advance the policy revision for code-only
 migrations, validation rules, or serialized admission fact changes. SQLite identity
@@ -252,8 +267,8 @@ receipt can precede that same agent's final `written` receipt: idle retained dat
 handles still hold leases even when no agent work is running. The final handle must
 release its lease after checkpoint and native close before certifying the seal.
 An `active-leases` receipt means this handle closed; peers prevent seal publication,
-not the close itself. Its message includes the first blocking lease's ID and process
-ID; structured fields also include its path, process start time, and opened time.
+not the close itself. Its message includes the first blocking lease's ID, process ID,
+and kind. Structured fields also include its path, process start time, and opened time.
 Each worker coalesces unchanged outcomes for its 128 most recently observed database
 paths. Changed outcomes or blocking leases still log after commit; rollback cannot suppress the next
 committed receipt. This diagnostic history does not change handle retention or seal checks.
@@ -266,11 +281,12 @@ Legacy seals report `identity-mismatch` when their combined identity differs.
 Shared-state startup reports the admission owner's refusal as
 `stateIntegrityReason` on `cli.bootstrap.admission.database-readiness` whenever
 it runs integrity verification. `schema-mismatch` can follow a clean shutdown:
-canonical SQL changes, including same-version additive columns, change the seal
-identity even when the numeric schema version stays unchanged. The first startup
-under that schema verifies the database; a successful runtime open and clean
-close publishes compatible proof for subsequent restarts. Read-only preflight
-does not reseal the database, so repeating preflight alone repeats verification.
+canonical SQL changes change the seal identity even when the numeric schema
+version stays unchanged. Outside recognized additive transitions, the first
+startup under that schema verifies the database. A successful runtime open and
+clean close publishes compatible proof for subsequent restarts. Read-only
+preflight does not reseal the database, so repeating preflight alone repeats
+verification.
 `startup-not-ready` means no refusal was recorded but reusable startup admission
 was unavailable; `maintenance` identifies explicit maintenance inspection.
 These diagnostics do not weaken integrity checks or change the seal lifetime.
@@ -606,8 +622,10 @@ revoked while its original physical database custody remains held. That cleanup
 authority does not admit new ordinary work or a replacement database.
 After shutdown grace, cached native handles also retire through their normal idle
 eviction path as soon as their final borrower releases them, unless dependent
-resources remain for that path. A final active worker borrower waits for its own
-native connection to close and its lease to be released. If a reader blocked
+resources remain for that path. The final borrower of a worker normally waits for
+its native connection to close and its lease to release. During shutdown, the
+worker defers native close to the database drain while transcript reconciliation
+owns a read lease for the same database. If a reader blocked
 that writer's checkpoint, shutdown can perform a separate writable checkpoint
 on the same physical database after its readers drain. The reader does not
 publish the seal. An incomplete checkpoint or failed close leaves the database
@@ -1389,7 +1407,10 @@ environment values or credentials.
 
 Lease renewal and release use nonblocking write admission. A contended attempt
 leaves retry and failure handling to the lease owner without logging a transaction
-lock-wait warning. Ordinary write waits and commit failures retain their diagnostics.
+lock-wait warning. During a shared-state SQLite worker renewal, each host admission
+check has a one-second deadline. A timeout rolls back the renewal and leaves the
+last committed expiry in force. Automatic renewals retry while the lease is live.
+Ordinary write waits and commit failures retain their diagnostics.
 
 Wait for the other OpenClaw process to finish its database work, then retry the
 command. `state-lifecycle` contention normally clears after startup, a write, or

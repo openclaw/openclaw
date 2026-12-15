@@ -1,11 +1,8 @@
-// Covers the Docker E2E guard that keeps continuous-integration containers out
-// of the public telemetry aggregates.
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 const CONTAINER_HELPER_PATH = "scripts/lib/docker-e2e-container.sh";
 
-/** Returns the docker run arguments the helper injects for the given caller args. */
 function injectedRunArgs(callerArgs: string[], env: Record<string, string> = {}): string[] {
   const script = `
 set -euo pipefail

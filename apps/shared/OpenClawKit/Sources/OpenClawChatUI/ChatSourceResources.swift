@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import OpenClawKit
 
 public struct OpenClawChatSourceContext: Hashable, Sendable {
@@ -40,7 +41,7 @@ public actor OpenClawChatSourceResources {
     }
 
     private var contextTask: Task<ContextSnapshot?, Never>?
-    private var faviconTasks: [URL: Task<Data?, Never>] = [:]
+    private var faviconTasks: [URL: Task<CGImage?, Never>] = [:]
     private var faviconOrder: [URL] = []
     private static let maximumCachedFavicons = 32
 
@@ -86,12 +87,12 @@ public actor OpenClawChatSourceResources {
         return context
     }
 
-    public func loadFavicon(host: String) async -> Data? {
+    public func loadFavicon(host: String) async -> CGImage? {
         guard let snapshot = await loadContextSnapshot(), snapshot.context.automaticallyFetchFavicons,
               let url = Self.faviconURL(host: host, baseURL: snapshot.resourceBaseURL),
               await isCurrent(), !Task.isCancelled
         else { return nil }
-        let task: Task<Data?, Never>
+        let task: Task<CGImage?, Never>
         if let cached = self.faviconTasks[url] {
             task = cached
         } else {
@@ -103,21 +104,28 @@ public actor OpenClawChatSourceResources {
             self.faviconTasks[url] = task
             self.faviconOrder.append(url)
         }
-        let data = await task.value
+        let image = await task.value
         guard await self.isCurrent(), !task.isCancelled, !Task.isCancelled else { return nil }
-        return data
+        return image
     }
 
-    private func downloadFavicon(url: URL) async -> Data? {
+    private func downloadFavicon(url: URL) async -> CGImage? {
         guard await self.isCurrent(), !Task.isCancelled,
               let (data, response) = try? await self.request(url, Self.maximumFaviconBytes),
               await self.isCurrent(), !Task.isCancelled,
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               http.mimeType?.lowercased().hasPrefix("image/") == true,
-              !data.isEmpty, data.count <= Self.maximumFaviconBytes
+              !data.isEmpty, data.count <= Self.maximumFaviconBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil)
         else { return nil }
-        return data
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 32,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     /// Shared native request composition preserves configured ingress credentials.
@@ -143,14 +151,10 @@ public actor OpenClawChatSourceResources {
                 automaticallyFetchFavicons: controlUI?.automaticallyFetchFavicons != false)
         }
         let bootstrapBase = self.controlPageURL(gatewayURL: gatewayURL) ?? gatewayURL
-        guard let url = Self.appendResourcePath("/control-ui-config.json", to: bootstrapBase),
+        guard Self.appendResourcePath("/control-ui-config.json", to: bootstrapBase) != nil,
               await self.isCurrent(), !Task.isCancelled
         else { return nil }
-        if let (data, response) = try? await self.request(url, 64 * 1024),
-           let http = response as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode), http.mimeType == "application/json",
-           let bootstrap = try? JSONDecoder().decode(Bootstrap.self, from: data)
-        {
+        if let bootstrap = await self.fetchBootstrap(at: bootstrapBase) {
             guard await self.isCurrent(), !Task.isCancelled else { return nil }
             if let snapshot = self.contextSnapshot(
                 gatewayURL: gatewayURL,
@@ -184,6 +188,24 @@ public actor OpenClawChatSourceResources {
                 publicOrigin: publicOrigin,
                 automaticallyFetchFavicons: automaticallyFetchFavicons),
             resourceBaseURL: resourceBaseURL)
+    }
+
+    public func loadEmbedScriptsPermission() async -> Bool {
+        guard let snapshot = await self.loadContextSnapshot(),
+              let bootstrap = await self.fetchBootstrap(at: snapshot.resourceBaseURL),
+              await self.isCurrent(), !Task.isCancelled
+        else { return false }
+        return bootstrap.embedSandbox == "scripts" || bootstrap.embedSandbox == "trusted"
+    }
+
+    private func fetchBootstrap(at base: URL) async -> Bootstrap? {
+        guard let url = Self.appendResourcePath("/control-ui-config.json", to: base),
+              await self.isCurrent(), !Task.isCancelled,
+              let (data, response) = try? await self.request(url, 64 * 1024),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode), http.mimeType == "application/json"
+        else { return nil }
+        return try? JSONDecoder().decode(Bootstrap.self, from: data)
     }
 
     private func controlPageURL(gatewayURL: URL) -> URL? {
@@ -248,6 +270,7 @@ public actor OpenClawChatSourceResources {
 
     private struct Bootstrap: Decodable {
         let basePath: String
+        let embedSandbox: String?
         let automaticallyFetchFavicons: Bool?
     }
 

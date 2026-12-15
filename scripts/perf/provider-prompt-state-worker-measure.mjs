@@ -1,14 +1,3 @@
-/**
- * Measure the real provider-prompt-state worker, including input/reply transport.
- * Save the baseline provider-prompt-serialization.ts beside this checkout (or in
- * .local), then run from the candidate checkout:
- * node --import ./scripts/tsx.mjs scripts/perf/provider-prompt-state-worker-measure.mjs \
- *   BASE_OWNER.ts OUTPUT_DIR
- * Five alternating AB/BA pairs, 3,000 tasks/arm after 100 warmups; untraced CPU/GC
- * and a separate allocation pass including minor/major-collected objects.
- * Accept identical reply bytes/order and lower allocation without controlled CPU
- * or GC regression. This is an owner probe, not whole-Gateway stress evidence.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -87,7 +76,6 @@ if (!isMainThread) {
     import.meta.url,
   );
   const source = await readFile(candidate, "utf8");
-  // Preserve the real worker handler/transport; substitute only the baseline owner.
   const baseline = path.join(directory, "baseline.worker.ts");
   await writeFile(
     baseline,
@@ -174,7 +162,6 @@ if (!isMainThread) {
               assert.equal(result.value.prompt.digest, expectedDigest);
               if (i === 0) {
                 assert.deepEqual(result.value.prompt.encoded.body, wire);
-                // Include property order and every diagnostic field in cross-arm parity.
                 const signature = JSON.stringify({
                   ...result.value.prompt,
                   encoded: { stream: result.value.prompt.encoded.stream },

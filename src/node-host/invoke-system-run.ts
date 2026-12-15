@@ -142,7 +142,6 @@ type HandleSystemRunInvokeOptions = {
   skillBins: SkillBinsProvider;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
-  /** Agent runs omit node exec lifecycle events; their own stream owns completion. */
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
   sendInvokeResult: (result: SystemRunInvokeResult) => Promise<void>;
   preferMacAppExecHost: boolean;
@@ -217,7 +216,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const sessionKey = requestedSessionKey ?? "node";
   const runId = normalizeOptionalString(opts.params.runId) ?? crypto.randomUUID();
   const cwd = readNonBlankString(opts.params.cwd);
-  // Node-host cwd preserves whitespace; see resolveExecWorkdir.
   const suppressNotifyOnExit = opts.params.suppressNotifyOnExit === true;
   const approvalSource = opts.params.approvalSource;
   if (
@@ -268,8 +266,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     overrides: envAssignmentOverrides,
     blockPathOverrides: true,
   });
-  // `extractEnvAssignmentKeysFromDispatchWrappers` only emits keys that satisfy
-  // `isEnvAssignment` and therefore portable env-key syntax by construction.
   if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
     return invalid(
       `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${envAssignmentDiagnostics.rejectedOverrideBlockedKeys.join(", ")})`,
@@ -391,9 +387,6 @@ async function evaluateSystemRunPolicyPhase(
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
   const inlineEvalHit = strictInlineEval ? detectInlineEvalInSegments(segments) : null;
   const isWindows = process.platform === "win32";
-  // Detect Windows wrapper transport from the same shell-wrapper view used to
-  // derive the inner payload. That keeps `cmd.exe /c` approval-gated even when
-  // dispatch carriers like `env FOO=bar ...` wrap the shell invocation.
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
@@ -426,8 +419,6 @@ async function evaluateSystemRunPolicyPhase(
       approved,
       isWindows,
       cmdInvocation,
-      // Keep cmd.exe approval gating scoped to inline shell-wrapper transport.
-      // Env sanitization uses broader shell-wrapper detection in parse phase.
       shellWrapperInvocation: parsed.shellPayload !== null,
     });
   let policy = evaluatePolicy(parsed.approved);
@@ -492,7 +483,6 @@ async function evaluateSystemRunPolicyPhase(
       segments.length === 1 &&
       autoReviewSegment !== undefined &&
       autoReviewSegment.resolution?.policyBlocked !== true &&
-      // Check the reviewed inner command so safe node transport remains usable.
       !isBlockedShellWrapperCommand(autoReviewSegment.argv) &&
       directAutoReviewArgvMatchesRequest &&
       (parsed.shellPayload === null ||
@@ -570,12 +560,9 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny(autoReviewDeferredMessage ?? policy.errorMessage, policy.eventReason);
   }
 
-  // Fail closed if policy/runtime drift re-allows Windows shell wrappers.
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
     return parsed.deny("SYSTEM_RUN_DENIED: approval required");
   }
-  // Bind the commit to the normalized policy: Windows wrappers invalidate
-  // otherwise-valid raw allowlist matches before execution.
   const durableApprovalRequired =
     security === "allowlist" &&
     durableApprovalSatisfied &&
@@ -720,8 +707,6 @@ async function executeSystemRunPhase(
         : phase.approvalDecision;
     const execRequest: ExecHostRequest = {
       command: execArgv,
-      // Forward canonical display text so companion approval/prompt surfaces bind to
-      // the exact command context already validated on the node-host.
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
@@ -827,16 +812,11 @@ async function executeSystemRunPhase(
       ...(allowAlwaysDecision ? { allowAlwaysDecision } : {}),
     });
   } catch {
-    // Approval state is part of the authorization boundary. Never execute after
-    // a failed durable grant or audit write, and consume the error in this
-    // fire-and-forget node invocation before it can terminate the host process.
     logWarn(`security: system.run approval state write failed (runId=${phase.runId})`);
     await phase.deny(APPROVAL_STATE_WRITE_FAILED_MESSAGE, "approval-state-write-failed");
     return;
   }
 
-  // Policy commit can yield to another invocation or process. Recheck the
-  // approval-bound cwd, executable identities, and mutable operands before local spawn.
   if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
     return;
   }
@@ -865,8 +845,6 @@ async function executeSystemRunPhase(
       assertCurrent,
       opts.params.pty === true,
     );
-    // Some launch adapters translate spawn errors into a RunResult. A revoked
-    // authorization still belongs on the denial route, never exec.finished.
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");
     }

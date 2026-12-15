@@ -36,7 +36,6 @@ async function snapshot(root: string) {
   for (const entry of (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent)) {
     const file = path.join(entry.parentPath, entry.name);
     const bytes = entry.isFile() ? await fs.readFile(file) : undefined;
-    // Read-only SQLite opens may rebuild SHM or create an empty WAL.
     if (
       entry.name.endsWith(".sqlite-shm") ||
       (entry.name.endsWith(".sqlite-wal") && bytes?.length === 0)
@@ -94,8 +93,6 @@ it("SDK refuses foreign live-owner mutations while preserving disabled and stand
   };
   let consumed = 0;
   try {
-    // A live Gateway has admitted both stores before exposing plugin capabilities.
-    // Missing schemas would test unrelated cold-start refusal instead of the SDK gate.
     const databases = parentOwner!.run(() => ({
       state: openOpenClawStateDatabase({ env }).path,
       agent: openOpenClawAgentDatabase({ env, agentId: "main" }).path,
@@ -178,7 +175,6 @@ it("SDK refuses foreign live-owner mutations while preserving disabled and stand
         await check("offline-on", "provisioned");
         for (const role of ["gateway", "agent-embedded"] as const) {
           await check(role, "provisioned");
-          // Ownership outlives both SDK calls and blocks a second process until explicit close.
           await expect(acquire()).rejects.toThrow();
           await request("release");
         }

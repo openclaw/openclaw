@@ -136,7 +136,6 @@ describe("gateway chat-state maintenance", () => {
     registry.add("registered-expired", { sessionKey: "session-1", clientRunId: "client-1" });
 
     deps.start();
-    // Grace boundaries are covered by server-chat-state.test.ts; exercise the periodic owner here.
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(runs.has("active-expired")).toBe(false);
     expect(runs.get("registered-expired")?.toolRecipient).toBeUndefined();

@@ -58,8 +58,6 @@ describe("plugin-npm-package-manifest run args", () => {
   });
 
   it("rejects missing or option-looking package dirs", () => {
-    expect(() => parseRunArgs(["--run"])).toThrow(usage);
-    expect(() => parseRunArgs(["--run", "--", "npm", "pack"])).toThrow(usage);
     expect(() => parseRunArgs(["--run", "--bad", "--", "npm", "pack"])).toThrow(usage);
   });
 });

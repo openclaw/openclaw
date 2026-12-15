@@ -1,4 +1,3 @@
-// Control UI E2E proves the subagent model is editable for all agents and for one agent.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
@@ -110,7 +109,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}settings/agents/main/overview`);
         await gateway.waitForRequest("config.get");
         const agentsPage = page.locator("openclaw-agents-page");
-        // The panel should offer the same top-level controls and disclosure as Models.
         const more = agentsPage.getByRole("button", { name: "More settings", exact: true });
         await expect.poll(() => more.count()).toBe(1);
         for (const title of ["Effort", "Speed"]) {

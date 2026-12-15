@@ -95,14 +95,26 @@ default:
 openclaw approvals resolve <id> allow-always --expires-in-days 30
 ```
 
-To prevent new permanent exec grants while retaining existing allowlists, set
-`allowAlways: false` in the target host approvals document's `defaults` or
-agent entry. Export the existing document with `approvals get`, preserve its
-other fields and allowlists, and apply the edited document with `approvals set`.
-Use the same `--gateway` or `--node` target for both operations. See
-[Permanent exec grants](/tools/exec-approvals#permanent-exec-grants-allowalways)
-for precedence and pending-approval behavior. This does not revoke existing
-grants or restrict deliberate operator allowlist edits.
+### Disable new permanent approvals
+
+For a file-backed host, set `allowAlways` to `false` in `defaults` or in one
+agent’s entry. Existing grants and allowlists stay in place. An older Gateway
+may still offer **Always allow**. If the host refuses that choice, request the
+command again and choose **Allow once**.
+
+For example, to change the Gateway default with `jq`, extract the `.file`
+object from the JSON snapshot. Review the resulting file before applying it.
+
+```bash
+openclaw approvals get --gateway --json | jq -e '.file | objects | .defaults.allowAlways = false' > approvals.json
+openclaw approvals set --gateway --file approvals.json
+openclaw approvals get --gateway --json | jq '.file.defaults.allowAlways'
+```
+
+The last command should print `false`. Check any agent-specific overrides as
+well. For a file-backed node, replace `--gateway` with `--node <id>` in all
+three commands. See [permanent exec grants](/tools/exec-approvals#permanent-exec-grants-allowalways)
+for precedence and pending approvals.
 
 ## Standing grants
 
@@ -198,7 +210,24 @@ openclaw approvals allowlist add --agent "*" "/usr/bin/uname"
 openclaw approvals allowlist remove "~/path/to/**/bin/rg"
 ```
 
+Patterns match the executable only, not its arguments. `allowlist add` warns
+when a whitespace-containing pattern has no path selector (`/`, `\`, or `~`),
+to help catch accidentally included arguments such as `"python3 safe.py"`.
+The warning is nonblocking: bare executable names containing spaces remain valid,
+so `tool name` can match the quoted PATH command `"tool name" --version`.
+Paths with spaces, such as `"/Applications/My App/bin/x"`, remain valid without
+that warning. To restrict arguments, set
+[`argPattern`](/tools/exec-approvals#restricting-arguments-with-argpattern) through
+`openclaw approvals set` instead. Warnings go to stderr, keeping `--json` stdout
+parseable.
+
+New entries have no `lastUsedAt` timestamp and show **never** until used.
+Existing entries and matching semantics are unchanged.
+
 Adding an existing pattern or removing a missing one succeeds without writing.
+If a removal misses the selected agent but the pattern exists under other agents
+in the same approvals file, the command names those agents and suggests rerunning
+with `--agent`. It does not remove their entries automatically.
 With `--json`, these commands return the unchanged, redacted approvals snapshot.
 
 ## Common options
@@ -326,10 +355,10 @@ For remote host approvals, use `openclaw approvals set --gateway` or `openclaw a
 
 - The node host must advertise `system.execApprovals.get/set` (macOS app, headless node host, or Windows companion).
 - Generated grants became directory-bound in `2026.8.1`. After upgrading from `2026.7.1` or earlier, run `openclaw doctor --fix` if the update did not already do so. Doctor removes only inactive generated grants; manual allowlist rules stay in place. Rerun affected workflows to approve them in the intended directory.
-- Approvals are stored per host in
-  `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or
-  `~/.openclaw/state/openclaw.sqlite#exec_approvals_config` when the variable is
-  unset. The suffix identifies the singleton SQLite row.
+- For SQLite, approvals are stored per host in
+  `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or in the
+  active profile's state directory (`~/.openclaw` or `~/.openclaw-<profile>`) when
+  the variable is unset. The suffix identifies the singleton SQLite row.
 
 ## Related
 

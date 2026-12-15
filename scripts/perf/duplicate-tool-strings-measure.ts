@@ -1,12 +1,3 @@
-/**
- * Synthetic owner composition, not a Gateway or SQLite benchmark.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/duplicate-tool-strings-measure.ts <output-prefix>
- * Optional trailing session/turn counts default to 24/200. Use 1000 0 for
- * 3,000 tool-surface preparations and checkpoints without transcript seeding.
- * Add --no-snapshot after the counts for allocation/CPU repetitions.
- * Run identical fresh-process A/A and alternating baseline/candidate samples.
- * Summarize each heap with scripts/heap-snapshot-diff.mjs --summary --labels <reviewed-labels>.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -131,7 +122,6 @@ for (let session = 0; session < sessions; session++) {
       entries: manager.getEntries(),
       tools: finalized,
     });
-    // Every session persists its tool pin with the system-prompt series checkpoint.
     prepareSessionSystemPrompt({
       state: lease.state,
       routeKey: "fixture-route",
@@ -192,7 +182,6 @@ const elapsedMs = performance.now() - started;
 const allocatedBytes = getHeapStatistics().total_allocated_bytes - allocationStart;
 globalThis.gc();
 const heap = process.memoryUsage();
-// Keep real owner graphs alive through snapshot; no content leaves the local proof directory.
 
 writeFileSync(
   `${output}.json`,

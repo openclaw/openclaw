@@ -263,7 +263,6 @@ describe("skill upload gateway handlers", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     closeOpenClawStateDatabaseForTest();
-    // Close real skills.status watchers before retiring their workspace and state roots.
     await closeSkillsWatchers(true);
     await Promise.all(testStates.splice(0).map((state) => state.cleanup()));
   });

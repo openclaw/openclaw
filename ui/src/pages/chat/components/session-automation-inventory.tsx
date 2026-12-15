@@ -28,12 +28,11 @@ export type SessionAutomationInventoryProps = {
   observing?: boolean;
 };
 
-/** Create once in the session owner; desktop and mobile consume this same inventory. */
 export function createSessionAutomationInventory(
   props: SessionAutomationInventoryProps,
   host: () => HTMLElement | undefined,
+  createRead = createMemo,
 ) {
-  // Unrelated parent prop replacements must not reset inventory or presentation.
   const gateway = createMemo(() => props.gateway);
   const sessionKey = createMemo(() => props.sessionKey);
   const presented = createMemo(() => props.observing ?? props.presented);
@@ -41,7 +40,6 @@ export function createSessionAutomationInventory(
   let loadedBinding: ReturnType<typeof binding> | undefined;
   const [revision, setRevision] = createSignal(0);
   const publish = () => setRevision((value) => value + 1);
-  // The loader owns synchronous request state; Solid only observes its revision.
   let cron = createCronReadState<CronCompactJob>();
   const [receipt, setReceipt] = createSignal<{
     state: typeof cron;
@@ -63,9 +61,7 @@ export function createSessionAutomationInventory(
     return cron;
   };
   const scope = createMemo(state);
-  // Observe the admitted read, including its trailing refresh. Consumers never send an RPC.
-  // Throw the settled failure in the readiness slot so pending probes can retain the retry UI.
-  const read = createMemo<AutomationReadError | undefined>(() => {
+  const read = createRead<AutomationReadError | undefined>(() => {
     const current = scope();
     const admitted = receipt();
     return admitted?.state === current
@@ -156,7 +152,6 @@ export function createSessionAutomationInventory(
     dirty = false;
     const alreadyLoading = current.cronLoading || current.cronJobsLoadingMore;
     const pending = loadCompactCronJobsPage(current, { append, event, refresh });
-    // Coalesced events return early; retain the active read's completion receipt.
     if (!alreadyLoading && (current.cronLoading || current.cronJobsLoadingMore)) {
       setReceipt({ state: current, result: pending });
     }
@@ -165,7 +160,6 @@ export function createSessionAutomationInventory(
     if (cron !== current || !active || !host()?.isConnected) {
       return;
     }
-    // The loader pauses trailing reads while hidden; retain one visible catch-up.
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
     if (failed && visible() && !current.cronJobsReadDenied) {
@@ -182,7 +176,6 @@ export function createSessionAutomationInventory(
     publish();
   }
 
-  // Mount this outlet once in the session owner; consumers share its retained inventory.
   const lifecycle = (
     <Show when={binding()} keyed>
       {({ source, key }) => {
@@ -193,11 +186,7 @@ export function createSessionAutomationInventory(
           }
           const connection = createGatewayConnectionLifecycle(source.snapshot);
           let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
-          // Reject obsolete event delivery before queued binding cleanup runs. Callbacks run
-          // untracked, so read the owned memos: a caller's prop getter may build a node with no
-          // committed value while an async frame holds the write, and reading it here throws.
           const current = () => gateway() === source && sessionKey() === key;
-          // Connection publications retire request scopes before the next cron event is delivered.
           const unsubscribe = source.subscribe((snapshot) => {
             if (!current()) {
               return;
@@ -291,7 +280,6 @@ export function createSessionAutomationInventory(
 
 export type SessionAutomationInventory = ReturnType<typeof createSessionAutomationInventory>;
 
-/** Offline rows are display evidence only until the current inventory settles. */
 export function readCachedSessionAutomations(
   inventory: SessionAutomationInventory,
   gateway: ApplicationGateway | undefined,

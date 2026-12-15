@@ -350,9 +350,9 @@ functions remain valid after the original cache buffer is garbage-collected.
 It also keeps allocator ownership during zero-time event-loop polls, while
 retaining the idle handoff for polls that can block.
 
-The pinned build pairs Bun `191755ec115ece3dd642eba3cb0143cecb5e5d7a` with WebKit
-`b82bc917e99110b61c3a21202d6def7457aa194c` in prerelease
-`openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9`.
+The pinned build pairs Bun `d55c6cad7db88362d72d904b45f0208a876788dc` with WebKit
+`3357f9d63e6dd87a53f2aade723482130a55c0cd` in prerelease
+`openclaw-v1.4.5-20261204-d55c6cad7d-webkit-3357f9d63e`.
 
 It includes the eMudhra compromised-key blocklist and checks current trust before
 accepting saved TLS sessions. QUIC clients recheck saved-session authorization,
@@ -360,9 +360,11 @@ and QUIC servers defer early application data until current client-certificate
 authorization succeeds ([fork change #213](https://github.com/openclaw/bun/pull/213)).
 These checks retain rejection when an affected certificate is added as an extra
 or explicit CA. Stock Bun 1.4.4's full-handshake blocklist alone does not provide
-these session and early-data repairs. Native incident/session/product proof is
-macOS ARM64; the other release targets have build and smoke qualification, with
-the shared Windows compatibility selection on x64 and ARM64.
+these session and early-data repairs. Native macOS ARM64 incident, session, and
+product verification was performed on the October build that introduced the
+repair. The [December release run](https://github.com/openclaw/bun/actions/runs/47277867250)
+covers build and smoke checks on all six targets and Windows compatibility
+checks on x64 and ARM64.
 
 It restores SNI set with `tlsSocket.setServername()` before connecting, including
 with `autoSelectFamily` ([fork change #197](https://github.com/openclaw/bun/pull/197)).
@@ -519,15 +521,18 @@ test partitions with coverage. `macos-swift (packages)` independently runs the
 OpenClawKit Talk-trait opt-out build, OpenClawKit tests, and Swabble tests. These
 separate package graphs previously ran before the app build in one job; a hosted
 baseline spent 7m57s on them in a 21m48s job. Separating them gives app compilation
-and tests their own 30-minute budget without removing coverage or increasing
-test-process parallelism.
+and tests their own budget without removing coverage or increasing
+test-process parallelism. Current app tests have 40 minutes so a cold build can
+finish the complete test partitions. Trusted pushes and scheduled runs can then
+save reusable products. Independent package jobs and historical app targets retain
+30 minutes.
 
 Package tests and full-validation release compilation start after preflight and do not
 consume the Linux runtime artifact. The release phase shares the independent package
 matrix and its two-worker cap. It no longer waits for Linux build verification;
 all native suites and total job counts are unchanged.
 App tests wait for `build-artifacts` before allocating their macOS runner, so Linux
-runner queueing cannot consume the native test job's 30-minute budget. They download
+runner queueing cannot consume the native test job's budget. They download
 the producer's artifact by its output ID and verify the selected checkout SHA before
 execution. Failed-job reruns retain the successful producer's artifact output.
 The aggregate CI gate still requires the Linux checks and both native phases.
@@ -542,7 +547,8 @@ No host `node_modules` are transferred. The Mac still installs its own dependenc
 and performs native runtime staging, verification, and recovery tests; only the
 duplicate source build is omitted. Older selected sources retain that build.
 Only this full-tier test phase has a 75-minute budget for preparation, staging,
-and native composition; ordinary tests and independent packages retain 30 minutes.
+and native composition; ordinary current-target tests have 40 minutes, while
+independent packages and historical targets retain 30 minutes.
 The proof does not sign or publish an app.
 
 App tests run in three sequential launcher invocations: the default-profile suite,
@@ -573,7 +579,7 @@ Blacksmith registrations. Compare complete hosted timings, including queue and
 setup time, before treating the removed serial work as an observed speedup.
 
 The Xcode 27 rollout preserves the existing hosted placement, job counts,
-30-minute phase budgets, coverage, and Swift 6.3 source-language minimum.
+coverage, and Swift 6.3 source-language minimum.
 Native builds/tests and complete job timings must qualify the new toolchain;
 the earlier package-split measurement does not establish its performance.
 
@@ -688,11 +694,11 @@ All four scans use `scripts/install-periphery.sh` to install the checksum-pinned
 Security review separates product changes that maintainers can approve from the
 small set of security policy and enforcement files that require SecOps approval.
 
-| Change                                     | User account with `maintain` or `admin` access                             | Other authors                                                                                       |
-| ------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Sensitive product code                     | Informational notice; no extra security approval                           | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
-| Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for release alignment below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
-| SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                     | Independent SecOps code-owner approval                                                              |
+| Change                                     | User account with `maintain` or `admin` access                           | Other authors                                                                                       |
+| ------------------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Sensitive product code                     | Informational notice; no extra security approval                         | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
+| Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for routine updates below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
+| SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                   | Independent SecOps code-owner approval                                                              |
 
 The **Security Review** workflow runs both guards from trusted repository code.
 It publishes a commit status named `openclaw/ci-gate` that requires both the
@@ -702,9 +708,11 @@ not replace substantive CI runs. Newer running, failed, or canceled runs still
 take precedence, and skipped release-gate dispatches still block approval. The
 existing CI job retains its check with the same name.
 GitHub requires both the check and the commit status when both share a required
-context. Missing approval, failed CI, or evaluation errors fail the review status.
-Missing or running CI leaves it pending and keeps merging blocked. CI completion
-automatically evaluates it again. An unfinished run-list entry is refreshed by
+context. Missing approval, failed CI, and non-recoverable evaluation errors fail
+the review status. Missing or running CI leaves it pending and keeps merging
+blocked. Attempt-job, exact-run, and fallback read failures use the pending
+recovery described below; initial workflow-run discovery retains its existing error
+handling. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
 
@@ -817,11 +825,33 @@ These retries exclude writes, caller cancellation, certificate errors, invalid
 JSON, oversized responses, and unrecognized errors. HTTP, connection, and
 response-body errors identify the request method and endpoint.
 
-GitHub can persistently fail a 100-job page of a CI attempt while smaller pages
-succeed. The review reads CI jobs at page sizes of 100, then 50, then 25. A size
-above 25 skips the server-error retries and immediately requests the same job
-range at half size. Pages at 25 jobs use the normal read retries, timeout, and
-recovery. Enumeration must still reach the reported job count.
+Security Review first reads the selected CI attempt's jobs at page sizes of 100,
+then 50, then 25 when larger pages fail. Complete, consistent attempt evidence determines
+the result without consulting the Checks API, including a failed or missing gate.
+If enumeration cannot complete, the review refreshes the run before looking up
+checks named `openclaw/ci-gate` in its check suite and reading their native Actions
+jobs. Exactly one job must belong to the selected attempt and have completed
+successfully. An incomplete list, an unreadable historical job, an unrelated job,
+or a same-named commit status cannot authorize success. The review rereads the
+CI run before publishing its result. Matching native job run IDs and heads establish
+attempt lower bounds as each primary page arrives, even when a later page cannot
+be read. These observations do not establish workflow completion and cannot
+authorize an older attempt after recovery.
+
+A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
+changes, inconsistent gate evidence, stale observations, or unavailable exact-run
+or fallback evidence restart the complete evaluation within the existing
+three-restart budget. Once verified CI run observations exist, an unavailable,
+malformed, or overflowing workflow-run rediscovery also uses this recovery path.
+Initial discovery retains normal API error classification and validation failures.
+Exact-run responses are validated before recording observations. Malformed identity
+or status fields and mismatched run bindings use the same pending recovery; the
+binding requirements themselves are unchanged. Exhaustion leaves the required gate pending
+and fails the evaluation job, so a scheduled pass does not advance the
+reconciliation anchor past unresolved evidence. For pull-request CI
+runs, later scheduled passes can retry within the existing twelve-hour completion
+window and three-hour creation margin. This fallback cannot add a failed check to a healthy primary lookup: it
+is reached only when the normal attempt-job enumeration already could not finish.
 
 If a read-only request reaches its 30-second deadline, including while reading
 its response body, the script restarts the complete evaluation with fresh PR,
@@ -841,9 +871,26 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. CI-completion, scheduled, and command reviews keep their
-separate enforcement step and publication admission. Recovery also runs within
-the detection step, so a recovered mismatch does not leave an earlier step red.
+leave that step active. Successful publication of preparation’s `completed=true`
+output skips enforcement and omits the unused CI handoff. Otherwise, preparation
+accumulates verified CI observations across retries, then writes exactly one
+`ci_observations` snapshot to `GITHUB_OUTPUT` after the entire evaluation settles,
+including failure or recovery exhaustion. Final
+enforcement receives that output as `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so
+it cannot forget a newer run or attempt after preparation fails. The same trusted
+checkout produces and consumes this job-local, current-head handoff: it contains
+only numeric run identities and attempt floors plus verified wholly skipped
+pull-request run facts, not API responses or approval authority. A failure before
+CI observation produces a valid empty snapshot for the scheduled review head,
+allowing fresh enforcement to recover independently. The entire value must
+validate before any observation is loaded; valid other-head observations are
+ignored. Skipped preparation supplies an empty value. If preparation ran without
+a final output, enforcement receives `unavailable` and keeps CI pending through
+the existing bounded recovery, as it does for malformed state. The final output
+write has no separate retry budget; a later event can recover a failed handoff.
+CI-completion, scheduled, and command reviews keep their separate enforcement
+step and publication admission. Recovery also runs within the detection step,
+so a recovered mismatch does not leave an earlier step red.
 A persistent mismatch fails the review and reports the expected, returned, and
 current file counts.
 
@@ -859,22 +906,34 @@ The **Dependency Guard** publishes `openclaw/dependency-review` and retains its
 dependency classification and lockfile autoscrub behavior. Dependency removals
 that already qualify as informational remain informational.
 Maintain authors need no additional dependency approval when every dependency-sensitive
-edit qualifies as release-version alignment:
+edit qualifies as one of:
 
-- Top-level `version` changes in existing `package.json`,
+- Version updates or removals of existing entries in `dependencies`,
+  `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
+  package manifests. Updated values must remain npm semver versions or ranges.
+  Existing npm aliases may change versions while keeping the same target package.
+- Companion lockfile changes when a dependency declaration is updated or removed.
+  Version updates may introduce new transitive packages. The exemption checks
+  direct declarations; it does not verify each lockfile edit against a regenerated
+  dependency graph.
+- Top-level release `version` changes in existing `package.json`,
   `packages/{ai,gateway-client,gateway-protocol}/package.json`, or
   `extensions/*/package.json` files. The extension glob matches exactly one directory.
-- In those extension manifests only, changes to existing
-  `devDependencies.openclaw` or `peerDependencies.openclaw` values, with both
-  values remaining `>=<OpenClaw release version>` and other entries unchanged.
 
-Old and new versions must satisfy the shared OpenClaw release-version parser,
+Old and new top-level release versions must satisfy the shared OpenClaw release-version parser,
 including its alpha, beta, and correction forms. Versions may decrease or differ
 from the root version. Unrelated source and unprotected metadata edits may coexist.
-Added, removed, or renamed manifests, lockfiles, patches, workspace policy, and
-other dependency edits do not qualify for this exemption. Existing removal-only
-behavior remains unchanged. The workflow and native merge admission share this
-classification against the PR merge base.
+New direct declarations require approval, including an existing package added to
+another workspace or dependency section. Changing a registry dependency to a Git
+URL, local path, or different npm alias target also requires approval. Tags and
+other unclassified specifiers do not qualify as version updates.
+Added, removed, or renamed manifests, renamed or standalone lockfile changes,
+patches, workspace policy (including overrides, build permissions, and release-age
+exceptions), and other dependency edits do not qualify for this exemption.
+A PR containing any such edit needs approval even if it also makes routine updates.
+Existing removal-only behavior remains unchanged. Admin and active SecOps authors
+retain their broader exemptions. The workflow and native merge admission share
+this classification against the PR merge base.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the
@@ -895,8 +954,8 @@ category supplies the notice's guidance; matches are not CODEOWNERS rules.
 The JavaScript loader handles validation and matching; it contains no path
 inventory. Invalid policy fails security review. Both the
 YAML inventory and its loader require SecOps code-owner approval. The workflow
-loads them from the trusted checkout and installs only the locked parser/matcher
-runtime through `.github/actions/setup-security-review`, with lifecycle scripts
+loads them from the trusted checkout and installs only the locked policy runtime
+through `.github/actions/setup-security-review`, with lifecycle scripts
 and dependency caches disabled. That action's manifest and npm lock mirror the
 root dependency pins and `pnpm-lock.yaml`; update them together when those pins
 change. Approval decisions and dependency graph analysis remain in JavaScript.
@@ -904,7 +963,7 @@ change. Approval decisions and dependency graph analysis remain in JavaScript.
 Both guards use current GitHub authority. Sensitive product changes retain the
 `maintain` or `admin` author exemption and command approval. Dependency changes
 require repository `admin` access or active membership in `@openclaw/openclaw-secops`,
-except for the Maintain-author release-alignment exemption above. Maintain commenters
+except for the Maintain-author routine-update exemption above. Maintain commenters
 cannot approve another author's dependency changes; organization membership alone
 is insufficient.
 SecOps membership reads use a separate organization Members-read App token from
@@ -1009,7 +1068,7 @@ automation account, and SecOps-owned-path cases before declaring enforcement act
 
 1. `preflight` decides which lanes exist at all. Mobile protocol event coverage runs in the existing required `security-fast` job, so a correctness failure cannot suppress the manifest fanout. The `docs-scope` and `changed-scope` logic are steps inside this job, not standalone jobs. Upstream `main` starts immediately in one of two parity slots; each slot admits one complete run and coalesces later pushes into its newest pending tip. Downstream jobs wait for the manifest, then eligible Blacksmith jobs restore exact dependencies from the trusted warmer or fall back to the ordinary pnpm-store cache on a miss. Pushes, pull requests, and manual runs targeting the workflow revision run preflight with native Node and skip dependency setup. Manual runs targeting a different revision install dependencies and retain that target's `tsx` tooling.
 2. `security-fast`, `check-*`, `check-additional-*`, `check-docs`, and `skills-python` fail quickly without waiting on the heavier artifact and platform matrix jobs. Additional checks start directly after preflight. Narrow PRs with additional checks also place the existing `check-guards` and `check-dependencies` rows there: their complete guard, dependency, unused-file, and export scans do not consume the installed compiler/lint plan. Guards use the same commands and fetch the exact comparison base during checkout. Full selections and runs without that family retain the central rows, and the aggregate requires each selected owner. Extension-only compiler inputs can be planned from the four noncore graphs when an already selected additional boundary row owns the full core graph check. This requires existing regular source files without symlink aliases; mixed source changes retain complete discovery, and missing or uncertain inputs retain full checking. Known full selections skip discovery and retain boundary proof in an already selected additional boundary row or the required planner. No extra boundary row is admitted for that optimization. Ordinary pull-request, push, and scheduled CI skip the production dependency audit. Only `workflow_dispatch` IDs beginning with `full-release-validation-` or `release-native-android-` run it. The audit sends one complete graph with up to four attempts and a four-minute total request budget, including retries and response reading. Every non-zero audit exit produces a warning and exits 0, including findings, unavailable advisories, and invalid data. An unavailable audit is incomplete coverage, not a clean result. The optional pre-commit audit hook uses the same warn-only wrapper. The separate daily [Dependency Audit](/ci/scheduled-workflows#dependency-audit) remains strict for triage, is not a required PR check, and points to a dependency-bump follow-up. Release dependency evidence retains its separate known-malware gate; vulnerability advisories remain warnings.
-3. `build-artifacts` and the locale checks overlap with the fast Linux lanes. Control UI and native app source PRs exclude generated locale snapshots/resources; their serialized refresh workflows repair and auto-merge isolated generated PRs in the background. Source CI still blocks stale source inventories and unsafe localization calls. Generated PRs, manual CI, and release prep enforce full translated/platform-generated parity. Upstream `release/YYYY.M.PATCH` branches may include release-prep locale repairs with the other generated release output.
+3. `build-artifacts` and the locale checks overlap with the fast Linux lanes. Control UI and native app source PRs exclude generated locale snapshots/resources; their serialized refresh workflows repair and auto-merge isolated generated PRs in the background. Control UI refreshes run daily at 04:23 UTC, after a release is published, or on manual dispatch. Relevant pushes to `main` check whether to disarm auto-merge on an outdated translation PR. Translations on `main` can lag behind English until a generated PR merges. The exact release candidate must pass the generated-artifact checks in npm preflight before publication. Source CI still blocks stale source inventories and unsafe localization calls. Generated PRs, manual CI, and release prep enforce full translated/platform-generated parity. Upstream `release/YYYY.M.PATCH` branches may include release-prep locale repairs with the other generated release output.
 4. Baseline ratchets and selected Node test shards start independently after preflight. Node rows consume the manifest, not ratchet outputs. `ci-gate` still requires every selected ratchet to pass; a failed ratchet leaves sibling jobs running. Frozen targets retain their existing ratchet selection.
 5. Current plans with guards run `check:coercion-helpers` there once; fast-only plans retain its standalone row. Other platform and runtime lanes fan out independently: `checks-fast-core` (including startup corpus), `checks-fast-contracts-plugins`, `checks-fast-contracts-channels`, `checks-windows`, `macos-node`, `macos-swift`, `ios-build`, `ios-screenshot-capture`, and `android`.
 6. PR jobs and independent check steps keep running after failures, including forks and reruns. `check-plan` materializes its outputs before running required global guards; consumers need those outputs rather than a green guard result. Prepared SDK and candidate-package consumers likewise need the uploaded artifact, rather than every check in the producer job passing. Independent shell checks collect every exit and then fail together. Node projects, static compiler groups, lint, documentation checks, and Docker seed lanes finish their selected inventory. Setup/build/plan failures still prevent consumers of missing data, and contract envelopes stop after failure to avoid admitting another envelope before safe cleanup. Cancellation, watchdogs, and timeouts remain deliberate stops. Failing runs take longer and consume more runner time; selection, names, runner counts, and concurrency stay unchanged. `pr-failure-report` waits for the planned jobs, then uses `ci-known-main-red.mjs` to compare every failed or timed-out job with the same name/shard in the newest completed scheduled `ci.yml` run on main. A matching failed job is **pre-existing**, with matching signatures required wherever the existing Node or static evidence helpers support comparison. Other jobs identify their job-name-only match in the reason; check the failing tests against main before attributing those failures. A main pass or different failure signature is **new**. A missing, canceled, unplanned, or otherwise incomparable main job is **unknown**; unavailable supported evidence never implies a match. Detected build-verifier or lint-mode scope differences are **unknown**; the reason notes when selected scope was not compared. The compact summary links the main run and job and is copied into `openclaw/ci-gate`'s summary and log. JSON output exposes `job`, `conclusion`, `class`, `mainRunId`, `mainJobId`, and `reason` for scripts and agents. Reporting keeps the existing runner routes and fanout budget; it never cancels work.
@@ -1206,12 +1265,13 @@ and raw sizes describe the bytes on the wire, including identity fallback when
 a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
-Every production UI build checks generated protocol validators before building
-or reusing cached output. After changing a schema used by the Control UI, run
-`pnpm ui:validators:gen` and commit the generated
-JavaScript and declarations. The generator compiles the canonical Gateway schemas
-without shipping their compiler or schema builders to the browser;
-`pnpm ui:validators:check` verifies that the output is current.
+Source installation and production builds prepare protocol validators before
+consuming them. The Control UI build also prepares them before looking up its
+bundle cache. Commit the canonical schemas and generator changes, not the
+generated JavaScript and declarations. `pnpm protocol:validators:prepare` refreshes
+them explicitly, and `pnpm ui:validators:check` verifies that the generated files
+are current. The browser still receives standalone validators, not the compiler
+or schema builders.
 
 Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
 1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest

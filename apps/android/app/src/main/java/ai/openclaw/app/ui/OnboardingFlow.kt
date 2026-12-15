@@ -8,6 +8,7 @@ import ai.openclaw.app.LocationMode
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.SensitiveFeatureConfig
+import ai.openclaw.app.gateway.GATEWAY_TLS_FINGERPRINT_MISMATCH
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.gatewayConnectionStatusForDisplay
@@ -1901,6 +1902,10 @@ private fun GatewayRecoveryScreen(
 
       gatewayConnectionProblem?.code == "AUTH_BOOTSTRAP_TOKEN_INVALID" -> {
         nativeText("Setup code was not accepted")
+      }
+
+      gatewayConnectionProblem?.code == GATEWAY_TLS_FINGERPRINT_MISMATCH -> {
+        nativeText("Gateway certificate mismatch")
       }
 
       else -> {

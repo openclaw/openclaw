@@ -185,7 +185,6 @@ async function claimRelayRunForTest(
       }
       await claim.settlement.promise;
     }));
-  // The fixture is the producer: cancellation requests end its work on the next microtask.
   const onAbort = () => {
     void finish();
   };
@@ -444,7 +443,6 @@ describe("talk realtime gateway relay", () => {
     expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
   });
 
-  // Forced consults must not disable interruption.
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },
@@ -758,7 +756,6 @@ describe("talk realtime gateway relay", () => {
         envSnapshot.restore();
         await fs.rm(tempDir, { recursive: true, force: true });
       }
-      // Nested relay storage cannot revoke the beforeEach fixture or its worker leases.
       expect(() => outerStateAdmission.assertCurrent()).not.toThrow();
     },
   );
@@ -1929,7 +1926,6 @@ describe("talk realtime gateway relay", () => {
       captured.request.onResponseDone?.({ status: "completed", responseId: "response-a" });
       providerEvent(captured.request, "response.done", { responseId: "response-a" });
       expect(relay.harness.talk.activeTurnId).toBeUndefined();
-      // The client still owns buffered audio, regardless of provider completion.
       expect(bridge.acknowledgeMark).not.toHaveBeenCalled();
     }
     if (phase.startsWith("replacement")) {

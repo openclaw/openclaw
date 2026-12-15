@@ -75,30 +75,19 @@ export const defaultNativeSubagentMonitorRuntime: NativeSubagentMonitorRuntime =
 export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorConstructor>(
   Monitor: T,
 ) {
-  // Retirement and model admission must reach the original monitor's custody
-  // when another same-build module copy receives the shared physical client.
   const monitors = defineCodexBuildState(
     "openclaw.codexNativeSubagentMonitors",
     () => new WeakMap<CodexAppServerClient, NativeMonitor>(),
   )();
 
-  async function registerMonitor({
-    client,
-    runtime,
-    retainClient,
-    retainParentThread,
-    nativeProcessAuthority,
-    ...registration
-  }: NativeParentRegistration &
-    Pick<MonitorOptions, "retainClient" | "retainParentThread"> & {
-      client: CodexAppServerClient;
-      nativeProcessAuthority?: CodexNativeProcessAuthority;
-      runtime?: NativeSubagentMonitorRuntime;
-    }): Promise<ParentRegistrationHandle> {
+  function getMonitor(
+    client: CodexAppServerClient,
+    runtime: NativeSubagentMonitorRuntime | undefined,
+    retainClient: MonitorOptions["retainClient"],
+    retainParentThread: MonitorOptions["retainParentThread"],
+  ) {
     let monitor = monitors.get(client);
     if (!monitor) {
-      // Native start/completion can race; serialize each child so only its
-      // original claim handle may publish or release the same subscription.
       const childThreadOwnership = new Map<string, ChildThreadOwnership>();
       const childThreadTransitions = new KeyedAsyncQueue();
       const clearReleaseRetry = (entry: ChildThreadOwnership) => {
@@ -120,8 +109,6 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
         if (childThreadOwnership.get(threadId) !== entry || entry.releaseRetryTimer !== undefined) {
           return;
         }
-        // Only failed terminal releases enter this path. Waiting outside the
-        // existing queue lets a new turn claim the child and cancel this retry.
         const timer = setTimeout(() => {
           void childThreadTransitions
             .enqueue(threadId, async () => {
@@ -132,8 +119,6 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
                 return;
               }
               entry.releaseRetryTimer = undefined;
-              // Protected release defers the unsubscribe until unpinning. Keep
-              // custody here so an admitted follow-up can cancel it instead.
               if (isCodexAppServerLiveThreadProtected(client, threadId)) {
                 scheduleReleaseRetry(threadId, entry);
                 return;
@@ -171,13 +156,9 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
           childThreadTransitions.enqueue(threadId, async () => {
             const existing = childThreadOwnership.get(threadId);
             if (existing?.releaseRetryTimer !== undefined) {
-              // The failed terminal release still owns this subscription. An
-              // admitted follow-up reuses that claim instead of releasing it.
               clearReleaseRetry(existing);
               return existing.ownership;
             }
-            // Codex subscribes fresh children before thread/started; they have
-            // no idle entry yet but must already be fenced from manual adoption.
             let ownership: CodexAppServerLiveThreadOwnership | undefined;
             let invalidated = false;
             ownership = await claimCodexAppServerLiveThread(client, threadId, () => {
@@ -224,8 +205,6 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
               }
               return retained;
             } finally {
-              // A full idle pool can reject terminal child ownership. Release
-              // its exact branded claim before the monitor forgets that child.
               if (!retained) {
                 await releaseOwnership(threadId, entry).catch((error: unknown) => {
                   scheduleReleaseRetry(threadId, entry);
@@ -246,6 +225,23 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
       });
       monitors.set(client, monitor);
     }
+    return monitor;
+  }
+
+  async function registerMonitor({
+    client,
+    runtime,
+    retainClient,
+    retainParentThread,
+    nativeProcessAuthority,
+    ...registration
+  }: NativeParentRegistration &
+    Pick<MonitorOptions, "retainClient" | "retainParentThread"> & {
+      client: CodexAppServerClient;
+      nativeProcessAuthority?: CodexNativeProcessAuthority;
+      runtime?: NativeSubagentMonitorRuntime;
+    }): Promise<ParentRegistrationHandle> {
+    const monitor = getMonitor(client, runtime, retainClient, retainParentThread);
     return monitor.registerParent({
       ...registration,
       cancelChildProcesses: async (childThreadId, childTurnId, assertCurrent) => {

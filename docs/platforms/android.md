@@ -109,6 +109,19 @@ until they are ready. Send remains disabled during preparation. **Queuing messag
 covers local send admission; the message's outbox status then shows delivery or
 any failure. Offline messages still use the durable queue.
 
+Choose attachments within these Android composer limits (sizes are decoded bytes):
+
+- Documents and audio: up to 8 MiB per file.
+- Video: up to about 11.8 MiB (12,386,304 bytes) per file.
+- Each message: up to 8 attachments, with the same 11.8 MiB combined limit if it
+  includes video. All non-video attachments, including images, share an 8 MiB
+  combined budget within that message.
+
+The per-Gateway offline queue budget does not raise these per-message limits.
+If a file cannot be staged, try a smaller file or split the
+attachments across messages. A file within the size limit must still be a supported
+type, and Gateway transport limits can reject it separately.
+
 ## Wear OS companion
 
 After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If the watch loses contact with its phone, it reopens that chat when the same phone confirms it on the same Gateway. Older phones that cannot identify the Gateway use the phone’s active chat on reconnect. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.
@@ -401,7 +414,9 @@ the Gateway and check [HTTP authentication behind a proxy](/gateway/config-gatew
 
 After the first successful pairing, Android auto-reconnects on launch to the active paired Gateway (best-effort for discovered Gateways, which must be visible on the network).
 
-Android retries temporary connection losses automatically. For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
+Android retries temporary connection losses automatically. When Android reports a newly available network, the app checks an already connected socket with a lightweight health request. Any incoming message keeps that socket in use; if it remains silent for the normal 15-second request timeout, the app reconnects. Repeated network notifications share the pending check. A connection still completing its handshake is left alone, and network changes do not resume retries paused by authentication or pairing errors.
+
+For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
 
 Each socket admits at most 256 inbound frames (including the active handler),
 25 MiB per frame, and 50 MiB of retained UTF-8 frame data. If a burst exceeds a
@@ -541,7 +556,7 @@ Open **Home** from the sidebar's **Pages** menu to chat, or select an existing s
 - Durable sending: every send (text, picked images, and voice notes) is journaled to a per-gateway on-device outbox before any network attempt, so app termination cannot lose submitted input. Sends queued while offline deliver in order on reconnect with stable request keys that prevent duplicate sends, and a send is retired only after the turn is visible in saved `chat.history` — an acknowledgement alone is not treated as proof of delivery. Acknowledged reconnect sends show the same streaming progress as online sends; requests that never reach the socket queue remain queued for the next connection. Ambiguous outcomes (lost acknowledgement, app killed mid-send, Gateway restart before the transcript write) surface as visible rows with explicit **Retry**/**Delete** instead of auto-resending. If refreshed history changes branches, earlier queued input keeps its text and attachments but requires explicit retry; input admitted after that history is displayed can send normally when reconnecting to the same branch. Slash commands follow the same queue rules. Before sending an offline `/name <title>`, Android checks the session’s manual name. If it still matches the name the phone saw, or already matches the requested name, Android sends the rename. If the name changed or Android can’t verify its earlier value (for example, after an app restart), the chat keeps its name. Above the message box (or in **Details** on a short screen), tap **Retry** to use the queued name or **Delete** to discard it. An edit made after the phone checks but before the Gateway receives the rename can still be overwritten. Asking for the current name (`/name`) needs no such check. The queue is bounded (50 messages and 48 MB of attachment bytes per Gateway) and unsent rows expire after 48 hours. Composer drafts that were never submitted are not process-durable.
 - Completed answers show up to eight compact source cards for cited pages found in that run’s successful web searches and fetches. Tap a card to read its recorded search snippet or page excerpt and open the source. The cards do not fetch page content; favicons come through the Gateway and honor `gateway.controlUi.automaticallyFetchFavicons`, with a globe when disabled or unavailable.
 - Image input works through the picker and Android Sharesheet. Sent photos sit above your text bubble; adjacent photos wrap into compact rows. Assistant photos stay beside their associated text in message order. Tap a photo for the full-screen preview. Messages display at most four image previews at once; **Next images** and **Previous images** reach the rest without keeping every decoded image in memory. Assistant-generated images resolve through the paired Gateway connection and retain only their small artifact references in the offline transcript cache. Downloads are capped at 12 MiB and decoded to bounded display bitmaps.
-- Push updates (best-effort): `chat.subscribe` -> `event:"chat"`
+- Chat updates and reconnect recovery use the app's operator connection. Legacy `chat.subscribe` node streams require a connected operator on the same device with access to the session. Legacy clients should restore their subscription automatically after the authorized operator reconnects. If session access was revoked, restore that access before retrying.
 - Listen: long-press an assistant message and choose **Listen** to hear it; audio renders via Gateway `tts.speak` with the configured TTS provider chain, and on-device system TTS is used when the Gateway cannot render audio. Playback stops on session switch, new chat, app backgrounding, or chat close.
 
 #### Reactions
@@ -616,6 +631,7 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - Talk Mode promotes the existing foreground service from `connectedDevice` to `connectedDevice|microphone` before capture starts, then demotes it when Talk Mode stops. The node service declares `FOREGROUND_SERVICE_CONNECTED_DEVICE` with `CHANGE_NETWORK_STATE`; Android 14+ also requires the `FOREGROUND_SERVICE_MICROPHONE` declaration, the `RECORD_AUDIO` runtime grant, and the microphone service type at runtime.
 - By default, Android Talk uses native speech recognition, Gateway chat, and `talk.speak` through the configured Gateway Talk provider. It inherits the session's thinking setting. Local system TTS is used only when `talk.speak` is unavailable.
 - Gateway config changes refresh Android's cached Talk settings on the next use, without reconnecting or interrupting an active capture.
+- Under **Settings → Voice → Status chimes**, you can turn off the listening, call-end, and ready-for-reply sounds individually. Realtime Talk uses call volume for both the listening and hang-up sounds. Only turn-based Talk plays a cue when the microphone reopens after a spoken reply.
 - Android Talk uses realtime Gateway relay only when `talk.realtime.mode` is `realtime` and `talk.realtime.transport` is `gateway-relay`.
 - Phone and Wear relay Talk preserve accepted agent work when Talk ends, fails, leaves the foreground, or changes voice mode; the answer still appears in chat, and canceling accepted work uses the chat Stop control or spoken cancel. Older Gateways without `talk-session-close-disposition` retain the legacy aborting close; older Gateways that advertise `talk-session-close-disposition` understand explicit `disposition: "detach"` but still abort when `disposition` is omitted, so mixed-version clients send `disposition: "detach"` explicitly.
 - Enable **Settings → Voice → Listen for wake words** for on-device Voice Wake,
@@ -696,6 +712,8 @@ In either filter mode, a forwarded notification can start an agent turn. Its tit
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.
 </Note>
+
+The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats them as data from other apps, not as instructions. Only the node ID stays outside the boundary, because Android notification keys carry the posting app's own tag.
 
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded. Their messages are already owned by native OpenClaw channel sessions; forwarding the Android notification as a separate node event could route a reply through the wrong conversation.
 

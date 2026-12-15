@@ -1,4 +1,3 @@
-// Native preservation kernel shared by Doctor's child and the synchronous SDK/update-ledger path.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -131,7 +130,6 @@ function hashOrphanRows(database: DatabaseSync): PreservedOrphanTaskDelivery {
   return { count, payloadSha256: hash.digest("hex") };
 }
 
-/** Caller owns the immediate transaction and reasserts the live database owner before this step. */
 export function applyOrphanTaskDeliveryRecovery(
   database: DatabaseSync,
   pathname: string,
@@ -158,7 +156,6 @@ export function applyOrphanTaskDeliveryRecovery(
   ];
 }
 
-/** Runs on private bytes only; source descriptors and native locks stay with their original owner. */
 export function preserveOrphanTaskDeliveryRecoveryInProcess(
   snapshotPath: string,
   pathname: string,

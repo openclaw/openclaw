@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node ../scripts/run-node-package-bin.mts vite build",
-    "dev": "node ../scripts/run-node-package-bin.mts vite",
+    "build": "node ../scripts/prepare-protocol-validators.mjs && node ../scripts/run-node-package-bin.mts vite build",
+    "dev": "node ../scripts/prepare-protocol-validators.mjs && node ../scripts/run-node-package-bin.mts vite",
     "preview": "node ../scripts/run-node-package-bin.mts vite preview",
     "test": "node ../scripts/ui.js test"
   },
@@ -70,7 +70,7 @@
     "pako": "3.0.3",
     "playwright": "1.64.1",
     "postcss": "8.5.33",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   }
 }

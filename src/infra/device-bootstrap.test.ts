@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "../gateway/worker-environments/bootstrap-timeouts.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
@@ -273,8 +274,6 @@ describe("device bootstrap tokens", () => {
     expect(loadDeviceBootstrapTokenRecords(baseDir)[setup.token]?.setupId).toBe(setup.setupId);
   });
 
-  // `openclaw qr --voice-node` issues through the same setup boundary. Correlation
-  // must never gate issuance on a profile allowlist or that command stops working.
   it.each([
     ["voice node", VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE],
     ["full access", FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE],
@@ -416,9 +415,6 @@ describe("device bootstrap tokens", () => {
     },
   );
 
-  // Databases written before this table shipped stay at the same schema
-  // version, so the feature owner has to create it on first use rather than
-  // the state schema refusing to open.
   it("creates the completion table on first use in an existing state database", async () => {
     const issued = await issueSetupToken(baseDir);
     await verifyBootstrapToken(baseDir, issued.token);
@@ -433,8 +429,6 @@ describe("device bootstrap tokens", () => {
     });
   });
 
-  // Retention outlives the credential's own 10-minute TTL, so a client that
-  // waits for the full setup window can still reconcile after it lapses.
   it.each([
     ["inside retention", 19 * 60 * 1000, true],
     ["past retention", 20 * 60 * 1000, false],
@@ -697,7 +691,6 @@ describe("device bootstrap tokens", () => {
       scopes: ["node.exec", "operator.admin", "operator.read"],
     });
 
-    // The file transport appends asynchronously; drain it before reading.
     await flushLogger();
     const content = await fs.readFile(logPath, "utf8");
     expect(content).toContain("bootstrap_token_scopes_stripped");
@@ -798,5 +791,56 @@ describe("device bootstrap tokens", () => {
 
     await expectVerification(baseDir, "profileless-token", false);
     await expectVerification(baseDir, "expired-token", false);
+  });
+
+  it("verifies and consumes an out-of-band setup token after admitted state lacked setup_id", async () => {
+    const initial = openDatabase(baseDir);
+    const dbPath = initial.path;
+    initial.db.exec("ALTER TABLE device_bootstrap_tokens DROP COLUMN setup_id;");
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+
+    await issueDeviceBootstrapToken({ baseDir });
+    expect(tableHasColumn(openDatabase(baseDir).db, "device_bootstrap_tokens", "setup_id")).toBe(
+      false,
+    );
+
+    const setupId = "11111111-1111-4111-8111-111111111111";
+    const token = "out-of-band-setup-token";
+    const nowMs = Date.now();
+    using raw = new DatabaseSync(dbPath);
+    raw.exec("ALTER TABLE device_bootstrap_tokens ADD COLUMN setup_id TEXT;");
+    raw
+      .prepare(
+        `INSERT INTO device_bootstrap_tokens
+         (token_key, token, setup_id, ts, profile_json, issued_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        token,
+        token,
+        setupId,
+        nowMs,
+        JSON.stringify(NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE),
+        nowMs,
+      );
+    raw.close();
+
+    await expectVerification(baseDir, token, true);
+    expect(loadDeviceBootstrapTokenRecords(baseDir)[token]?.setupId).toBe(setupId);
+    await expect(
+      consumeBootstrapToken(baseDir, token, { completedAtMs: nowMs }),
+    ).resolves.toMatchObject({
+      completion: { setupId, deviceId: "device-123", access: "node" },
+    });
+    await expect(readCompletion(baseDir, setupId)).resolves.toMatchObject({
+      setupId,
+      deviceId: "device-123",
+      access: "node",
+    });
+    await expectVerification(baseDir, token, false);
+    await expect(
+      consumeBootstrapToken(baseDir, token, { completedAtMs: nowMs + 1 }),
+    ).resolves.toBeNull();
   });
 });

@@ -10,8 +10,6 @@ export interface PluginRuntimeExecutionFrame extends InvocationFrame {
   withScopes(scopes: PluginExecutionScopes): PluginRuntimeExecutionFrame;
 }
 
-// The frame store is one process-wide singleton, so every module instance that
-// reads it (source, built chunks, reloaded graphs) must narrow with one constructor.
 export const PluginRuntimeExecutionFrame: {
   new (
     scopes: PluginExecutionScopes,

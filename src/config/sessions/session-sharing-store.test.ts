@@ -137,7 +137,6 @@ it("joins exited maintenance leases before removing sharing fixture state", asyn
     if (!worker) {
       throw new Error("Expected the archive maintenance worker");
     }
-    // Parent-owned lease cleanup still needs the original store after native exit.
     await worker.terminate();
   });
   expect(fs.existsSync(fixtureRoot)).toBe(false);
@@ -224,7 +223,6 @@ it("reads existing and missing memberships without opening or creating writable 
 it("does not recreate a missing canonical membership table", async () => {
   await withSharingState(async (scope) => {
     const databasePath = resolveOpenClawAgentSqlitePath(scope);
-    // Corrupt an offline fixture, not a store whose workers still hold admission receipts.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     using database = new DatabaseSync(databasePath);

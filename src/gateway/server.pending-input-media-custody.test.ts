@@ -29,8 +29,6 @@ function returned<T>(results: readonly MockResult<T>[]) {
   return results.flatMap((result) => (result.type === "return" ? [result.value] : []));
 }
 
-// Lose evidence only after the real pending-input or actor transaction commits.
-// The ordinary reply alone cannot establish custody; never synthesize the row.
 function observeInputAdmission(
   outcome: Outcome,
   sessionKey: string,
@@ -112,7 +110,6 @@ function observeInputAdmission(
                       .mockReturnValue({ ...owned.settlement, kind: "unknown" }),
                   );
                   if (actor) {
-                    // Hide the recovery witness before the committed observer runs.
                     observers.push(vi.spyOn(owned, "committed", "get").mockReturnValue(undefined));
                   }
                 }
@@ -233,10 +230,8 @@ it.for(
       const response = await send();
       if (chat && accepted) {
         expect(response.ok).toBe(true);
-        // Detached dispatch must settle, not just acknowledge startup.
         await withinTest(chatSettled.promise, signal);
       }
-      // Join handler finalization before checking detached file cleanup.
       await f.drain();
       const deletionResults = await Promise.allSettled(deletions());
       expect(staging.counts).toEqual({
@@ -250,7 +245,6 @@ it.for(
       const pending = await sessionAccessor.listSessionPendingInputs(f.scope);
       const transcript = sessionAccessor.loadTranscriptEventsSync(f.scope);
       if (!chat && outcome === "unknown") {
-        // Lost admission evidence no longer hides durable input from history/recovery.
         expect(pending).toMatchObject({
           total: 1,
           items: [{ id: expect.any(String), runId: f.runId, state: "queued" }],
@@ -260,7 +254,7 @@ it.for(
       } else {
         expect(pending.total).toBe(0);
       }
-      if (goal && outcome !== "refused") {
+      if (goal) {
         expect(sessionAccessor.loadSessionEntry(f.scope)?.goal?.objective).toBe(request.message);
       }
       if (outcome === "refused" || (!chat && outcome === "unknown")) {
@@ -284,7 +278,6 @@ it.for(
       }
       if (chat && outcome === "unknown") {
         expect(transcript.slice(0, f.before.length)).toEqual(f.before);
-        // The turn committed before its result was lost; retain exactly one user input.
         const inputs = transcript
           .slice(f.before.length)
           .filter(
@@ -295,9 +288,6 @@ it.for(
         expect(JSON.stringify(inputs[0])).toContain(request.message);
       }
       if (outcome === "refused") {
-        if (goal) {
-          expect(sessionAccessor.loadSessionEntry(f.scope)?.goal).toBeUndefined();
-        }
         await expect(fs.stat(media.path)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect(await fs.readFile(media.path)).toEqual(bytes);
@@ -307,7 +297,6 @@ it.for(
             current: true,
             pending: { run_id: f.runId, state: "queued" },
           });
-          // History exposes the opaque storage ID, not the request's idempotency key.
           expect(pending.items[0]?.id).toBe(source.pending?.input_id);
           expect(source.pending?.message_json).toContain(media.id);
           expect(source.pending?.message_json).toContain(request.message);

@@ -301,7 +301,6 @@ it("never grants access from a forged nonce without hook authorization", async (
   const get = (id: string, nonce: string | undefined) => broker.get(id, params, invocation, nonce);
   await expect(get("call-forged", "attacker-nonce")).rejects.toMatchObject({ code: unauthorized });
 
-  // A supplied nonce must not fall back to matching caller identity.
   const result = await before(broker, "call-1", {
     ...params,
     [AUTHORIZATION_NONCE_PARAM]: "attacker-nonce",

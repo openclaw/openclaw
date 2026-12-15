@@ -20,7 +20,6 @@ export function compareCodexCatalogRows(a: CodexCatalogOrderKey, b: CodexCatalog
   );
 }
 
-/** Admission and restoration share the archived-oldest eviction policy. */
 export function retainCodexCatalogRow(
   rows: Map<string, CodexCatalogIndexRow>,
   candidate: CodexCatalogIndexRow,
@@ -44,7 +43,6 @@ export function retainCodexCatalogRow(
   return oldest;
 }
 
-/** Stable positions keep issued cursors independent of later native page offsets. */
 export class CodexCatalogOrdering {
   private nextEventOrder = -1;
   private readonly ordered: CodexCatalogOrderedRow[] = [];
@@ -84,7 +82,6 @@ export class CodexCatalogOrdering {
 
   remove(row: CodexCatalogIndexRow): void {
     const position = this.positionOf(row);
-    // Retention can evict an incoming row before it enters the display view.
     if (this.ordered[position]?.row.threadId === row.threadId) {
       this.ordered.splice(position, 1);
     }
@@ -113,7 +110,6 @@ export class CodexCatalogOrdering {
   }
 
   captureBatch(hasCompleteSnapshot: boolean) {
-    // Initial retries retain positive native positions; later refreshes reserve a newer block.
     const base = hasCompleteSnapshot ? this.nextEventOrder - CODEX_CATALOG_MAX_ROWS : 0;
     if (hasCompleteSnapshot) {
       this.nextEventOrder = base - 1;

@@ -29,7 +29,6 @@ import type { GatewayClient } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
-// Close discovery watchers before deleting roots or entering another file's fake clock.
 afterEach(() => closeSkillsWatchers(true));
 
 function writeWorkspaceSkill(workspace: string, name: string, metadata?: object) {

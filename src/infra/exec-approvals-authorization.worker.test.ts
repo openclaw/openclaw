@@ -23,7 +23,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-// Transport admission is covered by the real worker store suite; these cases own the reducer transaction.
 beforeEach(() => {
   vi.spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(() => {});
 });

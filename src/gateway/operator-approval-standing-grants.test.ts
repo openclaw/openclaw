@@ -1,4 +1,3 @@
-// Cron standing grants: mint-at-resolution, fail-closed consumption, restart survival.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -161,7 +160,6 @@ function cronJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   } as CronStoredJob;
 }
 
-/** Persists the job and returns the revision the loader observes for it. */
 function seedCronJob(
   databaseOptions: OpenClawStateDatabaseOptions,
   job: CronStoredJob = cronJob(),
@@ -520,7 +518,6 @@ describe("cron standing grant mint", () => {
       expect(rows![0]!.minted_by_approval_id).toBe("approval-mgr");
       expect(rows![0]!.expires_at_ms).toBe(configuredExpiresAtMs);
 
-      // A non-cron request never mints: the resolver returns null.
       const plainRecord = manager.create(
         { ...request, cronExecutionSource: null },
         60_000,
@@ -670,7 +667,6 @@ describe("cron standing grant consumption", () => {
         input.revision = changedRevision;
       }
     }
-    // A pruned parent may cascade-delete the derivative grant; neither outcome authorizes it.
     expect(outcomes).toContain((await consume(input)).outcome);
     expect(readGrantRows(databaseOptions)?.every((row) => row.use_count === 0)).toBe(true);
   });
@@ -837,8 +833,6 @@ describe("cron standing grant consumption", () => {
     const { databaseOptions, revision } = await seedMintedGrant();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
-    // New runtime epoch: startup cancels orphaned pending approvals only; the
-    // resolved allow-always parent and its grant remain valid durable truth.
     await recoverOperatorApprovalsOnStartup({
       runtimeEpoch: "epoch-2",
       nowMs: NOW_MS + 5_000,
@@ -977,7 +971,6 @@ describe("standing grant operator surfaces", () => {
         "expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= created_at_ms)",
       ),
     );
-    // This deliberately noncanonical boot fixture cannot enter an admitted worker.
     insertOperatorApprovalNative({ approval: approval("approval-1"), databaseOptions });
     expect(
       resolveOperatorApprovalNative({

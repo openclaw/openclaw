@@ -71,6 +71,10 @@ For example, the official basic React demo can be configured as:
 }
 ```
 
+## Connect a plugin App
+
+Plugin Apps can use your OpenClaw sign-in only with a local app server. For Apps that need an account, open the plugin in OpenClaw Settings and select **Sign in**. If the chat already tried to open the App before you connected, start a new chat and open it there. Reopening the panel in the same chat can reuse the previous connection state.
+
 ## Plugin extensions
 
 The Control UI also recognizes [OpenAI MCP Plugin Extensions](https://developers.openai.com/plugins/build/extensions). These extend the same MCP Apps host; they do not install a second plugin runtime or grant access to ChatGPT accounts. Connect the plugin's MCP server and enable Apps using the setting above. Existing server enablement, session tool access, and account permissions still apply.
@@ -134,6 +138,7 @@ Standalone App windows opened from a launch link are held to the same current se
 
 ## Behavior and security boundaries
 
+- App actions that can call tools use the same agent and sandbox admission rules as a new assistant turn. If your role requires a sandbox, create a new conversation instead of reopening an App in an older unsandboxed conversation.
 - OpenClaw advertises the `io.modelcontextprotocol/ui` extension only when Apps are enabled.
 - Only `ui://` resources with the exact `text/html;profile=mcp-app` MIME type render.
 - UI resources are capped at 2 MiB, placed behind a double-iframe proxy on a dedicated outer origin, loaded into an opaque inner App origin, and constrained by CSP derived from the resource metadata.

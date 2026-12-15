@@ -1,4 +1,3 @@
-// Session-owned virtualizer lifecycle for chat transcripts.
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import {
   getChatSessionScrollPosition,
@@ -43,8 +42,6 @@ export function createChatTranscript(
     renderSession<T>(sessionKey: string, render: (transcript: ChatTranscriptSession) => T): T {
       if (!sessionVirtualizer || !areUiSessionKeysEquivalent(activeSessionKey, sessionKey)) {
         sessionVirtualizer?.dispose();
-        // Presentation identities include the session; the cache is instead
-        // bounded by physical panes, with a separate session LRU inside each pane.
         const paneId = scrollPaneId();
         const savedPosition = getChatSessionScrollPosition(paneId, sessionKey);
         const initialOffset = savedPosition?.anchorToEnd
@@ -89,7 +86,7 @@ export function createChatTranscript(
     },
     trackSearchTables(pans: SearchTablePans): void {
       if (sessionVirtualizer) {
-        sessionVirtualizer.prependAnchor.tablePans = pans;
+        sessionVirtualizer.searchReturn.tablePans = pans;
       }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {
@@ -116,7 +113,6 @@ export function createChatTranscript(
     },
     dispose(this: void): void {
       connected = false;
-      // A retained pane may reconnect with its existing session and saved geometry.
       sessionVirtualizer?.disconnect();
     },
   };

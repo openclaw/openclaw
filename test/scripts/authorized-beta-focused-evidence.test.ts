@@ -87,14 +87,12 @@ function commit(root: string, message: string): string {
 function fixturePolicy(): { policy: AuthorizedBetaFocusedPolicy; root: string } {
   const seed = (fixtureSeed ??= buildFixturePolicy(seedDirs.make("authorized-beta-focused-seed-")));
   const root = tempDirs.make("authorized-beta-focused-");
-  // Copy the complete Git state so each case owns its refs, hooks, index, and objects.
   cpSync(seed.root, root, { recursive: true, mode: 0 });
   return { root, policy: structuredClone(seed.policy) };
 }
 
 function buildFixturePolicy(root: string): { policy: AuthorizedBetaFocusedPolicy; root: string } {
   execFileSync("git", ["init", "-q"], { cwd: root });
-  // Detached maintenance can outlive a commit and race the next copy of the seed.
   git(root, ["config", "maintenance.auto", "false"]);
   git(root, ["config", "gc.auto", "0"]);
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
@@ -910,7 +908,7 @@ describe("authorized beta focused evidence", () => {
     expect(git(root, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
   });
 
-  it("fetches only the exact policy candidate when the release clone does not contain it", () => {
+  it.each([true, false])("fetches the pinned candidate with shallow=%s", (shallow) => {
     const { policy, root } = fixturePolicy();
     git(root, ["checkout", "--quiet", "--detach", policy.baseCandidateSha]);
     writeFileSync(join(root, "published.txt"), "divergent release\n");
@@ -921,8 +919,8 @@ describe("authorized beta focused evidence", () => {
       "clone",
       "--quiet",
       "--no-local",
-      "--depth",
-      "1",
+      "--single-branch",
+      ...(shallow ? ["--depth=1"] : []),
       "--branch",
       "release-candidate",
       root,
@@ -944,6 +942,10 @@ describe("authorized beta focused evidence", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(staged.markerPath)).toBe(true);
     expect(git(releaseRoot, ["rev-parse", "HEAD"])).toBe(releaseSha);
+    expect(git(releaseRoot, ["rev-parse", "--is-shallow-repository"])).toBe(String(shallow));
+    expect(git(releaseRoot, ["rev-list", "--count", policy.candidateSha])).toBe(
+      shallow ? "1" : git(root, ["rev-list", "--count", policy.candidateSha]),
+    );
     expect(git(releaseRoot, ["worktree", "list", "--porcelain"])).toBe(originalWorktrees);
   });
 

@@ -5,6 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
   AllowAlwaysPersistenceReason,
@@ -41,9 +42,6 @@ export function hasDurableExecApproval(params: {
   );
 }
 
-// Digest input is the trimmed command text only. Shipped approvals files
-// already hold `=command:` entries in this format; changing the input
-// silently orphans every persisted exact-command grant.
 function buildDurableCommandApprovalPattern(commandText: string): string {
   return `=command:${sha256HexPrefixCore(commandText, 16)}`;
 }
@@ -85,7 +83,6 @@ export function hasExactCommandDurableExecApproval(params: {
 
 type DurableExecApprovalRequirement = "exact-command" | "segment-allowlist";
 
-/** Callers pass whether their final, post-gate authorization depends on a durable grant. */
 export function resolveDurableExecApprovalRequirement(params: {
   durableApprovalRequired: boolean;
   allowlist?: readonly ExecAllowlistEntry[];
@@ -108,13 +105,10 @@ export function buildAllowlistEntryMatchKey(
   return JSON.stringify([entry.pattern, entry.argPattern ?? null]);
 }
 
-/** Captures effective file policy while excluding ids and mutable usage metadata. */
 export function createExecApprovalPolicySnapshot(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
 }): ExecApprovalPolicySnapshot {
-  // Runtime overrides are deliberately absent: the snapshot protects the
-  // persisted policy that may change while a human approval is pending.
   const resolved = resolveExecApprovalsFromFileInternal({
     file: params.file,
     agentId: params.agentId,
@@ -153,9 +147,6 @@ export function isExecApprovalPolicySnapshotCurrent(
     expected.askFallback === current.askFallback &&
     expected.autoAllowSkills === current.autoAllowSkills &&
     (expected.allowAlways ?? true) === (current.allowAlways ?? true) &&
-    // Concurrent operator-approved grants are additive. Preserve them while
-    // accepting an in-place allow-always upgrade of the same rule. Revocations
-    // and reverse source downgrades still remove an expected authority.
     expected.allowlistRules.every((rule) => {
       const key = buildExecApprovalPolicyRuleKey(rule);
       if (currentRuleKeys.has(key)) {
@@ -230,8 +221,6 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
       reasons.add("prompt-only");
     }
     if (candidate.trustMode === "exact-command") {
-      // Durable `=command:` entries are command-text-only and cannot bind
-      // cwd, env, or PATH, so planner exact-command candidates stay one-shot.
       reasons.add("no-reusable-pattern");
     }
     if (candidate.trustMode === "executable" && !candidate.allowAlways) {
@@ -256,12 +245,16 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
 
 export async function resolveAllowAlwaysPersistenceDecision(
   params: Parameters<typeof resolveAllowAlwaysPatternCoverage>[0] & {
+    agentId?: string | null;
     commandText?: string | null;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
+  if (params.agentId === "default") {
+    return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
   if (params.runtimePayload === true) {
@@ -323,6 +316,9 @@ export function applyAllowAlwaysDecision(params: {
   }
   if (!params.agentId) {
     throw new Error("Exec allowlist update requires an explicit agent id.");
+  }
+  if (params.agentId === "default") {
+    throw new Error(LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR);
   }
   const generatedPatterns = new Set(
     entries

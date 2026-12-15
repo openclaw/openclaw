@@ -8,18 +8,15 @@ import { formatUpdateCleanupCommand } from "../infra/update-maintenance.js";
 import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../infra/update-npm-prefix.js";
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
 
-// Cleanup I/O failures retire snapshots under npm's dashed disposable-name form.
 const SNAPSHOT_NAME = /^\.openclaw[.-]package-backup-.*\.databases$/u;
 const MAX_ROOT_ENTRIES = 1024;
 const MAX_SIZE_ENTRIES = 4096;
 const MAX_DEPTH = 32;
 const SCAN_BUDGET_MS = 200;
 
-/** Older snapshots have no durable success receipt; discovery never authorizes removal. */
 export async function collectUpdateSnapshotHealthFindings(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
-  // Shipped drivers identify update-time Doctor but do not pass its snapshot path.
   if (isUpdateDoctorLintPass(env)) {
     return [];
   }
@@ -78,7 +75,6 @@ export async function collectUpdateSnapshotHealthFindings(
     }
     const next = pending.pop()!;
     try {
-      // Do not follow snapshot or descendant symlinks into unrelated data.
       if (!(await fs.lstat(next.directory)).isDirectory()) {
         partial = true;
         continue;

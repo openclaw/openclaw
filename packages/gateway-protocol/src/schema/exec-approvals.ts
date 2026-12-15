@@ -5,13 +5,6 @@ import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/**
- * Exec approval protocol schemas.
- *
- * These payloads cross the security-review boundary for command execution, so
- * persisted policy, request snapshots, and resolve decisions stay explicit.
- */
-/** One persisted allowlist entry for a command pattern or resolved executable. */
 const ExecApprovalsAllowlistEntrySchema = closedObject({
   id: Type.Optional(NonEmptyString),
   pattern: Type.String(),
@@ -34,7 +27,6 @@ const ExecApprovalsPolicyFields = {
 const ExecSecuritySchema = stringLiteralUnion(["deny", "allowlist", "full"]);
 const ExecAskSchema = stringLiteralUnion(["off", "on-miss", "always"]);
 
-/** Host-resolved default policy after applying persisted defaults and runtime fallbacks. */
 const ExecApprovalsResolvedDefaultsSchema = closedObject({
   security: ExecSecuritySchema,
   ask: ExecAskSchema,
@@ -43,10 +35,8 @@ const ExecApprovalsResolvedDefaultsSchema = closedObject({
   allowAlways: Type.Optional(Type.Boolean()),
 });
 
-/** Default exec approval policy shared by all agents unless overridden. */
 const ExecApprovalsDefaultsSchema = closedObject(ExecApprovalsPolicyFields);
 
-/** Agent-specific exec approval policy and allowlist. */
 const ExecApprovalsAgentSchema = closedObject({
   ...ExecApprovalsPolicyFields,
   allowlist: Type.Optional(Type.Array(ExecApprovalsAllowlistEntrySchema)),
@@ -63,7 +53,6 @@ const ExecApprovalsAgentSchema = closedObject({
   ),
 });
 
-/** Versioned exec approvals config file edited through gateway APIs. */
 const ExecApprovalsFileSchema = closedObject({
   version: Type.Literal(1),
   socket: Type.Optional(
@@ -76,7 +65,6 @@ const ExecApprovalsFileSchema = closedObject({
   agents: Type.Optional(Type.Record(Type.String(), ExecApprovalsAgentSchema)),
 });
 
-/** File-backed read snapshot with path/hash metadata for optimistic writes. */
 export const ExecApprovalsSnapshotSchema = closedObject({
   path: NonEmptyString,
   exists: Type.Boolean(),
@@ -87,7 +75,6 @@ export const ExecApprovalsSnapshotSchema = closedObject({
 
 const NativeExecApprovalActionSchema = stringLiteralUnion(["allow", "deny", "prompt"]);
 
-/** One rule owned and enforced by a host-native exec policy implementation. */
 const NativeExecApprovalRuleSchema = closedObject({
   pattern: NonEmptyString,
   action: NativeExecApprovalActionSchema,
@@ -103,7 +90,6 @@ const NativeExecApprovalConstraintsSchema = closedObject({
   dangerousAllowRulesAllowed: Type.Optional(Type.Boolean()),
 });
 
-/** Node read snapshot supporting file-backed and host-native approval owners. */
 export const ExecApprovalsNodeSnapshotSchema = Type.Object(
   {
     path: Type.Optional(Type.String()),
@@ -168,31 +154,25 @@ export const ExecApprovalsNodeSnapshotSchema = Type.Object(
   },
 );
 
-/** Read local exec approval policy, optionally bound to its serving state owner. */
 export const ExecApprovalsGetParamsSchema = closedObject({
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
 
-/** Local exec approval policy write request with optional base hash guard. */
 export const ExecApprovalsSetParamsSchema = closedObject({
   file: ExecApprovalsFileSchema,
   baseHash: Type.Optional(NonEmptyString),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
 
-/** Node-scoped request payload for reading exec approval policy. */
 export const ExecApprovalsNodeGetParamsSchema = closedObject({
   nodeId: NonEmptyString,
 });
 
-/** Writable host-native policy fields; the node remains the validation authority. */
 const NativeExecApprovalPolicySchema = closedObject({
   defaultAction: Type.Optional(NativeExecApprovalActionSchema),
-  // Windows treats set as full replacement; omission would silently clear the rule list.
   rules: Type.Array(NativeExecApprovalRuleSchema),
 });
 
-/** Node-scoped write for exactly one file-backed or host-native approval owner. */
 export const ExecApprovalsNodeSetParamsSchema = Type.Object(
   {
     nodeId: NonEmptyString,
@@ -212,7 +192,6 @@ export const ExecApprovalsNodeSetParamsSchema = Type.Object(
   },
 );
 
-/** Lookup request for one pending exec approval by id. */
 export const ExecApprovalGetParamsSchema = closedObject({
   id: NonEmptyString,
 });
@@ -261,13 +240,11 @@ const NativeExecApprovalCommitFields = {
   }),
 };
 
-/** Final native decision; the caller retains the live native request through spawn. */
 export const ExecApprovalsNativeCommitParamsSchema = closedObject({
   ...NativeExecApprovalCommitFields,
   expectedOwnerId: NonEmptyString,
 });
 
-/** Private stdin transport; policy and authorization data never appear in argv. */
 export const ExecApprovalsNativeRequestSchema = Type.Union([
   closedObject({ operation: Type.Literal("get") }),
   closedObject({
@@ -278,7 +255,6 @@ export const ExecApprovalsNativeRequestSchema = Type.Union([
   closedObject({ operation: Type.Literal("commit"), ...NativeExecApprovalCommitFields }),
 ]);
 
-/** Pending command execution approval request shown to reviewers. */
 export const ExecApprovalRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
   command: Type.Optional(NonEmptyString),
@@ -356,24 +332,17 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   twoPhase: Type.Optional(Type.Boolean()),
 });
 
-/** Reviewer decision payload for one pending exec approval. */
 export const ExecApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
-  // Per-grant expiry override for allow-always on automation approvals:
-  // days from resolution. Absent defers to tools.exec.grantExpiryDays, and
-  // an unset config keeps the grant valid until revoked. Ignored for other
-  // decisions and non-grant approvals.
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
-/** Operator listing filter for standing grants; bounded for prompt-safe output. */
 export const ExecApprovalGrantsListParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
 });
 
-/** One standing grant projected for operator surfaces. */
 export const ExecApprovalStandingGrantSchema = closedObject({
   grantId: NonEmptyString,
   mintedByApprovalId: NonEmptyString,
@@ -402,8 +371,6 @@ export const ExecApprovalGrantsRevokeResultSchema = closedObject({
   outcome: stringLiteralUnion(["revoked", "already-revoked", "not-found"]),
 });
 
-// Owner-local wire types derived directly from local schema consts so the
-// public plugin-sdk declaration graph never pulls in the ProtocolSchemas registry.
 export type ExecApprovalsGetParams = Static<typeof ExecApprovalsGetParamsSchema>;
 export type ExecApprovalsSetParams = Static<typeof ExecApprovalsSetParamsSchema>;
 export type ExecApprovalsNativeCommitParams = Static<typeof ExecApprovalsNativeCommitParamsSchema>;

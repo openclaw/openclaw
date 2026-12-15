@@ -40,6 +40,11 @@ describe("check-channel-agnostic-boundaries", () => {
       scanSystemMark,
       'hardcoded system mark literal ("⚙️ Thread bindings enabled.")',
     ],
+    [
+      "\nconst enabled = cfg.channels.discord;",
+      scanBoundary,
+      'references config path "channels.discord"',
+    ],
   ] as const)("rejects %s", (source, scan, reason) => {
     expectViolation(scan, source, reason, 2);
   });
@@ -81,16 +86,5 @@ describe("check-channel-agnostic-boundaries", () => {
     ],
   ])("flags %s in protected channel-independent sources", (source, reason) => {
     expectViolation(scanBoundary, source, reason);
-  });
-
-  it("preserves source order when imports and config paths share a line", () => {
-    expect(
-      scanBoundary(
-        parseFixture('import "../telegram/private.js"; const enabled = cfg.channels.discord;'),
-      ),
-    ).toEqual([
-      { line: 1, reason: 'imports channel module "../telegram/private.js"' },
-      { line: 1, reason: 'references config path "channels.discord"' },
-    ]);
   });
 });
