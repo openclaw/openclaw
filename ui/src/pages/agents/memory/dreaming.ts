@@ -563,17 +563,17 @@ export async function updateDreamingEnabled(
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
   );
-  if ((await resolveDreamingConfigPathSupport(config, pluginId)) === "unsupported") {
+  const support = await resolveDreamingConfigPathSupport(config, pluginId);
+  if (state.dreamingModeSaving || !canDispatch()) {
+    return "not-updated";
+  }
+  if (support === "unsupported") {
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
     return "not-updated";
   }
-  if (
-    state.dreamingModeSaving ||
-    !canDispatch() ||
-    !canCallDreamingMethod(state, "config.patch", "operator.admin")
-  ) {
+  if (!canCallDreamingMethod(state, "config.patch", "operator.admin")) {
     return "not-updated";
   }
   state.dreamingModeSaving = true;
