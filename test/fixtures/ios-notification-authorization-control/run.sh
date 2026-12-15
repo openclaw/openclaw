@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+case "${CONTROL_INCLUDE_ALERT:-false}" in true|false) ;; *) exit 2 ;; esac
+export CONTROL_INCLUDE_ALERT="${CONTROL_INCLUDE_ALERT:-false}"
+
 fixture_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "$RUNNER_TEMP/notification-control.XXXXXX")"
 proof="$RUNNER_TEMP/notification-authorization-control.json"
@@ -14,7 +17,8 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'cold-readiness-control',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'authorization-options-scheduling-control',
+               'includeAlert':os.environ['CONTROL_INCLUDE_ALERT']=='true',
                'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
@@ -142,15 +146,19 @@ xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
 capture_services before-launch || true
 stage launch
-xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
+if [[ "$CONTROL_INCLUDE_ALERT" == true ]]; then
+  xcrun simctl launch --terminate-running-process "$sim" "$bundle" --include-alert >/dev/null
+else
+  xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
+fi
 container="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
 probe_status=0
 CONTROL_RESULT="$container/Documents/notification-control.json" python3 - <<'PY' || probe_status=$?
 import json, os, pathlib, time
 p=pathlib.Path(os.environ['CONTROL_PROOF']); result=pathlib.Path(os.environ['CONTROL_RESULT'])
-allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting'}
-states={'initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout'}
-terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout'}
+allowed={'schema','state','applicationState','callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','initialAuthorizationStatus','authorizationElapsedMs','errorCategory','elapsedMs','granted','errorCode','authorizationStatus','notificationCenterSetting','includeAlert','schedulingCallbackReceived','schedulingErrorCategory','schedulingErrorCode','pendingObserved','schedulingElapsedMs','initialReadinessMs','pendingRemoved','alertSetting'}
+states={'initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout','schedule-started','schedule-timeout','schedule-failed','schedule-missing'}
+terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout','schedule-timeout','schedule-failed','schedule-missing'}
 latest=None
 deadline=time.monotonic()+90
 while time.monotonic()<deadline:
@@ -159,8 +167,10 @@ while time.monotonic()<deadline:
         assert set(value)<=allowed and value['state'] in states
         assert value['schema']==1 and type(value['schema']) is int
         assert value['errorCategory'] in {'none','user-notifications','other'}
-        assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived'])
-        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,90000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,60000)]:
+        assert value['schedulingErrorCategory'] in {'none','user-notifications','other'}
+        assert type(value['includeAlert']) is bool and value['includeAlert']==(os.environ['CONTROL_INCLUDE_ALERT']=='true')
+        assert all(type(value[k]) is bool for k in ['callbackReceived','callbackArrived','initialSettingsReceived','initialSettingsArrived','schedulingCallbackReceived','pendingObserved','pendingRemoved'])
+        for key, lower, upper in [('applicationState',0,2),('elapsedMs',0,90000),('errorCode',-1000000,1000000),('authorizationStatus',0,4),('notificationCenterSetting',0,2),('initialAuthorizationStatus',0,4),('authorizationElapsedMs',0,90000),('initialReadinessMs',0,90000),('schedulingElapsedMs',0,90000),('alertSetting',0,2),('schedulingErrorCode',-1000000,1000000)]:
             if key in value: assert type(value[key]) is int and lower<=value[key]<=upper
         assert {'applicationState','elapsedMs'} <= set(value)
         if 'granted' in value: assert type(value['granted']) is bool
@@ -169,13 +179,15 @@ while time.monotonic()<deadline:
             assert value['initialSettingsReceived'] and value['initialSettingsArrived'] and value.get('initialAuthorizationStatus')==0
             assert value.get('authorizationStatus')==3 and value['errorCategory']=='none'
             assert 'errorCode' not in value
+            assert value['schedulingCallbackReceived'] and value['pendingObserved'] and value['pendingRemoved']
+            assert value['initialReadinessMs']<=60000 and value['authorizationElapsedMs']<=10000 and value['schedulingElapsedMs']<=10000
+            assert value['schedulingErrorCategory']=='none' and 'schedulingErrorCode' not in value
         latest=value
         if value['state'] in terminal: break
     time.sleep(0.2)
 d=json.loads(p.read_text()); d['app']=latest; d['stage']='complete'
-if latest and latest.get('initialSettingsReceived') and 'authorizationElapsedMs' in latest:
-    readiness=latest['elapsedMs']-latest['authorizationElapsedMs']
-    if readiness>=0: d['initialReadinessMs']=readiness
+if latest and latest.get('initialSettingsReceived') and 'initialReadinessMs' in latest:
+    d['initialReadinessMs']=latest['initialReadinessMs']
 d['status']='passed' if latest and latest['state']=='passed' else 'failed'
 if not latest or latest['state'] not in terminal: d['failure']='host-deadline'
 p.write_text(json.dumps(d,indent=2))

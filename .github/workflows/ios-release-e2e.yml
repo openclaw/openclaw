@@ -11,6 +11,12 @@ jobs:
     cache-mode: none
     runs-on: xcode-27-xlarge
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include_alert: [false, true]
+    env:
+      CONTROL_INCLUDE_ALERT: ${{ matrix.include_alert }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,7 +37,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: notification-authorization-control-${{ github.run_id }}
+          name: notification-authorization-control-${{ github.run_id }}-${{ matrix.include_alert }}
           path: ${{ runner.temp }}/notification-authorization-control.json
           if-no-files-found: error
           retention-days: 14

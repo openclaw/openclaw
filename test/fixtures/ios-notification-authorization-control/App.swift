@@ -40,6 +40,16 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var initialAuthorizationStatus: Int?
     private let initialSettingsArrival = AuthorizationCallbackArrival()
     private var authorizationStartedAt: Double?
+    private var authorizationCompletedAt: Double?
+    private var authorizationTimerActive = false
+    private let includeAlert = ProcessInfo.processInfo.arguments.contains("--include-alert")
+    private let notificationIdentifier = "openclaw-notification-control"
+    private var schedulingStartedAt: Double?
+    private var schedulingCallbackReceived = false
+    private var schedulingErrorCategory = "none"
+    private var schedulingErrorCode: Int?
+    private var pendingObserved = false
+    private var pendingRemoved = false
     private var callbackReceived = false
     private let callbackArrival = AuthorizationCallbackArrival()
     private var granted: Bool?
@@ -47,6 +57,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var errorCode: Int?
     private var authorizationStatus: Int?
     private var notificationCenterSetting: Int?
+    private var alertSetting: Int?
     private var startedAt = 0.0
 
     func scene(
@@ -97,15 +108,17 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func requestAuthorization() {
         self.authorizationStartedAt = ProcessInfo.processInfo.systemUptime
+        self.authorizationTimerActive = true
         self.write("request-started")
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-            guard !self.finished else { return }
+            guard !self.finished, self.authorizationTimerActive else { return }
             self.finished = true
             self.write(self.callbackReceived ? "final-settings-timeout" : "authorization-timeout")
         }
         let center = UNUserNotificationCenter.current()
         let arrival = self.callbackArrival
-        center.requestAuthorization(options: [.provisional]) { @Sendable [weak self, arrival] ok, error in
+        let options: UNAuthorizationOptions = self.includeAlert ? [.alert, .provisional] : [.provisional]
+        center.requestAuthorization(options: options) { @Sendable [weak self, arrival] ok, error in
             arrival.mark()
             let category: String
             let code: Int?
@@ -126,14 +139,82 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 UNUserNotificationCenter.current().getNotificationSettings { @Sendable [weak self] settings in
                     let authorization = settings.authorizationStatus.rawValue
                     let center = settings.notificationCenterSetting.rawValue
+                    let alert = settings.alertSetting.rawValue
                     let provisional = settings.authorizationStatus == .provisional
                     DispatchQueue.main.async {
                         guard let self, !self.finished else { return }
-                        self.finished = true
+                        self.authorizationTimerActive = false
+                        self.authorizationCompletedAt = ProcessInfo.processInfo.systemUptime
                         self.authorizationStatus = authorization
                         self.notificationCenterSetting = center
-                        self.write(ok && provisional ? "passed" : "failed")
+                        self.alertSetting = alert
+                        guard ok, provisional, self.errorCategory == "none" else {
+                            self.finished = true
+                            self.write("failed")
+                            return
+                        }
+                        self.scheduleNotification()
                     }
+                }
+            }
+        }
+    }
+
+    private func scheduleNotification() {
+        self.schedulingStartedAt = ProcessInfo.processInfo.systemUptime
+        self.write("schedule-started")
+        let identifier = self.notificationIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            guard !self.finished else { return }
+            self.finished = true
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+            self.write("schedule-timeout")
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "OpenClaw simulator fidelity"
+        content.body = "Synthetic notification delivery probe"
+        content.interruptionLevel = .passive
+        let request = UNNotificationRequest(
+            identifier: identifier,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 3600, repeats: false))
+        UNUserNotificationCenter.current().add(request) { @Sendable [weak self] error in
+            let category: String
+            let code: Int?
+            if let error = error as NSError? {
+                category = error.domain == UNErrorDomain ? "user-notifications" : "other"
+                code = (-1_000_000...1_000_000).contains(error.code) ? error.code : nil
+            } else {
+                category = "none"
+                code = nil
+            }
+            DispatchQueue.main.async {
+                guard let self, !self.finished else {
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+                    return
+                }
+                self.schedulingCallbackReceived = true
+                self.schedulingErrorCategory = category
+                self.schedulingErrorCode = code
+                guard category == "none" else {
+                    self.finished = true
+                    self.write("schedule-failed")
+                    return
+                }
+                UNUserNotificationCenter.current().getPendingNotificationRequests { @Sendable [weak self] requests in
+                    let observed = requests.contains { $0.identifier == identifier }
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+                    UNUserNotificationCenter.current()
+                        .getPendingNotificationRequests { @Sendable [weak self] remaining in
+                            let removed = !remaining.contains { $0.identifier == identifier }
+                            DispatchQueue.main.async {
+                                guard let self, !self.finished else { return }
+                                self.pendingObserved = observed
+                                self.pendingRemoved = removed
+                                self.finished = true
+                                self.write(observed && removed ? "passed" : "schedule-missing")
+                            }
+                        }
                 }
             }
         }
@@ -149,16 +230,40 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "callbackReceived": self.callbackReceived,
             "callbackArrived": self.callbackArrival.snapshot(),
             "errorCategory": self.errorCategory,
+            "includeAlert": self.includeAlert,
+            "schedulingCallbackReceived": self.schedulingCallbackReceived,
+            "schedulingErrorCategory": self.schedulingErrorCategory,
+            "pendingObserved": self.pendingObserved,
+            "pendingRemoved": self.pendingRemoved,
             "elapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
         ]
-        if let status = self.initialAuthorizationStatus { result["initialAuthorizationStatus"] = status }
-        if let start = self.authorizationStartedAt {
-            result["authorizationElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        if let status = initialAuthorizationStatus {
+            result["initialAuthorizationStatus"] = status
         }
-        if let granted = self.granted { result["granted"] = granted }
-        if let code = self.errorCode { result["errorCode"] = code }
-        if let status = self.authorizationStatus { result["authorizationStatus"] = status }
-        if let setting = self.notificationCenterSetting { result["notificationCenterSetting"] = setting }
+        if let start = authorizationStartedAt {
+            result["initialReadinessMs"] = Int((start - self.startedAt) * 1000)
+            result["authorizationElapsedMs"] =
+                Int(((self.authorizationCompletedAt ?? ProcessInfo.processInfo.systemUptime) - start) * 1000)
+        }
+        if let start = schedulingStartedAt {
+            result["schedulingElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        }
+        if let code = schedulingErrorCode {
+            result["schedulingErrorCode"] = code
+        }
+        if let granted {
+            result["granted"] = granted
+        }
+        if let code = errorCode {
+            result["errorCode"] = code
+        }
+        if let status = authorizationStatus {
+            result["authorizationStatus"] = status
+        }
+        if let setting = notificationCenterSetting {
+            result["notificationCenterSetting"] = setting
+        }
+        if let setting = alertSetting { result["alertSetting"] = setting }
         do {
             let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
