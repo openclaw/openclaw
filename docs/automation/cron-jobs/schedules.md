@@ -386,9 +386,9 @@ it: the first successful run still disables the watcher, whether you save the
 change in Control UI or use `--every`. You can change its display name in the same edit.
 Changing its name or execution settings likewise does not rearm it. This includes
 model and fallback preferences, thinking and context settings, timeouts and output
-limits, active hours, idle gating, wake mode, and retention. A single pacing-bounds
-edit follows the same completion rule as a polling-interval edit. The updated
-settings stay saved.
+limits, active hours, idle gating, wake mode, retention, and failure notifications.
+A single pacing-bounds edit follows the same completion rule as a polling-interval
+edit. The updated settings stay saved.
 Changing the task itself or its permissions still protects that replacement from
 the old run's completion.
 

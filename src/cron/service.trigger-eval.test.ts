@@ -609,6 +609,16 @@ describe("cron trigger evaluation", () => {
     ["wake mode", { wakeMode: "next-heartbeat" }],
     ["retention", { deleteAfterRun: true }],
     ["pacing", { pacing: { min: "30s", max: "5m" } }],
+    [
+      "pacing and failure notification",
+      {
+        pacing: { min: "30s", max: "5m" },
+        delivery: {
+          mode: "none",
+          failureDestination: { mode: "webhook", to: "https://example.invalid/failure" },
+        },
+      },
+    ],
     ["new prompt", { payload: { kind: "agentTurn", message: "different task" } }, true],
     ["new command", { payload: { kind: "command", argv: ["other"] } }, true],
     ["tool policy", { payload: { kind: "agentTurn", toolsAllow: ["read"] } }, true],

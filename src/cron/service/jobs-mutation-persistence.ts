@@ -161,6 +161,11 @@ function hasRepeatingChecks(job: CronStoredJob) {
   return isJobEnabled(job) && isRecurringTimeSchedule(job.schedule) && job.trigger?.once !== true;
 }
 
+function watcherCompletionDelivery(job: CronStoredJob) {
+  const { failureDestination: _failureDestination, ...delivery } = job.delivery ?? {};
+  return delivery;
+}
+
 function watcherTaskPayload(payload: CronStoredJob["payload"]): CronStoredJob["payload"] {
   const tools = {
     toolsAllow: payload.toolsAllow,
@@ -408,9 +413,15 @@ export async function persistUpdatedJob(params: {
           ? resolveTaskMatch(committedJob, deliveryChanged)
           : { canDisarm: false, retryReplacement: true };
         if (scheduleChanged || ownerChanged || replacesPendingCheck || triggerStateChanged) {
+          const sameCompletionDelivery =
+            !deliveryChanged ||
+            isDeepStrictEqual(
+              watcherCompletionDelivery(previousJob),
+              watcherCompletionDelivery(committedJob),
+            );
           noteActiveCronJobScheduleMutation(
             nextJob.id,
-            match.canDisarm && !deliveryChanged
+            match.canDisarm && sameCompletionDelivery
               ? committedJob.state.runningScheduleChangeId
               : undefined,
           );
