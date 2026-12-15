@@ -624,7 +624,9 @@ export function createTelegramMessagePipeline({
         params.ctx.update?.message &&
         msg.chat.type === "private" &&
         msg.from &&
-        (msg.text || msg.caption) &&
+        (msg.text ||
+          msg.caption ||
+          (params.allMedia.length > 0 && !msg.sticker && !msg.video_note)) &&
         !msg.media_group_id &&
         !params.options.bufferedMessages
           ? async () => {

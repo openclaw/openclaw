@@ -61,7 +61,7 @@ import {
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
-import { bindQueuedMessageEdit, prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   bindQueuedPersonalCronEditor,
   createReplyCronAuthorityFactory,
@@ -730,8 +730,23 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
-  if (opts?.turnAdoptionLifecycle?.readQueuedEdit) {
-    bindQueuedMessageEdit(followupRun, sessionCtx);
+  const { readEditedBodies } = state.promptBodies;
+  if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {
+    const recorder = userTurnTranscriptRecorder;
+    recorder.refreshQueuedMessage = async (prompt) => {
+      if (prompt !== queuedBody || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
+        return undefined;
+      }
+      const edit = await readEditedBodies();
+      if (!edit) {
+        return undefined;
+      }
+      recorder.replaceTextBeforePersistence?.(edit.text);
+      const message = await recorder.resolveMessage();
+      return message?.content === edit.text
+        ? { prompt: edit.prompt, transcriptPrompt: edit.transcriptPrompt, message }
+        : undefined;
+    };
   }
   if (!groupTurn || groupTurn.round === 1) {
     bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);
