@@ -298,6 +298,13 @@ an authenticated adapter's duplex channel so Gateway policy and mutation checks
 run before the native filesystem operation. The adapter admits source roots and
 uploads; the worker uses its host account's permissions.
 
+For ClawHub installs, an `applySkillRoot` provider that forwards only
+`beforeInstall(mode)` must preserve the original filenames. Installation can
+succeed while a skill with a legacy filename remains undiscoverable. To support
+renaming, forward `beforeNormalizedInstall(mode)` and `discoveryLimits` to the
+host installer. Call the normalized check only for a changed layout and stop
+publication if review fails. Keep policy on the Gateway.
+
 For a remote workspace, dependency installation uses `installSkillDependencies`.
 Gateway selects the recipe and runs install policy; the host runs the existing
 installer through the worker's `installDependencies` operation. Requests contain

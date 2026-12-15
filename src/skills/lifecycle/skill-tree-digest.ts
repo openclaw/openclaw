@@ -8,24 +8,36 @@ const EXCLUDED_METADATA_DIRS = new Set([".clawhub", ".clawdhub"]);
 type SkillTreeEntry = {
   path: string;
   sha256?: string;
+  execute?: number;
   type: "directory" | "file";
 };
 
-export async function digestClawHubSkillTree(skillDir: string): Promise<string> {
+export function digestClawHubSkillTree(skillDir: string): Promise<string> {
+  return digestSkillTree(skillDir, "tracking");
+}
+
+export function digestSkillReviewTree(skillDir: string): Promise<string> {
+  return digestSkillTree(skillDir, "review");
+}
+
+async function digestSkillTree(skillDir: string, purpose: "tracking" | "review"): Promise<string> {
   const scoped = await root(skillDir);
   const collected: SkillTreeEntry[] = [];
   for await (const entry of scoped.walk("", {
     symlinkPolicy: "include",
     entryFilter: ({ relativePath }) =>
-      EXCLUDED_METADATA_DIRS.has(relativePath) ? "skip-subtree" : "include",
+      purpose === "tracking" && EXCLUDED_METADATA_DIRS.has(relativePath)
+        ? "skip-subtree"
+        : "include",
   })) {
     const portablePath = entry.relativePath;
     const stat = await fs.lstat(path.join(skillDir, portablePath));
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
       throw new Error(`Skill tree contains unsupported entry ${JSON.stringify(portablePath)}.`);
     }
+    const execute = purpose === "review" ? stat.mode & 0o111 : undefined;
     if (stat.isDirectory()) {
-      collected.push({ path: portablePath, type: "directory" });
+      collected.push({ path: portablePath, type: "directory", execute });
       continue;
     }
     if (stat.nlink > 1) {
@@ -35,6 +47,7 @@ export async function digestClawHubSkillTree(skillDir: string): Promise<string> 
     collected.push({
       path: portablePath,
       type: "file",
+      execute,
       sha256: await sha256File(path.join(skillDir, portablePath), end),
     });
   }

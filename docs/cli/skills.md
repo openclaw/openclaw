@@ -172,6 +172,11 @@ For a single skill, ClawHub renames a singular file such as `SKILL.MD` or
 `Skill.md` to `SKILL.md` and keeps any separate `skills.md`. With only a
 plural file, ClawHub copies it to `SKILL.md` and keeps the original.
 
+Older remote workspace providers that only review the install mode keep the
+original filenames. An install can succeed but remain missing from
+`openclaw skills list`. Update the workspace provider, then run
+`openclaw skills update <slug>` to repair a tracked install.
+
 If creating `SKILL.md` would conflict with a folder such as `SKILL.MD` in
 backups, the install or update stops before replacement. Choose a version
 without the conflicting folder.

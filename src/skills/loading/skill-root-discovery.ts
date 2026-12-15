@@ -314,8 +314,11 @@ function resolveContainedSkillPath(params: {
   return null;
 }
 
-function resolveNestedSkillsRoot(dir: string, maxEntriesToScan: number): string {
-  const nested = path.join(dir, "skills");
+function resolveNestedSkillsRoot(
+  dir: string,
+  maxEntriesToScan: number,
+  nested = path.join(dir, "skills"),
+): string {
   try {
     if (!fs.statSync(nested).isDirectory()) {
       return dir;
@@ -529,7 +532,8 @@ export function discoverSkillCandidates(params: {
         name === "skills" &&
         !hasSkillFileCandidate(skillDir) &&
         (!params.stagedGroupName ||
-          containsDiscoverableSkill(baseDir, { maxCandidateDirs: maxCandidatesPerRoot }));
+          resolveNestedSkillsRoot(path.dirname(baseDir), maxCandidatesPerRoot, baseDir) ===
+            baseDir);
       return { skillDir, name, depth: nestedRoot ? 0 : 1 };
     },
   );

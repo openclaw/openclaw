@@ -19,6 +19,7 @@ it.each([
   ["warn", false],
   ["block", true],
   ["correct", true],
+  ...(process.platform === "win32" ? [] : [["chmod", true] as const]),
   ["allow", true],
 ] as const)(
   "reviews normalized instructions before %s publication (remote=%s)",
@@ -42,6 +43,9 @@ it.each([
       "---\nname: legacy\ndescription: Policy layout proof\n---\nPOLICY_SENTINEL\n";
     await fs.mkdir(extractedRoot);
     await fs.writeFile(path.join(extractedRoot, "skills.md"), instructions);
+    if (decision === "chmod") {
+      await fs.writeFile(path.join(extractedRoot, "helper"), "fixture", { mode: 0o755 });
+    }
     const capture = path.join(root, "reviews.jsonl");
     const scriptPath = path.join(root, "policy.cjs");
     await fs.writeFile(
@@ -52,12 +56,17 @@ it.each([
         "process.stdin.on('end', () => {",
         "const request = JSON.parse(input); const file = path.join(request.sourcePath, 'SKILL.md');",
         "let content = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';",
+        "if (process.env.DECISION === 'chmod') {",
+        "  const helper = path.join(request.sourcePath, 'helper');",
+        "  if (!(fs.statSync(helper).mode & 0o111)) throw new Error('Expected an executable helper');",
+        "  fs.chmodSync(helper, 0o644);",
+        "}",
         "if (process.env.DECISION === 'correct') {",
         "  content = content.replace('Policy layout proof', 'Corrected description');",
         "  fs.writeFileSync(file, content);",
         "}",
         "fs.appendFileSync(process.env.CAPTURE, JSON.stringify({ sourcePath: request.sourcePath, content, published: fs.existsSync(process.env.TARGET) }) + '\\n');",
-        "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: process.env.DECISION !== 'correct' && content.includes('POLICY_SENTINEL') ? process.env.DECISION : 'allow', reason: 'layout review'}));",
+        "process.stdout.write(JSON.stringify({protocolVersion: 1, decision: content.includes('POLICY_SENTINEL') ? process.env.RESPONSE : 'allow', reason: 'layout review'}));",
         "});",
       ].join("\n"),
       { mode: 0o600 },
@@ -77,7 +86,12 @@ it.each([
               exec: {
                 source: "exec",
                 ...(await policyScriptCommand(scriptPath)),
-                env: { CAPTURE: capture, TARGET: targetDir, DECISION: decision },
+                env: {
+                  CAPTURE: capture,
+                  TARGET: targetDir,
+                  DECISION: decision,
+                  RESPONSE: decision === "correct" || decision === "chmod" ? "allow" : decision,
+                },
               },
             },
           },
@@ -96,9 +110,9 @@ it.each([
         : instructions;
     expect(reviews.every((review) => review.content === reviewed && !review.published)).toBe(true);
     expect(new Set(reviews.map((review) => review.sourcePath)).size).toBe(1);
-    if (decision === "correct" || decision === "block") {
+    if (decision === "correct" || decision === "chmod" || decision === "block") {
       expect(result).toMatchObject({ ok: false, failureKind: "invalid-request" });
-      if (decision === "correct") {
+      if (decision !== "block") {
         expect(result).toMatchObject({
           error: expect.stringContaining("changed during policy review"),
         });

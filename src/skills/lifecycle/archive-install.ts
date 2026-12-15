@@ -38,7 +38,7 @@ import {
   resolveCommittedSkillChangeSource,
   snapshotCommittedSkillArtifactBestEffort,
 } from "./skill-change-hook.js";
-import { checkClawHubSkillPlanAtPath, digestClawHubSkillTree } from "./skill-tree-digest.js";
+import { checkClawHubSkillPlanAtPath, digestSkillReviewTree } from "./skill-tree-digest.js";
 import type {
   WorkspaceSkillLifecycle,
   SkillInstallCheck,
@@ -90,9 +90,9 @@ async function reviewCopiedSkill(
   reviewDir: string,
   review: () => ReturnType<SkillInstallCheck>,
 ): ReturnType<SkillInstallCheck> {
-  const before = await digestClawHubSkillTree(copyDir);
+  const before = await digestSkillReviewTree(copyDir);
   const failure = await review();
-  if (failure || (await digestClawHubSkillTree(reviewDir)) === before) {
+  if (failure || (await digestSkillReviewTree(reviewDir)) === before) {
     return failure;
   }
   return {
@@ -123,7 +123,14 @@ async function needsClawHubNormalization(
       const scan = discoverSkillCandidates({
         dir: sourceDir,
         source,
-        stagedGroupName: slug,
+        stagedGroupName:
+          slug !== "skills" &&
+          slug.toLowerCase() === "skills" &&
+          (await pathExists(
+            path.join(path.dirname(sourceDir), path.basename(sourceDir).toUpperCase()),
+          ))
+            ? "skills"
+            : slug,
         limits: { ...discovery, maxCandidatesPerRoot },
         allowedSymlinkTargetRealPaths: [],
       });

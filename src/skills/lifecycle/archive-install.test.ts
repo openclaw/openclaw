@@ -306,8 +306,9 @@ describe("skill archive install", () => {
   it.each([
     ["alpha", "a/b/c/d/e", true],
     ["skills", "a/b/c/d/e/f", false],
-  ] as const)("keeps the deep child of %s discoverable", async (slug, child, sibling) => {
-    const { workspaceDir, extractedRoot } = await fixture("Parent");
+    ["Skills", "a/b/c/d/e/f", false],
+  ] as const)("respects the installed depth of %s", async (slug, child, sibling) => {
+    const { root, workspaceDir, extractedRoot } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
     if (sibling) {
       await fs.mkdir(path.join(workspaceDir, "skills/skills"), { recursive: true });
@@ -324,20 +325,34 @@ describe("skill archive install", () => {
     });
     expect(result.ok).toBe(true);
     const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
-    expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
+    const expected =
+      slug === "Skills" && (await isCaseSensitiveFileSystem(root)) ? "Parent" : "Child";
+    expect(skills.map((entry) => entry.skill.name)).toEqual([expected]);
   });
 
-  it.each([false, true])("checks a second skills folder (marker=%s)", async (marker) => {
-    const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
-    await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
-    await writeSkill(path.join(extractedRoot, "skills/a/b/c/d/e/f"), skillFileContent("Child"));
-    if (marker) {
-      await writeSkill(path.join(extractedRoot, "notes"), "# Notes");
-    }
-    expect((await install("skills", { rootMarkers: clawHubMarkers })).ok).toBe(true);
-    const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
-    expect(skills.map((entry) => entry.skill.name)).toEqual([marker ? "Child" : "Parent"]);
-  });
+  it.each([
+    [false, false, ["Parent"]],
+    [true, false, ["Child"]],
+    [true, true, ["Other", "Parent"]],
+  ] as const)(
+    "checks a second skills folder (marker=%s, sibling=%s)",
+    async (marker, sibling, expected) => {
+      const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
+      await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
+      await writeSkill(path.join(extractedRoot, "skills/a/b/c/d/e/f"), skillFileContent("Child"));
+      if (marker) {
+        await writeSkill(path.join(extractedRoot, "notes"), "# Notes");
+      }
+      if (sibling) {
+        await writeSkill(path.join(workspaceDir, "skills/other"), skillFileContent("Other"));
+      }
+      expect((await install("skills", { rootMarkers: clawHubMarkers })).ok).toBe(true);
+      const skills = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+      expect(
+        skills.map((entry) => entry.skill.name).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(expected);
+    },
+  );
 
   it("discovers an oversized child when the file limit is raised after install", async () => {
     const maxSkillFileBytes = resolveSkillDiscoveryLimits().maxSkillFileBytes + 1;
