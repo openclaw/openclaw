@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { getAiTransportHost } from "@openclaw/ai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { resolveAgentReasoningOption } from "../../packages/agent-core/src/reasoning.js";
@@ -139,14 +140,21 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       if (request.method !== "POST" || request.url !== `${baseUrl}/v1/messages`) {
         return new Response(null, { status: 404 });
       }
+      const payload: unknown = await request.clone().json();
+      assert(isRecord(payload) && isRecord(payload.thinking));
+      const disabled = payload.thinking.type === "disabled";
       return createAnthropicResponse([
         {
           type: "message_start",
           message: { id: "msg_m3", model: id, usage: { input_tokens: 2, output_tokens: 0 } },
         },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } },
-        { type: "content_block_stop", index: 0 },
+        ...(disabled
+          ? []
+          : [
+              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+              { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi" } },
+              { type: "content_block_stop", index: 0 },
+            ]),
         { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
         { type: "message_stop" },
       ]);
@@ -187,15 +195,18 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       catalog: [model],
       providerPolicySource: { providers: [{ provider: plugin }] },
     };
+    const models = { "minimax/MiniMax-M3": { params: { thinking: false } } };
+    const configuredOff = { agents: { defaults: { models } } };
     const bodies: unknown[] = [];
-    for (const [preparedModelProfile, level, expected, fromProfile] of [
-      [undefined, undefined, "adaptive", false],
-      [authored, undefined, "adaptive", true],
-      [alternate, undefined, "off", true],
-      [authored, "off", "off", false],
-      [alternate, "adaptive", "adaptive", false],
+    for (const [preparedModelProfile, level, expected, fromProfile, cfg] of [
+      [undefined, undefined, "adaptive", false, {}],
+      [authored, undefined, "adaptive", true, {}],
+      [alternate, undefined, "adaptive", false, {}],
+      [authored, "off", "off", false, {}],
+      [alternate, "adaptive", "adaptive", false, {}],
+      [authored, undefined, "off", false, configuredOff],
     ] as const) {
-      const selected = resolveThinkingSelectionCore({ ...input, preparedModelProfile, level });
+      const selected = resolveThinkingSelectionCore({ ...input, cfg, preparedModelProfile, level });
       expect(selected).toStrictEqual({
         requestedLevel: expected,
         level: expected,
@@ -206,7 +217,7 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       const agent = { streamFn: createAnthropicMessagesTransportStreamFn() };
       applyExtraParamsToAgent(
         agent,
-        {},
+        cfg,
         provider,
         id,
         undefined,
@@ -221,7 +232,11 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         cacheRetention: "none",
         reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(effective)),
       });
-      expect(await stream.result()).toMatchObject({ provider, model: id, stopReason: "stop" });
+      const completion = await stream.result();
+      expect(completion).toMatchObject({ provider, model: id, stopReason: "stop" });
+      expect(completion.content).toEqual(
+        expected === "off" ? [] : [expect.objectContaining({ type: "text", text: "Hi" })],
+      );
       const request = requests.at(-1);
       assert(request);
       const body: unknown = await request.json();
@@ -234,10 +249,11 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       expect(body).not.toHaveProperty("output_config.effort");
       bodies.push(body);
     }
-    expect(requests).toHaveLength(6);
+    expect(requests).toHaveLength(7);
     expect(bodies[1]).toStrictEqual(bodies[0]);
-    expect(bodies[3]).toStrictEqual(bodies[2]);
+    expect(bodies[2]).toStrictEqual(bodies[0]);
     expect(bodies[4]).toStrictEqual(bodies[0]);
+    expect(bodies[5]).toStrictEqual(bodies[3]);
     for (const entry of [
       { ...model, reasoning: false },
       { ...model, compat: { defaultThinkingLevel: "off" } },
@@ -250,7 +266,6 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
         }),
       ).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
     }
-    const models = { "minimax/MiniMax-M3": { params: { thinking: false } } };
     expect(
       resolveThinkingSelectionCore({
         ...input,

@@ -331,27 +331,25 @@ describe("minimax provider hooks", () => {
     });
   });
 
-  it.each(["off", "adaptive"] as const)(
-    "accepts the M3 profile default %s through the cold and registered policies",
-    (requestedDefaultLevel) => {
-      for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
-        expect(
-          resolve?.({
-            provider: "minimax",
-            modelId: "MiniMax-M3",
-            agentRuntime: "openclaw",
-            modelProfileDefaultThinkingLevel: requestedDefaultLevel,
-          }),
-        ).toStrictEqual({
-          levels: [{ id: "off" }, { id: "adaptive" }],
-          defaultLevel: "adaptive",
-          requestedDefaultLevel,
-        });
-      }
-    },
-  );
+  it("accepts the adaptive M3 profile default through the cold and registered policies", () => {
+    for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+      expect(
+        resolve?.({
+          provider: "minimax",
+          modelId: "MiniMax-M3",
+          agentRuntime: "openclaw",
+          modelProfileDefaultThinkingLevel: "adaptive",
+        }),
+      ).toStrictEqual({
+        levels: [{ id: "off" }, { id: "adaptive" }],
+        defaultLevel: "adaptive",
+        requestedDefaultLevel: "adaptive",
+      });
+    }
+  });
 
   it.each([
+    ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
     ["minimax", "MiniMax-M3", undefined, "adaptive"],
     ["minimax", "MiniMax-M3", "native-fixture", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "openclaw", "adaptive"],
@@ -362,7 +360,7 @@ describe("minimax provider hooks", () => {
     ["minimax", "MiniMax-M3.1-Flash-Future", "openclaw", "adaptive"],
     ["minimax", "MiniMax-M3.2", "openclaw", "adaptive"],
   ] as const)(
-    "does not apply the M3 preference to %s/%s on %s",
+    "does not apply an off profile default to %s/%s on %s",
     (provider, modelId, agentRuntime, defaultLevel) => {
       const registered = provider === "minimax-portal" ? portalProvider : apiProvider;
       for (const resolve of [resolveThinkingProfile, registered.resolveThinkingProfile]) {

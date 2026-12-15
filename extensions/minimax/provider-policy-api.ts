@@ -14,7 +14,6 @@ export function resolveThinkingProfile(context: ProviderDefaultThinkingPolicyCon
   }
   const acceptsDefault =
     context.modelId.trim().toLowerCase() === MINIMAX_M31_MODEL_ID.toLowerCase() ||
-    (context.modelId === "MiniMax-M3" &&
-      profile.levels.some(({ id }) => id === requestedDefaultLevel));
+    (context.modelId === "MiniMax-M3" && requestedDefaultLevel === "adaptive");
   return acceptsDefault ? { ...profile, requestedDefaultLevel } : profile;
 }
