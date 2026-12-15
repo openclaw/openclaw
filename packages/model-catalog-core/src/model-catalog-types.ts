@@ -173,7 +173,7 @@ export function listDeclaredModelThinkingLevels(model: {
     format === "qwen" ||
     format === "zai" ||
     compat?.supportsReasoningEffort === false ||
-    (Array.isArray(efforts) && efforts.length === 0)
+    (Array.isArray(efforts) ? efforts.length === 0 : format === "qwen-chat-template")
   ) {
     return [];
   }
