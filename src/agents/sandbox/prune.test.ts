@@ -184,7 +184,7 @@ describe("maybePruneSandboxes", () => {
       expect(
         backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
       ).toEqual(["cutover-expired"]);
-      expect(backendMocks.stopRuntime.mock.calls.map(([entry]) => entry.containerName)).toEqual([
+      expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual([
         "cutover-idle",
       ]);
       expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
