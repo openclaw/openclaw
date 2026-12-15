@@ -241,7 +241,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
         if (previous.localName === "mspace") {
           previous = previousMathSibling(previous);
         } else if (previous.localName === "mstyle") {
-          previous = previous.lastElementChild;
+          previous = previous.lastElementChild ?? previousMathSibling(previous);
         } else if (/^(?:mover|munder|munderover|msub|msup|msubsup)$/u.test(previous.localName)) {
           previous = previous.firstElementChild;
         } else {

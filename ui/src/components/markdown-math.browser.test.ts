@@ -345,6 +345,7 @@ describe("Control UI lazy LaTeX rendering", () => {
       ["x=-1", "−1"],
       ["x=+ 1", "+1"],
       [String.raw`x=\textcolor{red}{+ 1}`, "+1"],
+      [String.raw`x=\textcolor{red}{}+ 1`, "+1"],
       [String.raw`x\approx-1`, "−1"],
       [String.raw`x\textcolor{red}{\approx}-1`, "−1"],
       [String.raw`x=\quad-1`, "−1"],
@@ -362,6 +363,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     for (const [source, query] of [
       ["x+ 1", "+1"],
       [String.raw`x\textcolor{red}{+ 1}`, "+1"],
+      [String.raw`x\textcolor{red}{}+ 1`, "+1"],
       ["x-1", "−1"],
       ["(x)-1", "−1"],
       [String.raw`\left|x\right|-1`, "−1"],
