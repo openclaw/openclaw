@@ -336,13 +336,18 @@ it.each(["single", "broadcast"])(
   "recovers only the accepted mentioned edit after losing quiet group history (%s)",
   async (route) => {
     const durableInboundQueue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
-    const edit = (id: string, target: string) => ({
+    const edit = (
+      id: string,
+      target: string,
+      editedMessage: proto.IMessage = tagged("Friday @123"),
+    ) => ({
       ...groupMessage(id, "", 1),
       message: {
-        protocolMessage: { type: 14, key: { id: target }, editedMessage: tagged("Friday @123") },
+        protocolMessage: { type: 14, key: { id: target }, editedMessage },
       },
     });
     const recovered: unknown[] = [];
+    const queued = route === "single";
     const followups: unknown[] = [];
     const arrivals: string[] = [];
     for (const restart of [false, true]) {
@@ -359,6 +364,8 @@ it.each(["single", "broadcast"])(
           : undefined,
       };
       const context = createMonitorContext();
+      const until = new AbortController();
+      let currentNote: (() => string) | undefined;
       const handler = createWebOnMessageHandler({
         ...context,
         cfg,
@@ -366,7 +373,24 @@ it.each(["single", "broadcast"])(
         groupHistoryLimit: 20,
         dispatchReplyFromConfig: async ({ ctx, dispatcher, replyOptions }) => {
           const history = replyOptions!.pendingGroupHistory!;
-          if (restart && ctx.MessageSid !== "original") {
+          if (ctx.MessageSid === "question") {
+            const rows = ctx.InboundHistory!;
+            const note = rows[0]!;
+            const save = () =>
+              history.capture!({
+                entries: [
+                  {
+                    sender: note.sender,
+                    senderIds: history.senders.get(note)!,
+                    parts: [{ id: note.messageId, body: read(note) }],
+                  },
+                ],
+              });
+            const read = history.retainQueuedRows!(() => rows, until.signal, save);
+            currentNote = () => read(note);
+            await save();
+            replyOptions!.turnAdoptionLifecycle!.onDeferred!();
+          } else if (restart && ctx.MessageSid !== "original") {
             followups.push([ctx.AgentId, ctx.InboundHistory ?? [], history]);
           } else if (restart) {
             recovered.push([
@@ -403,11 +427,30 @@ it.each(["single", "broadcast"])(
           type: "notify",
           messages: restart
             ? [edit("unmatched", "missing")]
-            : [groupMessage("original", "Thursday", 0), edit("accepted", "original")],
+            : [
+                groupMessage("original", "Thursday", 0),
+                ...(queued
+                  ? [{ ...groupMessage("question", "", 1, "222"), message: tagged("When @123?") }]
+                  : []),
+                edit("accepted", "original"),
+              ],
         });
         await waitForInboundWorkDrained();
-        expect(await durableInboundQueue.listClaims()).toHaveLength(restart ? 0 : 1);
+        if (queued) {
+          if (!restart) {
+            sock.ev.emit("messages.upsert", {
+              type: "notify",
+              messages: [edit("quiet", "original", { conversation: "Saturday" })],
+            });
+            await waitForInboundWorkDrained();
+          }
+          expect(currentNote?.()).toBe("Saturday");
+        }
+        expect(await durableInboundQueue.listClaims()).toHaveLength(
+          Number(queued) + Number(!restart),
+        );
       } finally {
+        until.abort();
         await listener.close();
         await Promise.allSettled(context.backgroundTasks);
       }

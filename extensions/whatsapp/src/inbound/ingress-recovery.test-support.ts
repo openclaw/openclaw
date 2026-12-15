@@ -47,7 +47,6 @@ export async function requeueWhatsAppQuestion(
   checkpoint?: {
     batched: boolean;
     failed: Promise<void>;
-    recapture: () => void;
     stopQueued: () => Promise<void>;
     waitRecovered: () => Promise<void>;
   },
@@ -187,6 +186,13 @@ export async function requeueWhatsAppQuestion(
           const folded = inbound("receipt", batchedMessages.map((part) => part.body).join("\n"));
           folded.group = { ...folded.group, batchedMessages };
           await handler(folded);
+          const temperatures = [
+            { id: "forecast", body: "a".repeat(1_300) },
+            { id: "low", body: `-5°C${"x".repeat(792)}` },
+          ];
+          const forecast = inbound("low", temperatures.map((part) => part.body).join("\n"));
+          forecast.group = { ...forecast.group, batchedMessages: temperatures };
+          await handler(forecast);
         }
         if (checkpoint?.batched) {
           await monitor.admit({
@@ -217,13 +223,13 @@ export async function requeueWhatsAppQuestion(
               throw onError.mock.calls[0]?.[0] ?? new Error("checkpoint write was not reached");
             }),
           ]);
-          if (checkpoint.batched) {
-            checkpoint.recapture();
-          }
           await monitor.pause();
+          const stopping = checkpoint.stopQueued();
+          await vi.advanceTimersByTimeAsync(0);
+          const held = await queue.listClaims();
           await vi.advanceTimersByTimeAsync(1_000);
-          await flushed;
-          await checkpoint.stopQueued();
+          await Promise.all([flushed, stopping]);
+          expect(held).toHaveLength(checkpoint.batched ? 2 : 1);
         } else {
           await debouncer.drain();
           await checkpoint.waitRecovered();
@@ -266,7 +272,7 @@ export async function requeueWhatsAppQuestion(
         continue;
       }
       const saved = Object.values(claims[0]!.metadata!.groupHistory!)[0]!.entries[1]!;
-      const text = saved.parts.map((part) => part.body).join("\n");
+      const text = saved.parts.map((part) => part.body).join("");
       expect(text.length).toBeLessThanOrEqual(2_000);
       expect(text).not.toContain("omitted-middle");
       expect(text).not.toContain("omitted-route");

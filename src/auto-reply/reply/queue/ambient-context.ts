@@ -86,7 +86,8 @@ export function capturePendingGroupHistory(run: InternalFollowupRun): void | Pro
         return [];
       }
       try {
-        return snapshot(history.active?.readBody);
+        const row = snapshot(history.active?.readBody);
+        return row.parts.length ? row : [];
       } catch {
         diagnosticLogger.warn("followup queue kept captured group history after a read failure");
         return snapshot();

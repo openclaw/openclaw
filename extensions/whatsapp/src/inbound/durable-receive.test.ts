@@ -132,6 +132,12 @@ describe("WhatsApp durable receive", () => {
   });
   it("adopts deferred turns when the queue lacks refreshClaim", async () => {
     delete queue.refreshClaim;
+    const claim = queue.claim.bind(queue);
+    queue.claim = function (...args) {
+      expect(this).toBe(queue);
+      return claim(...args);
+    };
+    Object.freeze(queue);
     const metadata = { groupHistory: { group: { entries: [] } } };
     await queue.enqueue(eventId("ask"), payload("ask"), { metadata, laneKey: JID });
     let deferred!: WhatsAppIngressLifecycle;
@@ -334,25 +340,6 @@ describe("WhatsApp durable receive", () => {
       replay: ["A1\nA2"],
     },
     {
-      scenario: "uncheckpointed first with debounce disabled",
-      batches: [["A1", "A2"], ["legacy-2"]],
-      tied: true,
-      checkpoint: true,
-      uncheckpointed: ["legacy-2"],
-      live: ["A1\nA2", "legacy-2"],
-      replay: ["A1\nA2", "legacy-2"],
-    },
-    {
-      scenario: "uncheckpointed first with debounce enabled",
-      batches: [["A1", "A2"], ["legacy-2"]],
-      tied: true,
-      checkpoint: true,
-      uncheckpointed: ["legacy-2"],
-      debounceOnRestart: true,
-      live: ["A1\nA2", "legacy-2"],
-      replay: ["A1\nA2", "legacy-2"],
-    },
-    {
       scenario: "older complete batch before a newer missing member",
       batches: [
         ["A1", "A2"],
@@ -382,23 +369,23 @@ describe("WhatsApp durable receive", () => {
     {
       scenario: "mixed replay with debounce disabled",
       holdBeforeOwner: true,
-      batches: [["A1", "A2"], ["B"], ["C2"]],
+      batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
       tied: true,
       checkpoint: true,
-      uncheckpointed: ["B", "C2"],
-      live: ["A1\nA2", "B", "C2"],
-      replay: ["A1\nA2", "B", "C2"],
+      uncheckpointed: ["legacy-2", "C2"],
+      live: ["A1\nA2", "legacy-2", "C2"],
+      replay: ["A1\nA2", "legacy-2", "C2"],
     },
     {
       scenario: "mixed replay with debounce enabled",
       holdBeforeOwner: true,
-      batches: [["A1", "A2"], ["B"], ["C2"]],
+      batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
       tied: true,
       checkpoint: true,
-      uncheckpointed: ["B", "C2"],
+      uncheckpointed: ["legacy-2", "C2"],
       debounceOnRestart: true,
-      live: ["A1\nA2", "B", "C2"],
-      replay: ["A1\nA2", "B", "C2"],
+      live: ["A1\nA2", "legacy-2", "C2"],
+      replay: ["A1\nA2", "legacy-2", "C2"],
     },
     {
       scenario: "three interleaved turns at the same millisecond with debounce disabled on restart",

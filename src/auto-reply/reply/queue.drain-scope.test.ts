@@ -184,15 +184,13 @@ it.each([
   }
 });
 
-it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async (mode) => {
-  const editable = mode === "editable";
-  const restored = mode === "restored";
+it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
   let captured: GroupHistorySnapshot | undefined;
   let notifyEdit: (() => void) | undefined;
-  const makeRequest = (senderId: string, bodies: string[], limit: number, recovered = false) => {
+  const makeRequest = (senderId: string, bodies: string[], limit: number) => {
     const entries = bodies.map((original) => ({
       sender: "Room",
       get body() {
@@ -200,11 +198,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
       },
     }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
-      {
-        ChatType: "group",
-        ReplyToBody: "quote-" + senderId,
-        InboundHistory: entries,
-      },
+      { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
       undefined,
       undefined,
       {
@@ -213,7 +207,7 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
-        truncated: recovered,
+        truncated: !editable && senderId === "Alice",
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         capture: async (history) => {
           captured = history;
@@ -246,9 +240,9 @@ it.each(["static", "editable", "restored"])("hands off bounded rows (%s)", async
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = restored
-    ? makeRequest("Alice", ["quiet"], 1, true)
-    : makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const evicted = editable
+    ? makeRequest("Alice", ["too-old", "quiet", "hidden"], 3)
+    : makeRequest("Alice", ["quiet"], 1);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;

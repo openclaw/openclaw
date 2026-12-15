@@ -283,19 +283,8 @@ export function createWebOnMessageHandler(params: {
     let edit: Awaited<ReturnType<typeof editGroupHistory>>;
     if (revisionId) {
       const revoked = revision === "revoke";
-      edit = await editGroupHistory(
-        params.groupHistories,
-        groupHistoryKey,
-        account.authDir,
-        getSenderIdentity(msg, account.authDir),
-        revisionId,
-        revoked ? null : groupText(msg.payload),
-      );
-      if (!edit) {
-        const history = resolveWhatsAppIngressLifecycle(msg)?.groupHistory;
-        if (!msg.wasMentioned || !history) {
-          return;
-        }
+      const history = resolveWhatsAppIngressLifecycle(msg)?.groupHistory;
+      if (history?.restoredIngressIds && msg.wasMentioned && !revoked) {
         recoveredBroadcast = resolveBroadcast();
         if (recoveredBroadcast) {
           recoveredBroadcast.agents = recoveredBroadcast.agents.filter((agentId) =>
@@ -307,20 +296,32 @@ export function createWebOnMessageHandler(params: {
         } else if (!history.read(route.sessionKey)) {
           return;
         }
-      }
-      cacheInboundMessageEdit(
-        admission.accountId,
-        msg.platform.chatJid,
-        revisionId,
-        revoked
-          ? null
-          : {
-              body: msg.payload.body,
-              participant: msg.platform.senderJid,
-            },
-      );
-      if (revoked || msg.wasMentioned === false) {
-        return;
+      } else {
+        edit = await editGroupHistory(
+          params.groupHistories,
+          groupHistoryKey,
+          account.authDir,
+          getSenderIdentity(msg, account.authDir),
+          revisionId,
+          revoked ? null : groupText(msg.payload),
+        );
+        if (!edit) {
+          return;
+        }
+        cacheInboundMessageEdit(
+          admission.accountId,
+          msg.platform.chatJid,
+          revisionId,
+          revoked
+            ? null
+            : {
+                body: msg.payload.body,
+                participant: msg.platform.senderJid,
+              },
+        );
+        if (revoked || msg.wasMentioned === false) {
+          return;
+        }
       }
     }
     const snapshotHistory = () =>

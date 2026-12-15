@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
@@ -16,7 +16,6 @@ import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import {
-  MAX_CONTEXT_JSON_STRING_CHARS,
   formatContextJson,
   formatContextJsonBlock,
   selectInboundHistoryContext,
@@ -27,6 +26,7 @@ import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {
   MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
+  clipHistoryPart,
   normalizePromptMetadataString,
   normalizePromptMetadataStringArray,
   sanitizePromptBody,
@@ -193,38 +193,15 @@ type HistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
 function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
   const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
-  const marker = "…[omitted]…";
-  const available = MAX_CONTEXT_JSON_STRING_CHARS - marker.length;
-  const head = Math.floor(available * 0.6);
-  const tail = length - (available - head);
   let offset = 0;
-  let remaining = MAX_CONTEXT_JSON_STRING_CHARS - (parts.length - 1);
   return parts.map(({ id, structuredContext, omission }, i) => {
     const text = bodies[i]!;
-    const start = offset;
+    const clipped = clipHistoryPart(text, offset, length);
     offset += text.length + 1;
-    let body = text;
-    let savedOmission = omission;
-    if (parts.length > 1 && length > MAX_CONTEXT_JSON_STRING_CHARS) {
-      const marked = start <= head && offset > head;
-      if (marked || (start < tail && start > head && text.length > 0)) {
-        savedOmission = marked ? "marked" : "hidden";
-      }
-      body =
-        truncateUtf16Safe(text, Math.max(0, head - start)) +
-        (marked ? marker : "") +
-        sliceUtf16Safe(text, Math.max(0, tail - start));
-    }
-    const sanitized = sanitizeTranscriptText(body, "body") ?? "";
-    const bounded =
-      parts.length === 1
-        ? truncateBodyHeadTail(sanitized)
-        : sliceUtf16Safe(sanitized, Math.max(0, sanitized.length - remaining));
-    remaining -= bounded.length;
     return {
       id: sanitizeTranscriptText(id) === id ? id : undefined,
-      body: bounded,
-      omission: savedOmission,
+      body: clipped.body,
+      omission: clipped.omission ?? omission,
       structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
         label: sanitizeTranscriptText(label) ?? "",
         type: sanitizeTranscriptText(type),
@@ -691,21 +668,21 @@ export function buildInboundUserContext(
           line,
           senderIds,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
-          snapshot: (readBody) => ({
-            senderIds,
-            sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
-            timestamp: entry.timestamp,
-            mediaType: sanitizeTranscriptText(mediaType()),
-            parts: snapshotHistoryParts(
-              pending.parts?.(entry) ?? [
-                {
-                  id: entry.messageId,
-                  body: readBody?.(entry) ?? entry.body,
-                  structuredContext: entry.structuredContext,
-                },
-              ],
-            ),
-          }),
+          snapshot: pending.capture
+            ? (readBody) => {
+                const body = readBody?.(entry) ?? entry.body;
+                const parts = pending.parts?.(entry) ?? [
+                  { id: entry.messageId, body, structuredContext: entry.structuredContext },
+                ];
+                return {
+                  senderIds,
+                  sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
+                  timestamp: entry.timestamp,
+                  mediaType: sanitizeTranscriptText(mediaType()),
+                  parts: snapshotHistoryParts(parts),
+                };
+              }
+            : undefined,
         });
       }
       return line ? [line] : [];

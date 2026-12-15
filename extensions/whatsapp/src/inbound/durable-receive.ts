@@ -55,6 +55,7 @@ export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "adm
       sessionKey: string,
       snapshot: GroupHistorySnapshot,
       ingressIds?: readonly string[],
+      links?: readonly Promise<void>[],
     ) => Promise<void>;
     settled: () => Promise<void>;
   };
@@ -110,19 +111,6 @@ function resolveWhatsAppIngressNonRetryableFailure(error: unknown) {
     : null;
 }
 
-function orderWhatsAppIngressRecords<
-  T extends { id: string; receivedAt: number; payload: WhatsAppDurableInboundPayload },
->(records: readonly T[]): T[] {
-  const order = (record: T) =>
-    typeof record.payload?.receiveOrder === "number" ? record.payload.receiveOrder : 0;
-  return records.toSorted(
-    (left, right) =>
-      left.receivedAt - right.receivedAt ||
-      order(left) - order(right) ||
-      left.id.localeCompare(right.id),
-  );
-}
-
 export function createWhatsAppIngressMonitor(params: {
   queue: WhatsAppDurableInboundQueue;
   dispatch: (
@@ -135,25 +123,13 @@ export function createWhatsAppIngressMonitor(params: {
   pollIntervalMs: number;
 }) {
   const refreshClaim = params.queue.refreshClaim?.bind(params.queue);
-  const queue: WhatsAppDurableInboundQueue = Object.create(params.queue);
-  queue.listPending = async (options) =>
-    orderWhatsAppIngressRecords(await params.queue.listPending(options));
-  if (params.queue.listUnsettled) {
-    queue.listUnsettled = async (options) => {
-      const rows = await params.queue.listUnsettled!(options);
-      return {
-        pending: orderWhatsAppIngressRecords(rows.pending),
-        claims: orderWhatsAppIngressRecords(rows.claims),
-      };
-    };
-  }
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
     WhatsAppDurableInboundPayload,
     WhatsAppIngressMetadata
   >({
-    queue,
+    queue: params.queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
@@ -194,7 +170,7 @@ export function createWhatsAppIngressMonitor(params: {
           restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
-          capture: (sessionKey, snapshot, ingressIds = [claim.id]) => {
+          capture: (sessionKey, snapshot, ingressIds = [claim.id], links) => {
             if (adopted || !refreshClaim) {
               return pending;
             }
@@ -211,13 +187,18 @@ export function createWhatsAppIngressMonitor(params: {
                   }
                 : { ...metadata, groupHistoryIngressIds: [ownerId] };
             metadata = next;
-            pending = pending
-              .catch(() => {})
-              .then(async () => {
+            const previous = pending.catch(() => {});
+            pending = (links ? Promise.allSettled([previous, ...links]) : previous).then(
+              async (results) => {
+                const failed = results?.find((result) => result.status === "rejected");
+                if (failed) {
+                  throw failed.reason;
+                }
                 if (!(await refreshClaim(claim, { metadata: next }))) {
                   throw new Error("WhatsApp group history lost its ingress claim");
                 }
-              });
+              },
+            );
             return pending;
           },
           settled: () => pending,
@@ -241,6 +222,7 @@ export function createWhatsAppIngressMonitor(params: {
     },
     drain: {
       deferredLaneOccupancy: "release",
+      receiveOrder: (payload) => payload?.receiveOrder ?? 0,
       omitMetadataKeysOnFailure: ["groupHistory", "groupHistoryIngressIds"],
       resolveNonRetryableFailure: resolveWhatsAppIngressNonRetryableFailure,
       deriveLaneKey: (record) => {

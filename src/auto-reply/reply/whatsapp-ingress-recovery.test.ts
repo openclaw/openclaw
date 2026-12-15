@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
@@ -62,7 +63,6 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
       checkpoint?: {
         batched: boolean;
         failed: Promise<void>;
-        recapture: () => void;
         stopQueued: () => Promise<void>;
         waitRecovered: () => Promise<void>;
       },
@@ -110,50 +110,28 @@ describe("WhatsApp ingress recovery into model input", () => {
     async (mode) => {
       await withOpenClawTestState({ label: "whatsapp-checkpoint-write" }, async (state) => {
         const failed = Promise.withResolvers<void>();
-        const failure = new Error("transient native checkpoint failure");
+        const batched = mode === "member recapture";
         let injected = false;
-        const ownerCoherence: unknown[] = [];
-        const committedLinks = new Map<string, unknown>();
+        const committed: string[] = [];
         using _ = sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
-          const encoded =
-            command.type === "channelIngress.refresh" &&
-            command.input &&
-            typeof command.input === "object" &&
-            "metadataJson" in command.input &&
-            typeof command.input.metadataJson === "string"
-              ? command.input.metadataJson
-              : undefined;
-          const metadata: unknown = encoded ? JSON.parse(encoded) : undefined;
-          const checkpoint =
-            metadata !== null && typeof metadata === "object" ? metadata : undefined;
-          if (!injected && checkpoint) {
-            const member = !("groupHistory" in checkpoint);
-            if (mode === "single capture" || member) {
-              injected = true;
-              failed.resolve();
-              throw failure;
-            }
+          const input = command.input;
+          if (
+            command.type !== "channelIngress.refresh" ||
+            !isRecord(input) ||
+            typeof input.metadataJson !== "string"
+          ) {
+            return scope.execute(command, options);
+          }
+          const saved: unknown = JSON.parse(input.metadataJson);
+          const kind = isRecord(saved) && saved.groupHistory ? "owner" : "member";
+          if (!injected && (kind === "member" || !batched)) {
+            injected = true;
+            failed.resolve();
+            throw new Error("transient native checkpoint failure");
           }
           const result = await scope.execute(command, options);
-          if (
-            mode === "member recapture" &&
-            result === true &&
-            checkpoint &&
-            "groupHistoryIngressIds" in checkpoint &&
-            Array.isArray(checkpoint.groupHistoryIngressIds)
-          ) {
-            const ids = checkpoint.groupHistoryIngressIds;
-            if ("groupHistory" in checkpoint) {
-              ownerCoherence.push(
-                ids.slice(0, -1).every((id) => committedLinks.get(id) === ids.at(-1)),
-              );
-            } else if (
-              command.input &&
-              typeof command.input === "object" &&
-              "id" in command.input
-            ) {
-              committedLinks.set(command.input.id, ids.at(-1));
-            }
+          if (result === true) {
+            committed.push(kind);
           }
           return result;
         });
@@ -164,7 +142,6 @@ describe("WhatsApp ingress recovery into model input", () => {
           body: string | undefined;
           prompt: string;
         }> = [];
-        let recaptured: Promise<unknown> | undefined;
         let key = "";
         let busy: ReplyOperation | undefined;
         const sessionId = "checkpoint-session";
@@ -267,24 +244,15 @@ describe("WhatsApp ingress recovery into model input", () => {
             undefined,
             undefined,
             {
-              batched: mode === "member recapture",
+              batched,
               failed: failed.promise,
-              recapture: () => {
-                recaptured = Promise.resolve(capturePendingGroupHistory(runs[0]!));
-                void recaptured.catch(() => {});
-              },
               stopQueued: async () => {
-                for (const run of runs) {
-                  expect(run.controllerInput).toBeDefined();
-                  expect(run.controllerInput!.custody.adopted).not.toBe(true);
-                  clearFollowupQueue(key, "restart", run.controllerInput?.mailbox);
-                }
-                await Promise.allSettled([
-                  ...runs.flatMap((run) =>
-                    run.controllerInput ? [run.controllerInput.settlement.promise] : [],
-                  ),
-                  ...(recaptured ? [recaptured] : []),
-                ]);
+                const [run] = runs;
+                const input = run!.controllerInput!;
+                expect(input.custody.adopted).not.toBe(true);
+                const recapture = batched && capturePendingGroupHistory(run!);
+                clearFollowupQueue(key, "restart", input.mailbox);
+                await Promise.allSettled([input.settlement.promise, recapture]);
                 busy?.complete();
                 resetInboundDedupe();
               },
@@ -294,11 +262,12 @@ describe("WhatsApp ingress recovery into model input", () => {
               },
             },
           );
-          expect(injected).toBe(true);
+          expect(committed[0]).toBe(batched ? "member" : "owner");
+          expect(committed).toContain("owner");
           expect(recovered).toEqual([
             {
               id: "ask",
-              body: mode === "member recapture" ? "Which day\n@123?" : "Which day @123?",
+              body: batched ? "Which day\n@123?" : "Which day @123?",
               prompt: expect.stringContaining("The delivery is Thursday."),
             },
           ]);
@@ -307,10 +276,6 @@ describe("WhatsApp ingress recovery into model input", () => {
               ([line]) => line.includes("checkpoint") || line.includes("group history"),
             ),
           ).toBe(true);
-          if (mode === "member recapture") {
-            expect(ownerCoherence.length).toBeGreaterThan(0);
-            expect(ownerCoherence.every((value) => value === true)).toBe(true);
-          }
         } finally {
           busy?.complete();
           for (const run of runs) {
@@ -346,6 +311,7 @@ describe("WhatsApp ingress recovery into model input", () => {
           async (ctx, opts, restart) => {
             const run = await prepareRun(ctx, opts);
             expect(run.currentInboundContext?.text).toContain("The delivery is Thursday.");
+            expect(promptFor(run)).toContain("-5°C");
             key = ctx.SessionKey!;
             if (!restart) {
               await capturePendingGroupHistory(run);
