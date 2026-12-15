@@ -1,3 +1,4 @@
+import { writeConfigState } from "../state/config-state-write.worker.js";
 import type {
   WorkerOperationHandlers,
   WorkerWriteOperationContext,
@@ -27,6 +28,12 @@ export const diagnosticOperations = {
     ),
   "diagnostic.register": (
     input: { scope: string; maxEntries: number; record: PreparedSqliteAuditRecord },
-    { writeAdmitted },
-  ) => writeAdmitted(({ db }) => createSqliteAuditRecordKernel(db, input).register(input.record)),
+    context,
+  ) =>
+    writeConfigState(
+      context,
+      "diagnostic_events",
+      (db) => createSqliteAuditRecordKernel(db, input).register(input.record),
+      { admitted: true },
+    ),
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

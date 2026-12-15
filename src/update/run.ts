@@ -48,6 +48,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { withExistingConfigWriteSchema } from "../state/openclaw-state-worker-store.js";
 import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -93,13 +94,15 @@ import {
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return mutateConfigFileWithRetry({
-    base: "source",
-    afterWrite: { mode: "auto" },
-    mutate: (next) => {
-      next.update = { ...next.update, channel };
-    },
-  });
+  return withExistingConfigWriteSchema(() =>
+    mutateConfigFileWithRetry({
+      base: "source",
+      afterWrite: { mode: "auto" },
+      mutate: (next) => {
+        next.update = { ...next.update, channel };
+      },
+    }),
+  );
 }
 
 export type UpdateRunOutcome =

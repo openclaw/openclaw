@@ -384,6 +384,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["github_publication_requests", []],
   ["skill_workshop_changes", []],
   ["session_inbox", []],
+  ["diagnostic_events", []],
   ["state_leases", []],
   ["migration_runs", []],
   [
@@ -1637,11 +1638,25 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [5],
     [],
   ],
+  // state-table-config_health_entries
+  ced1c170548d63c67252d05a138f0afa24e2108932142f0b8884154f9fd6ac6e: [
+    "state-table-config_health_entries",
+    "a7fd0291602fcd08a5a6e77811e0ff292d2ff2271da36778fded910b5deba303",
+    [19],
+    [],
+  ],
   // state-table-config_machine_state
   dc1f04127c4146d414429aba7f0f055680178ac035c1566f8202cb8ba6ba2575: [
     "state-table-config_machine_state",
     "21025ec6d7ee6da8951d3f519c48e44744b0392597ce821984dd3a9e5abb1787",
     [20],
+    [],
+  ],
+  // state-table-diagnostic_events
+  "06f6da06b6ec9642f49ccb270ef5f1852e4ef70dcce1b0d5ec4f7b1f936494b1": [
+    "state-table-diagnostic_events",
+    "e4f0fefa3699a7ba8043837686acb8dd63f0ae170d47668c2d77fa34d5089fb8",
+    [178],
     [],
   ],
   // state-table-gateway_restart_intent
@@ -1662,7 +1677,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   cb1f3279e7e3b90290d5ab10856edf532f9c69f278116dd1a8002a4b050f2c1c: [
     "state-table-state_leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [178],
+    [179],
     [],
   ],
   // state-table-worker_session_tool_operations
@@ -1697,21 +1712,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   d40fd26bedb861443248d33289dc8d89a1750f3631730dfde2ae285f2c7988ca: [
     "state-existing-state_leases",
     "4289076cebb114b14ac96672941b2be0679f1033e23fe059eedce8dc2b1eea57",
-    [85, 178],
+    [85, 179],
     [],
   ],
   // state-existing-agent_database_leases
   "13150d745ef24ab5e6aafe0b365af15d6c5d471a659e5eb2a1c38e359984a47f": [
     "state-existing-agent_database_leases",
     "9fe50268db674b01265b7e77701aedcfffe36567086fc763de8b89f87f4cb67d",
-    [3, 85, 178],
+    [3, 85, 179],
     [],
   ],
   // state-existing-migration_runs
   cc6464642f0f115776287e4d0966e2fc564b8e62db519c2bfad7a25c9e67de51: [
     "state-existing-migration_runs",
     "c8d7a60b14124212b817fab783e7e9e97253d27ae97c14dd6107ba9f1ad727f1",
-    [179, 85],
+    [180, 85],
     [],
   ],
   // state-node-worker-lineage
@@ -1732,14 +1747,14 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "72c354791974ce88794c96c16135a89f07b48b9b03542f968beadf05b76aae1e": [
     "state-retired-commitments",
     "19bef9367d336bb367e75740610741cb67deeef86a7f54065758609d67ae8a38",
-    [180],
+    [181],
     [],
   ],
   // state-retired-commitments-shipped
   "2309aff06f4bac77072697764926a0042e6b6069c9504d5bb8c6a0601e9d1314": [
     "state-retired-commitments-shipped",
     "f4d088664f133eea8b1e83fd342d1effaa86d836f8593e02778531468372a303",
-    [181],
+    [182],
     [],
   ],
 };

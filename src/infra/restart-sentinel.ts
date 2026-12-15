@@ -298,6 +298,7 @@ async function readUpdateInstallReceiptPayload(
     const reply = await readSentinelState(
       { type: "restartSentinel.installReceipt", input: undefined },
       captureOpenClawStateWorkerContext({ env }),
+      true,
     );
     return reply?.sentinel?.payload ?? null;
   } catch (err) {

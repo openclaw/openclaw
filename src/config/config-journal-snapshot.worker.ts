@@ -1,5 +1,8 @@
-import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
+import { writeConfigState } from "../state/config-state-write.worker.js";
+import type {
+  WorkerOperationHandlers,
+  WorkerWriteOperationContext,
+} from "../state/worker-operation-registry.js";
 import { upsertConfigSnapshotAuditRecordInDatabase } from "./config-journal-snapshot.kernel.js";
 import {
   patchConfigHealthEntryInDatabase,
@@ -15,10 +18,12 @@ export const configSnapshotOperations = {
       expected: ConfigHealthEntryBasis | null | undefined;
       updatedAtMs: number;
     },
-    { open, stateOptions },
+    context,
   ) =>
-    runOpenClawStateWriteTransaction(
-      ({ db }) =>
+    writeConfigState(
+      context,
+      "config_health_entries",
+      (db) =>
         patchConfigHealthEntryInDatabase(
           db,
           input.configPath,
@@ -26,15 +31,13 @@ export const configSnapshotOperations = {
           input.expected,
           input.updatedAtMs,
         ),
-      { ...stateOptions(), database: open() },
       { singleStatement: true },
     ),
   "config.snapshot.upsert": (
     input: Parameters<typeof upsertConfigSnapshotAuditRecordInDatabase>[1],
-    { open, stateOptions },
+    context,
   ) =>
-    runOpenClawStateWriteTransaction(
-      ({ db }) => upsertConfigSnapshotAuditRecordInDatabase(db, input),
-      { ...stateOptions(), database: open() },
+    writeConfigState(context, "diagnostic_events", (db) =>
+      upsertConfigSnapshotAuditRecordInDatabase(db, input),
     ),
-} satisfies WorkerOperationHandlers;
+} satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

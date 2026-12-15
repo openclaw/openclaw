@@ -25,6 +25,7 @@ export type SqliteWorkerStateContext = {
   initializationCronDefaultStoreKey?: string;
   initializationAgentPaths?: readonly string[];
   existingSchemaPath?: string;
+  configWriteSchema?: "existing";
   gatewayServiceInstallation?: GatewayServiceInstallation;
   stateIntegrity?: OpenClawStateIntegrityAdmission;
   artifactPreservingReads?: true;
@@ -46,6 +47,7 @@ export function captureSqliteWorkerStateContext(
       ? { initializationAgentPaths: [...context.initializationAgentPaths] }
       : {}),
     existingSchemaPath: context.existingSchemaPath,
+    configWriteSchema: context.configWriteSchema,
     gatewayServiceInstallation: context.gatewayServiceInstallation,
     ...(context.stateIntegrity ? { stateIntegrity: context.stateIntegrity } : {}),
     artifactPreservingReads: context.artifactPreservingReads,

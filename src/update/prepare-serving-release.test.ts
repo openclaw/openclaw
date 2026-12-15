@@ -2,18 +2,21 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
+import { hashConfigRaw } from "../config/io.read-helpers.js";
 import * as configMutation from "../config/mutate.js";
 import { mockSiblingSystemdGateway } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as openclawRoot from "../infra/openclaw-root.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -29,6 +32,8 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
@@ -435,6 +440,55 @@ describe("preparing the selected Git release", () => {
       expect((await fs.stat(configPath)).mtimeMs).toBe(before.mtimeMs);
     },
   );
+
+  it("stages a pinned channel change without migrating the serving database", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", "a".repeat(40));
+    const configPath = path.join(root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+    const { checkout, sha } = await repository(false, ">=1", true);
+    vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(checkout);
+    const file = resolveOpenClawStateSqlitePath();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    {
+      using db = new DatabaseSync(file);
+      db.exec(getOpenClawStatePredecessorSchema(40));
+      db.exec(`PRAGMA user_version = 40;
+        INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 40, 1, 1)`);
+    }
+
+    await runReleaseUpdateCli({
+      runningRoot: checkout,
+      channel: "dev",
+      storedChannel: "stable",
+      sha,
+      yes: true,
+      json: true,
+      restart: false,
+    });
+
+    expect(await readTrial()).toMatchObject({ phase: "pending", attempts: 0 });
+    const raw = await fs.readFile(configPath, "utf8");
+    expect(JSON.parse(raw)).toMatchObject({ update: { channel: "dev" } });
+    using db = new DatabaseSync(file, { readOnly: true });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 40 });
+    expect(
+      db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
+    ).toEqual({ schema_version: 40 });
+    const hash = hashConfigRaw(raw);
+    expect(
+      db
+        .prepare(
+          `SELECT scope FROM diagnostic_events
+           WHERE (scope = 'config-audit' AND json_extract(payload_json, '$.nextHash') = ?)
+              OR (scope = 'config-snapshot' AND json_extract(payload_json, '$.rawHash') = ?)
+           ORDER BY scope`,
+        )
+        .all(hash, hash),
+    ).toEqual([{ scope: "config-audit" }, { scope: "config-snapshot" }]);
+  });
 
   it("records the checkout version after resolving a first local pin", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
