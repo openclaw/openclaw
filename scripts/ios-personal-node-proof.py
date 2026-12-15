@@ -162,20 +162,23 @@ def main(simulator):
     with (directory / "gateway.log").open("w") as log:
         gateway_environment = dict(environment, OPENCLAW_VITEST_WORKER_CACHE="1")
         prepare_gateway_workers(gateway_environment, log)
+        start = time.monotonic()
         gateway = subprocess.Popen([
             "node", "scripts/run-vitest.mjs",
             "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
             "-t", "proves personal enrollment through a real native app", "--maxWorkers=1",
         ], env=gateway_environment, stdout=log, stderr=subprocess.STDOUT)
         try:
-            start = time.monotonic()
-            deadline = start + 120
             manifest_file = directory / "gateway.json"
-            while not manifest_file.exists() and time.monotonic() < deadline:
+            while True:
+                ready = manifest_file.exists()
+                elapsed = time.monotonic() - start
+                apple.require(elapsed < 120, "Gateway readiness deadline expired")
+                if ready:
+                    break
                 apple.require(gateway.poll() is None, f"Gateway exited; inspect {log.name}")
                 time.sleep(0.2)
-            apple.require(manifest_file.exists(), "Gateway readiness deadline expired")
-            print(f"[ios-personal-node] Gateway ready after {time.monotonic() - start:.1f}s", file=log, flush=True)
+            print(f"[ios-personal-node] Gateway ready after {elapsed:.1f}s", file=log, flush=True)
             manifest = json.loads(manifest_file.read_text())
             manifest_file.unlink()
             identity = "apps/ios/build/TestTLS/GatewayIngressIdentity.p12"

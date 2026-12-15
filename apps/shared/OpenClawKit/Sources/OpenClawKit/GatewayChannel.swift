@@ -39,8 +39,16 @@ public actor GatewayChannelActor {
     private var connectionGeneration: UInt64 = 0
     private var disconnectedConnectionGeneration: UInt64?
     private var disconnectError: Error?
-    var connectWaiters: [UUID: (continuation: CheckedContinuation<Void, Error>, session: Bool)] = [:]
-    private var unobservedOperatorDenial: GatewayConnectAuthError?
+    var connectWaiters: [UUID: (continuation: CheckedContinuation<Void, Error>, cleanupOnly: Bool)] = [:]
+
+    private struct SessionOperatorDenial: Error {
+        let error: GatewayConnectAuthError
+        let generation: UInt64
+        var observed = false
+    }
+
+    private var sessionOwnsOperatorDenials = false
+    private var sessionOperatorDenial: SessionOperatorDenial?
     private let url: URL
     private let token: String?
     private let bootstrapToken: String?
@@ -204,7 +212,7 @@ public actor GatewayChannelActor {
     public func shutdown() async {
         self.retireSocketAdmission()
         self.shouldReconnect = false
-        self.unobservedOperatorDenial = nil
+        self.sessionOperatorDenial = nil
         self.connected = false
         self.liveTextProjection.reset()
         self.presenceProjection.reset()
@@ -341,15 +349,22 @@ public actor GatewayChannelActor {
     }
 
     func connect(observingSessionDenial: Bool) async throws {
+        if observingSessionDenial { self.sessionOwnsOperatorDenials = true }
         try self.validateTransportRole()
         try Task.checkCancellation()
         guard self.shouldReconnect else {
             throw Self.failure(6, "gateway channel is shut down")
         }
-        if observingSessionDenial, let denial = self.unobservedOperatorDenial {
+        if let denial = self.sessionOperatorDenial {
+            guard observingSessionDenial, denial.observed else {
+                try self.deliver(denial, observingSessionDenial: observingSessionDenial)
+            }
             guard self.socketAdmission.withLock({ $0 }) else { throw CancellationError() }
-            self.unobservedOperatorDenial = nil
-            throw denial
+            if self.connectAttemptTask != nil {
+                try await self.waitForConnectAttempt(cleanupOnly: true)
+                return try await self.connect(observingSessionDenial: true)
+            }
+            self.sessionOperatorDenial = nil
         }
         if let disconnectError { throw disconnectError }
         if self.connected, self.task?.state == .running {
@@ -360,7 +375,20 @@ public actor GatewayChannelActor {
                 await self?.runConnectAttempt()
             }
         }
-        try await self.waitForConnectAttempt(observingSessionDenial: observingSessionDenial)
+        do {
+            try await self.waitForConnectAttempt()
+        } catch let denial as SessionOperatorDenial {
+            try self.deliver(denial, observingSessionDenial: observingSessionDenial)
+        }
+    }
+
+    private func deliver(_ denial: SessionOperatorDenial, observingSessionDenial: Bool) throws -> Never {
+        try Task.checkCancellation()
+        guard self.socketAdmission.withLock({ $0 }) else { throw CancellationError() }
+        if observingSessionDenial, self.sessionOperatorDenial?.generation == denial.generation {
+            self.sessionOperatorDenial?.observed = true
+        }
+        throw denial.error
     }
 
     private func runConnectAttempt() async {
@@ -389,7 +417,7 @@ public actor GatewayChannelActor {
         #endif
     }
 
-    private func waitForConnectAttempt(observingSessionDenial: Bool) async throws {
+    private func waitForConnectAttempt(cleanupOnly: Bool = false) async throws {
         let waiterID = UUID()
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -398,7 +426,7 @@ public actor GatewayChannelActor {
                     if Task.isCancelled {
                         cont.resume(throwing: CancellationError())
                     } else {
-                        self.connectWaiters[waiterID] = (cont, observingSessionDenial)
+                        self.connectWaiters[waiterID] = (cont, cleanupOnly)
                     }
                 }
                 try Task.checkCancellation()
@@ -415,12 +443,9 @@ public actor GatewayChannelActor {
         self.connectAttemptTask = nil
         let waiters = self.connectWaiters
         self.connectWaiters.removeAll()
-        if error == nil || waiters.values.contains(where: \.session) {
-            self.unobservedOperatorDenial = nil
-        }
         for waiter in waiters.values {
-            if let error {
-                waiter.continuation.resume(throwing: error)
+            if let error, !waiter.cleanupOnly {
+                waiter.continuation.resume(throwing: self.sessionOperatorDenial.map { $0 as Error } ?? error)
             } else {
                 waiter.continuation.resume(returning: ())
             }
@@ -1161,8 +1186,10 @@ extension GatewayChannelActor {
         self.task = nil
         disconnectedTask?.cancel(with: .goingAway, reason: nil)
         self.disconnectError = error
-        if let denial = error as? GatewayConnectAuthError, denial.isTerminalOperatorAccessDenial {
-            self.unobservedOperatorDenial = denial
+        if self.sessionOwnsOperatorDenials, let denial = error as? GatewayConnectAuthError,
+           denial.isTerminalOperatorAccessDenial
+        {
+            self.sessionOperatorDenial = SessionOperatorDenial(error: denial, generation: connectionGeneration)
         }
         self.failPending(error, socketLost: wasConnected)
         await self.disconnectHandler?(reason, connectionGeneration)

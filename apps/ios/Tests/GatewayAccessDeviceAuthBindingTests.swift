@@ -1,7 +1,7 @@
 import Foundation
-import OpenClawKit
 import Testing
 @testable import OpenClaw
+@testable import OpenClawKit
 
 @Suite(.serialized, .testWaitLimit)
 @MainActor
@@ -383,6 +383,95 @@ struct GatewayAccessDeviceAuthBindingTests {
         }
     }
 
+    #if DEBUG
+    @Test(arguments: [false, true])
+    func `route-less operator RPC preserves the SDK refusal for session observation and retry`(
+        holdDisconnect: Bool) async throws
+    {
+        let transient = NativeGatewayWebSocketFixture.ConnectFailure(
+            message: "Retry operator connect",
+            detailCode: "OPERATOR_ACCESS_DENIED",
+            requestId: UUID().uuidString,
+            code: "FORBIDDEN",
+            retryable: true)
+        let terminal = NativeGatewayWebSocketFixture.ConnectFailure(
+            message: "Operator refused",
+            detailCode: "OPERATOR_ACCESS_DENIED",
+            requestId: UUID().uuidString,
+            code: "FORBIDDEN",
+            retryable: false)
+        let server = try await NativeGatewayWebSocketFixture.start(
+            issuedDeviceTokens: [],
+            connectFailures: [0: transient, 1: terminal])
+        defer { server.stop() }
+        server.acceptedOperatorScopes = []
+        server.requestHandler = { _, _, _ in ["ok": true] }
+        let refused = AsyncTestGate()
+        let releaseDisconnect = AsyncTestGate()
+        let channel = GatewayChannelActor(
+            url: server.url(),
+            token: nil,
+            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+            disconnectHandler: { _, generation in
+                if holdDisconnect, generation == 2 {
+                    refused.open()
+                    await releaseDisconnect.wait()
+                }
+            },
+            networkPathUpdates: nil)
+        await channel._test_setConnectRunFinishedHandler {
+            if !holdDisconnect, server.roles.count == 2 { refused.open() }
+        }
+
+        func expectRefusal(_ id: String, operation: () async throws -> Void) async throws {
+            do {
+                try await operation()
+                Issue.record("Expected a typed refusal")
+            } catch let error as GatewayConnectAuthError {
+                #expect(error.requestId == id)
+            }
+        }
+        do {
+            try await expectRefusal(transient.requestId) {
+                try await channel.connect(observingSessionDenial: true)
+            }
+            try await refused.wait("the SDK retry received the terminal refusal")
+            try await expectRefusal(terminal.requestId) {
+                _ = try await channel.request(method: "health", params: nil)
+            }
+            try #require(server.requests.filter(\.isWebSocket).count == 2)
+            try await expectRefusal(terminal.requestId) {
+                try await channel.connect(observingSessionDenial: true)
+            }
+            if holdDisconnect {
+                var returned = false
+                let retry = Task { @MainActor in
+                    defer { returned = true }
+                    try await channel.connect(observingSessionDenial: true)
+                }
+                defer { retry.cancel() }
+                try await TestWait.state("manual retry arrived during terminal disconnect cleanup") {
+                    let waiters = await channel._test_connectWaiterCount()
+                    return returned || waiters > 1
+                }
+                #expect(server.requests.filter(\.isWebSocket).count == 2)
+                releaseDisconnect.open()
+                try await TestWait.value(of: retry, "manual retry completed")
+            } else {
+                try await channel.connect(observingSessionDenial: true)
+            }
+            #expect(await channel.currentConnectionGeneration() == 3)
+            #expect(server.roles == ["operator", "operator", "operator"])
+            #expect(server.requests.filter(\.isWebSocket).count == 3)
+        } catch {
+            releaseDisconnect.open()
+            await channel.shutdown()
+            throw error
+        }
+        await channel.shutdown()
+    }
+    #endif
+
     @Test func `explicit operator retry does not replay a denial already delivered to the session`() async throws {
         let refusal = NativeGatewayWebSocketFixture.ConnectFailure(
             message: "Operator refused",
@@ -395,6 +484,7 @@ struct GatewayAccessDeviceAuthBindingTests {
             connectFailures: [0: refusal])
         defer { server.stop() }
         server.acceptedOperatorScopes = []
+        server.requestHandler = { _, _, _ in ["ok": true] }
         let session = GatewayNodeSession()
         @MainActor func connect() async throws {
             try await session.connect(
@@ -413,6 +503,12 @@ struct GatewayAccessDeviceAuthBindingTests {
             } catch let error as GatewayConnectAuthError {
                 let problem = try #require(GatewayConnectionProblemMapper.map(error: error))
                 #expect(problem.kind == .operatorAccessDenied && problem.requestId == refusal.requestId)
+            }
+            do {
+                _ = try await session.request(method: "health", params: nil)
+                Issue.record("An implicit request must not retry the refused session")
+            } catch let error as GatewayConnectAuthError {
+                #expect(error.requestId == refusal.requestId)
             }
             try #require(server.roles == ["operator"])
             try await connect()

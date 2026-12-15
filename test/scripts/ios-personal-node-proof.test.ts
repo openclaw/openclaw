@@ -143,15 +143,20 @@ print(json.dumps({"error": error, "calls": calls}))
 });
 
 describe.skipIf(process.platform === "win32")("iPhone proof inputs", () => {
-  it.each(["ready", "prep-failed", "prep-timeout", "gateway-late"])(
-    "separates compiled worker preparation from Gateway readiness: %s",
-    (mode) => {
-      const result = spawnSync(
-        "python3",
-        [
-          "-B",
-          "-c",
-          String.raw`
+  it.each([
+    "ready",
+    "prep-failed",
+    "prep-timeout",
+    "gateway-missing",
+    "gateway-at-deadline",
+    "gateway-late",
+  ])("separates compiled worker preparation from Gateway readiness: %s", (mode) => {
+    const result = spawnSync(
+      "python3",
+      [
+        "-B",
+        "-c",
+        String.raw`
 import importlib.util, json, os, pathlib, sys, tempfile
 spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
 proof = importlib.util.module_from_spec(spec)
@@ -171,6 +176,7 @@ class Child:
         child_envs.append(env.get("OPENCLAW_VITEST_WORKER_CACHE"))
         self.start, self.stopped = clock, False
         self.directory = pathlib.Path(env["OPENCLAW_NATIVE_PERSONAL_PROOF_DIR"])
+        if not self.prep: proof.time.sleep = self.sleep
     def wait(self, timeout=None):
         global clock
         if self.stopped: return -15
@@ -186,13 +192,13 @@ class Child:
         self.stopped = True
         events.append("terminate-prep" if self.prep else "terminate-gateway")
     def poll(self):
-        if self.stopped: return -15
-        if not self.prep and mode == "ready" and clock - self.start >= 100:
+        return -15 if self.stopped else None
+    def sleep(self, seconds):
+        global clock
+        clock += 2 if mode == "gateway-late" and clock - self.start == 119 else 1
+        if clock - self.start == {"ready": 119, "gateway-at-deadline": 120, "gateway-late": 121}.get(mode):
             (self.directory / "gateway.json").write_text("{}")
-        return None
-def sleep(seconds):
-    global clock
-    clock += 1
+            events.append("publish-manifest")
 def run(args, **kwargs):
     if args[:2] == ["git", "rev-parse"]: return "b" * 40
     if "-showBuildSettings" in args:
@@ -208,7 +214,6 @@ proof.apple.selected_target = lambda document: {
     "TestHostPath":"Fixture.app", "TestBundlePath":"__TESTHOST__/PlugIns/OpenClawTests.xctest"}
 proof.subprocess.Popen = Child
 proof.time.monotonic = lambda: clock
-proof.time.sleep = sleep
 with tempfile.TemporaryDirectory() as scratch:
     os.chdir(scratch)
     error = None
@@ -216,38 +221,38 @@ with tempfile.TemporaryDirectory() as scratch:
     except RuntimeError as failure: error = str(failure)
 print(json.dumps({"error":error, "events":events, "env":child_envs, "elapsed":clock}))
 `,
-          path.resolve("scripts/ios-personal-node-proof.py"),
-          mode,
-        ],
-        { encoding: "utf8", timeout: 5_000 },
-      );
-      expect(result.status, result.stderr).toBe(0);
-      const observed = JSON.parse(result.stdout) as {
-        error: string;
-        events: string[];
-        env: string[];
-        elapsed: number;
-      };
-      const prepared = mode === "ready" || mode === "gateway-late";
-      expect(observed.events).toEqual(
-        prepared
-          ? ["prepare", "gateway", "terminate-gateway"]
-          : mode === "prep-timeout"
-            ? ["prepare", "terminate-prep"]
-            : ["prepare"],
-      );
-      expect(observed.env).toEqual(prepared ? ["1", "1"] : ["1"]);
-      if (mode === "ready") {
-        expect(observed.error).toBe("reached native setup");
-        expect(observed.elapsed).toBeGreaterThanOrEqual(280);
-      } else if (mode === "gateway-late") {
-        expect(observed.error).toBe("Gateway readiness deadline expired");
-        expect(observed.elapsed).toBe(300);
-      } else {
-        expect(observed.error).toContain("worker preparation");
-      }
-    },
-  );
+        path.resolve("scripts/ios-personal-node-proof.py"),
+        mode,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const observed = JSON.parse(result.stdout) as {
+      error: string;
+      events: string[];
+      env: string[];
+      elapsed: number;
+    };
+    const prepared = !mode.startsWith("prep-");
+    const published = prepared && mode !== "gateway-missing";
+    expect(observed.events).toEqual(
+      prepared
+        ? ["prepare", "gateway", ...(published ? ["publish-manifest"] : []), "terminate-gateway"]
+        : mode === "prep-timeout"
+          ? ["prepare", "terminate-prep"]
+          : ["prepare"],
+    );
+    expect(observed.env).toEqual(prepared ? ["1", "1"] : ["1"]);
+    if (mode === "ready") {
+      expect(observed.error).toBe("reached native setup");
+      expect(observed.elapsed).toBe(299);
+    } else if (prepared) {
+      expect(observed.error).toBe("Gateway readiness deadline expired");
+      expect(observed.elapsed).toBe(mode === "gateway-late" ? 301 : 300);
+    } else {
+      expect(observed.error).toContain("worker preparation");
+    }
+  });
 
   it("does not qualify prepared products when the current checkout cannot build", () => {
     const result = spawnSync(
