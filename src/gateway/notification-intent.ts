@@ -158,7 +158,7 @@ export function resolveEventNotificationIntent(
   if (event === "question.requested") {
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
     const questionId = normalizeOptionalString(value.id);
-    const body = "An agent has a question for you.";
+    const ordinaryBody = opts?.ordinaryQuestionNotice ? "Waiting for your answer." : undefined;
     const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
@@ -168,8 +168,8 @@ export function resolveEventNotificationIntent(
     return {
       category: "agent-question",
       title: "Agent question",
-      body,
-      identifiedBody: "Has a question for you.",
+      body: ordinaryBody ?? "An agent has a question for you.",
+      identifiedBody: ordinaryBody ?? "Has a question for you.",
       labelsSession: true,
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
@@ -367,10 +367,12 @@ export function approvalRequestDetail(
 }
 
 const ACCESS_PAGE_PATH = "access";
+const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Remote access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
   title: string;
+  identifiedTitle?: string;
   identifiedBody: string;
   path: string;
 } {
@@ -382,6 +384,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Browser sign-in waiting for approval",
+      identifiedTitle: "OpenClaw ID: Review browser sign-in requests",
       identifiedBody: `${who} is asking to sign in from ${label(item.browser) ?? "a new browser"}.`,
       path: "?openclawId=approve-browser",
     };
@@ -392,6 +395,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -400,6 +404,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Node join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -436,7 +441,7 @@ export function openclawIdAttentionIntent(params: {
   return {
     category: copy.category,
     title: copy.title,
-    identifiedTitle: "OpenClaw ID",
+    identifiedTitle: copy.identifiedTitle ?? "OpenClaw ID",
     body:
       copy.category === "approval-requested"
         ? "OpenClaw ID needs your approval."

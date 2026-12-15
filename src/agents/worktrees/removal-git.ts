@@ -24,7 +24,12 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
+import {
+  canonicalPathKey,
+  defaultWorktreeRootKey,
+  retiredCheckoutName,
+  worktreePathKey,
+} from "./orphan-paths.js";
 import { RetiredCheckoutInUseError, WorktreeBranchMovedError } from "./removal-errors.js";
 import {
   RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
@@ -43,7 +48,7 @@ let checkoutDeletion = Promise.resolve();
 const deletingCheckouts = new Set<string>();
 
 export function isRetiredCheckoutDeletionPending(directory: string): boolean {
-  return deletingCheckouts.has(path.resolve(directory));
+  return deletingCheckouts.has(worktreePathKey(directory));
 }
 
 function runRetiredCheckoutWorker(
@@ -94,11 +99,13 @@ export async function readRetiredCheckoutBacklog(
 
 export async function deleteRetiredCheckout(
   directory: string,
-  onMarkerRemoved?: () => void,
+  onQueued?: () => void,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const retired = path.resolve(directory);
   const marker = path.join(retired, ".git");
-  deletingCheckouts.add(retired);
+  const key = worktreePathKey(retired);
+  deletingCheckouts.add(key);
   try {
     if (process.platform === "linux" && (await fs.lstat(marker).catch(missingPathOrThrow))) {
       const preflight = await runRetiredCheckoutWorker(retired, "preflight");
@@ -110,8 +117,11 @@ export async function deleteRetiredCheckout(
         throw new Error(reason);
       }
     }
-    await fs.unlink(marker).catch(missingPathOrThrow);
-    onMarkerRemoved?.();
+    const defaultRoot = await defaultWorktreeRootKey(env).catch(() => undefined);
+    if (path.dirname(path.dirname(key)) === defaultRoot) {
+      await fs.unlink(marker).catch(missingPathOrThrow);
+    }
+    onQueued?.();
     let complete = false;
     let mode: "resume" | undefined;
     while (!complete) {
@@ -143,7 +153,7 @@ export async function deleteRetiredCheckout(
       complete = await pass;
     }
   } finally {
-    deletingCheckouts.delete(retired);
+    deletingCheckouts.delete(key);
   }
 }
 
@@ -253,6 +263,7 @@ export async function removeManagedCheckout(
   budget: "bounded" | "recovery",
   assertCurrent?: () => void,
   queueSignal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   await withContentGitSlot(
     () =>
@@ -301,7 +312,7 @@ export async function removeManagedCheckout(
           throw error;
         }
         await new Promise<void>((resolve) => {
-          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
+          void deleteRetiredCheckout(retired, resolve, env).catch((error: unknown) => {
             log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
             resolve();
           });

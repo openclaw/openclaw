@@ -631,6 +631,7 @@ export class StoragePublication extends StorageJournal {
       }
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
+        memoryImportRows: prepared.memoryImportRows,
         originals:
           originals?.paths ?? (Object.keys(retainedPaths).length ? retainedPaths : undefined),
         descriptors,

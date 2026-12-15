@@ -1028,6 +1028,20 @@ older allocation's contention, so these predictions are not a measured speedup.
 Verify the restored eight-CPU/two-child admission, longest compact jobs, total
 wall time and emitted registration counts on the PR and first main run.
 
+The collector reads the first page of job metadata for up to four runs at a time,
+bounded by the number of contributing samples still needed. Run selection,
+validation, and reporting remain in source order. A ready run can fetch its logs
+while later metadata requests are pending; later failures wait for their position
+in that order. Within each run it overlaps up to three required subsequent pages,
+validating them in page order. All attempts share the 25-page request budget,
+including pending reads. All started reads finish before collection returns.
+
+When a sampled job's log returns HTTP 404, the collector waits for sibling log
+reads, discards every attempt from that run, and samples an older run. The omitted
+run supplies neither measurements nor pruning evidence. Other log-read failures
+remain fatal, including a sibling failure alongside the 404. Explicit
+`--tooling-run` requests also fail when a requested log is missing.
+
 Fewer than two independent main compact contributors fails the invocation.
 It also fails if neither a compact key nor a runtime-placement observation meets the existing independent-run sampling rules.
 Retained baseline weights and release measurements cannot satisfy these checks.
@@ -1042,6 +1056,11 @@ incomplete inventory cannot become pruning evidence by changing their order.
 Profiles with fewer complete-inventory contributing runs retain all previous
 keys; missing or unparseable logs do not count toward the threshold. Removals
 remain explicit in the dry-run and PR change tables.
+Compact and runtime-placement costs retain the largest completed native test-runner
+duration reported for the same active group as a lower bound. This prevents buffered
+GitHub log timestamps from understating execution time while preserving larger outer
+spans that include setup and cleanup. Groups without a matched native duration retain
+their outer-span timing; overlapping invocation durations are not added together.
 Samples above 2.5 times the key's median are discarded before taking the median,
 and existing weights stay unchanged when the new median is within 15%. UI E2E
 overhead is the median shard `(wall - body) / fileCount`, clamped to 0–5 seconds.
@@ -1060,15 +1079,24 @@ The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
 the complete report and generated JSON artifact, retained for 30 days. The JSON
-is captured after successful collection, before planner admission or publication,
+is captured after successful replay, before planner admission or publication,
 so rejected or deferred candidates remain available for diagnosis. Failed
-collection retains only the report. The full changed-entry table
+collection retains only its report; later checkout or setup failures also retain
+that collection report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR
 update. The gitignored `.artifacts/vitest-shard-timings.json` remains a separate
 whole-config timing cache for the local test-project runner, not an input to
 these CI packers.
+
+Collection runs once. If publication defers because generator inputs changed on
+`main`, the workflow checks out fresh source and retries replay, all eight planner
+admission checks, and publication once using the retained capture. Each attempt
+has a separate report and artifact; the PR links the artifact from its published
+attempt. Overlapping generated output and failed publication do not trigger this
+retry. A second stale-input deferral leaves the existing PR protected for the next
+refit.
 
 The shared generated-PR publisher refreshes `main` and rejects stale generator
 inputs or overlapping timing-file changes before its leased branch push. It
