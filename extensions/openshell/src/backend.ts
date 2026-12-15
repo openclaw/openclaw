@@ -964,7 +964,10 @@ class OpenShellSandboxBackendImpl {
     }));
   }
 
-  private async syncWorkspaceToRemote(baseline?: Map<string, string>): Promise<void> {
+  private async syncWorkspaceToRemote(
+    baseline?: Map<string, string>,
+    published?: () => void,
+  ): Promise<void> {
     const roots = this.workspaceUploadRoots();
     const stage = async (index: number, plans: StagedWorkspaceUpload[]): Promise<void> => {
       const root = roots[index];
@@ -975,7 +978,10 @@ class OpenShellSandboxBackendImpl {
             version: 1,
             copies: all.flatMap((plan) => plan.copies),
             publish: async () => {
-              for (const plan of all) {await plan.publish();}
+              for (const plan of all) {
+                await plan.publish();
+              }
+              published?.();
             },
           });
         });
@@ -1056,7 +1062,9 @@ class OpenShellSandboxBackendImpl {
 
   private async syncSkillsWorkspaceToRemote(): Promise<void> {
     await this.withStagedSkillsUpload(async (plan) => {
-      if (plan) {await withAgentWorkspaceMemoryCopy({ version: 1, ...plan });}
+      if (plan) {
+        await withAgentWorkspaceMemoryCopy({ version: 1, ...plan });
+      }
     });
   }
 
@@ -1165,13 +1173,19 @@ class OpenShellSandboxBackendImpl {
               sourceRelativePath,
               content: await fs.readFile(stagedPath),
               destination,
-              readDestination: () =>
-                reader.readFile({ filePath: target }).catch((error: unknown) => {
+              readDestination: async () => {
+                try {
+                  const stats = await reader.stat({ filePath: target });
+                  return stats?.type === "file"
+                    ? await reader.readFile({ filePath: target })
+                    : undefined;
+                } catch (error: unknown) {
                   if (isNotFoundPathError(error)) {
                     return undefined;
                   }
                   throw error;
-                }),
+                }
+              },
             });
           };
           if (resolution) {
@@ -1181,11 +1195,12 @@ class OpenShellSandboxBackendImpl {
         await run({
           copies,
           publish: async () => {
-            for (const entry of entries)
-              {await this.uploadFileToRemote(
+            for (const entry of entries) {
+              await this.uploadFileToRemote(
                 path.join(stagedRoot, entry),
                 `${normalizeRemotePath(remotePath)}/`,
-              );}
+              );
+            }
           },
         });
       },
@@ -1205,11 +1220,14 @@ class OpenShellSandboxBackendImpl {
       return false;
     }
     this.remoteSeedPending = false;
+    let published = false;
     try {
-      await this.syncWorkspaceToRemote();
+      await this.syncWorkspaceToRemote(undefined, () => {
+        published = true;
+      });
       return true;
     } catch (error) {
-      this.remoteSeedPending = true;
+      this.remoteSeedPending = !published;
       throw error;
     }
   }

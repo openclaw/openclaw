@@ -12,6 +12,7 @@ import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 import {
   readMemoryArtifactProvenanceObservation,
+  recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
 } from "./memory-artifact-provenance.js";
 
@@ -94,7 +95,9 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
       const before = await copy.readDestination();
       let provenance = source?.originClass === "untrusted" ? source : undefined;
       for (const [key, target] of targets) {
-        if (destinations.has(key)) {throw new Error("Duplicate workspace memory copy destination");}
+        if (destinations.has(key)) {
+          throw new Error("Duplicate workspace memory copy destination");
+        }
         destinations.add(key);
         const previous =
           before === undefined
@@ -106,25 +109,32 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
         if (
           previous?.originClass === "untrusted" &&
           (!provenance || previous.quarantineMatchScope === "path")
-        )
-          {provenance = previous;}
+        ) {
+          provenance = previous;
+        }
       }
       if (provenance) {
-        for (const target of targets.values()) {planned.push({ copy, before, target, provenance });}
+        for (const target of targets.values()) {
+          planned.push({ copy, before, target, provenance });
+        }
       }
     }
     for (const { copy, before, target, provenance } of planned) {
-      const reservation = await reserveMemoryArtifactWriteProvenance({
+      const write = {
         ...target,
         contentBefore: before ?? new Uint8Array(),
         contentBeforeExists: before !== undefined,
         contentAfter: copy.content,
-        originClass: "untrusted",
+        originClass: "untrusted" as const,
         quarantineMatchScope: provenance.quarantineMatchScope,
         observedAt: provenance.observedAt,
         sessionId: provenance.sessionId,
         sessionKey: provenance.sessionKey,
-      });
+      };
+      if (before !== undefined && Buffer.from(before).equals(copy.content)) {
+        await recordMemoryArtifactWriteProvenance(write);
+      }
+      const reservation = await reserveMemoryArtifactWriteProvenance(write);
       if (reservation) {
         reservations.push({ copy, before, reservation });
       }

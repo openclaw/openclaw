@@ -11,7 +11,7 @@ import {
   recordMemoryArtifactWriteProvenance,
 } from "./memory-artifact-provenance.js";
 
-it.each(["fresh", "unchanged", "partial", "unpublished"])(
+it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
   "preserves known quarantine through a %s canonical workspace copy",
   async (outcome) =>
     withStateDirEnv("memory-artifact-copy-", async ({ tempRoot }) => {
@@ -19,14 +19,18 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
       const logical = path.join(tempRoot, "logical");
       await fs.mkdir(sourceWorkspaceDir);
       const content = Buffer.from("quarantined source");
-      let destination: Uint8Array | undefined = outcome === "unchanged" ? content : undefined;
+      let destination: Uint8Array | undefined = outcome.startsWith("unchanged")
+        ? content
+        : undefined;
+      let reads = 0;
       const id = `copy:${randomUUID()}`;
       const release = registerAgentWorkspaceAccess(logical, {
         memoryResource: { version: 1, id },
         bridge: {
           readFile: async () => {
-            if (destination === undefined)
-              {throw Object.assign(new Error("missing"), { code: "ENOENT" });}
+            if (destination === undefined) {
+              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+            }
             return Buffer.from(destination);
           },
           writeFile: async () => {},
@@ -51,17 +55,38 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
               sourceRelativePath: "MEMORY.md",
               content,
               destination: { version: 1, id, relativePath: "memory/import.md" },
-              readDestination: async () => destination,
+              readDestination: async () => {
+                if (++reads > 1 && outcome === "unchanged-offline") {
+                  throw new Error("destination offline");
+                }
+                return destination;
+              },
             },
           ],
           publish: async () => {
-            if (outcome === "unpublished") {throw new Error("upload failed");}
+            if (outcome.startsWith("unchanged")) {
+              expect(
+                (
+                  await readMemoryArtifactProvenance({
+                    workspaceDir: logical,
+                    relativePath: "memory/import.md",
+                  })
+                )?.originClass,
+              ).toBe("untrusted");
+            }
+            if (outcome === "unpublished") {
+              throw new Error("upload failed");
+            }
             destination = outcome === "partial" ? Buffer.from("quarantined") : content;
-            if (outcome === "partial") {throw new Error("upload interrupted");}
+            if (outcome === "partial") {
+              throw new Error("upload interrupted");
+            }
           },
         });
         if (outcome === "partial" || outcome === "unpublished") {
           await expect(operation).rejects.toThrow(/upload/);
+        } else if (outcome === "unchanged-offline") {
+          await expect(operation).rejects.toThrow("provenance settlement failed");
         } else {
           await operation;
         }
@@ -77,6 +102,9 @@ it.each(["fresh", "unchanged", "partial", "unpublished"])(
             observedAt: 7,
             fileHash: sha256Hex(destination!),
           });
+          if (outcome === "unchanged-offline") {
+            return;
+          }
           destination = Buffer.from("unrelated owner replacement");
           expect(
             await readMemoryArtifactProvenance({
@@ -145,7 +173,9 @@ it("reserves a copied quarantine in every admitted physical view", async () =>
             destination: { version: 1, id, relativePath: "MEMORY.md" },
             readDestination: () =>
               fs.readFile(target).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") {return undefined;}
+                if (error.code === "ENOENT") {
+                  return undefined;
+                }
                 throw error;
               }),
           },
@@ -157,6 +187,8 @@ it("reserves a copied quarantine in every admitted physical view", async () =>
       });
       expect(await classes()).toEqual(["untrusted", "untrusted", "untrusted"]);
     } finally {
-      for (const release of releases) {release();}
+      for (const release of releases) {
+        release();
+      }
     }
   }));
