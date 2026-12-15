@@ -98,7 +98,7 @@ public enum ChatTranscriptExporter {
 
     private static func dividerLine(_ divider: ChatTranscriptRow.HistoryDivider) -> String {
         switch divider.kind {
-        case .compaction, .projectMove:
+        case .compaction, .projectMove, .modelFallback:
             let text = [divider.label, divider.metric]
                 .compactMap(\.self)
                 .joined(separator: " · ")

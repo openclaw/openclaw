@@ -140,6 +140,25 @@ struct ChatHistoryDividerRow: View {
     let divider: ChatTranscriptRow.HistoryDivider
 
     var body: some View {
+        if case .modelFallback = self.divider.kind {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: self.divider.systemImage)
+                    .font(OpenClawChatTypography.caption)
+                    .accessibilityHidden(true)
+                Text(verbatim: [self.divider.label, self.divider.metric].compactMap(\.self).joined(separator: " · "))
+                    .font(OpenClawChatTypography.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(OpenClawChatTheme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(self.accessibilityLabel)
+        } else {
+            self.historyLine
+        }
+    }
+
+    private var historyLine: some View {
         VStack(spacing: 6) {
             ChatSystemLine(
                 systemImage: self.divider.systemImage,

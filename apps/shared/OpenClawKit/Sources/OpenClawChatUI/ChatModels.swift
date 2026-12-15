@@ -688,6 +688,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     /// Which provider and served model answered, as the Gateway recorded them (web isRecordedOpenAIModel).
     var provider: String?
     var responseModel: String?
+    private(set) var modelFallback: ChatModelFallback?
 
     /// Connection-owned display. Encoding always uses the canonical redacted content.
     var privateCommandRedactedContent: [OpenClawChatMessageContent]?
@@ -829,6 +830,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         case is_error
         case customType
         case openclawAbort
+        case openclawDeliveryMirror
         case mediaPath = "MediaPath"
         case mediaPaths = "MediaPaths"
         case mediaType = "MediaType"
@@ -999,6 +1001,14 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     fileName: (mediaPath as NSString).lastPathComponent)
             }
         self.content = Self.preparingLocalImages(decodedContent + mediaAttachments + audioAttachments, for: self.role)
+        #if os(iOS)
+        if self.role == "assistant", self.content.count == 1, self.content.first?.type == "text",
+           let notice = try? container.decodeIfPresent(ChatModelFallback.self, forKey: .openclawDeliveryMirror),
+           notice.isValid, self.transcriptRunID == nil || self.transcriptRunID == notice.runId
+        {
+            self.modelFallback = notice
+        }
+        #endif
         self.isTruncated = decodedOpenClaw?.truncated == true || decodedContent.contains { content in
             content.text?.contains(Self.transcriptTruncationMarker) == true
         }
@@ -1055,6 +1065,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.model, forKey: .model)
         try container.encodeIfPresent(self.provider, forKey: .provider)
         try container.encodeIfPresent(self.responseModel, forKey: .responseModel)
+        try container.encodeIfPresent(self.modelFallback, forKey: .openclawDeliveryMirror)
         try container.encodeIfPresent(self.senderLabel, forKey: .senderLabel)
         try container.encodeIfPresent(self.senderSession, forKey: .senderSession)
         try container.encodeIfPresent(self.subagentCompletions, forKey: .subagentCompletions)
