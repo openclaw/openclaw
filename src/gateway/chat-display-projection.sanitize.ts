@@ -281,7 +281,11 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
     }
     const truncated = truncateChatHistoryText(entry.text, maxChars);
     if (truncated.text.trim()) {
-      projectedContent.push({ type: "text", text: truncated.text });
+      projectedContent.push({
+        type: "text",
+        text: truncated.text,
+        ...(entry.openclawDownscaleNotice === true ? { openclawDownscaleNotice: true } : {}),
+      });
       hasVisibleText = true;
     }
   }

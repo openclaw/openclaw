@@ -606,3 +606,19 @@ describe("multimodal display privacy", () => {
     expect(message).toEqual(original);
   });
 });
+
+it("keeps the resize-notice marker when a tool-call row is rebuilt", () => {
+  const notice = {
+    type: "text",
+    text: "[Image warning] report.png exceeded gateway dimension/pixel limits and was resized from 1080×5780 to 765×4094.",
+    openclawDownscaleNotice: true,
+  };
+  const resized = { ...image, alt: "report.png", downscaled: true };
+  const [row] = project([
+    assistant({ content: [phased("Attaching the report", "commentary"), resized, notice, tool] }),
+  ]);
+  const content = asOptionalRecord(row)?.content as Record<string, unknown>[];
+  expect(content.filter((block) => block.type === "text")).toEqual([notice]);
+  expect(content.find((block) => block.type === "image")).toMatchObject({ downscaled: true });
+  expect(content.filter((block) => block.type === "toolCall")).toHaveLength(1);
+});
