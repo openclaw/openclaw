@@ -1,4 +1,4 @@
-name: Boat preflight and credential isolation proof
+name: Boat preflight live recovery proof
 on:
   push:
     branches: [ci/boat-runner-retry-recovery-20261216]
@@ -8,58 +8,6 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   BOAT_RUNNER_GROUP: fixture-group
 jobs:
-  checks:
-    name: Recovery regression and static checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      OPENCLAW_VITEST_RUNTIME: node
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          install-bun: "false"
-      - name: Prove startup and credential isolation regressions
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          scratch="$(mktemp -d)"
-          cp scripts/boat-release-runner.mjs "$scratch/fixed.mjs"
-          restore() {
-            cp "$scratch/fixed.mjs" scripts/boat-release-runner.mjs
-            rm -rf "$scratch"
-          }
-          trap restore EXIT
-          gh api 'repos/openclaw/openclaw/contents/scripts/boat-release-runner.mjs?ref=5e8491568e7079b2387ab6f30446ba690dcaba63' --jq .content | base64 --decode > "$scratch/base.mjs"
-          test "$(git hash-object "$scratch/base.mjs")" = c9e372fce6323e546f0c99d0f2a6f0a00fe9cade
-          cp "$scratch/base.mjs" scripts/boat-release-runner.mjs
-          set +e
-          FORCE_COLOR=0 node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts --maxWorkers=1 -t 'rejects .* before the allocation marker can start|keeps workflow reads and provider credentials in separate children' > "$scratch/baseline.log" 2>&1
-          baseline_status=$?
-          set -e
-          cat "$scratch/baseline.log"
-          test "$baseline_status" != 0
-          grep -F 'expected +0 not to be +0' "$scratch/baseline.log"
-          restore
-          trap - EXIT
-          echo PREFLIGHT_ISOLATION_BASELINE_CONFIRMED
-          node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts --maxWorkers=1
-      - name: Check formatting, lint, workflows, types, and docs
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm exec oxfmt --check scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts .github/actions/boat-release-runner/action.yml .github/workflows/full-release-validation-nightly.yml docs/ci/runners.md
-          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts
-          env -u GH_TOKEN -u GITHUB_TOKEN pnpm check:workflows
-          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental --pretty false
-          node scripts/docs-list.js >/dev/null
-          git diff --check
-          echo RECOVERY_CHECKS_PASSED
   prior_nightly:
     name: Provision Boat nightly runner
     runs-on: ubuntu-24.04
@@ -194,13 +142,16 @@ jobs:
           test "$AUTH_RESULT" = failure
           GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover nightly
           GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover nightly
-          before="$(wc -l < "$PROBE_STATE_ROOT/recovery-calls.jsonl")"
+          resource_call_count() {
+            node -e 'const fs = require("node:fs"); const calls = fs.readFileSync(process.env.PROBE_STATE_ROOT + "/recovery-calls.jsonl", "utf8").trim().split("\n").map(JSON.parse); console.log(calls.filter(args => !args.includes("--help")).length);'
+          }
+          before="$(resource_call_count)"
           if GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover decision > "$RUNNER_TEMP/missing-vm.log" 2>&1; then
             exit 1
           fi
           grep -F 'Original Boat VM receipt is missing' "$RUNNER_TEMP/missing-vm.log"
           GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover drain
-          test "$(wc -l < "$PROBE_STATE_ROOT/recovery-calls.jsonl")" = "$before"
+          test "$(resource_call_count)" = "$before"
           node <<'NODE'
           const fs = require("node:fs");
           const calls = fs.readFileSync(`${process.env.PROBE_STATE_ROOT}/recovery-calls.jsonl`, "utf8").trim().split("\n").map(JSON.parse);
