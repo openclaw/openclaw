@@ -43,9 +43,9 @@ const published = {
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-function writeJson(file, value) {
+function writeJson(file, value, mode = 0o600) {
   const next = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(next, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.writeFileSync(next, `${JSON.stringify(value, null, 2)}\n`, { mode });
   fs.renameSync(next, file);
 }
 function paths() {
@@ -1263,7 +1263,7 @@ async function serveMatrix(p) {
     lastResults: {},
     telegram: { calls: {}, sent: [] },
   };
-  const save = () => writeJson(m.service, observation);
+  const save = () => writeJson(m.service, observation, 0o644);
   const model = http.createServer((req, res) => {
     void (async () => {
       observation.requests++;
@@ -1745,18 +1745,18 @@ async function seedMatrix(p, packageRoot) {
       }, "Installed scheduler plugin service did not get the Gateway scheduler");
       return (await matrixCall(ctx.sentinel, "sessions.create", { agentId: "main" })).key;
     });
-    writeJson(m.fixture, fixture);
+    writeJson(m.fixture, fixture, 0o644);
     for (const cell of matrixCells(lane)) {
       fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
       process.stdout.write(
         `create ${cell.id}: ${fixture.cells.at(-1).created.jobId ? "ok" : fixture.cells.at(-1).created.error}\n`,
       );
-      writeJson(m.fixture, fixture);
+      writeJson(m.fixture, fixture, 0o644);
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.baseline = await fireCell(ctx, cell);
       process.stdout.write(`12.11 ${cell.id}: ${cell.baseline.outcome} ${cell.baseline.cause}\n`);
-      writeJson(m.fixture, fixture);
+      writeJson(m.fixture, fixture, 0o644);
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.baselineStored = storedSource(p, cell.created.jobId);
@@ -1765,7 +1765,7 @@ async function seedMatrix(p, packageRoot) {
         cell.created.error = `12.11 recorded requester "${cell.baselineStored.requesterKind}", not unknown`;
       }
     }
-    writeJson(m.fixture, fixture);
+    writeJson(m.fixture, fixture, 0o644);
   } finally {
     for (const client of new Set(Object.values(ctx.clients))) {
       await client.close().catch(() => {});
@@ -1827,7 +1827,7 @@ async function proveMatrix(p, packageRoot) {
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.after = await fireCell(ctx, cell);
       process.stdout.write(`head ${cell.id}: ${cell.after.outcome} ${cell.after.cause}\n`);
-      writeJson(m.fixture, fixture);
+      writeJson(m.fixture, fixture, 0o644);
     }
     fixture.security = [];
     const own = securityJob(fixture, "member-profile");
@@ -1879,7 +1879,7 @@ async function proveMatrix(p, packageRoot) {
       }
       fixture.invalidSource.stored = storedSource(p, id);
     }
-    writeJson(m.fixture, fixture);
+    writeJson(m.fixture, fixture, 0o644);
   } finally {
     await member.close().catch(() => {});
     await ctx.sentinel.close().catch(() => {});
@@ -1919,7 +1919,7 @@ async function proveInvalidSource(p, packageRoot) {
       observed: cell ? "no recorded source to invalidate" : "its 12.11 job was not created",
       pass: false,
     });
-    writeJson(m.fixture, fixture);
+    writeJson(m.fixture, fixture, 0o644);
     return;
   }
   await waitStarted();
@@ -1932,7 +1932,7 @@ async function proveInvalidSource(p, packageRoot) {
       observed: `source recorded on ${fixture.invalidSource.recordedOn}; fired ${fired.outcome}: ${fired.cause}; model turns ${fired.effects}`,
       pass: fired.outcome === "refused" && fired.effects === 0,
     });
-    writeJson(m.fixture, fixture);
+    writeJson(m.fixture, fixture, 0o644);
   } finally {
     await ctx.sentinel.close().catch(() => {});
   }
