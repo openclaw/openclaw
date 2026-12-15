@@ -341,10 +341,16 @@ export function resolvePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeI
 }
 
 async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo> {
-  const selectedConnection =
-    process.env.CONTAINER_HOST || process.env.CONTAINER_CONNECTION
-      ? await assertSupportedPodmanConnection("")
-      : undefined;
+  let selectedConnection: Awaited<ReturnType<typeof assertSupportedPodmanConnection>> | undefined;
+  if (process.env.CONTAINER_HOST || process.env.CONTAINER_CONNECTION) {
+    try {
+      selectedConnection = await assertSupportedPodmanConnection("");
+    } catch (error) {
+      if (error instanceof UnsupportedPodmanRemoteConnectionError) {
+        throw error;
+      }
+    }
+  }
   const result = await probePodman([
     "info",
     "--format",

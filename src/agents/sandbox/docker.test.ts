@@ -16,6 +16,7 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     infoAvailable: { docker: false, podman: false },
     podmanConnections: "[]\n",
     podmanInfo: "true\tfalse\t\t5.0.0\n",
+    podmanInfoError: "",
     podmanInfoDelayMs: 0,
     podmanMachines: "[]\n",
     podmanMachineExitCode: 0,
@@ -124,7 +125,10 @@ async function spawnDockerProcess(commandAndArgs: string[], opts?: { cancelSigna
     if (code === 0 && command === "podman" && args.includes("--format")) {
       stdout = spawnState.podmanInfo;
     }
-    stderr = code === 0 ? "" : `${command} unavailable`;
+    stderr =
+      code === 0
+        ? ""
+        : (command === "podman" && spawnState.podmanInfoError) || `${command} unavailable`;
   } else if (args[0] === "image" && args[1] === "inspect") {
     code = spawnState.imageExists ? 0 : 1;
     stderr = spawnState.imageExists
@@ -377,8 +381,9 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
         const error: unknown = await podmanRuntime
           .resolvePodmanSandboxRuntimeInfo()
           .catch((cause: unknown) => cause);
-        expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+        expect(error).toBeInstanceOf(Error);
         expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(true);
       },
     );
   });
@@ -397,6 +402,24 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
           podmanRuntime.UnsupportedPodmanRemoteConnectionError,
         );
         expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(false);
+      },
+    );
+  });
+
+  it("preserves the availability probe for a stopped selected Machine", async () => {
+    selectMachine("stopped", 60000);
+    spawnState.podmanMachines = JSON.stringify([
+      machineInfo({ Name: "podman-machine-stopped", Running: false }),
+    ]);
+    spawnState.infoAvailable.podman = false;
+    spawnState.podmanInfoError = "dial tcp 127.0.0.1:60000: connect: connection refused";
+    await withEnvAsync(
+      { CONTAINER_CONNECTION: "podman-machine-stopped", CONTAINER_HOST: "" },
+      async () => {
+        await expect(podmanRuntime.resolvePodmanSandboxRuntimeInfo()).rejects.toThrow(
+          "connect: connection refused",
+        );
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(true);
       },
     );
   });
