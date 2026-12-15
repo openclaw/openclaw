@@ -586,13 +586,28 @@ OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
 
-Both builders are called without arguments. Context-aware implementations use
-the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
-`ctx.manifestModelDefaults` contains deeply frozen model IDs and
-`compat.defaultThinkingLevel` values from host-admitted bundled profile
-associations. The provider must explicitly consume those defaults; the host
-does not replace custom output. No bundled association is enabled by this
-prerequisite.
+OpenClaw calls both builders without arguments. If your plugin uses the
+standard manifest builder, OpenClaw applies bundled profile defaults to
+exact model IDs in the static catalog and after live discovery. A custom
+builder or live `projectRows` function controls its own output.
+
+For a custom catalog, use `catalog.run(ctx)` and `catalog.staticRun(ctx)`.
+OpenClaw supplies `ctx.manifestModelDefaults` when it admits a bundled
+profile association. This read-only value contains model IDs and
+`compat.defaultThinkingLevel` values.
+
+Official plugins can pass `manifestModelDefaults` to
+`buildManifestModelProviderConfig` when building a static catalog. For a
+live catalog, filter the account's model list first. Then call
+`applyProviderManifestModelDefaults(provider, ctx.manifestModelDefaults)`
+on the result. It returns a provider with defaults applied only to exact
+matches. It never adds a model or changes the original rows. For example,
+a default for `acme-large` leaves `acme-large-preview` alone. If the
+account chooses its own thinking level, keep that choice authoritative.
+
+Both helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared`
+module. Set `compat.pluginApi` to require a host that provides the helper
+and options your plugin uses.
 
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from
