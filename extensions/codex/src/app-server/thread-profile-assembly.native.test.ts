@@ -17,6 +17,7 @@ import {
   runNativeTurn,
   sendNativeResponse,
 } from "./thread-native.test-support.js";
+import { refreshCodexThreadPolicy } from "./thread-policy.js";
 import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import { buildThreadResumeParams, buildThreadStartParams } from "./thread-requests.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
@@ -195,6 +196,13 @@ it.for([
         expect(result).toMatchObject({ model: modelId, modelProvider: provider });
         if (phase === "resume") {
           expect(result.thread.id).toBe(threadId);
+          await refreshCodexThreadPolicy({
+            client,
+            threadId: result.thread.id,
+            developerInstructions: request.developerInstructions,
+            managedCollaboration: true,
+            timeoutMs: appServer.requestTimeoutMs,
+          });
         }
         threadId = result.thread.id;
         await expect(
@@ -223,7 +231,12 @@ it.for([
             )
           : [];
         expect(developerTexts).toContain(nativeFile ? fileInstructions : openClawBase);
-        const currentPolicy = developerTexts.find((text) => text.includes(developerInstructions));
+        const policies = developerTexts.filter((text) => text.includes(developerInstructions));
+        expect(policies).toHaveLength(1);
+        const [currentPolicy] = policies;
+        expect(
+          currentPolicy?.includes("The following thread_policy block replaces earlier OpenClaw"),
+        ).toBe(phase === "resume");
         expect(currentPolicy).toContain(request.developerInstructions);
         expect(currentPolicy?.includes("## Codex Runtime")).toBe(nativeFile);
         expect(currentPolicy?.includes("<persona_latch>")).toBe(nativeFile && hasGptProfile);
