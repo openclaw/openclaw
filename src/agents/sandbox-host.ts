@@ -36,6 +36,42 @@ function buildSandboxInnerUnloadSignalHtml(): string {
 })();</script>`;
 }
 
+// Injected into every App document FIRST: offers the proxy a MessagePort held
+// by this document. The proxy delivers host messages into that port instead of
+// pushing into the frame's WindowProxy, so a queued reply can never reach a
+// replacement document after navigation: the port dies with the document.
+// The same port acknowledges App-to-host messages before the proxy forwards
+// them, so the frame's reusable WindowProxy alone never grants admission.
+function buildSandboxInnerPortBridgeHtml(): string {
+  // Keep the first-party listeners inside the same lexical scope as the port
+  // bridge. Only the bridge can mark a synthetic event as port-delivered.
+  const shortcutBridge = buildSandboxShortcutBridgeHtml().slice(8, -9);
+  const scrollBridge = buildSandboxWidgetScrollBridgeHtml().slice(8, -9);
+  return `<script>(()=>{
+  const windowRef=window;
+  const parentRef=window.parent;
+  const trustedPortMessages=new WeakSet();
+  ${shortcutBridge}
+  ${scrollBridge}
+  try{
+    const channel=new MessageChannel();
+    channel.port1.onmessage=(event)=>{
+      try{
+        if(event.data?.type==="openclaw:relay-challenge"){
+          channel.port1.postMessage({type:"openclaw:relay-response",id:event.data.id});
+          return;
+        }
+        const message=new MessageEvent("message",{data:event.data,source:parentRef});
+        trustedPortMessages.add(message);
+        try { windowRef.dispatchEvent(message); }
+        finally { trustedPortMessages.delete(message); }
+      }catch{}
+    };
+    parentRef.postMessage({type:"openclaw:sandbox-inner-port",token:"OPENCLAW_INNER_PORT_TOKEN"},"*",[channel.port2]);
+  }catch{}
+})();</script>`;
+}
+
 function buildSandboxShortcutBridgeHtml(): string {
   return `<script>(()=>{
   const parent=window.parent;
@@ -62,7 +98,7 @@ function buildSandboxShortcutBridgeHtml(): string {
   let nonce="";
   let returnFocus=null;
   listen("message",event=>{
-    if(!event.isTrusted||apply(sourceGetter,event,[])!==parent)return;
+    if(!(event.isTrusted||trustedPortMessages.has(event))||apply(sourceGetter,event,[])!==parent)return;
     const data=apply(dataGetter,event,[]);
     if(data?.type==="openclaw:widget-shortcut-host"&&typeof data.nonce==="string"){
       nonce=data.nonce;
@@ -291,9 +327,8 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const blockDescendantFrames = csp?.blockDescendantFrames === true;
   const serializedDocumentGuard = JSON.stringify(
     buildSandboxDocumentGuardHtml(blockDescendantFrames) +
+      buildSandboxInnerPortBridgeHtml() +
       buildSandboxInnerUnloadSignalHtml() +
-      buildSandboxShortcutBridgeHtml() +
-      buildSandboxWidgetScrollBridgeHtml() +
       WIDGET_SIZE_CONFIRMATION_HTML,
   ).replaceAll("<", "\\u003c");
   return `<!doctype html>
@@ -330,6 +365,12 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   };
   let inner = createInner();
   let slotObserver;
+  // MessagePort offered by the current App document; host messages are
+  // delivered only into this port, so they die with the document.
+  let innerPort;
+  let innerPortToken;
+  let challengeId=0;
+  const pendingInnerMessages=new Map();
   document.body.appendChild(inner);
   const widgetPortsOffered = new Set();
   const blockDescendantFrames = ${blockDescendantFrames};
@@ -348,7 +389,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       throw new Error("sandbox descendant browsing contexts are disabled");
     }
     const doctypeEnd = resolveLeadingDoctypeEnd(html);
-    return html.slice(0, doctypeEnd) + documentGuard + html.slice(doctypeEnd);
+    return html.slice(0, doctypeEnd) + documentGuard.replace("OPENCLAW_INNER_PORT_TOKEN", innerPortToken) + html.slice(doctypeEnd);
   };
   // The JSON-RPC relay is bound to the current App document. A cross-origin
   // navigation of the inner frame replaces that document while keeping the
@@ -367,6 +408,10 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     } catch {}
     // Destroy the navigated browsing context so the replacement document can
     // neither invoke the App's operations nor receive in-flight results.
+    try { innerPort?.close(); } catch {}
+    innerPort = undefined;
+    for (const pending of pendingInnerMessages.values()) pending.abort();
+    pendingInnerMessages.clear();
     if (inner.isConnected) {
       const replacement = createInner();
       inner.replaceWith(replacement);
@@ -379,6 +424,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
       if (event.data?.method === "ui/notifications/sandbox-resource-ready") {
         const params = event.data.params ?? {};
         if (typeof params.html === "string") {
+          innerPortToken = crypto.randomUUID();
           const guardedHtml = guardDocument(params.html);
           // Replace the browsing context so a superseded document cannot race
           // the new wrapper's first private bridge-port offer.
@@ -410,6 +456,10 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
           widgetPortsOffered.clear();
           // A fresh App document re-arms the bridge for its own lifetime.
           bridgeRevoked = false;
+          try { innerPort?.close(); } catch {}
+          innerPort = undefined;
+          for (const pending of pendingInnerMessages.values()) pending.abort();
+          pendingInnerMessages.clear();
           const fitToSlot = Number.isFinite(params.slotWidth) && params.slotWidth >= 0;
           if (fitToSlot && params.slotWidth > 0) nextInner.style.setProperty("--widget-slot-width", params.slotWidth + "px");
           if (!fitToSlot) navigate();
@@ -456,7 +506,11 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
         : data?.method === "ui/notifications/host-context-changed" ? data.params?.theme
         : data?.result?.hostContext?.theme;
       if (theme === "light" || theme === "dark") document.documentElement.style.colorScheme = theme;
-      inner.contentWindow?.postMessage(event.data, "*");
+      // Deliver only into the document-held port: messages die with the App
+      // document instead of reaching whatever document currently occupies the
+      // frame. Before a port is offered there is no App SDK to receive
+      // anything, so dropping is fail-closed.
+      innerPort?.postMessage(event.data);
       return;
     }
     if (event.source === inner.contentWindow) {
@@ -469,20 +523,50 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
         revokeBridge();
         return;
       }
-      if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;
-      if (event.data?.type === "openclaw:widget-bridge-port-offer" || event.data?.type === "openclaw:widget-prompt-offer") {
+      if (event.data?.type === "openclaw:sandbox-inner-port") {
+        // The App document offers its delivery port. Host messages flow only
+        // through this document-held port; extra offers are closed.
         const port = event.ports[0];
-        // Each wrapper offers its private channels before untrusted code runs.
-        // Only the first offer of each kind belongs to this document instance.
-        if (!widgetPortsOffered.has(event.data.type) && port) {
-          widgetPortsOffered.add(event.data.type);
-          window.parent.postMessage(event.data, hostOrigin, [port]);
-        } else {
-          port?.close();
+        if (!port) return;
+        if (innerPort || event.data.token !== innerPortToken) {
+          try { port.close(); } catch {}
+          return;
         }
+        innerPort = port;
+        port.onmessage = (reply) => {
+          if (bridgeRevoked || innerPort !== port || reply.data?.type !== "openclaw:relay-response") return;
+          const pending = pendingInnerMessages.get(reply.data.id);
+          if (!pending) return;
+          pendingInnerMessages.delete(reply.data.id);
+          pending.forward();
+        };
         return;
       }
-      window.parent.postMessage(event.data, hostOrigin);
+      // The frame WindowProxy survives navigation, so its identity alone is
+      // insufficient. Only the installed document can answer on its port.
+      if (!innerPort || pendingInnerMessages.size >= 256) {
+        event.ports[0]?.close();
+        return;
+      }
+      const data = event.data;
+      const ports = [...event.ports];
+      const id = ++challengeId;
+      pendingInnerMessages.set(id, {forward: () => {
+        if (typeof data?.method === "string" && data.method.startsWith("ui/notifications/sandbox-")) return;
+        if (data?.type === "openclaw:widget-bridge-port-offer" || data?.type === "openclaw:widget-prompt-offer") {
+          const port = ports[0];
+          if (!widgetPortsOffered.has(data.type) && port) {
+            widgetPortsOffered.add(data.type);
+            window.parent.postMessage(data, hostOrigin, [port]);
+          } else {
+            port?.close();
+          }
+          return;
+        }
+        window.parent.postMessage(data, hostOrigin);
+      },abort: () => ports[0]?.close()});
+      try { innerPort.postMessage({type:"openclaw:relay-challenge",id}); }
+      catch { pendingInnerMessages.delete(id); ports[0]?.close(); }
     }
   });
   window.parent.postMessage({

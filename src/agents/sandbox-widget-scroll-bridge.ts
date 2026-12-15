@@ -23,7 +23,7 @@ export function buildSandboxWidgetScrollBridgeHtml(): string {
   const prepend=Element.prototype.prepend;
   let nonce="";
   listen("message",event=>{
-    if(!event.isTrusted||apply(sourceGetter,event,[])!==parent)return;
+    if(!(event.isTrusted||trustedPortMessages.has(event))||apply(sourceGetter,event,[])!==parent)return;
     const data=apply(dataGetter,event,[]);
     if(data?.type!=="openclaw:widget-board-host"||typeof data.nonce!=="string"||!data.nonce)return;
     const firstHost=!nonce;

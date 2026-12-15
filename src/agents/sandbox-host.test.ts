@@ -20,5 +20,14 @@ describe("buildSandboxHostProxyHtml", () => {
     expect(html).toContain("pagehide");
     // The load backstop ignores loads from before the App document install.
     expect(html).toContain('getAttribute("srcdoc")');
+    // Host messages are delivered only into a port held by the App document,
+    // so queued replies die with the document instead of reaching a
+    // replacement document after navigation.
+    expect(html).toContain("openclaw:sandbox-inner-port");
+    expect(html).toContain("innerPort?.postMessage(event.data)");
+    // The in-document bridge dispatches SDK-compatible events while marking
+    // only its own events for the private first-party widget listeners.
+    expect(html).toContain("new MessageEvent(");
+    expect(html).toContain("trustedPortMessages.add(message)");
   });
 });
