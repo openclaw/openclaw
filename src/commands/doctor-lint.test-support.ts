@@ -14,6 +14,7 @@ export async function seedDoctorLintMcpToken(
       access_token: "stored-inspection-token-not-real",
       token_type: "Bearer",
       expires_in: 3600,
+      issuer: "https://oauth.example.test",
       ...overrides,
     });
   });
