@@ -7,6 +7,7 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../../../config/sessions/transcript-lease.js";
+import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../../../gateway/operator-run-recovery.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
@@ -244,8 +245,13 @@ export async function bindLateExecCompletion(params: {
   };
 }
 
-export function matchesCorrectionRequester(entry: SubagentRunRecord, parent: InternalSessionEntry) {
+export function matchesCorrectionRequester(
+  entry: SubagentRunRecord,
+  parent: InternalSessionEntry,
+  storePath: string,
+) {
   return (
+    sameSessionTranscriptStorePath(entry.requesterStorePath, storePath) &&
     entry.completionRequesterSessionId !== undefined &&
     parent.archivedAt === undefined &&
     !isRestartResumeEntryOutOfScope(parent) &&
@@ -378,12 +384,20 @@ export async function deliverLateExecCompletion(
       !requester.agentId ||
       !requester.storePath ||
       !child.storePath ||
-      !matchesCorrectionRequester(current, parent) ||
+      !matchesCorrectionRequester(
+        current,
+        parent,
+        requester.physicalStorePath ?? requester.storePath,
+      ) ||
       !child.entry ||
       child.entry.archivedAt !== undefined ||
       childAuthority.status !== "verified"
     ) {
       await settle();
+      return;
+    }
+    const frozenMessage = correction.pendingMessage;
+    if (!frozenMessage || current.delivery?.requesterDelivery?.state !== "consumed") {
       return;
     }
     parentCurrent = await acquireTranscriptLease(
@@ -412,14 +426,6 @@ export async function deliverLateExecCompletion(
       return isCurrent() && entry !== undefined && permitsLateExecCompletion(entry);
     };
     if (!sourceCurrent()) {
-      return;
-    }
-    const frozenMessage = correction.pendingMessage;
-    if (
-      !frozenMessage ||
-      correction.settled ||
-      current.delivery?.requesterDelivery?.state !== "consumed"
-    ) {
       return;
     }
     const turnTainted = correction.turnTainted;

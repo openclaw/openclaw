@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
@@ -20,6 +21,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
+import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -70,6 +72,7 @@ it.each([
   { requester: "current", ended: false, correction: "revoked" },
   { requester: "current", ended: false, correction: "rotated" },
   { requester: "current", ended: false, correction: "scope" },
+  { requester: "current", ended: false, correction: "store" },
   { requester: "current", ended: false, correction: "superseded" },
   { requester: "current", ended: false, correction: "stopped" },
 ] as const)(
@@ -85,11 +88,12 @@ it.each([
       },
       async ({ stateDir }) => {
         setRuntimeConfigSnapshot({});
+        const sessionKey = "agent:main:dashboard:queued-completion";
         const target = {
           agentId: "main",
           physicalAgentId: "main",
-          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-          sessionKey: "agent:main:dashboard:queued-completion",
+          storePath: resolvePhysicalSessionStorePath({ agentId: "main", sessionKey }),
+          sessionKey,
           sessionId: "queued-completion",
         };
         const context = createContext();
@@ -124,6 +128,11 @@ it.each([
         if (correction === "scope") {
           replaceSessionEntrySync(target, { ...entry, lifecycleRestartScope: "previous" });
         }
+        const requesterStorePath =
+          correction === "store" ? path.join(stateDir, "previous.sqlite") : target.storePath;
+        if (correction === "store") {
+          replaceSessionEntrySync({ ...target, storePath: requesterStorePath }, entry);
+        }
         const savedTranscript = "Previously saved task transcript";
         expect(
           await appendSessionTranscriptReport(target, {
@@ -148,7 +157,7 @@ it.each([
           childSessionIdentity: { sessionId: "queued-child", lifecycleRevision: "child-revision" },
           requesterSessionKey: target.sessionKey,
           requesterAgentId: target.agentId,
-          requesterStorePath: target.storePath,
+          requesterStorePath,
           completionRequesterSessionId: entry.sessionId,
           completionRequesterLifecycleRevision: entry.lifecycleRevision,
           completionTarget: "parent",
@@ -207,7 +216,7 @@ it.each([
                 child_session_key: storedChild.childSessionKey,
                 requester_session_key: target.sessionKey,
                 controller_session_key: null,
-                requester_store_path: target.storePath,
+                requester_store_path: requesterStorePath,
                 controller_store_path: null,
                 created_at: 1,
                 payload_json: JSON.stringify({ parentCompletion: storedChild }),
@@ -289,15 +298,18 @@ it.each([
               ),
             ).toBe(false);
           }
-          if (correction === "scope") {
-            expect(stores![0]!.outOfScope.has(target.sessionKey)).toBe(true);
+          if (correction === "scope" || correction === "store") {
+            expect(stores![0]!.outOfScope.has(target.sessionKey)).toBe(correction === "scope");
+            expect.soft(custody.ownsInput(row, target.agentId)).toBe(false);
             const dispatch = vi
               .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
               .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
             try {
               await deliverLateExecCompletion(child, () => context);
               expect(dispatch).not.toHaveBeenCalled();
-              expect((await readSessionQueuedInputPage(target)).rows).toEqual([]);
+              expect((await readSessionQueuedInputPage(target)).rows).toEqual(
+                correction === "store" ? before : [],
+              );
               expect(subagentRuns.get(child.runId)?.lateExecCompletion?.settled).toBe(true);
             } finally {
               dispatch.mockRestore();

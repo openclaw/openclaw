@@ -177,7 +177,7 @@ export async function prepareRestartCompletionCustody(
             entry.requesterAgentId === agentId &&
             entry.requesterOperatorSource !== undefined &&
             entry.childSessionKey === message.provenance?.sourceSessionKey &&
-            matchesCorrectionRequester(entry, parent),
+            matchesCorrectionRequester(entry, parent, target.storePath),
         )
       ) {
         return true;

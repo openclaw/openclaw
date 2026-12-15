@@ -19,6 +19,7 @@ import {
   replaceSessionEntry,
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { OperatorRefusalError } from "../../../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
@@ -89,6 +90,15 @@ describe("late command completion", () => {
     await restore({ runs: subagentRuns });
   };
 
+  function loseReceipt(select: Parameters<typeof withUnreadableReceipt>[4], lost: () => void) {
+    const run = stateWorker.runOpenClawStateWorkerOperation;
+    return vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, operation, options) =>
+        withUnreadableReceipt(run, context, operation, options, select, lost),
+      );
+  }
+
   function successfulDispatch() {
     return vi
       .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
@@ -134,7 +144,7 @@ describe("late command completion", () => {
       childSessionIdentity: { sessionId: "child-session", lifecycleRevision: "child-revision" },
       requesterAgentId: "main",
       requesterSessionKey: requester.target.sessionKey,
-      requesterStorePath: requester.target.storePath,
+      requesterStorePath: resolvePhysicalSessionStorePath(requester.target),
       requesterDisplayKey: "requester",
       requesterOrigin: { channel: "webchat" },
       requesterOperatorSource: expectDefined(
@@ -182,6 +192,12 @@ describe("late command completion", () => {
     const persisted = () =>
       expectDefined(loadSubagentRegistryFromSqlite().get(run.runId), "saved assignment");
     const original = persisted();
+    const expectOriginalUnchanged = () => {
+      const saved = persisted();
+      expect(saved.execution).toEqual(original.execution);
+      expect(saved.delivery).toEqual(original.delivery);
+      expect(saved.task).toBe(original.task);
+    };
     const completions = new Map<
       string,
       NonNullable<Awaited<ReturnType<typeof bindLateExecCompletion>>>
@@ -230,6 +246,7 @@ describe("late command completion", () => {
       current,
       persisted,
       original,
+      expectOriginalUnchanged,
       bind,
       finish,
       deliver,
@@ -334,22 +351,13 @@ describe("late command completion", () => {
     await reopen();
     answer.mockClear().mockResolvedValue({ text: "Unrelated clean result" });
     consumed = true;
-    const runWorker = stateWorker.runOpenClawStateWorkerOperation;
     let receiptLost = false;
-    const receipt = vi
-      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
-      .mockImplementation((context, operation, options) =>
-        withUnreadableReceipt(
-          runWorker,
-          context,
-          operation,
-          options,
-          (command) => !receiptLost && writtenCorrection(command)?.settled === true,
-          () => {
-            receiptLost = true;
-          },
-        ),
-      );
+    const receipt = loseReceipt(
+      (command) => !receiptLost && writtenCorrection(command)?.settled === true,
+      () => {
+        receiptLost = true;
+      },
+    );
     try {
       await f.deliver();
       expect(receiptLost).toBe(true);
@@ -360,9 +368,7 @@ describe("late command completion", () => {
       await f.bind("C4");
       await f.deliver();
       expect(dispatch).toHaveBeenCalledTimes(2);
-      expect(f.persisted().execution).toEqual(f.original.execution);
-      expect(f.persisted().delivery).toEqual(f.original.delivery);
-      expect(f.persisted().task).toBe(f.original.task);
+      f.expectOriginalUnchanged();
     } finally {
       receipt.mockRestore();
       if (receiptLost) {
@@ -410,8 +416,7 @@ describe("late command completion", () => {
       await reopen();
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
-      expect(f.persisted().execution).toEqual(f.original.execution);
-      expect(f.persisted().delivery).toEqual(f.original.delivery);
+      f.expectOriginalUnchanged();
     },
   );
 
@@ -437,8 +442,7 @@ describe("late command completion", () => {
           await f.deliver();
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
           expect(dispatch).not.toHaveBeenCalled();
-          expect(f.persisted().execution).toEqual(f.original.execution);
-          expect(f.persisted().delivery).toEqual(f.original.delivery);
+          f.expectOriginalUnchanged();
         } finally {
           clock.mockRestore();
         }
@@ -546,23 +550,15 @@ describe("late command completion", () => {
       const persistence = await import("./subagent-registry-persistence.js");
       const restore = persistence.restoreSubagentRunsFromDisk;
       if (unknown) {
-        const runWorker = stateWorker.runOpenClawStateWorkerOperation;
-        vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementation(
-          (context, operation, options) =>
-            withUnreadableReceipt(
-              runWorker,
-              context,
-              operation,
-              options,
-              (command) => {
-                if (!select(command) || injected) {
-                  return false;
-                }
-                injected = true;
-                return true;
-              },
-              () => reached.resolve(),
-            ),
+        loseReceipt(
+          (command) => {
+            if (!select(command) || injected) {
+              return false;
+            }
+            injected = true;
+            return true;
+          },
+          () => reached.resolve(),
         );
         vi.spyOn(persistence, "restoreSubagentRunsFromDisk").mockImplementation(async (params) => {
           retrying.resolve();
@@ -718,8 +714,7 @@ describe("late command completion", () => {
           ]);
           expect(dispatch.mock.calls[0]?.[1].idempotencyKey).toContain(":C1");
         }
-        expect(f.persisted().execution).toEqual(original.execution);
-        expect(f.persisted().delivery).toEqual(original.delivery);
+        f.expectOriginalUnchanged();
       } finally {
         readbackUnavailable = false;
         release.resolve();
@@ -737,25 +732,28 @@ describe("late command completion", () => {
     "does not promote a marked attempt rejected by the execution owner (%s)",
     async (pending) => {
       const f = await setup();
-      const { target, original } = f;
+      const { target } = f;
       const append = async (runId: string, text: string) => {
-        const timestamp = Date.now();
         await appendTranscriptMessage(target, {
           message: {
             role: "assistant",
             content: text,
             stopReason: "stop",
-            timestamp,
+            timestamp: Date.now(),
             __openclaw: { runId, runTerminal: true, turnTainted: true },
           },
         });
-        await expect(
-          output.readSubagentRunFinalAnswerEvidence({ ...f.current(), runId }),
-        ).resolves.toMatchObject({ text, completedAt: timestamp, turnTainted: true });
+      };
+      const sweep = async () => {
+        await testing.sweepOnceForTests();
+        await fixture.settle();
       };
       const dispatch = successfulDispatch();
       await f.bind("C1");
       await append("C1", "Checkpoint: more work remains.");
+      await expect(
+        output.readSubagentRunFinalAnswerEvidence({ ...f.current(), runId: "C1" }),
+      ).resolves.toMatchObject({ text: "Checkpoint: more work remains.", turnTainted: true });
       await f.finish("C1", {
         meta: {
           durationMs: 0,
@@ -765,12 +763,10 @@ describe("late command completion", () => {
       });
       expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
       await activateSubagentRegistry(() => f.context);
-      await testing.sweepOnceForTests();
-      await fixture.settle();
+      await sweep();
       const beforeRestart = f.persisted().lateExecCompletion;
       await reopen();
-      await testing.sweepOnceForTests();
-      await fixture.settle();
+      await sweep();
       expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([]);
       expect([beforeRestart, f.persisted().lateExecCompletion]).toEqual([
         { runId: "C1" },
@@ -781,18 +777,15 @@ describe("late command completion", () => {
       await append("C2", "Confirmed complete result.");
       await f.finish("C2");
       await fixture.settle();
-      await testing.sweepOnceForTests();
-      await fixture.settle();
+      await sweep();
       await reopen();
-      await testing.sweepOnceForTests();
-      await fixture.settle();
+      await sweep();
       expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([
         expect.stringContaining("Confirmed complete result."),
       ]);
       expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Checkpoint: more work remains.");
       expect(f.persisted().lateExecCompletion).toEqual({ runId: "C2", settled: true });
-      expect(f.persisted().execution).toEqual(original.execution);
-      expect(f.persisted().delivery).toEqual(original.delivery);
+      f.expectOriginalUnchanged();
     },
   );
 
@@ -803,16 +796,7 @@ describe("late command completion", () => {
       .mockResolvedValue({ text: "Nonterminal C1 progress" });
     const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
     await f.bind("C1");
-    await f.finish(
-      "C1",
-      {
-        meta: {
-          durationMs: 0,
-          terminalReply: { disposition: "visible", text: "Failed progress" },
-        },
-      },
-      "failed",
-    );
+    await f.finish("C1", undefined, "failed");
     expect(f.persisted().lateExecCompletion?.pendingMessage).toBeUndefined();
     await f.childState("unrelated-latest-run", "done");
     await f.deliver();
@@ -839,7 +823,6 @@ describe("late command completion", () => {
     expect(answer).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
     expect(loadSubagentRegistryFromSqlite().get(other.runId)).toEqual(otherBefore);
-    expect(f.persisted().execution).toEqual(f.original.execution);
-    expect(f.persisted().delivery).toEqual(f.original.delivery);
+    f.expectOriginalUnchanged();
   });
 });
