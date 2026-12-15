@@ -63,6 +63,8 @@ export type SessionEntryListScope = Partial<
 > & {
   projection?: "full" | "list";
   captureSource?: (assertCurrent: () => void) => void;
+  /** Receive quarantined session keys omitted from this listing. */
+  captureInvalidSessionKeys?: (keys: readonly string[]) => void;
   sessionKeys?: readonly string[];
   includeParticipants?: boolean;
   cronRetention?: { afterSessionKey?: string; limit: number };

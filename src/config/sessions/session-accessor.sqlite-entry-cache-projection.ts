@@ -30,6 +30,7 @@ export function loadSessionEntrySnapshot(
   projection: "full" | "list" = "list",
   prepared?: ValidatedSessionMetadata,
   deferParticipants = false,
+  skipKeys?: ReadonlySet<string>,
 ): SessionEntryCacheSnapshot {
   const metadata =
     prepared?.writeRevision !== undefined &&
@@ -45,6 +46,9 @@ export function loadSessionEntrySnapshot(
         .select(["current_session_id", "updated_at"])
         .orderBy("session_key"),
     )) {
+      if (skipKeys?.has(row.session_key)) {
+        continue;
+      }
       keys.push(row.session_key);
       const entry = parseSessionEntryJson(row, projection);
       if (entry) {

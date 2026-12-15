@@ -46,7 +46,7 @@ import {
 import { readSqliteSessionParticipantProjection } from "./session-accessor.sqlite-participant-projection.js";
 import type { SessionEntryReadScope } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import { admitCanonicalSqliteSessionRead } from "./session-canonical-key.js";
 import { captureSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import type { SessionEntrySnapshot } from "./session-entry-snapshots.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -242,21 +242,54 @@ export function readSessionEntryCache(
       getAdmittedSqliteSchemaFacts(database.db)
         ? readSessionEntryCacheValidityToken(database.db)
         : undefined;
-    const prepared = assertCanonicalSqliteSessionKeysCurrent(database, projection !== "full");
+    const admission = admitCanonicalSqliteSessionRead(database, {
+      collectMetadata: projection !== "full",
+    });
+    // Malformed rows are quarantined by key; list readers keep the healthy inventory.
+    const skipKeys = admission.invalidSessionKeys.length
+      ? new Set(admission.invalidSessionKeys)
+      : undefined;
+    // The listing owner gets diagnostics from this same admission instead of scanning again.
+    const withDiagnostics = (snapshot: SessionEntryCacheSnapshot): SessionEntryCacheSnapshot =>
+      admission.invalidSessionKeys.length > 0
+        ? { ...snapshot, invalidSessionKeys: admission.invalidSessionKeys }
+        : { entries: snapshot.entries, keys: snapshot.keys };
     if (!validityToken) {
-      return loadSessionEntrySnapshot(database, projection, prepared, options.deferParticipants);
+      return withDiagnostics(
+        loadSessionEntrySnapshot(
+          database,
+          projection,
+          admission.metadata,
+          options.deferParticipants,
+          skipKeys,
+        ),
+      );
     }
     const cached = sessionEntryCaches.get(database.db);
-    if (cached && cacheValidityTokensEqual(cached.validityToken, validityToken)) {
-      return cached;
+    const cachedHasQuarantinedRow =
+      cached !== undefined &&
+      skipKeys !== undefined &&
+      [...skipKeys].some((key) => cached.entries.has(key));
+    if (
+      cached &&
+      !cachedHasQuarantinedRow &&
+      cacheValidityTokensEqual(cached.validityToken, validityToken)
+    ) {
+      return withDiagnostics(cached);
     }
-    const loaded = loadSessionEntrySnapshot(database, options.projection, prepared);
+    const loaded = loadSessionEntrySnapshot(
+      database,
+      options.projection,
+      admission.metadata,
+      false,
+      skipKeys,
+    );
     for (const entry of loaded.entries.values()) {
       freezeJsonSnapshot(entry);
     }
-    const next = { ...loaded, validityToken };
+    const next = { entries: loaded.entries, keys: loaded.keys, validityToken };
     sessionEntryCaches.set(database.db, next);
-    return next;
+    return withDiagnostics(next);
   });
 }
 

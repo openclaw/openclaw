@@ -137,7 +137,11 @@ it("does not retain native admission from a rolled-back repair of an unrelated r
         throw new Error("abandoned repair");
       }, scope),
     ).toThrow("abandoned repair");
-    expect(() => load(scope)).toThrow("openclaw doctor --fix");
+    // The healthy row remains readable; the rolled-back damaged row still refuses its own key.
+    expect(load(scope)?.sessionId).toBe("healthy");
+    expect(() => load({ ...scope, sessionKey: "agent:main:damaged" })).toThrow(
+      "openclaw doctor --fix",
+    );
   }, "healthy");
 });
 

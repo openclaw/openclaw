@@ -238,6 +238,7 @@ export function createSessionEntryListReader(
   let pending:
     | Promise<{
         entries: SessionEntryListWorkerResult["entries"];
+        invalidSessionKeys?: SessionEntryListWorkerResult["invalidSessionKeys"];
         assertCurrent: () => void;
       }>
     | undefined;
@@ -264,6 +265,9 @@ export function createSessionEntryListReader(
         const source = result.source;
         return {
           entries: snapshot.entries,
+          ...(snapshot.invalidSessionKeys?.length
+            ? { invalidSessionKeys: snapshot.invalidSessionKeys }
+            : {}),
           assertCurrent: () => {
             if (source) {
               assertCapturedSessionEntryReadSource(source);
@@ -283,6 +287,7 @@ export async function readSessionEntrySummariesInWorker(
       select: (summary: SessionEntrySummary) => boolean;
       signal: AbortSignal;
     };
+    captureInvalidSessionKeys?: (keys: readonly string[]) => void;
   },
 ) {
   const { restartRecovery } = input;
@@ -292,6 +297,7 @@ export async function readSessionEntrySummariesInWorker(
   const cleanup = input.cleanup && { ...input.cleanup, slotKeys: input.cleanup.slotKeys.slice() };
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
+    input.captureInvalidSessionKeys?.([]);
     return memory.entries("list", keySelection).filter(({ sessionKey, entry }) => {
       if (restartRecovery) {
         return restartRecovery.select({ sessionKey, entry });
@@ -327,6 +333,8 @@ export async function readSessionEntrySummariesInWorker(
         restartRecovery: restartRecovery && (true as const),
       };
       const entries: SessionEntrySummary[] = [];
+      const invalidSessionKeys: string[] = [];
+      const seenInvalid = new Set<string>();
       for await (const page of readSessionEntryPages(source, listScope, {
         signal: restartRecovery?.signal,
       })) {
@@ -335,7 +343,14 @@ export async function readSessionEntrySummariesInWorker(
             entries.push(summary);
           }
         }
+        for (const key of page.invalidSessionKeys ?? []) {
+          if (!seenInvalid.has(key)) {
+            seenInvalid.add(key);
+            invalidSessionKeys.push(key);
+          }
+        }
       }
+      input.captureInvalidSessionKeys?.(invalidSessionKeys);
       return entries;
     },
     { backing: true, dataOnly: true },

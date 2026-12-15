@@ -37,7 +37,8 @@ import { hasSqliteSessionOwnerColumns } from "./session-accessor.sqlite-owner-pr
 import { projectSqliteSessionParticipantsBatch } from "./session-accessor.sqlite-participant-projection.js";
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
+  admitCanonicalSqliteSessionRead,
+  canonicalSessionInvalidSiblingError,
   hasCanonicalSessionValidationProjection,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
@@ -102,7 +103,9 @@ function readSessionEntryPage(
   scope: ListScope,
   snapshots: DeferredSnapshots,
 ): ListPage {
-  assertCanonicalSqliteSessionKeysCurrent(database);
+  // Listings quarantine malformed rows by key; exact reads still report the bad key.
+  const admission = admitCanonicalSqliteSessionRead(database);
+  const invalidSessionKeys = new Set(admission.invalidSessionKeys);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
@@ -115,6 +118,16 @@ function readSessionEntryPage(
   } = scope;
   const exactKeys =
     scope.sessionKeys ?? (keySelection?.kind === "exact" ? keySelection.keys : undefined);
+  if (exactKeys) {
+    const siblingError = canonicalSessionInvalidSiblingError(
+      admission.invalidSessionKeys,
+      exactKeys,
+      admission.invalidSessionErrors,
+    );
+    if (siblingError) {
+      throw siblingError;
+    }
+  }
   const after = scope.afterSessionKey ?? cronRetention?.afterSessionKey;
   const limit = Math.min(
     SQLITE_BYTE_PAGE_ROWS,
@@ -225,9 +238,13 @@ function readSessionEntryPage(
         ).rows.map((row) => row.session_key),
       )
     : undefined;
+  // A quarantined row is advanced over for pagination, but it must not be charged or
+  // fetched as a readable payload: an oversized malformed row could otherwise fail the
+  // page before the omission branch runs.
   const payloadKeys = identities.filter(
     ({ session_key: key }) =>
-      selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key)),
+      !invalidSessionKeys.has(key) &&
+      (selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key))),
   );
   const payload = selectSessionEntryRows(
     database,
@@ -340,6 +357,12 @@ function readSessionEntryPage(
       summary.entry = projected.get(summary.sessionKey)!;
     }
   }
+  // Diagnostics stay inside the page contract: report only quarantined keys this page's
+  // cursor window passed, and let the listing owner merge pages. Repeating the store-wide
+  // inventory on every page would transfer the same unbudgeted set for large stores.
+  const pageInvalidSessionKeys = identities
+    .map(({ session_key }) => session_key)
+    .filter((key) => invalidSessionKeys.has(key));
   return {
     entries,
     nextSessionKey: deferred
@@ -349,6 +372,7 @@ function readSessionEntryPage(
         : undefined,
     ...(promptCacheSince === undefined ? {} : { promptCacheKeys }),
     ...(expiredCronRuns ? { nextCronRunUpdatedAt } : {}),
+    ...(pageInvalidSessionKeys.length > 0 ? { invalidSessionKeys: pageInvalidSessionKeys } : {}),
   };
 }
 

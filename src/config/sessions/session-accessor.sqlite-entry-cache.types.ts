@@ -23,6 +23,8 @@ export type SessionEntryCacheReadOptions = {
 export type SessionEntryCacheSnapshot = {
   entries: Map<string, SessionEntry>;
   keys: string[];
+  /** Quarantined keys omitted from this snapshot; the same admission supplied the rows. */
+  invalidSessionKeys?: readonly string[];
 };
 
 export type SessionSharingEntry = Pick<

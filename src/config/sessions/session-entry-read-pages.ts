@@ -48,6 +48,17 @@ export async function readSessionEntryListing(
     for (const entry of page.entries) {
       result.entries.push(entry);
     }
+    if (page.invalidSessionKeys?.length) {
+      const merged = [...(result.invalidSessionKeys ?? [])];
+      const seen = new Set(merged);
+      for (const key of page.invalidSessionKeys) {
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(key);
+        }
+      }
+      result.invalidSessionKeys = merged;
+    }
   }
   return result ?? { kind: "session-entry-list", entries: [] };
 }
