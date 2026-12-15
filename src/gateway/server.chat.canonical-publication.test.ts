@@ -169,6 +169,7 @@ it(
             defaults: {
               workspace,
               skipBootstrap: true,
+              utilityModel: "",
               skills: [],
               model: { primary: "openai/canonical-proof", fallbacks: [] },
               models: { "openai/canonical-proof": { agentRuntime: { id: "openclaw" } } },
