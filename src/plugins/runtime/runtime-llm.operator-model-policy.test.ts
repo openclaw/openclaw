@@ -876,7 +876,7 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   expect(mocks.complete).toHaveBeenCalledTimes(5);
 });
 
-it("uses current session membership when the selected writer profile finishes loading", async () => {
+it("uses current sharing for selected actions with and without a stored session", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const config = {
       ...cfg,
@@ -932,14 +932,14 @@ it("uses current session membership when the selected writer profile finishes lo
     );
     const context = createContext([], () => config);
     context.getGatewayMethodRegistry = () => methodRegistry;
-    const run = async () => {
+    const run = async (address: { sessionKey: string; agentId?: string } = target) => {
       const respond = vi.fn();
       await handleGatewayRequest({
         req: {
           type: "req",
           id: "selection",
           method: "plugins.sessionAction",
-          params: { pluginId, actionId: "assess", ...target },
+          params: { pluginId, actionId: "assess", ...address },
         },
         context,
         methodRegistry,
@@ -961,6 +961,8 @@ it("uses current session membership when the selected writer profile finishes lo
       await run();
       await expect(pending).resolves.toMatchObject({ agentId: "work" });
       expect(mocks.complete).toHaveBeenCalledOnce();
+      await run({ sessionKey: "agent:work:before-creation" });
+      await expect(pending).resolves.toMatchObject({ agentId: "work" });
     } finally {
       resume.resolve();
       vi.restoreAllMocks();
