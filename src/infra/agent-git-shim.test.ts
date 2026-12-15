@@ -58,27 +58,30 @@ async function createGitExecTool(root: string, cwd: string) {
   });
 }
 
+function createGitFixture() {
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Fixture",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    GIT_ALLOW_PROTOCOL: "file",
+  };
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  return { env, git };
+}
+
 it.skipIf(process.platform === "win32")(
   "imports bundles into shared partial clones without adding promisor remotes",
   () =>
     withTempDir("agent-git-bundle-", async (root) => {
-      const env = {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-        ),
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const git = (cwd: string, ...args: string[]) => {
-        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(0);
-        return result.stdout.trim();
-      };
+      const { env, git } = createGitFixture();
       const origin = path.join(root, "origin");
       const shared = path.join(root, "shared");
       const linked = path.join(root, "linked");
@@ -172,23 +175,7 @@ it.skipIf(process.platform === "win32")(
   "negotiates missing revision roots before shared-clone content commands",
   () =>
     withTempDir("agent-git-commits-", async (root) => {
-      const env = {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-        ),
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const git = (cwd: string, ...args: string[]) => {
-        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(0);
-        return result.stdout.trim();
-      };
+      const { env, git } = createGitFixture();
       const origin = path.join(root, "origin");
       const seed = path.join(root, "seed");
       const originUrl = pathToFileURL(origin).href;
@@ -374,23 +361,7 @@ it.skipIf(process.platform === "win32")(
   "keeps probes local, bounds projection fetches, and preserves shared worktree history",
   () =>
     withTempDir("agent-git-probes-", async (root) => {
-      const env = {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-        ),
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const git = (cwd: string, ...args: string[]) => {
-        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(0);
-        return result.stdout.trim();
-      };
+      const { env, git } = createGitFixture();
       const origin = path.join(root, "origin");
       const clone = path.join(root, "partial");
       git(root, "init", "--initial-branch=main", origin);
