@@ -475,6 +475,60 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("returns from a profile to the filtered Activity list without reloading", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "dark");
+        const feed = page.locator(".activity-feed__main");
+        const search = page.locator(".activity-feed__toolbar .sessions-search__input");
+        await page.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="15d"]').click();
+        await search.fill("design");
+        const list = {
+          pathname: "/activity",
+          routeId: "activity",
+          search: "?time=15d&q=design",
+        } as const;
+        await waitForControlUiRoute(page, list);
+        await feed.evaluate((element) => {
+          element.scrollTop = 110;
+        });
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await expect.poll(offset).toBe(110);
+        const origin = await page.evaluate(() => performance.timeOrigin);
+        const people = page.locator(".activity-feed__people-trigger");
+        await people.click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        expect.soft(await offset()).toBe(0);
+        expect.soft(await back.getAttribute("href")).toBe(list.pathname + list.search);
+        const recent = { includePeople: true, search: "design" };
+        await gateway.deferNext("sessions.list", recent);
+        await back.press("Enter");
+        await people.waitFor();
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+        await waitForControlUiRoute(page, list);
+        await gateway.waitForRequest("sessions.list", { match: recent });
+        await feed.locator(".activity-feed__day + .activity-feed__loading").waitFor();
+        expect(await offset()).toBe(110);
+        await gateway.resolveDeferred(
+          "sessions.list",
+          chatSessionListResponse(fixture(Date.now()).sessions),
+        );
+        await feed.locator('[data-activity-session="agent:scout:labels"]').waitFor();
+        await expect.poll(offset).toBe(110);
+        expect(await search.inputValue()).toBe("design");
+        expect(await people.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.goBack();
+        await back.waitFor();
+        await page.goForward();
+        await waitForControlUiRoute(page, list);
+        await expect.poll(offset).toBe(110);
+      },
+    ));
+
   it.each([null, maya.id])("scrolls from the bottom edge with person filter %s", (personId) =>
     suite.withPage(
       { locale: "en-US", viewport: { width: 1200, height: 600 } },
