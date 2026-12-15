@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
+import { captureGatewayAuthPolicy } from "../gateway/auth-policy.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -1019,18 +1020,25 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeGreaterThanOrEqual(reset);
   });
 
-  function browserSource(requestHost: string, scoped: boolean, grantGeneration = "device") {
+  function deliverySource(requestHost: string | undefined, scoped: boolean, changed = false) {
+    const browserOrigin = requestHost ? { requestHost, origin: "https://ui.example" } : undefined;
+    const policy = captureGatewayAuthPolicy(
+      { gateway: { controlUi: { allowedOrigins: ["https://ui.example"] } } },
+      { role: "operator", authMethod: "token", browserOrigin },
+    );
+    const grantGeneration = changed ? "changed" : policy.grantGeneration;
     return {
       ...gatewaySource,
       snapshot: operatorRecoverySnapshotFixture("owner", grantGeneration, {
         grant: scoped ? grantedSource.snapshot.grant : null,
-        sourceIngress: "control-ui",
+        sourceIngress: requestHost ? "control-ui" : "internal",
+        device: firstDevice,
         authPolicy: {
           generation: "",
           grantGeneration,
           role: "operator",
           authMethod: "token",
-          browserOrigin: { requestHost },
+          browserOrigin,
         },
       }),
     };
@@ -1041,7 +1049,7 @@ describe("cron trigger evaluation", () => {
     { label: "legacy error", direct: undefined, scoped: false, status: "error", armed: true },
     { label: "unknown", direct: undefined, scoped: false, status: "unknown", armed: true },
     { label: "error", direct: true, scoped: true, status: "error", armed: true },
-    { label: "host change", direct: true, scoped: true, status: "ok", armed: false },
+    { label: "client change", direct: true, scoped: true, status: "ok", armed: false },
     { label: "new grant", direct: true, scoped: true, status: "ok", armed: true },
     { label: "inherited", direct: false, scoped: false, status: "ok", armed: true },
     { label: "legacy grant error", direct: undefined, scoped: true, status: "error", armed: true },
@@ -1049,12 +1057,8 @@ describe("cron trigger evaluation", () => {
   ] as const;
   it.each(deliveryCases)("delivery on $label", async ({ label, direct, scoped, status, armed }) => {
     const reset = Date.now() + 3_600_000;
-    const operatorSource = browserSource("first.example", scoped);
-    const renewed = browserSource(
-      "second.example",
-      scoped,
-      label === "new grant" ? "changed" : "device",
-    );
+    const operatorSource = deliverySource(direct ? undefined : "first.example", scoped);
+    const renewed = deliverySource("second.example", scoped, label === "new grant");
     const h = await createHarness({
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob: async ({ job }) => {

@@ -38,12 +38,14 @@ import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 type WatcherSource = NonNullable<CronStoredJob["operatorSource"]>["source"];
 
-function watcherGrantSnapshot({ snapshot }: WatcherSource) {
-  if (!snapshot.authPolicy?.browserOrigin) {
+function watcherGrantSnapshot(source: WatcherSource) {
+  const { snapshot } = source;
+  if (snapshot.sourceIngress === "principal") {
     return snapshot;
   }
-  const { browserOrigin: _browserOrigin, ...authPolicy } = snapshot.authPolicy;
-  return { ...snapshot, authPolicy };
+  const { sourceIngress: _ingress, authPolicy, ...grant } = snapshot;
+  const { browserOrigin: _origin, ...policy } = authPolicy;
+  return { ...grant, authPolicy: { ...policy, grantGeneration: watcherGrantGeneration(source) } };
 }
 
 function watcherGrantGeneration({ snapshot }: WatcherSource) {
