@@ -11,7 +11,8 @@ const WRITER_TURN_BUDGET_MS = 4;
 
 type StoreWriterTask = {
   keys?: ReadonlySet<string>;
-  fn: () => Promise<unknown>;
+  alternatives?: readonly string[];
+  fn: (selected?: string) => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
 };
@@ -151,6 +152,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
     while (queue.pending.length > 0 || active > 0) {
       const blocked = new Set<string>();
       let task: StoreWriterTask | undefined;
+      let selected: string | undefined;
       for (const pending of queue.pending) {
         const keys = pending.keys;
         if (!keys) {
@@ -160,8 +162,11 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           break;
         }
         if (![...keys].some((key) => heldKeys.has(key) || blocked.has(key))) {
-          task = pending;
-          break;
+          selected = pending.alternatives?.find((key) => !heldKeys.has(key) && !blocked.has(key));
+          if (!pending.alternatives || selected !== undefined) {
+            task = pending;
+            break;
+          }
         }
         for (const key of keys) {
           blocked.add(key);
@@ -186,7 +191,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         await task.fn().then(task.resolve, task.reject);
         continue;
       }
-      const keys = task.keys;
+      const keys = selected === undefined ? task.keys : new Set([...task.keys, selected]);
       for (const key of keys) {
         heldKeys.add(key);
       }
@@ -198,7 +203,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         active--;
         queue.wake?.();
       };
-      void task.fn().then(
+      void task.fn(selected).then(
         (value) => {
           finish();
           task.resolve(value);
@@ -225,6 +230,7 @@ export async function runQueuedStoreWrite<T>(params: {
   reentrant?: boolean;
   timing?: StoreWriterTiming;
   keys?: readonly string[];
+  resource?: { alternatives: readonly string[]; acquire(key: string): void };
   signal?: AbortSignal;
 }): Promise<T> {
   if (!params.storePath || typeof params.storePath !== "string") {
@@ -236,6 +242,9 @@ export async function runQueuedStoreWrite<T>(params: {
   }
   params.signal?.throwIfAborted();
   const keys = params.keys?.length ? new Set(params.keys) : undefined;
+  if (params.resource && (!keys || !params.resource.alternatives.length || params.reentrant)) {
+    throw new Error("A pooled writer requires non-reentrant keyed admission");
+  }
   if (params.reentrant === true && isActiveStoreWriter(params.queues, params.storePath, keys)) {
     if (params.timing) {
       params.timing.reentrant = true;
@@ -269,15 +278,21 @@ export async function runQueuedStoreWrite<T>(params: {
     };
     const task: StoreWriterTask = {
       keys,
-      fn: async () => {
+      alternatives: params.resource?.alternatives.slice(),
+      fn: async (selected) => {
         detach();
         return await runInAsyncContext(
           runActiveStoreWriter,
           params.queues,
           params.storePath,
-          params.fn,
+          () => {
+            if (selected !== undefined) {
+              params.resource!.acquire(selected);
+            }
+            return params.fn();
+          },
           params.timing,
-          keys,
+          selected === undefined ? keys : new Set([...(keys ?? []), selected]),
         );
       },
       resolve: (value) => resolve(value as T),

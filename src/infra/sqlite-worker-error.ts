@@ -18,6 +18,8 @@ export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
     },
 );
 
+export class OptionalSessionPeerCapacityError extends Error {}
+
 export class SqliteWorkerError extends Error {
   constructor(
     message: string,

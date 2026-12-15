@@ -15,7 +15,8 @@ export type AgentDatabaseGenerationClaim = {
 };
 
 export type PostgresSessionLane = {
-  index: 0 | 1;
+  readonly index: 0 | 1 | undefined;
+  acquire(selected: 0 | 1): void;
   assertCurrent(): void;
   release(): void;
 };

@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.transcript.js";
+import { createSessionWorkerExecutionSource } from "../../config/sessions/session-worker-execution-source.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
@@ -9,10 +12,16 @@ import {
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import type { createSqliteWorkerLifecycle } from "../../infra/sqlite-worker-broker-lifecycle.js";
+import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
+import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 
 async function withObserver<T>(read: (db: Client) => Promise<T>): Promise<T> {
@@ -25,12 +34,50 @@ async function withObserver<T>(read: (db: Client) => Promise<T>): Promise<T> {
   }
 }
 
+function prepareWindow() {
+  return withEngineStoreAdmission(() => {
+    const agent = openOpenClawAgentDatabase({ agentId: "main" });
+    const namespace = getPostgresPhysicalFacts(agent.db)?.namespace;
+    if (!namespace || !/^[a-z0-9_]+$/.test(namespace) || !isPostgresSqlConnection(agent.db)) {
+      throw new Error("Expected an admitted PostgreSQL test store");
+    }
+    const sessionId = randomUUID();
+    const scope = {
+      storePath: agent.path,
+      agentId: "main",
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
+    };
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: 1, lifecycleRevision: "current" });
+    return { scope, schema: `"${namespace}"`, lockKey: String(agent.db.advisoryLockKey) };
+  });
+}
+
+function messageCount(target: ReturnType<typeof prepareWindow>) {
+  return withObserver(async (db) =>
+    Number(
+      (
+        await db.query<{ n: string }>(
+          `SELECT count(*) AS n FROM ${target.schema}.transcript_event_identities
+         WHERE session_id = $1 AND event_type = 'message'`,
+          [target.scope.sessionId],
+        )
+      ).rows[0]!.n,
+    ),
+  );
+}
+
 describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", () => {
   useMixedAgentPair("postgres", "postgres");
 
-  it.each(["different", "same"] as const)(
-    "orders writes to %s sessions around a held window row",
-    async (mode) => {
+  it.each([
+    ["different", "persistence"],
+    ["same", "persistence"],
+    ["different", "inject-target"],
+    ["same", "inject-target"],
+  ] as const)(
+    "orders writes to %s sessions around a held window row via %s",
+    async (mode, entrypoint) => {
       const { storePath, namespace } = withEngineStoreAdmission(() => {
         const agent = openOpenClawAgentDatabase({ agentId: "main" });
         return { storePath: agent.path, namespace: getPostgresPhysicalFacts(agent.db)?.namespace };
@@ -44,6 +91,20 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
         sessionKey: `agent:main:${sessionId}`,
       }));
       const send = async (index: number, message: string) => {
+        if (entrypoint === "inject-target") {
+          const result = await injectGatewayAssistantMessage(
+            {
+              getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }),
+              broadcast: () => {},
+              nodeSendToSession: () => {},
+            },
+            { sessionKey: sessions[index]!.sessionKey, message },
+          );
+          if (!result.ok) {
+            throw new Error(result.error.message);
+          }
+          return result.value.messageId;
+        }
         const result = await appendInjectedAssistantMessageToTranscript({
           ...sessions[index]!,
           message,
@@ -155,39 +216,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
     60_000,
   );
 
-  function prepareWindow() {
-    return withEngineStoreAdmission(() => {
-      const agent = openOpenClawAgentDatabase({ agentId: "main" });
-      const namespace = getPostgresPhysicalFacts(agent.db)?.namespace;
-      if (!namespace || !/^[a-z0-9_]+$/.test(namespace) || !isPostgresSqlConnection(agent.db)) {
-        throw new Error("Expected an admitted PostgreSQL test store");
-      }
-      const sessionId = randomUUID();
-      const scope = {
-        storePath: agent.path,
-        agentId: "main",
-        sessionId,
-        sessionKey: `agent:main:${sessionId}`,
-      };
-      replaceSessionEntrySync(scope, { sessionId, updatedAt: 1, lifecycleRevision: "current" });
-      return { scope, schema: `"${namespace}"`, lockKey: String(agent.db.advisoryLockKey) };
-    });
-  }
-
-  function messageCount(target: ReturnType<typeof prepareWindow>) {
-    return withObserver(async (db) =>
-      Number(
-        (
-          await db.query<{ n: string }>(
-            `SELECT count(*) AS n FROM ${target.schema}.transcript_event_identities
-         WHERE session_id = $1 AND event_type = 'message'`,
-            [target.scope.sessionId],
-          )
-        ).rows[0]!.n,
-      ),
-    );
-  }
-
   it("rejects a stale lifecycle and does not publish a late PostgreSQL rollback", async () => {
     const target = prepareWindow();
     let published = 0;
@@ -225,7 +253,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
     expect(published).toBe(2);
   }, 60_000);
 
-  it("keeps reads available and excludes writers under the store maintenance lock", async () => {
+  it("keeps reads available and excludes writers under the store maintenance lock", async ({
+    annotate,
+  }) => {
     const left = prepareWindow();
     const right = prepareWindow();
     expect(left.lockKey).toBe(right.lockKey);
@@ -248,22 +278,47 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
           [left.lockKey],
         )
       ).rows[0]!.pid;
-      writes.push(send(left), send(right));
-      await expect
-        .poll(
-          () =>
-            withObserver(
-              async (db) =>
-                (
-                  await db.query(
-                    "SELECT pid FROM pg_stat_activity WHERE wait_event = 'advisory' AND $1 = ANY(pg_blocking_pids(pid))",
-                    [pid],
-                  )
-                ).rowCount,
-            ),
-          { timeout: 10_000 },
-        )
-        .toBeGreaterThan(0);
+      const waiters = () =>
+        withObserver(async (db) =>
+          (
+            await db.query<{ pid: number }>(
+              "SELECT pid FROM pg_stat_activity WHERE wait_event='advisory' AND $1=ANY(pg_blocking_pids(pid)) ORDER BY pid",
+              [pid],
+            )
+          ).rows.map((r) => r.pid),
+        );
+      writes.push(send(left));
+      await expect.poll(waiters, { timeout: 10_000 }).toHaveLength(1);
+      const [leftPid] = await waiters();
+      await annotate(
+        JSON.stringify({
+          finding: "Q3",
+          phase: "only-first-submitted",
+          maintenance: pid,
+          confirmedWaiters: [leftPid],
+        }),
+      );
+      writes.push(send(right));
+      await expect.poll(waiters, { timeout: 10_000 }).toHaveLength(2);
+      const both = await waiters();
+      expect(both).toContain(leftPid);
+      expect(both.filter((p) => p !== leftPid)).toHaveLength(1);
+      const managed = await loadTranscriptEvents(right.scope);
+      expect(managed.filter((event) => isRecord(event) && event.type === "message")).toHaveLength(
+        1,
+      );
+      expect(await waiters()).toEqual(both);
+      await annotate(
+        JSON.stringify({
+          finding: "Q3",
+          maintenance: pid,
+          left: leftPid,
+          right: both.find((p) => p !== leftPid),
+          managedMessages: managed.filter((event) => isRecord(event) && event.type === "message")
+            .length,
+          heldCounts: [await messageCount(left), await messageCount(right)],
+        }),
+      );
       expect(await messageCount(left)).toBe(1);
       expect(await messageCount(right)).toBe(1);
     } finally {
@@ -361,5 +416,380 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
     for (const [index, target] of targets.entries()) {
       expect(await messageCount(target)).toBe((await writes[index]!).ok ? 2 : 1);
     }
+  }, 60_000);
+});
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it("uses the healthy primary exactly once when optional slot acquisition reports capacity", async ({
+    annotate,
+  }) => {
+    const target = prepareWindow();
+    const execution = captureOpenClawAgentDatabaseExecution({
+      agentId: "main",
+      path: target.scope.storePath,
+    });
+    const terminal: unknown[] = [];
+    const unlisten = execution.onTerminal((e) => terminal.push(e));
+    let refused = 0;
+    let published = 0;
+    using brokerObservation = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+    try {
+      await execution.prepare(
+        createSessionWorkerExecutionSource(
+          () => execution.assertCurrent(),
+          "fixture execution retired",
+        ),
+      );
+      const generation = execution.captureGenerationClaim();
+      generation.assertCurrent();
+      const broker = brokerObservation.mock.contexts.at(-1);
+      if (!(broker instanceof SqliteWorkerBroker)) {
+        throw new Error("Expected the primary's actual broker");
+      }
+      const lifecycle = Reflect.get(broker, "lifecycle") as ReturnType<
+        typeof createSqliteWorkerLifecycle
+      >;
+      const acquire = lifecycle.acquireSlot;
+      using _ = vi.spyOn(lifecycle, "acquireSlot").mockImplementation(async (...args) => {
+        if (args[0].sessionPeerOf) {
+          refused++;
+          throw new SqliteWorkerError("Synthetic optional slot capacity", "overloaded");
+        }
+        return acquire(...args);
+      });
+      const sent = await appendInjectedAssistantMessageToTranscript({
+        ...target.scope,
+        message: "single primary receipt",
+        onMessageCommitted: () => {
+          published++;
+        },
+      });
+      expect(refused).toBe(1);
+      expect(sent.ok, sent.error).toBe(true);
+      expect(sent.messageId).toBeTruthy();
+      const saved = await withObserver(
+        async (db) =>
+          (
+            await db.query(
+              `SELECT event_id FROM ${target.schema}.transcript_event_identities WHERE session_id=$1 AND event_type='message'`,
+              [target.scope.sessionId],
+            )
+          ).rows,
+      );
+      expect(saved).toEqual([{ event_id: sent.messageId }]);
+      expect(published).toBe(1);
+      generation.assertCurrent();
+      expect(execution.captureGenerationClaim().incarnation).toBe(generation.incarnation);
+      expect(terminal).toEqual([]);
+      await annotate(
+        JSON.stringify({
+          finding: "Q1",
+          simulatedRefusals: refused,
+          published,
+          terminalNotifications: terminal.length,
+          primaryIncarnation: generation.incarnation,
+          returnedId: sent.messageId,
+          stored: saved,
+        }),
+      );
+    } finally {
+      unlisten();
+      await execution.release();
+    }
+  }, 60_000);
+
+  it("leaves a native lane for B while A's successor is logically queued", async ({ annotate }) => {
+    const left = prepareWindow(),
+      right = prepareWindow();
+    const send = (t: typeof left, message: string) =>
+      appendInjectedAssistantMessageToTranscript({ ...t.scope, message });
+    for (const t of [left, right]) {
+      expect((await send(t, "seed")).ok).toBe(true);
+    }
+    const gate = new Client({ connectionString: mixedAgentConnection });
+    await gate.connect();
+    const tasks: ReturnType<typeof send>[] = [];
+    try {
+      await gate.query("BEGIN");
+      const pid = (
+        await gate.query<{ p: number }>(
+          `SELECT pg_backend_pid() AS p FROM ${left.schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+          [left.scope.sessionId],
+        )
+      ).rows[0]!.p;
+      tasks.push(send(left, "first A"));
+      await expect
+        .poll(
+          () =>
+            withObserver(
+              async (db) =>
+                (
+                  await db.query(
+                    "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                    [pid],
+                  )
+                ).rowCount,
+            ),
+          { timeout: 10_000 },
+        )
+        .toBe(1);
+      tasks.push(send(left, "next A"));
+      await expect
+        .poll(
+          () =>
+            agentDatabaseWriteAdmissionState.queues
+              .get(left.scope.storePath)
+              ?.pending.some((t) => t.keys?.has(`pg-session-id:${left.scope.sessionId}`)),
+          { timeout: 8_000 },
+        )
+        .toBe(true);
+      tasks.push(send(right, "independent B"));
+      await expect.poll(() => messageCount(right), { timeout: 8_000 }).toBe(2);
+      const b = await tasks[2]!;
+      expect(b.ok, b.error).toBe(true);
+      expect(
+        await withObserver(
+          async (db) =>
+            (
+              await db.query(
+                `SELECT event_id FROM ${right.schema}.transcript_event_identities WHERE session_id=$1 AND seq=2`,
+                [right.scope.sessionId],
+              )
+            ).rows,
+        ),
+      ).toEqual([{ event_id: b.messageId }]);
+      expect(await messageCount(left)).toBe(1);
+      await annotate(
+        JSON.stringify({
+          finding: "Q2",
+          phase: "B-committed-before-release",
+          b: b.messageId,
+          aRows: await messageCount(left),
+        }),
+      );
+    } finally {
+      try {
+        await gate.query("ROLLBACK");
+      } finally {
+        await gate.end();
+        await Promise.allSettled(tasks);
+      }
+    }
+    const [first, next] = await Promise.all(tasks);
+    await annotate(
+      JSON.stringify({
+        finding: "Q2",
+        phase: "FIFO",
+        first: first!.messageId,
+        next: next!.messageId,
+      }),
+    );
+    expect(
+      await withObserver(
+        async (db) =>
+          (
+            await db.query(
+              `SELECT event_id FROM ${left.schema}.transcript_event_identities WHERE session_id=$1 AND seq>=2 ORDER BY seq`,
+              [left.scope.sessionId],
+            )
+          ).rows,
+      ),
+    ).toEqual([{ event_id: first!.messageId }, { event_id: next!.messageId }]);
+  }, 60_000);
+
+  it("publishes a granted COMMIT only after durable settlement and joins it on close", async ({
+    annotate,
+  }) => {
+    const a = prepareWindow(),
+      b = prepareWindow();
+    const sent = (t: typeof a, message: string, callback?: (id: string) => void) =>
+      appendInjectedAssistantMessageToTranscript({
+        ...t.scope,
+        message,
+        onMessageCommitted: callback ? (m) => callback(m.messageId) : undefined,
+      });
+    for (const t of [a, b]) {
+      expect((await sent(t, "seed")).ok).toBe(true);
+    }
+    const grants: unknown[] = [];
+    const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
+    using _ = vi
+      .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
+      .mockImplementation((handler, attachment, prepare) =>
+        createAdmission(
+          (request, grant) =>
+            handler(request, (beforeRelease) => {
+              const granted = grant(beforeRelease);
+              if (
+                granted &&
+                request.stage === "commit" &&
+                isRecord(request.facts) &&
+                isRecord(request.facts.publication) &&
+                request.facts.publication.kind === "session-entry-patch-committed"
+              ) {
+                grants.push(request.facts.publication.transferId);
+              }
+              return granted;
+            }),
+          attachment,
+          prepare,
+        ),
+      );
+    const publications: string[] = [];
+    let close: Promise<boolean> | undefined,
+      closed = false,
+      done = false;
+    let write: ReturnType<typeof sent> | undefined;
+    const lock = new Client({ connectionString: mixedAgentConnection });
+    await lock.connect();
+    try {
+      await lock.query(
+        `CREATE FUNCTION ${a.schema}.hold_fixture_commit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN PERFORM pg_advisory_xact_lock(81301,17); RETURN NEW; END$$`,
+      );
+      await lock.query(
+        `CREATE CONSTRAINT TRIGGER hold_fixture_commit AFTER UPDATE ON ${a.schema}.session_windows DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.session_id='${a.scope.sessionId}') EXECUTE FUNCTION ${a.schema}.hold_fixture_commit()`,
+      );
+      await lock.query("BEGIN");
+      const pid = (
+        await lock.query<{ pid: number }>(
+          "SELECT pg_backend_pid() AS pid,pg_advisory_xact_lock(81301,17)",
+        )
+      ).rows[0]!.pid;
+      const insideCommit = () =>
+        withObserver(async (db) =>
+          (
+            await db.query<{ pid: number }>(
+              "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND wait_event='advisory' AND upper(trim(query))='COMMIT'",
+              [pid],
+            )
+          ).rows.map((r) => r.pid),
+        );
+      const rowBackend = await withObserver(async (rowGate) => {
+        await rowGate.query("BEGIN");
+        const rowPid = (
+          await rowGate.query<{ pid: number }>(
+            `SELECT pg_backend_pid() AS pid FROM ${a.schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+            [a.scope.sessionId],
+          )
+        ).rows[0]!.pid;
+        write = sent(a, "held commit", (id) => publications.push(id));
+        void write.then(
+          () => {
+            done = true;
+          },
+          () => {
+            done = true;
+          },
+        );
+
+        const rowWait = () =>
+          withObserver(async (db) =>
+            (
+              await db.query<{ pid: number }>(
+                "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                [rowPid],
+              )
+            ).rows.map((r) => r.pid),
+          );
+        await expect.poll(rowWait, { timeout: 10_000 }).toHaveLength(1);
+        const [observed] = await rowWait();
+        expect(await insideCommit()).toEqual([]);
+        expect(grants).toHaveLength(0);
+        expect(publications).toHaveLength(0);
+        await annotate(
+          JSON.stringify({
+            finding: "Q4",
+            phase: "row-wait-not-COMMIT",
+            backend: observed,
+            grants: grants.length,
+            publications: publications.length,
+          }),
+        );
+        await rowGate.query("ROLLBACK");
+        return observed;
+      });
+      await expect.poll(insideCommit, { timeout: 10_000 }).toHaveLength(1);
+      const backend = await insideCommit();
+      expect(backend).toEqual([rowBackend]);
+      expect(grants).toHaveLength(1);
+      expect(grants[0]).toBeDefined();
+      const other = await sent(b, "independent settlement");
+      expect(other.ok, other.error).toBe(true);
+      expect(grants).toHaveLength(2);
+      expect(
+        await withObserver(
+          async (db) =>
+            (
+              await db.query(
+                `SELECT event_id FROM ${b.schema}.transcript_event_identities WHERE session_id=$1 AND seq=2`,
+                [b.scope.sessionId],
+              )
+            ).rows,
+        ),
+      ).toEqual([{ event_id: other.messageId }]);
+      close = closeOpenClawAgentDatabaseByPathAsync(a.scope.storePath, "main");
+      void close.then(
+        () => {
+          closed = true;
+        },
+        () => {
+          closed = true;
+        },
+      );
+      await expect
+        .poll(() => isAgentDatabaseClosing({ path: a.scope.storePath, agentId: "main" }), {
+          timeout: 5_000,
+        })
+        .toBe(true);
+      expect(await insideCommit()).toEqual(backend);
+      expect(await messageCount(a)).toBe(1);
+      expect(publications).toEqual([]);
+      expect(done).toBe(false);
+      expect(closed).toBe(false);
+      await annotate(
+        JSON.stringify({
+          finding: "Q4",
+          phase: "granted-COMMIT-pending",
+          transfer: grants[0],
+          backend,
+          other: other.messageId,
+          heldPublications: publications.length,
+          closed,
+        }),
+      );
+    } finally {
+      try {
+        await lock.query("ROLLBACK");
+      } finally {
+        await lock.end();
+        await Promise.allSettled([write, close]);
+      }
+    }
+    const r = await write;
+    expect(r?.ok, r?.error).toBe(true);
+    expect(await close).toBe(true);
+    expect(publications).toEqual([r!.messageId]);
+    await annotate(
+      JSON.stringify({
+        finding: "Q4",
+        phase: "settled",
+        returnedId: r!.messageId,
+        publications,
+        closeReceipt: await close,
+      }),
+    );
+    expect(
+      await withObserver(
+        async (db) =>
+          (
+            await db.query(
+              `SELECT event_id FROM ${a.schema}.transcript_event_identities WHERE session_id=$1 AND seq=2`,
+              [a.scope.sessionId],
+            )
+          ).rows,
+      ),
+    ).toEqual([{ event_id: r!.messageId }]);
   }, 60_000);
 });

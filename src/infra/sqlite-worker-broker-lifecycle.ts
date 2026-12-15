@@ -141,6 +141,12 @@ export function createSqliteWorkerLifecycle({
       !borrowedGenerationSlot &&
       (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
     ) {
+      if (
+        excluded &&
+        (!shareWorkers || !available.some((slot) => !slot.current && !slot.pendingOpens))
+      ) {
+        throw new SqliteWorkerError("Optional writer slot is busy", "overloaded");
+      }
       if (!available.length || !shareWorkers) {
         const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
         if (retiring.length > 0) {

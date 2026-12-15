@@ -267,6 +267,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
+  targetReadKeys?: readonly string[],
 ): Promise<T> {
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
@@ -300,9 +301,9 @@ async function runAgentDatabasePathWriteAdmission<T>(
     };
     const lane = sessionAppend?.lane;
     const keys =
-      lane && sessionAppend
+      targetReadKeys ??
+      (lane && sessionAppend
         ? [
-            `pg-session-lane:${lane.index}`,
             `pg-session-id:${sessionAppend.sessionId}`,
             `pg-session-key:${sessionAppend.sessionKey.toLowerCase()}`,
           ]
@@ -310,7 +311,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           ? getDatabaseEngineInput("agent")
             ? ["transcript", "pg-session-lane:0", "pg-session-lane:1"]
             : ["transcript"]
-          : undefined;
+          : undefined);
     observeBlockingWriter(storePath, observed);
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
@@ -320,7 +321,13 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           keys,
-          reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
+          resource: lane
+            ? {
+                alternatives: ["pg-session-lane:0", "pg-session-lane:1"],
+                acquire: (key) => lane.acquire(key === "pg-session-lane:0" ? 0 : 1),
+              }
+            : undefined,
+          reentrant: !lane && reentrant && !admission.queues.get(storePath)?.holder?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= new Set());
@@ -508,6 +515,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
   options: readonly (OpenClawAgentDatabaseOptions & { readIdentity?: DatabasePathIdentity })[],
   run: () => Promise<T> | T,
   signal?: AbortSignal,
+  appendTarget?: { path: string; sessionKey: string } & (
+    | { kind: "identify" }
+    | { kind: "consume"; sessionId: string }
+  ),
 ): Promise<T> {
   signal?.throwIfAborted();
   const requested = new Map(
@@ -558,6 +569,19 @@ export async function runOpenClawAgentWriteAdmissions<T>(
       selected = physical;
     }
     const paths = [...selected.keys()].toSorted();
+    const targetReadKeys =
+      appendTarget &&
+      getDatabaseEngineInput("agent") &&
+      paths.length === 1 &&
+      !inherited.length &&
+      paths[0] === appendTarget.path
+        ? [
+            "transcript",
+            "board",
+            ...(appendTarget.kind === "consume" ? [`pg-session-id:${appendTarget.sessionId}`] : []),
+            `pg-session-key:${appendTarget.sessionKey.toLowerCase()}`,
+          ]
+        : undefined;
     const conflicting = paths.find(
       (pathname) =>
         inherited.includes(pathname) &&
@@ -604,6 +628,8 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                     undefined,
                     false,
                     captured.get(pathname),
+                    undefined,
+                    targetReadKeys,
                   );
                 }
                 if (option.readIdentity.canonicalPath !== pathname) {
@@ -614,6 +640,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   queues: admission.queues,
                   storePath: pathname,
                   label: "agent database ordered read admission",
+                  keys: targetReadKeys,
                   reentrant: true,
                   fn: next,
                   timing,

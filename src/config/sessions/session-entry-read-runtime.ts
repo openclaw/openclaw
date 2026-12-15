@@ -382,6 +382,7 @@ export async function withSessionEntriesFromStoresInWorker<T>(
   });
   if (options?.ordered && !capturedInputs.some((input) => captureMemoryExactSessionReader(input))) {
     return withOrderedSessionEntriesInWorker(capturedInputs, consume, {
+      appendTargetRead: options.ordered === "append-target",
       readStore: (input, read) =>
         withSessionStoreReaderInWorker(input, read, {
           lane: sessionStoreLane,

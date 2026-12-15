@@ -56,6 +56,7 @@ import {
   type SqliteWorkerStore,
 } from "./sqlite-worker-contract.js";
 import { readSqliteDatabaseAdmissionDeadline } from "./sqlite-worker-database-admission-relay.js";
+import { isSqliteWorkerError, OptionalSessionPeerCapacityError } from "./sqlite-worker-error.js";
 import { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
 import type { SqliteWorkerAdmissionFactory } from "./sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
@@ -132,6 +133,13 @@ export class SqliteWorkerBroker {
     if (this.draining) {
       return Promise.reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
     }
+    if (custody.sessionPeerOf && this.clients.size >= MAX_STORES) {
+      return Promise.reject(
+        new OptionalSessionPeerCapacityError(
+          "Optional writer has no free store client before open dispatch",
+        ),
+      );
+    }
     const client = {};
     let reserved: boolean;
     let snapshot: PreparedSqliteWorkerOpen;
@@ -175,6 +183,12 @@ export class SqliteWorkerBroker {
           preparation = await prepareSqliteWorkerDatabaseAdmission(snapshot);
           return { readIdentities: new Map([[snapshot.databasePath, preparation.identity]]) };
         },
+        custody.sessionPeerOf
+          ? () =>
+              new OptionalSessionPeerCapacityError(
+                "Optional writer has no open input capacity before dispatch",
+              )
+          : undefined,
       )
       .catch((error: unknown) => {
         this.clients.delete(client);
@@ -277,12 +291,27 @@ export class SqliteWorkerBroker {
       actor.references += 1;
       resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
     } else {
-      const slot = await this.lifecycle.acquireSlot(
-        options,
-        { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
-        (replySlot) => this.createReplyOwner(replySlot),
-        parent?.actor.slot,
-      );
+      let slot: Slot;
+      try {
+        slot = await this.lifecycle.acquireSlot(
+          options,
+          { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
+          (replySlot) => this.createReplyOwner(replySlot),
+          parent?.actor.slot,
+        );
+      } catch (error) {
+        if (!parent || !isSqliteWorkerError(error, "overloaded")) {
+          throw error;
+        }
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
+        assertStateAccess();
+        assertParent();
+        throw new OptionalSessionPeerCapacityError(
+          "Optional writer has no capacity before open dispatch",
+          { cause: error },
+        );
+      }
       try {
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
@@ -475,6 +504,8 @@ export class SqliteWorkerBroker {
       pool.some(
         (slot) =>
           slot !== primary.actor.slot &&
+          !slot.current &&
+          !slot.pendingOpens &&
           !slot.custody.retired &&
           !slot.failed &&
           slot.runtimeGeneration === primary.actor.slot.runtimeGeneration,

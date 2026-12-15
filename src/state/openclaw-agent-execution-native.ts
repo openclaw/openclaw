@@ -10,6 +10,7 @@ import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import { OptionalSessionPeerCapacityError } from "../infra/sqlite-worker-error.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   bindSqliteWorkerExecutionAuthority,
@@ -84,7 +85,7 @@ export function createAgentDatabaseNativeGeneration(
   purpose?: "startup" | "shutdown-checkpoint",
   observePreparedIntegrity?: () => void,
   initialIdentity?: DatabasePathIdentity,
-  sessionPeerOf?: Store,
+  peerParent?: { store: Store; declined?: OptionalSessionPeerCapacityError },
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
@@ -113,8 +114,8 @@ export function createAgentDatabaseNativeGeneration(
   };
   const lifetime = new AgentDatabaseExecutionLifetime();
   let sessionPeer: AgentDatabaseNativeGeneration | undefined;
+  let peerRequest: { store: Store; declined?: OptionalSessionPeerCapacityError } | undefined;
   let preparingPeer: Promise<void> | undefined;
-  const laneUse = [0, 0];
   const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
   let openedStore: Store | undefined;
@@ -472,7 +473,7 @@ export function createAgentDatabaseNativeGeneration(
             },
             {
               startupPreparation,
-              sessionPeerOf,
+              sessionPeerOf: peerParent?.store,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,
@@ -527,6 +528,17 @@ export function createAgentDatabaseNativeGeneration(
         }
       })()
         .catch(async (error: unknown) => {
+          if (
+            peerParent &&
+            error instanceof OptionalSessionPeerCapacityError &&
+            !openedStore &&
+            !nativeIdentity &&
+            !lease &&
+            !nativeStopped
+          ) {
+            peerParent.declined = error;
+            throw error;
+          }
           openingFailure =
             error instanceof AgentDatabaseSchemaAdmissionChangedError ||
             (closedOpeningRefusal !== undefined && error === closedOpeningRefusal)
@@ -636,7 +648,7 @@ export function createAgentDatabaseNativeGeneration(
       finishPreparation?.();
     }
     if (
-      !sessionPeerOf &&
+      !peerParent &&
       source.sessionAppend &&
       createIfMissing &&
       nativeIdentity &&
@@ -646,6 +658,7 @@ export function createAgentDatabaseNativeGeneration(
       (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
     ) {
       if (!sessionPeer) {
+        peerRequest = { store: preparedStore };
         sessionPeer = createAgentDatabaseNativeGeneration(
           agentId,
           pathname,
@@ -662,7 +675,7 @@ export function createAgentDatabaseNativeGeneration(
           undefined,
           observePreparedIntegrity,
           initialIdentity,
-          preparedStore,
+          peerRequest,
         );
       }
       if (!sessionPeer.isPrepared()) {
@@ -671,6 +684,16 @@ export function createAgentDatabaseNativeGeneration(
           .then(() => {}));
         try {
           await prepare;
+        } catch (error) {
+          if (
+            !(error instanceof OptionalSessionPeerCapacityError) ||
+            error !== peerRequest?.declined
+          ) {
+            throw error;
+          }
+          assertOperationCurrent();
+          sessionPeer = undefined;
+          peerRequest = undefined;
         } finally {
           if (preparingPeer === prepare) {
             preparingPeer = undefined;
@@ -680,7 +703,7 @@ export function createAgentDatabaseNativeGeneration(
     }
     const lane = source.sessionAppend?.lane;
     lane?.assertCurrent();
-    if (lane?.index === 1 && !sessionPeerOf && !createIfMissing) {
+    if (lane?.index === 1 && !peerParent && !createIfMissing) {
       const peer = sessionPeer;
       if (!peer?.isPrepared()) {
         throw new Error("Prepared session writer peer is unavailable");
@@ -716,21 +739,27 @@ export function createAgentDatabaseNativeGeneration(
       if (!sessionPeer?.isPrepared() || closing || preparingPeer) {
         return undefined;
       }
-      const index = laneUse[0]! <= laneUse[1]! ? 0 : 1;
-      laneUse[index]!++;
+      let index: 0 | 1 | undefined;
       let held = true;
+      const current = () => {
+        if (!held) {
+          throw new Error("Session writer lane is no longer held");
+        }
+        assertCurrent();
+      };
       return {
-        index,
-        assertCurrent() {
-          if (!held) {
-            throw new Error("Session writer lane is no longer held");
-          }
-          assertCurrent();
+        get index() {
+          return index;
         },
-        release() {
-          if (held) {
-            laneUse[index]!--;
+        acquire(selected) {
+          current();
+          if (index !== undefined) {
+            throw new Error("Session writer lane is already held");
           }
+          index = selected;
+        },
+        assertCurrent: current,
+        release() {
           held = false;
         },
       };
