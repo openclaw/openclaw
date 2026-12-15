@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { isAbsolute } from "node:path";
 import {
+  gitCoauthorOrganizationPolicy,
   normalizeGitCoauthorIdentity,
   OCE_GIT_COAUTHOR_POLICY,
   type GitCoauthorIdentity,
@@ -64,13 +65,13 @@ export function disposeGatewayDelegationCredentials(): void {
 
 export type GatewayDelegation = Readonly<{
   identity: DelegatedUserIdentity;
-  gitCoauthor?: Readonly<GitCoauthorIdentity>;
+  accountProfile?: Readonly<GitCoauthorIdentity>;
   scopes: readonly string[];
   credentialFile: string;
   isCurrent: () => boolean;
 }>;
 
-function verifyGitCoauthor(
+function verifyAccountProfile(
   assertion: string | string[] | undefined,
   subject: string,
   key: string,
@@ -137,14 +138,14 @@ export function authorizeGatewayDelegation(
   }
   const generation = owner.generation;
   const identity: DelegatedUserIdentity = { authority: delegatedProfileAuthority, subject: user };
-  const gitCoauthor = verifyGitCoauthor(
-    req.headers["x-occ-git-coauthor-assertion"],
-    user,
-    owner.value,
-  );
+  const mapping = config.gitCoauthor;
+  const accountProfile =
+    mapping && gitCoauthorOrganizationPolicy(config.userHeader, mapping) === OCE_GIT_COAUTHOR_POLICY
+      ? verifyAccountProfile(req.headers["x-occ-git-coauthor-assertion"], user, owner.value)
+      : undefined;
   return Object.freeze({
     identity,
-    ...(gitCoauthor ? { gitCoauthor: Object.freeze(gitCoauthor) } : {}),
+    ...(accountProfile ? { accountProfile: Object.freeze(accountProfile) } : {}),
     scopes: Object.freeze([scope]),
     credentialFile: delegation.credentialFile,
     isCurrent: () => owner.generation === generation && owner.value !== undefined,

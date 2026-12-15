@@ -102,6 +102,7 @@ const enProfile = {
       linkedEmails: identity.linkedEmails,
       linkedEmailsDescription:
         "Used for sign-in and profile linking. Commit credit can use a different address.",
+      ssoEmail: "SSO email",
       attribution: identity.attribution,
       githubAccount: "GitHub sign-in",
       githubAccountDescription:

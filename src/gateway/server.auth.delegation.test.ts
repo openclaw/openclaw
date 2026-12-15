@@ -249,29 +249,27 @@ test("delegated browsers retain profile identity and enforce scopes and current 
         );
         expect(delegatedBootstrap).toMatchObject({ status: 200, cookies: [] });
         expect(JSON.parse(delegatedBootstrap.body).pluginFrameGrants).toEqual([]);
-        const payload = Buffer.from(JSON.stringify(["José 山田", "jose@example.test"])).toString(
-          "base64url",
-        );
         const policy = "oce-git-coauthor:v1";
-        const signature = createHmac("sha256", Buffer.from(key, "hex"))
-          .update(
-            JSON.stringify([
-              policy,
-              headers("a", "operator.sessions.write")["x-occ-identity"],
-              payload,
-            ]),
-          )
-          .digest("hex");
-        const reconnect = await connect(
-          "a",
-          "operator.sessions.write",
-          key,
-          undefined,
-          `v1.${payload}.${signature}`,
-        );
-        expect(
-          (await rpcReq<UsersSelfResult>(reconnect.ws, "users.self", {})).payload?.profile.id,
-        ).toBe(profileId);
+        const connectWithAccount = (subject: string, name: string, email: string) => {
+          const scope = "operator.sessions.write";
+          const payload = Buffer.from(JSON.stringify([name, email])).toString("base64url");
+          const signature = createHmac("sha256", Buffer.from(key, "hex"))
+            .update(JSON.stringify([policy, headers(subject, scope)["x-occ-identity"], payload]))
+            .digest("hex");
+          return connect(subject, scope, key, undefined, `v1.${payload}.${signature}`);
+        };
+        const readSelfProfile = async (ws: WebSocket) => {
+          const result = await rpcReq<UsersSelfResult>(ws, "users.self", {});
+          expect(result.ok, JSON.stringify(result.error)).toBe(true);
+          return result.payload!.profile;
+        };
+        const reconnect = await connectWithAccount("a", "José 山田", "jose@example.test");
+        expect(await readSelfProfile(reconnect.ws)).toMatchObject({
+          id: profileId,
+          displayName: "José 山田",
+          ssoEmail: "jose@example.test",
+          emails: [],
+        });
         expect(
           await rpcReq(reconnect.ws, "users.prefs.get", { keys: ["git.coauthor.organization"] }),
         ).toMatchObject({
@@ -286,6 +284,44 @@ test("delegated browsers retain profile identity and enforce scopes and current 
             },
           },
         });
+        const rosterAfterImport = await rpcReq<UsersListResult>(admin.ws, "users.list", {});
+        expect(rosterAfterImport.ok).toBe(true);
+        expect(
+          rosterAfterImport.payload?.profiles.find(({ id }) => id === profileId),
+        ).toMatchObject({
+          displayName: "José 山田",
+          emails: [],
+        });
+        expect(JSON.stringify(rosterAfterImport.payload)).not.toContain("jose@example.test");
+        expect(
+          await rpcReq(admin.ws, "users.setDisplayName", {
+            profileId,
+            displayName: "Preferred name",
+          }),
+        ).toMatchObject({ ok: true });
+        const changed = await connectWithAccount("a", "José Changed", "jose@new.example.test");
+        expect(await readSelfProfile(changed.ws)).toMatchObject({
+          id: profileId,
+          displayName: "Preferred name",
+          ssoEmail: "jose@new.example.test",
+        });
+        const unverified = await connect("a", "operator.sessions.write");
+        const unverifiedProfile = await readSelfProfile(unverified.ws);
+        expect(unverifiedProfile).toMatchObject({ id: profileId, displayName: "Preferred name" });
+        expect(unverifiedProfile).not.toHaveProperty("ssoEmail");
+        const newUser = await connectWithAccount("e", "New Person", "new@example.test");
+        expect(await readSelfProfile(newUser.ws)).toMatchObject({
+          displayName: "New Person",
+          ssoEmail: "new@example.test",
+          emails: [],
+        });
+        const newPrefs = await rpcReq<{ entries: Record<string, unknown> }>(
+          newUser.ws,
+          "users.prefs.get",
+          { keys: ["git.coauthor.enabled"] },
+        );
+        expect(newPrefs.ok).toBe(true);
+        expect(newPrefs.payload?.entries).toEqual({});
         const seeded = await seedApprovedOperatorReadPairing({
           identityPrefix: "delegation-admin-device",
           clientId: CONTROL_UI_CLIENT.id,

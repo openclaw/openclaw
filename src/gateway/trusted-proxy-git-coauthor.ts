@@ -37,7 +37,7 @@ function resolveTrustedProxyGitCoauthor(
   const policy = gitCoauthorOrganizationPolicy(params.authConfig.trustedProxy?.userHeader, mapping);
   if (params.authResult.delegation || policy === OCE_GIT_COAUTHOR_POLICY) {
     const identity =
-      policy === OCE_GIT_COAUTHOR_POLICY ? params.authResult.delegation?.gitCoauthor : undefined;
+      policy === OCE_GIT_COAUTHOR_POLICY ? params.authResult.delegation?.accountProfile : undefined;
     return identity ? { ...identity, policy } : null;
   }
   const header = (name: string) => params.headers[name.toLowerCase()];

@@ -105,11 +105,11 @@ describe("organization credit through authenticated profile admission", () => {
           cfg: config,
         });
         expect(admitted.authenticatedUserProfile?.profileId).toBeTypeOf("string");
-        return admitted.authenticatedUserProfile!.profileId;
+        return admitted.authenticatedUserProfile!;
       };
       try {
         writeFileSync(credentialFile, credential, { mode: 0o600 });
-        const profileId = await admit();
+        const { profileId } = await admit();
         const read = async () => (await getCanonicalUserPreferences(profileId))?.entries;
         const oldPolicy = gitCoauthorOrganizationPolicy("x-occ-identity", otherMapping);
         const saved = { "ui.theme": "dark", [consent]: true };
@@ -125,9 +125,9 @@ describe("organization credit through authenticated profile admission", () => {
             profileId,
           );
         expect(await credit(oldPolicy)).toBeNull();
-        expect(await admit(otherMapping)).toBe(profileId);
+        expect(await admit(otherMapping)).toMatchObject({ profileId });
         expect(await read()).toEqual(saved);
-        expect(await admit(mapping)).toBe(profileId);
+        expect(await admit(mapping)).toMatchObject({ profileId, displayName: "OCE user aaaaaaaa" });
         expect(await read()).toEqual(saved);
 
         const payload = Buffer.from(JSON.stringify([identity.name, identity.email])).toString(
@@ -138,15 +138,18 @@ describe("organization credit through authenticated profile admission", () => {
             .update(JSON.stringify([assertionPolicy, owner, payload]))
             .digest("hex")}`;
         req.headers["x-occ-git-coauthor-assertion"] = sign(`oce:v1:${"b".repeat(64)}`);
-        expect(await admit(mapping)).toBe(profileId);
+        expect(await admit(mapping)).toMatchObject({ profileId, displayName: "OCE user aaaaaaaa" });
         expect(await read()).toEqual(saved);
         req.headers["x-occ-git-coauthor-assertion"] = sign(subject, "ef".repeat(32));
-        expect(await admit(mapping)).toBe(profileId);
+        expect(await admit(mapping)).toMatchObject({ profileId, displayName: "OCE user aaaaaaaa" });
         expect(await read()).toEqual(saved);
         req.headers["x-occ-git-coauthor-assertion"] = sign(subject);
-        expect(await admit(otherMapping)).toBe(profileId);
+        expect(await admit(otherMapping)).toMatchObject({
+          profileId,
+          displayName: "OCE user aaaaaaaa",
+        });
         expect(await read()).toEqual(saved);
-        expect(await admit(mapping)).toBe(profileId);
+        expect(await admit(mapping)).toMatchObject({ profileId, displayName: identity.name });
         expect(await read()).toEqual({
           ...saved,
           [consent]: false,
@@ -157,7 +160,7 @@ describe("organization credit through authenticated profile admission", () => {
         expect(await setCanonicalUserPreferences(profileId, { [consent]: true })).toMatchObject({
           ok: true,
         });
-        expect(await admit(mapping)).toBe(profileId);
+        expect(await admit(mapping)).toMatchObject({ profileId, displayName: identity.name });
         expect(await read()).toEqual({
           ...saved,
           [entry]: { ...identity, policy: assertionPolicy },
