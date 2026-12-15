@@ -30,7 +30,7 @@ export type LocalBindingOwner = {
   approves(approval: BindingApproval): boolean;
 };
 
-function matchesInventory(
+export function matchesInventory(
   trust: ClientTrust,
   inventory: GrantInventory,
   source: ClientRecoveryTrustSource,

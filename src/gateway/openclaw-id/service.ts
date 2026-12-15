@@ -135,8 +135,12 @@ export function createOpenClawIdService(params: {
   const publicationRetry = createPublicationRetry({
     publish: () => publish(),
     current: () => authority?.current(),
-    setPending: async (pending) =>
-      await (await getAuthority()).recordDiscovery({ publish_pending: pending }),
+    setPending: async (pending) => {
+      const owner = await getAuthority();
+      if (!owner.current()?.client_trust) {
+        await owner.recordDiscovery({ publish_pending: pending });
+      }
+    },
     log: params.log,
   });
 
@@ -170,7 +174,15 @@ export function createOpenClawIdService(params: {
     }
     const firstObserver = !stopAuthorityChanges;
     if (firstObserver) {
+      let revision = current.current()?.client_trust?.revision;
       stopAuthorityChanges = current.onPeopleChanged(() => {
+        const trust = current.current()?.client_trust;
+        if (trust?.delivery && revision !== trust.revision && runtime && enabled()) {
+          void publicationRetry
+            .request()
+            .catch(() => params.log.warn("openclaw-id: publication pending"));
+        }
+        revision = trust?.revision;
         peopleChanged();
         peopleExpiry.arm();
       });
@@ -320,6 +332,18 @@ export function createOpenClawIdService(params: {
     }
     const owner = await getAuthority();
     let record = owner.current();
+    if (record?.client_trust?.delivery && config?.discoveryUrl) {
+      const outcome = await owner.clientRecovery.publish(signal).catch(() => ({
+        state: "failed" as const,
+        code: "publication_pending",
+        message: "OpenClaw ID publication pending",
+        retryable: true,
+      }));
+      if (!signal.aborted) {
+        lastPublish = outcome;
+      }
+      return outcome;
+    }
     const relayUrl = homeRelayUrl ?? config?.relayUrls?.[0] ?? config?.relayUrl;
     if (!config?.discoveryUrl || !relayUrl || !record?.authority) {
       return undefined;

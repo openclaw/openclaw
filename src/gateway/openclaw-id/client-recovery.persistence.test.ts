@@ -2,6 +2,10 @@ import path from "node:path";
 import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
+  base64urlToBytes,
+  verifyDiscoveryProjection,
+  verifyDiscoveryRoute,
+  type IrohEndpointKey,
   formatEd25519PublicKey,
   canonicalize,
   gatewayKeyId,
@@ -46,6 +50,7 @@ import {
   scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
+import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
 import { createOpenClawIdService } from "./service.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
@@ -105,8 +110,9 @@ async function signApproval(
   });
 }
 
-async function setup(scheduler?: () => CronService | undefined) {
+async function setup(scheduler?: () => CronService | undefined, publication?: GrantPublisher) {
   const host = await gatewaySigner();
+  let signing = host;
   const issued = await issueOwnerKit(
     { clawId: "claw", generation: "g1", accountId: "owner" },
     await gatewayKeyId(host.publicKey),
@@ -173,6 +179,29 @@ async function setup(scheduler?: () => CronService | undefined) {
   const recovery = authority.clientRecovery;
   expect(await recovery.register("member")).toBe(false);
   expect(await recovery.register("owner")).toBe(false);
+  if (publication) {
+    source.publication = {
+      ...publication,
+      sign: async (_digest, bytes) => base64urlToBytes(await signing.sign(bytes)),
+      inputs(binding) {
+        const data = publication.inputs(binding);
+        if (!data) {
+          return null;
+        }
+        const registration = { ...owner.registration, bindingDigest: binding.bindingDigest };
+        return {
+          ...data,
+          inventory: {
+            subjects: [
+              { grant: owner.grant, registration, devices: [] },
+              ...data.inventory.subjects,
+            ],
+            nodes: data.inventory.nodes,
+          },
+        };
+      },
+    };
+  }
   const approval = await recovery.prepareBinding();
   if (!approval) {
     throw new Error("expected setup approval");
@@ -183,10 +212,10 @@ async function setup(scheduler?: () => CronService | undefined) {
   expect(await recovery.commitBinding(setupProof)).toBe(false);
   owner.registration.bindingDigest = approval.bindingDigest;
   member.registration.bindingDigest = approval.bindingDigest;
-  async function prepareUpgrade() {
-    const trust = authority.current()!.client_trust!;
+  async function prepareUpgrade(active = authority) {
+    const trust = active.current()!.client_trust!;
     const successor = await gatewaySigner();
-    const inventory: GrantInventory = {
+    const inventory: GrantInventory = source.publication?.inputs(trust.binding)?.inventory ?? {
       subjects: trust.subjects.map(({ registration, devices }) => ({
         grant: registration.role === "owner" ? owner.grant : member.grant,
         registration,
@@ -201,11 +230,12 @@ async function setup(scheduler?: () => CronService | undefined) {
       ownerKey: await ownerPublicKey(issued.kit, issued.context, 1, nativeRecoveryMlDsa87),
       gatewayKey: successor.publicKey,
     };
-    const challenge = await recovery.prepareBinding();
+    const challenge = await active.clientRecovery.prepareBinding();
     if (!challenge) {
       throw new Error("expected upgrade approval");
     }
     const proof = await signApproval(challenge, issued.kit, successor, host);
+    signing = successor;
     return { challenge, proof, inventory };
   }
   async function request() {
@@ -1082,4 +1112,181 @@ it("rechecks complete inventory at SQLite admission and leaves all registrations
   }
   local.inputs.inventory = { ...inventory, subjects: inventory.subjects.slice(0, 1) };
   expect(await recovery.prepareBinding()).toBeNull();
+});
+
+vi.mock("./tunnel-runtime.js", () => ({
+  startTunnelRuntime: async ({ settings }: { settings: unknown }) => ({
+    settings,
+    supervisor: { status: () => ({ state: "running", endpointKey: peer(1) }) },
+    pushMembership: vi.fn(),
+    stop: async () => {},
+  }),
+}));
+function peer(n: number): IrohEndpointKey {
+  return `iroh:${n.toString(16).padStart(2, "0").repeat(32)}`;
+}
+
+it("recovers an exact Discovery acknowledgment on startup and keeps route and grant predecessors independent", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const listing: NonNullable<ReturnType<GrantPublisher["inputs"]>> = {
+    membershipRevision: 7,
+    inventory: { subjects: [], nodes: [] },
+    members: [],
+    owners: [],
+    nodes: [],
+    serverKey: peer(1),
+  };
+  let remote: Awaited<ReturnType<GrantPublisher["read"]>> = null;
+  const sent: Parameters<GrantPublisher["send"]>[1][] = [];
+  const receipts: (string | undefined)[] = [];
+  let offline = false;
+  const publication: GrantPublisher = {
+    inputs: () => listing,
+    sign: async () => {
+      throw new Error("missing signer");
+    },
+    read: async () => remote,
+    send: async (_, evidence, _signal, receipt) => {
+      if (offline) {
+        throw new Error("offline");
+      }
+      receipts.push(receipt);
+      const trust = (await readStoredClaw())!.client_trust!;
+      expect(trust.delivery?.pending?.evidence).toEqual(evidence);
+      const pinned = { binding: trust.publicBinding!, bindingDigest: trust.binding.bindingDigest };
+      const verified =
+        evidence.publication !== undefined
+          ? await verifyDiscoveryProjection(
+              { ...pinned, previous: remote?.checkpoint ?? null },
+              evidence.publication,
+              evidence.projection,
+              nativeMlDsa87,
+            )
+          : remote;
+      const routing = evidence.route
+        ? await verifyDiscoveryRoute(
+            { ...pinned, previous: remote?.route ?? null },
+            evidence.route,
+            nativeMlDsa87,
+          )
+        : null;
+      if (!verified || (!routing && !remote)) {
+        throw new Error("unverified");
+      }
+      remote = {
+        checkpoint: verified.checkpoint,
+        route: routing?.checkpoint ?? remote!.route,
+        serverKey: routing?.serverKey ?? remote!.serverKey,
+      };
+      sent.push(evidence);
+      if (sent.length === 1) {
+        throw new Error("lost acknowledgment");
+      }
+      return remote;
+    },
+  };
+  const { recovery, open, owner, member, prepareUpgrade, local } = await setup(
+    undefined,
+    publication,
+  );
+  const signal = new AbortController().signal;
+  await expect(recovery.publish(signal)).rejects.toThrow("lost acknowledgment");
+  const initial = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
+  expect(initial.checkpoint.membershipRevision).toBe(7);
+  expect(JSON.stringify(sent)).not.toContain(owner.registration.recoveryKey);
+  expect(JSON.stringify(sent)).not.toContain(owner.kit);
+  await closeOpenClawStateDatabaseAsync();
+  const restored = await open();
+  const service = createOpenClawIdService({
+    createAuthority: async () => restored,
+    getStateDir: () => state.stateDir,
+    getConfig: () => ({
+      enabled: true,
+      relayUrl: "https://relay.test",
+      discoveryUrl: "https://discovery.test",
+    }),
+    getGatewayServer: () => undefined,
+    log: { info() {}, warn() {} },
+  });
+  try {
+    await service.reconcileRuntimePolicy();
+    await vi.waitFor(
+      () =>
+        expect(restored.current()?.client_trust?.delivery).toEqual({
+          accepted: initial,
+          pending: null,
+        }),
+      { timeout: 15000 },
+    );
+    expect(sent).toHaveLength(1);
+    expect((await service.linkStatus()).publication).toMatchObject({
+      state: "published",
+      refreshAt: expect.any(Number),
+    });
+    offline = true;
+    listing.membershipRevision++;
+    expect(await service.publish()).toMatchObject({ state: "failed" });
+    expect((await service.linkStatus()).publication).toMatchObject({
+      state: "failed",
+      retryAt: expect.any(Number),
+    });
+  } finally {
+    await service.stop();
+  }
+  offline = false;
+  listing.membershipRevision++;
+  const publish = () => restored.clientRecovery.publish(signal);
+  await publish();
+  const advanced = restored.current()!.client_trust!.delivery!.accepted!;
+  expect(advanced.checkpoint.membershipRevision).toBe(9);
+  listing.serverKey = peer(2);
+  await publish();
+  expect(Object.keys(sent[2]!)).toEqual(["route"]);
+  const routed = restored.current()!.client_trust!.delivery!.accepted!;
+  expect(routed.route.revision).toBe(1);
+  expect(routed.checkpoint).toEqual(advanced.checkpoint);
+  listing.membershipRevision++;
+  listing.inventory = {
+    subjects: [
+      ...listing.inventory.subjects,
+      { grant: member.grant, registration: null, devices: [] },
+    ],
+    nodes: [{ nodeId: "node", grantId: "node-1", keyId: digest(30), scopeDigest: digest(31) }],
+  };
+  listing.nodes = [{ grantId: "node-1", peer: peer(3) }];
+  await expect(publish()).rejects.toThrow();
+  listing.members = [{ grantId: member.grant.grantId, role: "operator", peers: [] }];
+  remote = initial;
+  await expect(publish()).rejects.toThrow();
+  expect(sent).toHaveLength(3);
+  remote = routed;
+  await publish();
+  const updated = restored.current()!.client_trust!.delivery!.accepted!;
+  expect(updated.route).toEqual(routed.route);
+  expect(updated.checkpoint.membershipRevision).toBe(10);
+  expect(sent[3]).not.toHaveProperty("route");
+  expect(JSON.stringify(sent[3])).not.toContain(member.grant.grantId);
+  expect(sent[3]?.publication && JSON.parse(sent[3].projection).projection).toEqual({
+    members: [{ accountId: "member", role: "operator" }],
+    memberPeerKeys: [],
+    ownerPeerKeys: [],
+    nodePeerKeys: [peer(3)],
+  });
+
+  const { proof, challenge } = await prepareUpgrade(restored);
+  local.approved = challenge;
+  expect(await restored.clientRecovery.commitBinding(proof)).toBe(true);
+  await publish();
+  const rotated = restored.current()!.client_trust!.delivery!.accepted!;
+  expect(rotated.checkpoint).toMatchObject({
+    membershipRevision: 10,
+    grantDigest: updated.checkpoint.grantDigest,
+    projectionDigest: updated.checkpoint.projectionDigest,
+    bindingDigest: challenge.bindingDigest,
+  });
+  expect(rotated.route.revision).toBe(2);
+  expect(receipts[4]).toBe(proof);
+  expect(sent[4]).not.toHaveProperty("receipt");
 });

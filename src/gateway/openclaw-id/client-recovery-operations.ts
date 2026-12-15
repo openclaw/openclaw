@@ -16,6 +16,12 @@ import {
   prepareClientRecovery,
   type RecoveryAuthority,
 } from "./client-recovery.js";
+import {
+  deliver,
+  planDelivery,
+  type GrantPublisher,
+  type GrantDelivery,
+} from "./grant-publisher.js";
 import { prepareJointBinding, type LocalBindingOwner } from "./joint-binding.js";
 import type { GenerationLineage } from "./schedule-lineage.js";
 
@@ -31,6 +37,7 @@ type Reset = {
 };
 export type ClientRecoveryTrustSource = {
   binding?: LocalBindingOwner;
+  publication?: GrantPublisher;
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
@@ -79,6 +86,7 @@ type Subject = {
 export type ClientTrust = {
   binding: Binding;
   publicBinding: ClawBinding | null;
+  delivery?: GrantDelivery;
   revision: number;
   digest: string;
   subjects: Subject[];
@@ -121,6 +129,7 @@ async function advance(
   );
   return {
     binding,
+    ...(previous?.delivery ? { delivery: previous.delivery } : {}),
     publicBinding:
       previous?.binding.bindingDigest === binding.bindingDigest ? previous.publicBinding : null,
     revision,
@@ -228,6 +237,62 @@ export function createClientRecoveryOperations(owner: {
         }
       );
     },
+    async publish(signal: AbortSignal) {
+      if (!source?.publication) {
+        return undefined;
+      }
+      const stage = (replace?: GrantDelivery) =>
+        serialize(async () => {
+          const current = await load();
+          const trust = current?.client_trust;
+          if (!current || !trust?.delivery || trust.pendingReset || !trust.publicBinding) {
+            return;
+          }
+          if (replace && trust.delivery !== replace) {
+            throw new Error("OpenClaw ID publication superseded");
+          }
+          if (trust.delivery.pending && !replace) {
+            return trust;
+          }
+          const plan = await planDelivery(trust, source, replace?.pending?.receipt);
+          const next = { ...trust, delivery: { ...trust.delivery, pending: plan.pending } };
+          await commit({ ...current, client_trust: next }, () => {
+            signal.throwIfAborted();
+            plan.guard();
+          });
+          return next;
+        });
+      const original = await stage();
+      if (!original) {
+        return;
+      }
+      const result = await deliver(original, source, signal);
+      const staged = result ? original : await stage(original.delivery);
+      if (!staged?.publicBinding) {
+        return;
+      }
+      const accepted = result ?? (await deliver(staged, source, signal));
+      if (!accepted) {
+        throw new Error("OpenClaw ID publication changed during reconciliation");
+      }
+      await serialize(async () => {
+        const current = await load();
+        const latest = current?.client_trust;
+        if (!current || !latest || latest.pendingReset || latest.delivery !== staged.delivery) {
+          throw new Error("OpenClaw ID publication superseded");
+        }
+        await commit(
+          { ...current, client_trust: { ...latest, delivery: { accepted, pending: null } } },
+          () => signal.throwIfAborted(),
+        );
+      });
+      return {
+        state: "published" as const,
+        ownerAccountId: staged.publicBinding.accountId,
+        snapshotSeq: accepted.checkpoint.membershipRevision,
+        snapshotIssuedAt: Math.floor(accepted.checkpoint.issuedAtMs / 1000),
+      };
+    },
     prepareBinding() {
       return serialize(async () => {
         pendingBinding = null;
@@ -249,6 +314,17 @@ export function createClientRecoveryOperations(owner: {
         const binding = bindingOf({ ...statement, bindingDigest: approval.bindingDigest });
         const next = await advance(trust, binding, subjects);
         next.publicBinding = statement;
+        const publisher = source?.publication;
+        if (trust && (trust.delivery?.pending || Boolean(publisher) !== Boolean(trust.delivery))) {
+          return false;
+        }
+        if (publisher && !trust) {
+          next.delivery = { accepted: null, pending: null };
+        }
+        const plan = publisher && source ? await planDelivery(next, source, proof) : undefined;
+        if (plan && next.delivery) {
+          next.delivery = { ...next.delivery, pending: plan.pending };
+        }
         await commit(
           {
             ...(current ?? emptyRecord(binding.clawId)),
@@ -260,6 +336,8 @@ export function createClientRecoveryOperations(owner: {
               throw new Error("OpenClaw ID binding predecessor changed");
             }
             pending.assertApproved();
+            assertSame(source?.publication === publisher, true);
+            plan?.guard();
           },
         );
         return true;
@@ -440,6 +518,7 @@ export function createClientRecoveryOperations(owner: {
           !current ||
           !trust ||
           trust.pendingReset ||
+          trust.delivery ||
           !reset ||
           !isDeepStrictEqual(reset.predecessor, trust.binding) ||
           reset.predecessorRevision !== trust.revision ||
