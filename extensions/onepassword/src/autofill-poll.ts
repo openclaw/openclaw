@@ -43,6 +43,9 @@ export async function pollAutofillDecision(params: {
       return null;
     }
     await params.clock.sleep(delay, params.signal);
+    if (params.clock.now() - params.openedAt > 120_000) {
+      return null;
+    }
     const response = await params.check();
     if (response.success) {
       // Unknown future states are final too; never probe them again.

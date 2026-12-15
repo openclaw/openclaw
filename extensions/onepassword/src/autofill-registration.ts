@@ -184,11 +184,12 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
             delayMs: 0,
             async run() {
               try {
-                const result = await service.checkStatus(input.requestId, scope, true, {
-                  signal,
-                  assertCurrent: retained.assertCurrent,
-                });
-                await notifier.notify(resume, result);
+                const checker = { signal, assertCurrent: retained.assertCurrent };
+                const result = await service.checkStatus(input.requestId, scope, true, checker);
+                const multiple =
+                  result.state === "resolved" &&
+                  (await service.hasOtherRequest(scope, input.requestId, checker));
+                await notifier.notify(resume, result, multiple);
               } catch {
                 // Errors may contain upstream data. Expire this private view without logging.
                 service.forgetApprovalLink(input.requestId);

@@ -50,7 +50,11 @@ export class AutofillApprovalLinks {
     };
     if (record.status.state !== "pending") {
       this.forget(id);
-      return { ...metadata, state: record.status.state };
+      const state =
+        record.status.state === "resolved" && !metadata.entries.some((entry) => entry.granted)
+          ? "denied"
+          : record.status.state;
+      return { ...metadata, state };
     }
     const link = this.links.get(id);
     if (!link) {

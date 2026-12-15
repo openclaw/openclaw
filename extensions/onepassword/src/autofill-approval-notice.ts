@@ -17,14 +17,16 @@ type FinishedApproval = {
 const host = (website: string | undefined) => (website ? new URL(website).hostname : "the site");
 
 // Shown in the chat as well as waking the agent, so it stays one short sentence each.
-// fill defaults to the newest request and its only granted login, so no ids are needed.
-function approvalNoticeText(approval: FinishedApproval): string {
+function approvalNoticeText(approval: FinishedApproval, multiple: boolean): string {
   const granted = approval.entries.filter((entry) => entry.granted);
   const sites = [...new Set(approval.entries.map((entry) => host(entry.website)))].join(", ");
   if (granted.length === 0) {
     return `1Password sign-in for ${sites} wasn't approved. Don't ask again unless the user wants to.`;
   }
-  return `1Password approved sign-in for ${granted.map((entry) => host(entry.website)).join(", ")}. Continue: open the sign-in page and fill it.`;
+  const target = multiple
+    ? ` Use requestId ${JSON.stringify(approval.requestId)} for check_status and fill.`
+    : "";
+  return `1Password approved sign-in for ${granted.map((entry) => host(entry.website)).join(", ")}.${target} Continue: open the sign-in page and fill it.`;
 }
 
 // Short, person-readable reasons for the codes a connect card can end with.
@@ -65,13 +67,17 @@ export class ApprovalNotifier {
   }
 
   /** Enqueue one follow-up turn for a finished request; pending results are ignored. */
-  async notify(captured: Captured | undefined, approval: FinishedApproval): Promise<void> {
+  async notify(
+    captured: Captured | undefined,
+    approval: FinishedApproval,
+    multiple = false,
+  ): Promise<void> {
     if (approval.state === "pending") {
       return;
     }
     await this.enqueue(
       captured,
-      approvalNoticeText(approval),
+      approvalNoticeText(approval, multiple),
       `onepassword-approval:${approval.requestId}`,
     );
   }

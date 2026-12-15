@@ -847,3 +847,24 @@ it("allows only one pending follow-up after the automatic window", async () => {
   }
   expect(check).toHaveBeenCalledOnce();
 });
+
+it("does not dispatch a late automatic check after a suspended timer", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  s.onSleep(async () => s.advance(121000));
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect(s.extension.getAccessRequestStatus).not.toHaveBeenCalled();
+});
+
+it("shows no approval when only unrequested entries resolved", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  s.extension.getAccessRequestStatus.mockResolvedValueOnce({
+    success: true,
+    result: { path: "status", state: "resolved", resolved: [{ reference: "ignored" }] },
+  });
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect(await s.service.approval("request", "chat", authority)).toMatchObject({ state: "denied" });
+});

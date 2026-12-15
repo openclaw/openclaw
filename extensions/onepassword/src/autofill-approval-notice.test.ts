@@ -45,3 +45,9 @@ it("keeps approval working when the session cannot be captured", async () => {
   expect(await s.notifier.capture({ agentId: "main", sessionKey: "chat" })).toBeUndefined();
   expect(s.warn).toHaveBeenCalledTimes(1);
 });
+
+it("names the completed request when approvals overlap", async () => {
+  const s = setup();
+  await s.notifier.notify(captured, finished(true), true);
+  expect(s.events.enqueueSessionEvent.mock.calls[0]?.[0]).toContain('requestId "request"');
+});

@@ -557,9 +557,12 @@ export class AutofillService {
     return request;
   }
 
-  // Deliberately project, never spread upstream objects: references and link text stay host-only.
+  async hasOtherRequest(scope: string, id: string, authority: AutofillAuthority) {
+    const entries = await this.options.stores.requests.entries();
+    this.assertCurrent(authority);
+    return entries.some((entry) => entry.value.scope === scope && entry.key !== id);
+  }
 
-  /** Check only after the user says they opened the link. Finished requests are read locally. */
   /** The chat's newest request, so the agent need not echo ids shown to the person. */
   async latestRequestId(scope: string, authority: AutofillAuthority): Promise<string> {
     const entries = (await this.options.stores.requests.entries()).filter(
@@ -661,7 +664,7 @@ export class AutofillService {
       signal: authority.signal,
       check: () =>
         this.serialize(record.connectionPath, async () => {
-          return this.statusCheck(record, authority);
+          return this.statusCheck(record, authority, openedAt + 120_000);
         }),
     });
     const settled = { ...record, pollingEnded: true, ...(status ? { status } : {}) };
@@ -715,6 +718,7 @@ export class AutofillService {
   private async statusCheck(
     record: AutofillRequest,
     authority: AutofillAuthority,
+    deadline?: number,
   ): Promise<ExtResult<AccessRequestStatus>> {
     const current = await this.request(record.request.id, record.scope, authority, false);
     if (current.status.state !== "pending") {
@@ -725,7 +729,11 @@ export class AutofillService {
     if (sha256Hex(connection.integrationKey) !== record.integrationKeyFingerprint) {
       throw new AutofillError("requestNotFound");
     }
-    if ((connection.statusNotBefore ?? 0) > this.clock.now()) {
+    const now = this.clock.now();
+    if (deadline !== undefined && (now > deadline || (connection.statusNotBefore ?? 0) > now)) {
+      return { success: true, result: current.status };
+    }
+    if ((connection.statusNotBefore ?? 0) > now) {
       return { success: false, error: { code: "rateLimitExceeded" } };
     }
     const result = await this.options.extension.getAccessRequestStatus({

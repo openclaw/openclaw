@@ -261,10 +261,20 @@ export class BrowserAutofillExtension implements AgenticAutofillExtension {
     if (p.tab.profile && p.tab.profile !== this.options.browserProfile) {
       return { success: false, error: { code: "invalidTabId" } } as const;
     }
+    const current = () => {
+      try {
+        this.assertCurrent(authority);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     return await this.call(
       (session) =>
         session.withExclusiveTab(p.tab, async () => {
-          this.assertCurrent(authority);
+          if (!current()) {
+            return internal;
+          }
           let tabId: number;
           try {
             tabId = await session.resolveChromeTabId(p.tab);
@@ -274,7 +284,9 @@ export class BrowserAutofillExtension implements AgenticAutofillExtension {
             }
             throw error;
           }
-          this.assertCurrent(authority);
+          if (!current()) {
+            return internal;
+          }
           const enabled = mode.safeParse(
             await session.callInServiceWorker(
               (args: { tabId: number }) => api.agenticMode!.v1.enable(args),
@@ -287,22 +299,21 @@ export class BrowserAutofillExtension implements AgenticAutofillExtension {
           if (!enabled.data.success) {
             return enabled.data;
           }
-          let result: unknown;
+          let result: unknown = internal;
           let released: boolean;
           try {
-            // Mode may have been enabled while this invocation was canceled or revoked.
-            // Keep this check inside the release scope so cancellation still disables it.
-            this.assertCurrent(authority);
-            const { accessToken, integrationKey, resourcePath } = p;
-            result = await session.callInServiceWorker(
-              (args: {
-                accessToken: string;
-                integrationKey: string;
-                resourcePath: string;
-                tabId: number;
-              }) => api.agenticAutofill!.v1.fillCredential(args),
-              { accessToken, integrationKey, resourcePath, tabId },
-            );
+            if (current()) {
+              const { accessToken, integrationKey, resourcePath } = p;
+              result = await session.callInServiceWorker(
+                (args: {
+                  accessToken: string;
+                  integrationKey: string;
+                  resourcePath: string;
+                  tabId: number;
+                }) => api.agenticAutofill!.v1.fillCredential(args),
+                { accessToken, integrationKey, resourcePath, tabId },
+              );
+            }
           } finally {
             // Avoid a duplicate enable on multi-page sign-in; release only our own tab scope.
             const disabled = mode.safeParse(

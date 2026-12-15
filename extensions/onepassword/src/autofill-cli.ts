@@ -53,9 +53,12 @@ export function registerAutofillCommands(command: CommandLike): void {
       while (Date.now() < Date.parse(session.expiresAt)) {
         await sleep(2000);
         const result = await invoke("pickup", { sessionId: session.sessionId });
-        if (result.state !== "pending") {
+        if (result.state === "connected") {
           process.stdout.write(`1Password: ${result.state}.\n`);
           return;
+        }
+        if (result.state !== "pending") {
+          throw new Error(result.guidance ?? "1Password connection was not completed.");
         }
       }
       throw new Error("1Password connect link expired. Run openclaw onepassword connect again.");
