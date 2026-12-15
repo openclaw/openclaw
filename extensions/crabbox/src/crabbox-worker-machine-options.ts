@@ -116,7 +116,7 @@ export async function loadCrabboxProviderCatalogs(binary: string): Promise<Crabb
   return parseCrabboxProviderCatalogs(result.stdout);
 }
 
-export function listCrabboxCatalogMachineOptions(
+function listCrabboxCatalogMachineOptions(
   parsed: ReturnType<typeof parseCrabboxProfile>,
   catalog: CrabboxCatalog | undefined,
 ) {
@@ -128,7 +128,7 @@ export function listCrabboxCatalogMachineOptions(
   );
 }
 
-export function listCrabboxCatalogOperatingSystems(
+function listCrabboxCatalogOperatingSystems(
   parsed: ReturnType<typeof parseCrabboxProfile>,
   catalog: CrabboxCatalog | undefined,
 ) {

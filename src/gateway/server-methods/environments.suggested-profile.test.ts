@@ -481,6 +481,7 @@ it.each([
     vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
       {
         ...suggested,
+        resolveSelection: () => ({ profile: suggested.profile }),
         machines: [
           { id: "tiny", label: "tiny", os: "linux" },
           { id: "mac", label: "mac", os: "macos" },
@@ -503,3 +504,30 @@ it.each([
     );
   },
 );
+
+it.each([
+  {
+    name: "a choice the backend cannot save",
+    suggestion: { ...suggested, machines: [{ id: "tiny", label: "tiny" }] },
+    selection: { machine: "tiny" },
+  },
+  {
+    name: "every operating system disabled",
+    suggestion: {
+      ...suggested,
+      resolveSelection: () => ({ profile: suggested.profile }),
+      operatingSystems: [{ id: "linux", label: "Linux", default: true, disabledReason: "Full" }],
+    },
+    selection: {},
+  },
+])("refuses adoption with $name", async ({ suggestion, selection }) => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggestion]);
+  const { options, respond } = adoptById("aws", selection);
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "INVALID_REQUEST" }),
+  );
+});

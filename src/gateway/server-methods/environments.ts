@@ -137,13 +137,16 @@ function resolveSuggestionSelection(
   suggestion: SuggestedWorkerProfile,
   params: { os?: string; machine?: string },
 ): { os?: string; machine?: string } | string {
-  const operatingSystems = (suggestion.operatingSystems ?? []).filter(
-    (option) => !option.disabledReason,
-  );
+  if ((params.os !== undefined || params.machine !== undefined) && !suggestion.resolveSelection) {
+    return "This backend cannot save a chosen operating system or machine. Select it without a choice.";
+  }
+  const advertised = suggestion.operatingSystems ?? [];
+  const operatingSystems = advertised.filter((option) => !option.disabledReason);
+  if (advertised.length > 0 && operatingSystems.length === 0) {
+    return "No operating system is currently available for this backend.";
+  }
   const os =
-    params.os ??
-    operatingSystems.find((option) => option.default)?.id ??
-    (operatingSystems.length === 1 ? operatingSystems[0]!.id : undefined);
+    params.os ?? (operatingSystems.find((option) => option.default) ?? operatingSystems[0])?.id;
   if (params.os !== undefined && !operatingSystems.some((option) => option.id === params.os)) {
     return `${params.os} is no longer offered for this backend. Refresh and choose again.`;
   }

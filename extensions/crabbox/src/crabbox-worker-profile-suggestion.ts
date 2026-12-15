@@ -5,14 +5,15 @@ import type {
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
-import {
-  type CrabboxCatalog,
-  listCrabboxCatalogMachineOptions,
-  listCrabboxCatalogOperatingSystems,
-  loadCrabboxProviderCatalogs,
-} from "./crabbox-worker-machine-options.js";
+import { loadCrabboxProviderCatalogs } from "./crabbox-worker-machine-options.js";
+import { CRABBOX_SANDBOX_TYPES } from "./crabbox-worker-machine-types.js";
 import { loadCrabboxConfigShow } from "./crabbox-worker-preflight.js";
-import { parseCrabboxProfile, resolveCrabboxNodeRuntimeTarget } from "./crabbox-worker-profile.js";
+import {
+  type CrabboxMachineShape,
+  CRABBOX_OS_LABELS,
+  listCrabboxMachineOptions,
+  resolveCrabboxNodeRuntimeTarget,
+} from "./crabbox-worker-profile.js";
 import { CRABBOX_DOCTOR_TIMEOUT_MS } from "./crabbox-worker-timeouts.js";
 
 const STANDARD_CLASSES = ["tiny", "small", "standard", "fast", "large", "beast"];
@@ -24,18 +25,16 @@ type BackendSuggestion = {
 
 type BackendCatalog = { binary: string; backends: BackendSuggestion[] };
 
-function defaultMachineClass(catalog: CrabboxCatalog, target: string) {
-  const classes = catalog.machines
-    .filter((machine) => machine.os === target)
-    .map((machine) => machine.class);
+function defaultMachineClass(shapes: readonly CrabboxMachineShape[], target: string) {
+  const classes = shapes.filter((shape) => shape.os === target).map((shape) => shape.class);
   return STANDARD_CLASSES.find((candidate) => classes.includes(candidate)) ?? classes[0];
 }
 
-function suggestionSettings(catalog: CrabboxCatalog, target: string, machineClass: string) {
+function suggestionSettings(provider: string, target: string, machineClass: string) {
   return {
-    provider: catalog.provider,
+    provider,
     target,
-    class: machineClass,
+    ...(provider === "azure-sandbox" ? { type: machineClass } : { class: machineClass }),
     ttl: "4h",
     idleTimeout: "45m",
     warmImage: true,
@@ -139,17 +138,32 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
       );
     });
     const backends = catalogs.flatMap<BackendSuggestion>((catalog) => {
-      const target = catalog.operatingSystems.includes("linux")
-        ? "linux"
-        : catalog.operatingSystems[0];
-      const machineClass = target ? defaultMachineClass(catalog, target) : undefined;
-      if (!target || !machineClass) {
+      const shapes: readonly CrabboxMachineShape[] =
+        catalog.provider === "azure-sandbox" ? CRABBOX_SANDBOX_TYPES : catalog.machines;
+      const usable = catalog.operatingSystems.filter((os) =>
+        shapes.some((shape) => shape.os === os),
+      );
+      const target = usable.includes("linux") ? "linux" : usable[0];
+      if (!target) {
         return [];
       }
-      const settings = suggestionSettings(catalog, target, machineClass);
-      const parsed = parseCrabboxProfile(settings);
-      const machines = listCrabboxCatalogMachineOptions(parsed, catalog);
-      const operatingSystems = listCrabboxCatalogOperatingSystems(parsed, catalog);
+      const defaults = new Map<string, string | undefined>(
+        usable.map((os) => [os, defaultMachineClass(shapes, os)]),
+      );
+      const machines = listCrabboxMachineOptions(
+        undefined,
+        shapes.filter((shape) => usable.some((os) => os === shape.os)),
+      ).map((option) =>
+        option.os && defaults.get(option.os) === option.id
+          ? Object.assign({}, option, { default: true })
+          : option,
+      );
+      const operatingSystems = usable.map((id) =>
+        id === target
+          ? { id, label: CRABBOX_OS_LABELS[id], default: true }
+          : { id, label: CRABBOX_OS_LABELS[id] },
+      );
+      const settings = suggestionSettings(catalog.provider, target, defaults.get(target)!);
       return [
         {
           selectors: catalog.selectors,
@@ -157,25 +171,29 @@ export function createCrabboxProfileSuggestionsDiscovery(dependencies: {
             providerDisplayId: catalog.provider,
             profile: suggestionProfile(settings),
             resolveSelection: ({ os, machine }) => {
-              const selectedTarget = os ?? target;
-              const selectedClass =
-                machine ??
-                (selectedTarget === target
-                  ? machineClass
-                  : defaultMachineClass(catalog, selectedTarget));
-              if (!selectedClass) {
+              const selectedTarget = usable.find((candidate) => candidate === (os ?? target));
+              const selectedClass = selectedTarget
+                ? (machine ?? defaults.get(selectedTarget))
+                : undefined;
+              if (
+                !selectedTarget ||
+                !selectedClass ||
+                !machines.some(
+                  (option) => option.os === selectedTarget && option.id === selectedClass,
+                )
+              ) {
                 throw new Error(
-                  `Crabbox ${catalog.provider} offers no machine for ${selectedTarget}`,
+                  `Crabbox ${catalog.provider} does not offer ${machine ?? "a machine"} on ${os ?? target}`,
                 );
               }
-              const selected = suggestionSettings(catalog, selectedTarget, selectedClass);
+              const selected = suggestionSettings(catalog.provider, selectedTarget, selectedClass);
               return {
                 profile: suggestionProfile(selected),
                 nodeRuntimeTarget: resolveCrabboxNodeRuntimeTarget(selected),
               };
             },
             ...(machines.length ? { machines } : {}),
-            ...(operatingSystems.length ? { operatingSystems } : {}),
+            operatingSystems,
           },
         },
       ];

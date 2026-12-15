@@ -56,7 +56,22 @@ function backend(provider: string, overrides: Record<string, unknown> = {}) {
 }
 
 const catalog = [
-  backend("aws", { targets: ["linux", "macos"], aliases: ["amazon"] }),
+  backend("aws", {
+    targets: ["linux", "macos", "windows"],
+    aliases: ["amazon"],
+    classCatalog: {
+      disposition: "mapped",
+      profiles: [
+        ...backend("aws").classCatalog.profiles,
+        {
+          class: "mac",
+          target: "macos",
+          architecture: "arm64",
+          primary: { vcpu: 12, memory: { value: 32, unit: "GiB" } },
+        },
+      ],
+    },
+  }),
   backend("hetzner"),
   backend("daytona"),
   backend("apple-vm", { coordinator: "never" }),
@@ -253,15 +268,47 @@ it("materializes the chosen operating system and machine into the saved profile"
     profile: aws.profile,
     nodeRuntimeTarget: { platform: "linux" },
   });
-  expect(aws.resolveSelection?.({ os: "macos", machine: "small" })).toEqual({
+  expect(aws.machines?.filter((machine) => machine.os === "macos")).toEqual([
+    expect.objectContaining({ id: "mac", default: true }),
+  ]);
+  expect(aws.operatingSystems?.map(({ id }) => id)).toEqual(["linux", "macos"]);
+  expect(aws.resolveSelection?.({ os: "macos" })).toEqual({
     profile: {
       ...aws.profile,
-      settings: { ...aws.profile.settings, target: "macos", class: "small" },
+      settings: { ...aws.profile.settings, target: "macos", class: "mac" },
     },
     nodeRuntimeTarget: { platform: "darwin" },
   });
+  expect(() => aws.resolveSelection?.({ os: "macos", machine: "small" })).toThrow();
+  expect(() => aws.resolveSelection?.({ os: "windows" })).toThrow();
   expect(aws.resolveSelection?.({ machine: "standard" })?.profile.settings).toMatchObject({
     target: "linux",
     class: "standard",
   });
+});
+
+it("saves Azure Sandbox sizes as the native machine type", async () => {
+  const { discover, runCommand } = fixture();
+  const original = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (argv, options) =>
+    argv[1] === "providers"
+      ? commandResult({
+          stdout: JSON.stringify([
+            backend("azure-sandbox", { classCatalog: { disposition: "unmapped", profiles: [] } }),
+          ]),
+        })
+      : argv[1] === "doctor"
+        ? commandResult({ stdout: JSON.stringify({ ok: true, checks: [] }) })
+        : original(argv, options),
+  );
+  const [sandbox] = await discover({ profiles: {} });
+  expect(sandbox?.profile.settings).toMatchObject({ provider: "azure-sandbox", target: "linux" });
+  expect(sandbox?.profile.settings).not.toHaveProperty("class");
+  const choice = sandbox!.machines!.find((machine) => machine.id === "1cpu-2gib")!;
+  expect(sandbox!.resolveSelection?.({ machine: choice.id }).profile.settings).toMatchObject({
+    type: "1cpu-2gib",
+  });
+  expect(
+    parseCrabboxProfile(sandbox!.resolveSelection!({ machine: choice.id }).profile.settings!),
+  ).toMatchObject({ type: "1cpu-2gib" });
 });
