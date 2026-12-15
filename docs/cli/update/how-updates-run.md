@@ -1857,6 +1857,13 @@ dependency scripts remain blocked. OpenClaw then swaps the clean package tree
 into the real global prefix. If verification fails, post-update doctor, plugin
 sync, and restart work do not run from the suspect tree.
 
+If the connection drops during an npm download, npm stops with `ECONNRESET` or
+`EIDLETIMEOUT`. While preparing a release, the updater then clears the partial
+install and runs the same npm command once more for the same version, within the
+original update deadline. npm reuses the downloads it already finished. Other npm
+failures, such as a missing package or a failed integrity check, are not repeated.
+The current version keeps running throughout.
+
 Staging uses a unique `.openclaw.update-stage-*` directory inside the target
 global `node_modules`, separate from disposable npm rename leftovers. Each
 attempt tries to remove only its own staging prefix; leftover cleanup does not

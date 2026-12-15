@@ -7,17 +7,11 @@ import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/ar
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
+import { retryAsync } from "../infra/retry.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
-
-const PROJECT_ONLY_INSTALL_SCRIPTS = [
-  "prepublish",
-  "preprepare",
-  "prepare",
-  "postprepare",
-] as const;
 
 export async function preparePackage(params: {
   spec: string;
@@ -59,20 +53,29 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  const runNpm = (argv: string[], cwd: string, commandEnv = env) =>
+    retryAsync(() => run(argv, cwd, commandEnv), {
+      attempts: 2,
+      minDelayMs: 0,
+      shouldRetry: (err) => {
+        const code = /\bnpm (?:ERR!|error) code (\S+)/u.exec(String(err))?.[1];
+        return code === "ECONNRESET" || code === "EIDLETIMEOUT";
+      },
+      onRetry: () => fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true }),
+    });
   let reason = "package-install-failed";
   try {
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
-      await run(
+      await runNpm(
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
         params.staging,
       );
-      const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
+      const [archive, extra] = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
-      const archive = packages[0];
-      if (packages.length !== 1 || !archive) {
+      if (!archive || extra) {
         throw new Error("npm pack did not produce one package archive.");
       }
       archivePath = path.join(params.staging, archive.name);
@@ -134,19 +137,12 @@ export async function preparePackage(params: {
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
-      let changed =
-        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
       delete manifest.devDependencies;
       delete manifest.workspaces;
-      for (const name of PROJECT_ONLY_INSTALL_SCRIPTS) {
-        if (manifest.scripts && Object.hasOwn(manifest.scripts, name)) {
-          delete manifest.scripts[name];
-          changed = true;
-        }
+      for (const name of ["prepublish", "preprepare", "prepare", "postprepare"]) {
+        delete manifest.scripts?.[name];
       }
-      if (changed) {
-        await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-      }
+      await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
       const lifecycleNode = await resolveNodeRuntimeExecutableAsync({
         env,
@@ -187,7 +183,7 @@ export async function preparePackage(params: {
           },
         }),
       );
-      await run(
+      await runNpm(
         [
           ...params.npm,
           "install",
