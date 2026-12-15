@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   admitAgentWorkspaceMemoryResource,
@@ -57,7 +58,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
             stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
             stderr: Buffer.alloc(0),
           }
-        : params.remoteCommand.includes("readlink -n -f --")
+        : params.remoteCommand.includes("readlink -n -m --")
           ? {
               code: [...unavailableRoots].some((root) => params.remoteCommand.includes(root))
                 ? 1
@@ -80,13 +81,12 @@ it("identifies current and retained canonical workspaces on the selected node", 
             : run(params),
     );
     try {
+      const fileTransfer = { enabled: true, config: { workspaces } };
       const factory = createOpenShellSandboxBackendFactory({
         config: {
           plugins: {
             entries: {
-              "file-transfer": {
-                config: { workspaces },
-              },
+              "file-transfer": fileTransfer,
             },
           },
         },
@@ -111,7 +111,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
       expect(
         sandboxMocks.runSshSandboxCommand.mock.calls.some(
           ([params]) =>
-            params.remoteCommand.includes("readlink -n -f --") &&
+            params.remoteCommand.includes("readlink -n -m --") &&
             params.remoteCommand.includes("/agent/foreign"),
         ),
       ).toBe(false);
@@ -163,6 +163,14 @@ it("identifies current and retained canonical workspaces on the selected node", 
         id: formerId,
         relativePath: "MEMORY.md",
       });
+      fileTransfer.enabled = false;
+      expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
+      expect(await resolve(`${formerRoot}/MEMORY.md`)).toEqual({
+        version: 1,
+        id: formerId,
+        relativePath: "MEMORY.md",
+      });
+      fileTransfer.enabled = true;
       unavailableRoots.add(formerRoot);
       await expect(resolve(`${formerRoot}/MEMORY.md`)).rejects.toThrow("Could not resolve");
       unavailableRoots.clear();
@@ -175,3 +183,62 @@ it("identifies current and retained canonical workspaces on the selected node", 
       await workspace.cleanup();
     }
   }));
+
+it.skipIf(process.platform !== "linux")(
+  "resolves planned canonical roots through existing ancestors without accepting aliases",
+  () =>
+    withStateDirEnv("openshell-planned-memory-resource-", async () => {
+      const workspace = await createOpenShellTestWorkspace("planned-memory-resource");
+      const nodeId = "a".repeat(64);
+      const physicalRoot = await fs.realpath(workspace.dir);
+      const remoteRoot = path.join(physicalRoot, "missing", "canonical");
+      const configuredWorkspace = { nodeId, remoteRoot };
+      const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
+      sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
+        params.remoteCommand.includes("node identity --json")
+          ? {
+              code: 0,
+              stdout: Buffer.from(JSON.stringify({ deviceId: nodeId })),
+              stderr: Buffer.alloc(0),
+            }
+          : params.remoteCommand.includes("ls -A")
+            ? { code: 0, stdout: Buffer.from("1\n"), stderr: Buffer.alloc(0) }
+            : run(params),
+      );
+      try {
+        const factory = createOpenShellSandboxBackendFactory({
+          config: {
+            plugins: {
+              entries: {
+                "file-transfer": { config: { workspaces: { main: configuredWorkspace } } },
+              },
+            },
+          },
+          pluginConfig: resolveOpenShellPluginConfig({
+            mode: "remote",
+            worker: createWorkerFixture(),
+          }),
+        });
+        const backend = (await factory({
+          sessionKey: "agent:main:planned-memory-resource",
+          scopeKey: "agent:main",
+          workspaceDir: workspace.dir,
+          agentWorkspaceDir: workspace.dir,
+          cfg: createOpenShellBackendSandboxConfig(),
+        })) as OpenShellSandboxBackend;
+        expect(await backend.resolveMemoryResource!(path.join(remoteRoot, "MEMORY.md"))).toEqual({
+          version: 1,
+          id: JSON.stringify(["node", nodeId, remoteRoot]),
+          relativePath: "MEMORY.md",
+        });
+        const alias = path.join(physicalRoot, "alias");
+        await fs.symlink(physicalRoot, alias, "dir");
+        configuredWorkspace.remoteRoot = path.join(alias, "missing", "canonical");
+        await expect(
+          backend.resolveMemoryResource!(path.join(remoteRoot, "MEMORY.md")),
+        ).rejects.toThrow("must use its resolved root");
+      } finally {
+        await workspace.cleanup();
+      }
+    }),
+);

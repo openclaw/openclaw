@@ -11,6 +11,7 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import { isNotFoundPathError, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { resolveEffectiveEnableState } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type {
   CreateSandboxBackendParams,
   OpenClawConfig,
@@ -306,9 +307,14 @@ class OpenShellSandboxBackendImpl {
     ) {
       return undefined;
     }
-    const fileTransfer = asOptionalRecord(
-      this.params.config.plugins?.entries?.["file-transfer"]?.config,
-    );
+    const fileTransfer = resolveEffectiveEnableState({
+      id: "file-transfer",
+      origin: "bundled",
+      rootConfig: this.params.config,
+      enabledByDefault: true,
+    }).enabled
+      ? asOptionalRecord(this.params.config.plugins?.entries?.["file-transfer"]?.config)
+      : undefined;
     const retained = (
       resolution?.resourceIds ?? (await listAgentWorkspaceMemoryResourceIds())
     ).flatMap((id) => {
@@ -371,7 +377,7 @@ class OpenShellSandboxBackendImpl {
     );
     for (const configuredRoot of roots) {
       const resolved = await run({
-        script: 'exec readlink -n -f -- "$1"',
+        script: 'exec readlink -n -m -- "$1"',
         args: [configuredRoot],
         allowFailure: true,
         signal,
