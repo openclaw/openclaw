@@ -56,6 +56,7 @@ import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../tools/gateway-caller-context.js";
+import { createScribeReads, harnessScribeReads } from "../tools/installed-skill-tools.js";
 import {
   getCoreTtsToolResultMediaUrls,
   transferCoreTtsToolResultProvenance,
@@ -189,6 +190,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
       ? cloneSnapshot(attempt.config)
       : attempt.config;
+  const scribeReads =
+    attempt.toolBindings?.scribeReaders || attempt.toolBindings?.knowledge_scribe === "source"
+      ? createScribeReads(assertActive, attempt.toolBindings)
+      : undefined;
   const conversationScribe =
     attempt.toolBindings?.knowledge_scribe === "conversations"
       ? (attempt.completionCheck?.conversationScribe ??
@@ -449,6 +454,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         }),
         readDelegationConfig,
         ...toolConstructionFacts,
+        scribeReads,
         githubPublicationConfigurationAware: undefined,
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings
@@ -672,6 +678,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     waitForApproval: approvalBroker.waitForApproval,
   });
+  if (scribeReads) {
+    harnessScribeReads.set(capabilities, scribeReads);
+    lifetime.signal.addEventListener(
+      "abort",
+      () => {
+        harnessScribeReads.delete(capabilities);
+        scribeReads.clear();
+      },
+      { once: true },
+    );
+  }
   registerAgentHarnessScheduledToolProjectionCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,

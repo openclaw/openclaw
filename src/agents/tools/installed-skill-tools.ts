@@ -107,6 +107,8 @@ export function createScribeReads(
   };
 }
 
+export const harnessScribeReads = new WeakMap<object, ReturnType<typeof createScribeReads>>();
+
 export function bindScribeConnectionRead(
   tool: AnyAgentTool,
   reads: ReturnType<typeof createScribeReads> | undefined,

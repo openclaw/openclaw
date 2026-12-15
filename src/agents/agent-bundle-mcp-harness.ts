@@ -45,6 +45,7 @@ import {
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import { bindScribeConnectionRead, harnessScribeReads } from "./tools/installed-skill-tools.js";
 
 type RequesterScopedHarnessMcpTools = {
   tools: AnyAgentTool[];
@@ -229,6 +230,11 @@ async function resolveHarnessCapabilityProfile(
   );
 }
 
+function bindHarnessReads(tools: AnyAgentTool[], admission?: object) {
+  const reads = admission && harnessScribeReads.get(admission);
+  return reads ? tools.map((tool) => bindScribeConnectionRead(tool, reads)) : tools;
+}
+
 function applyHarnessToolPolicy(
   tools: AnyAgentTool[],
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams & {
@@ -364,7 +370,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
           "Do not claim MCP-backed work succeeded; report this blocker to the operator."
         : undefined;
     return {
-      tools: allowed,
+      tools: bindHarnessReads(allowed, params.storeAdmission),
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
       dispose: liveRuntime.dispose,
     };
@@ -471,7 +477,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
       : filteredTools;
 
     return {
-      tools: executableTools,
+      tools: bindHarnessReads(executableTools, params.storeAdmission),
       advertisedTools: filteredAdvertised,
       dispose: async () => {
         closed = true;
