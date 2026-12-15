@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Compilable } from "kysely";
 import type {
   SessionTranscriptSourceCursor,
   SessionTranscriptSourcePageOptions,
@@ -44,6 +45,8 @@ export function readSessionTranscriptSourcePageFromProjection(
     throw new Error("Archive source cursors require the archive reader");
   }
   const db = getActiveTranscriptKysely(projection.database);
+  const takeFirst = <Row>(query: Compilable<Row>) =>
+    executeSqliteQueryTakeFirstSync(projection.database.db, query);
   const sessionId = projection.resolved.sessionId;
   const window = resolveTranscriptBoundaryWindow(projection);
   const activeEventCount =
@@ -86,8 +89,7 @@ export function readSessionTranscriptSourcePageFromProjection(
     selectedIds.length > 0 &&
     selectedIds.length <= SOURCE_PAGE_MAX_MESSAGES
   ) {
-    const uncovered = executeSqliteQueryTakeFirstSync(
-      projection.database.db,
+    const uncovered = takeFirst(
       db
         .selectFrom("transcript_events as event")
         .select("event.seq")
@@ -148,15 +150,13 @@ export function readSessionTranscriptSourcePageFromProjection(
       contiguousActiveRange = null;
       return null;
     }
-    const minRow = executeSqliteQueryTakeFirstSync(
-      projection.database.db,
+    const minRow = takeFirst(
       db
         .selectFrom("session_transcript_active_events")
         .select((eb) => eb.fn.min<number | null>("event_seq").as("seq"))
         .where("session_id", "=", sessionId),
     );
-    const maxRow = executeSqliteQueryTakeFirstSync(
-      projection.database.db,
+    const maxRow = takeFirst(
       db
         .selectFrom("session_transcript_active_events")
         .select((eb) => eb.fn.max<number | null>("event_seq").as("seq"))
