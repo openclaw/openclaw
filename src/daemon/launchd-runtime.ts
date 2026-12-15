@@ -4,6 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -319,6 +320,32 @@ export async function readCorrespondingLaunchAgentCommand(
     requireEffective: true,
     timeoutMs,
   });
+}
+
+export async function readInstalledLaunchAgentCommand(
+  env: GatewayServiceEnv,
+  timeoutMs?: number,
+): Promise<GatewayServiceCommandConfig | null> {
+  const label = resolveLaunchAgentLabel(env);
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const contents = await fs.readFile(plistPath).catch(ignoreMissingPath);
+  if (!contents) {
+    return null;
+  }
+  const plist = await decodeLaunchdPlistMetadata(contents, timeoutMs);
+  if (plist?.Label !== label) {
+    return null;
+  }
+  const { args } = readLaunchAgentCommandFields(plist);
+  const program = plist.Program ?? args[0];
+  if (typeof program !== "string" || !program) {
+    throw new Error("Installed LaunchAgent command is unavailable.");
+  }
+  return resolveLaunchAgentProgramArguments(
+    { ...plist, ProgramArguments: [program, ...args.slice(1)] },
+    plistPath,
+    { ...resolveLaunchAgentEnvironmentReadOptions(env, label), requireEffective: true, timeoutMs },
+  );
 }
 
 export async function readLaunchAgentProgramArguments(

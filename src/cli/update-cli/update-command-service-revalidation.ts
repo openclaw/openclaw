@@ -31,7 +31,10 @@ import { classifyOpenClawArgv } from "../../infra/gateway-process-argv.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { updateInstallRootsMatch } from "../../infra/update-install-root.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
-import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import {
+  hasCommandProcessCleanupError,
+  ignoreNonCleanupCommandError,
+} from "../../process/exec-result.js";
 import { formatCliCommand } from "../command-format.js";
 import { UpdatePreMutationError } from "./shared.js";
 import type {
@@ -294,16 +297,29 @@ async function findLiveManagedGatewayConsumer(params: {
       params.timeoutMs,
       params.assertCurrent,
     );
+    // An unloaded definition constrains activation, not live consumer identity.
+    let selectedCommand = selectedState?.command;
+    if (process.platform === "darwin" && selectedState?.loadState.status === "not-loaded") {
+      const { readInstalledLaunchAgentCommand } = await import("../../daemon/launchd-runtime.js");
+      selectedCommand = await readInstalledLaunchAgentCommand(params.env, params.timeoutMs).catch(
+        ignoreNonCleanupCommandError,
+      );
+      params.assertCurrent?.();
+    }
     if (
       process.platform !== "linux" &&
-      selectedState?.command &&
+      selectedState &&
+      selectedCommand &&
       (await findPinnedGatewayReleaseEntry(
-        selectedState.command,
+        selectedCommand,
         path.join(params.selection.root, "..", "releases"),
       ))
     ) {
       params.assertCurrent?.();
-      const description = describeManagedGatewayBinding({ env: params.env }, selectedState);
+      const description =
+        process.platform === "darwin" && !selectedState.command
+          ? `Installed LaunchAgent "${resolveLaunchAgentLabel(params.env)}" at "${selectedCommand.sourcePath}"`
+          : describeManagedGatewayBinding({ env: params.env }, selectedState);
       const nextAction = `Stopping this service and retrying is not sufficient. Preserve its definition and release/trial files. Inspect with \`${formatCliCommand("openclaw gateway status --deep --json", params.env)}\`; follow https://docs.openclaw.ai/install/updating/rollback-and-recovery#selected-service-bypasses-the-launcher for support-assisted recovery before retrying.`;
       throw new UpdatePreMutationError(
         "service-pins-release",

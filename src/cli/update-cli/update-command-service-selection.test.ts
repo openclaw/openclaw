@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../../commands/test-runtime-config-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
+import { mockSelectedLaunchAgent } from "../../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../../daemon/node-service.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { resolveStartupEntryPaths } from "../../daemon/schtasks-layout.js";
@@ -15,6 +16,7 @@ import {
 import * as supervision from "../../infra/gateway-supervision.js";
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { writeLauncher } from "../../update/launcher.js";
@@ -230,62 +232,93 @@ it.each(cases)(
 );
 
 it.each([
+  ...(
+    [
+      {
+        label: "already-current package during trial",
+        target: "current-trial",
+        running: true,
+        blocked: false,
+      },
+      {
+        label: "already-current package during restoring",
+        target: "current-restoring",
+        running: true,
+        blocked: false,
+      },
+      {
+        label: "already-current idle package",
+        target: "current-idle",
+        running: true,
+        blocked: false,
+      },
+      {
+        label: "selected direct-slot task",
+        target: "selected-direct",
+        running: true,
+        blocked: true,
+      },
+      { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
+      {
+        label: "live sibling via resolved release",
+        target: "resolved",
+        running: true,
+        blocked: true,
+      },
+      {
+        label: "stopped sibling via slot junction",
+        target: "slot",
+        running: false,
+        blocked: false,
+      },
+      {
+        label: "node-only pending receipt without a selected release",
+        target: "node-only",
+        running: false,
+        blocked: false,
+      },
+      {
+        label: "artifact identity requires private preparation",
+        target: "artifact",
+        running: true,
+        blocked: false,
+      },
+      {
+        label: "artifact preview names the exact Startup consumer",
+        target: "artifact-startup",
+        running: true,
+        blocked: false,
+      },
+      {
+        label: "distinct Startup consumer for selected profile",
+        target: "startup-other",
+        running: true,
+        blocked: true,
+      },
+      {
+        label: "Startup entry observing selected task",
+        target: "startup-selected",
+        running: true,
+        blocked: false,
+      },
+    ] as const
+  ).map((scenario) => Object.assign({ platform: "win32" as const }, scenario)),
   {
-    label: "already-current package during trial",
-    target: "current-trial",
-    running: true,
-    blocked: false,
-  },
-  {
-    label: "already-current package during restoring",
-    target: "current-restoring",
-    running: true,
-    blocked: false,
-  },
-  { label: "already-current idle package", target: "current-idle", running: true, blocked: false },
-  { label: "selected direct-slot task", target: "selected-direct", running: true, blocked: true },
-  { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
-  { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
-  { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
-  {
-    label: "node-only pending receipt without a selected release",
-    target: "node-only",
-    running: false,
-    blocked: false,
-  },
-  {
-    label: "artifact identity requires private preparation",
-    target: "artifact",
-    running: true,
-    blocked: false,
-  },
-  {
-    label: "artifact preview names the exact Startup consumer",
-    target: "artifact-startup",
-    running: true,
-    blocked: false,
-  },
-  {
-    label: "distinct Startup consumer for selected profile",
-    target: "startup-other",
+    label: "selected direct LaunchAgent",
+    target: "selected-direct",
     running: true,
     blocked: true,
-  },
-  {
-    label: "Startup entry observing selected task",
-    target: "startup-selected",
-    running: true,
-    blocked: false,
+    platform: "darwin",
   },
 ] as const)(
-  "dry-run preview reports Windows live sibling sharing prepared-release slot ($label)",
-  ({ target, running, blocked }) =>
+  "dry-run preview reports $platform live sibling sharing prepared-release slot ($label)",
+  ({ target, running, blocked, platform }) =>
     withServiceHome(async (home) => {
-      mockProcessPlatform("win32");
+      mockProcessPlatform(platform);
       const prefix = resolvePrefix();
       const nodeOnly = target === "node-only";
       const current = target.startsWith("current-");
-      const selectedDirect = target === "selected-direct" || target === "artifact";
+      let selectedDirect = target === "selected-direct" || target === "artifact";
       let selectedLive = true;
       const phase =
         target === "current-trial"
@@ -380,8 +413,24 @@ it.each([
         target === "resolved"
           ? path.join(resolvedServing, "dist", "index.js")
           : path.join(slot, "dist", "index.js");
+      const launchAgent =
+        platform === "darwin"
+          ? await mockSelectedLaunchAgent({
+              env: process.env,
+              args: () => [
+                process.execPath,
+                selectedDirect ? path.join(slot, "dist", "index.js") : launcher,
+                "gateway",
+              ],
+              loaded: () => selectedLive,
+            })
+          : undefined;
+      const readBinding = managedGatewayBindings.readManagedGatewayBindingState;
       vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
-        async (binding) => {
+        async (binding, options) => {
+          if (platform === "darwin") {
+            return readBinding({ ...binding, env: { ...binding.env, HOME: home } }, options);
+          }
           const isSibling =
             Boolean(binding.windowsStartupEntry) || binding.env.OPENCLAW_PROFILE === "sibling";
           const env = isSibling && !startupCase ? siblingBinding.env : selectedBinding.env;
@@ -508,7 +557,9 @@ it.each([
       const description = startupCase
         ? `Startup entry ${JSON.stringify(startup)}`
         : selectedDirect
-          ? 'Scheduled Task "OpenClaw Gateway"'
+          ? launchAgent
+            ? `Installed LaunchAgent "${launchAgent.label}"`
+            : 'Scheduled Task "OpenClaw Gateway"'
           : 'Scheduled Task "OpenClaw Gateway (sibling)"';
       if (phase) {
         expect(preview.failures).toEqual([
@@ -568,6 +619,46 @@ it.each([
             ),
           );
         }
+      }
+      if (launchAgent) {
+        // The installed definition is only eligibility evidence, never a live sibling.
+        await fs.writeFile(
+          path.join(path.dirname(launchAgent.plistPath), "ai.openclaw.other.plist"),
+          (await fs.readFile(launchAgent.plistPath, "utf8")).replaceAll(
+            launchAgent.label,
+            "ai.openclaw.other",
+          ),
+        );
+        discover.mockResolvedValue([{ env: { HOME: home, OPENCLAW_PROFILE: "other" } }]);
+        for (const definition of ["different-label", "absent", "launcher"] as const) {
+          if (definition === "absent") {
+            await fs.unlink(launchAgent.plistPath);
+          } else {
+            selectedDirect = definition !== "launcher";
+            await launchAgent.writeDefinition(
+              definition === "different-label" ? "ai.openclaw.other" : undefined,
+            );
+          }
+          writeJson.mockClear();
+          await runPreview();
+          expect(writeJson.mock.calls[0]?.[0]).not.toHaveProperty("failures");
+        }
+        launchAgent.decode.mockClear();
+        launchAgent.probe.mockResolvedValueOnce({
+          code: 1,
+          stdout: "",
+          stderr: "Operation not permitted",
+          termination: "exit",
+        });
+        await runPreview();
+        expect(launchAgent.decode).not.toHaveBeenCalled();
+        const cleanupError = new CommandProcessCleanupError();
+        launchAgent.decode.mockRejectedValueOnce(cleanupError);
+        await expect(runPreview()).rejects.toBe(cleanupError);
+        expect(await fs.readlink(slot)).toBe(slotBefore);
+        expect(await fs.readFile(launcher, "utf8")).toBe(launcherBefore);
+        expect(await updateStore.readTrial(prefix)).toEqual(trialBefore);
+        expect(staging).not.toHaveBeenCalled();
       }
     }),
 );

@@ -13,11 +13,16 @@ import * as inventory from "./inspect.js";
 import * as launchdExec from "./launchd-exec.js";
 import { buildLaunchAgentPlist } from "./launchd-plist.js";
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
-import { readCorrespondingLaunchAgentCommand } from "./launchd-runtime.js";
+import {
+  readCorrespondingLaunchAgentCommand,
+  readInstalledLaunchAgentCommand,
+} from "./launchd-runtime.js";
+import { resolveLaunchAgentEnvironmentReadOptions } from "./launchd-service-files.js";
 import {
   discoverManagedGatewayBindings,
   readManagedGatewayBindingState,
 } from "./managed-gateway-bindings.js";
+import { mockSelectedLaunchAgent } from "./managed-gateway-sibling.test-support.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -417,3 +422,47 @@ it.each([false, true])(
     expect(reads).not.toHaveBeenCalled();
   },
 );
+
+it("reads the selected installed command without granting loaded identity", () =>
+  withTestDir({ prefix: "launchd-installed-command-" }, async (home) => {
+    mockProcessPlatform("darwin");
+    const env = { HOME: home, OPENCLAW_PROFILE: "selected" };
+    let args = ["/different/argv-zero", "/release/dist/index.js", "gateway"];
+    const fixture = await mockSelectedLaunchAgent({ env, args: () => args, loaded: () => false });
+    const definition = await fs.readFile(fixture.plistPath, "utf8");
+    await fs.writeFile(
+      fixture.plistPath,
+      definition.replace(
+        "<key>ProgramArguments</key>",
+        "<key>Program</key><string>/usr/local/bin/node</string><key>ProgramArguments</key>",
+      ),
+    );
+    await expect(readInstalledLaunchAgentCommand(env)).resolves.toMatchObject({
+      sourcePath: fixture.plistPath,
+      programArguments: ["/usr/local/bin/node", ...args.slice(1)],
+    });
+    const layout = resolveLaunchAgentEnvironmentReadOptions(env, fixture.label);
+    args = [
+      "/bin/sh",
+      layout.expectedEnvironmentWrapperPath,
+      layout.expectedEnvironmentFilePath,
+      "/usr/local/bin/node",
+      "/release/dist/index.js",
+      "gateway",
+    ];
+    await fixture.writeDefinition();
+    await fs.mkdir(path.dirname(layout.expectedEnvironmentFilePath), { recursive: true });
+    await fs.writeFile(layout.expectedEnvironmentFilePath, "export OPENCLAW_PROFILE='selected'\n");
+    await expect(readInstalledLaunchAgentCommand(env)).resolves.toMatchObject({
+      programArguments: args.slice(3),
+      environment: { OPENCLAW_PROFILE: "selected" },
+    });
+    await expect(readManagedGatewayBindingState({ env })).resolves.toMatchObject({
+      installed: false,
+      loadState: { status: "not-loaded" },
+      running: false,
+      command: null,
+    });
+    await fs.unlink(layout.expectedEnvironmentFilePath);
+    await expect(readInstalledLaunchAgentCommand(env)).rejects.toThrow();
+  }));

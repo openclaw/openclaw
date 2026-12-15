@@ -1,7 +1,14 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
+import * as nativeExec from "../process/exec.js";
 import { writeLauncher } from "../update/launcher.js";
 import * as inspect from "./inspect.js";
+import * as launchdExec from "./launchd-exec.js";
+import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { buildLaunchAgentPlist } from "./launchd-plist.js";
+import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
+import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import * as service from "./service.js";
 
 export async function mockSiblingSystemdGateway(params: { prefix: string; unitDir: string }) {
@@ -56,4 +63,59 @@ export async function mockSiblingSystemdGateway(params: { prefix: string; unitDi
     };
   });
   return sibling;
+}
+
+export async function mockSelectedLaunchAgent(params: {
+  env: NodeJS.ProcessEnv;
+  args: () => string[];
+  loaded: () => boolean;
+}) {
+  const label = resolveLaunchAgentLabel(params.env);
+  const plistPath = resolveLaunchAgentPlistPath(params.env);
+  const writeDefinition = async (definitionLabel = label) => {
+    await fs.mkdir(path.dirname(plistPath), { recursive: true });
+    await fs.writeFile(
+      plistPath,
+      buildLaunchAgentPlist({
+        label: definitionLabel,
+        programArguments: params.args(),
+        stdoutPath: path.join(params.env.HOME!, "gateway.log"),
+        stderrPath: path.join(params.env.HOME!, "gateway.err"),
+      }),
+    );
+  };
+  await writeDefinition();
+  const runExec = nativeExec.runExec;
+  const decode = vi.spyOn(nativeExec, "runExec").mockImplementation(async (bin, args, options) => {
+    if (bin !== "/usr/bin/plutil") {
+      return runExec(bin, args, options);
+    }
+    if (typeof options !== "object" || options.input === undefined) {
+      throw new Error("Fixture requires captured plist bytes");
+    }
+    return decodeLaunchAgentPlistFixture(options.input, args[1]);
+  });
+  const probe = vi.spyOn(launchdExec, "execLaunchctl").mockImplementation(async (args) => {
+    expect(args[0]).toBe("print");
+    const selected = args[1] === `gui/${process.getuid?.() ?? 501}/${label}`;
+    return params.loaded() && selected
+      ? {
+          code: 0,
+          stderr: "",
+          termination: "exit",
+          stdout: [
+            `${args[1]} = {`,
+            `\tpath = ${plistPath}`,
+            `\tprogram = ${params.args()[0]}`,
+            "\targuments = {",
+            ...params.args().map((arg) => `\t\t${arg}`),
+            "\t}",
+            "\tstate = running",
+            "\tpid = 101",
+            "}",
+          ].join("\n"),
+        }
+      : { code: 113, stdout: "", stderr: "Could not find service", termination: "exit" };
+  });
+  return { label, plistPath, writeDefinition, probe, decode };
 }

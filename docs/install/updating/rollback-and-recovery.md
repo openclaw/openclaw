@@ -69,6 +69,10 @@ On other platforms, a `service-pins-release` refusal means the selected service 
 directly instead of the resident launcher. Stopping that service does not change
 its command: a stop/retry/start sequence still cannot activate a new release
 trial. The updater refuses a release change even while that service is stopped.
+For a verifiably unloaded macOS LaunchAgent, the updater reads the selected
+installed plist and checks its label and effective command. That definition is
+eligibility evidence only, not evidence of a live sibling or authority to control
+a service. Unloading the job does not remove its installed command.
 This differs from a genuine sibling, which can stop using the shared installation
 before an update. A verified already-current target needs no release activation.
 

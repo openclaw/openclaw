@@ -8,6 +8,7 @@ import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import * as managedGatewayBindings from "../daemon/managed-gateway-bindings.js";
+import { mockSelectedLaunchAgent } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
@@ -713,6 +714,7 @@ it.each([
       "selected-direct",
     ] as const
   ).map((scenario) => ({ scenario, platform: "win32" as const })),
+  { scenario: "selected-direct" as const, platform: "darwin" as const },
   { scenario: "live" as const, platform: "linux" as const },
   { scenario: "selected" as const, platform: "linux" as const },
 ])(
@@ -886,8 +888,24 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
     vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue(
       scenario.startsWith("selected") ? [selectedBinding] : [selectedBinding, siblingBinding],
     );
+    const launchAgent =
+      platform === "darwin"
+        ? await mockSelectedLaunchAgent({
+            env: process.env,
+            args: () => [
+              node,
+              selectedDirect ? path.join(slot, "dist", "index.js") : launcher,
+              "gateway",
+            ],
+            loaded: () => selectedLive,
+          })
+        : undefined;
+    const readBinding = managedGatewayBindings.readManagedGatewayBindingState;
     vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
-      async (binding) => {
+      async (binding, options) => {
+        if (platform === "darwin") {
+          return readBinding({ ...binding, env: { ...binding.env, HOME: root } }, options);
+        }
         const sibling = binding.scope === "system";
         const env = sibling && platform === "win32" ? siblingBinding.env : selectedBinding.env;
         return {
@@ -1100,7 +1118,9 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
               ? scenario === "selected-direct"
                 ? 'Scheduled Task "OpenClaw Gateway"'
                 : 'Scheduled Task "OpenClaw Gateway (sibling)"'
-              : 'systemd system unit "openclaw-gateway.service"',
+              : platform === "darwin"
+                ? `launchd job "gui/${process.getuid?.() ?? 501}/${launchAgent!.label}"`
+                : 'systemd system unit "openclaw-gateway.service"',
           ),
         });
         expect(await readTrial()).toEqual(pending);
@@ -1113,6 +1133,7 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
         publication.mockImplementation(publish);
         siblingLive = false;
         selectedDirect = false;
+        await launchAgent?.writeDefinition();
         expect(await update()).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
         if (scenario === "late" || scenario === "late-plugin" || scenario === "selected-direct") {
