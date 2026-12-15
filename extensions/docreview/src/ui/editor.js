@@ -106,6 +106,7 @@ export function mountReviewEditor(
           live.error = reason;
           if (target) {
             target.interim = "";
+            live.interim = "";
             live.captions.delete(target);
             decorateLive();
           }

@@ -673,6 +673,7 @@ it("keeps speech whose close outlives the request deadline and never saves an un
     ),
   );
   expect(ui.dictated()).toHaveLength(1);
+  expect(ui.query('[data-slot="live-interim"]').textContent).toBe("");
   expect(ui.state()).toBe("Microphone off");
 });
 
