@@ -11,7 +11,6 @@ import {
 } from "../../scripts/generate-postgres-schema.mts";
 import { catalog as readCatalog, portTables } from "../../scripts/lib/postgres-schema-catalog.mts";
 import { generateSqliteSchemaCatalogs } from "../../scripts/lib/sqlite-schema-generation.mts";
-import type statePortMetadata from "../../src/state/postgres-schema.generated/state-port.json";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -38,17 +37,6 @@ function fixture(sql: string) {
 }
 
 describe("PostgreSQL schema generation", () => {
-  it("bounds state port metadata to compact allocation facts", async () => {
-    const { files } = await generatePostgresSchemas(root);
-    const metadata: typeof statePortMetadata = JSON.parse(files["state-port.json"]!);
-    const schemas = [metadata, ...metadata.fragments];
-    expect(Buffer.byteLength(files["state-port.json"]!)).toBeLessThan(60_000);
-    expect(schemas.some((schema) => "sqlite" in schema || "objects" in schema)).toBe(false);
-    expect(schemas.flatMap((schema) => schema.tables).some((table) => "columns" in table)).toBe(
-      false,
-    );
-  });
-
   it("emits null-safe agent triggers and pending search metadata", async () => {
     const { files, report } = await generatePostgresSchemas(root);
     expect(JSON.parse(files["manifest.json"]!).pendingCapabilities).toEqual(

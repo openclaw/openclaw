@@ -710,6 +710,43 @@ describe("Workboard lifecycle session discovery", () => {
   });
 });
 
+it("keeps a live worker start pending across an empty recovery sweep", async () => {
+  resetStore();
+  const card = await store.create({
+    title: "Slow worker admission",
+    status: "ready",
+    workspaceAccess: { unrestricted: true },
+  });
+  const requested = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<{ runId: string }>();
+  const dispatch = dispatchAndStartWorkboardCards({
+    store,
+    subagent: {
+      run: () => {
+        requested.resolve();
+        return accepted.promise;
+      },
+    },
+    options: { maxStarts: 1 },
+  });
+  try {
+    await requested.promise;
+    await runSessionSweep({ sessions: [] });
+    await expect(store.get(card.id)).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  } finally {
+    accepted.resolve({ runId: "accepted-run" });
+    await dispatch;
+  }
+  await expect(store.get(card.id)).resolves.toMatchObject({
+    status: "running",
+    runId: "accepted-run",
+    metadata: { attempts: [{ status: "running", runId: "accepted-run" }] },
+  });
+});
+
 describe("Workboard prepared launch restart recovery", () => {
   let prepared: { sessionKey: string; provisionalRunId: string };
   let canonicalSessionKey: string;

@@ -9,6 +9,7 @@ import { resolveAgentWorkspaceDir, resolveSessionAgentIdsStrict } from "../agent
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
+import { resolveEffectiveSessionReadOnly } from "../agents/session-permission-exec-mode.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { NormalizedUsage } from "../agents/usage.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -139,6 +140,7 @@ export async function runPluginForkedTurn<T>(
           },
           ...(params.through ? { entryId: params.through.entryId } : {}),
           prompt: params.prompt,
+          readOnly: params.readOnly,
           tools: [...(runtimePluginToolGrant?.toolNames ?? []), ...sessionTools],
           runtimePluginToolGrant,
           ...(params.provider && params.model
@@ -172,6 +174,7 @@ export async function forkPluginSession<T>(input: {
   session: { key: string; storePath: string; sessionId: string; entry: SessionEntry };
   entryId?: string;
   prompt: string;
+  readOnly?: boolean;
   tools: readonly string[];
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   override?: { provider: string; model: string };
@@ -273,12 +276,18 @@ export async function forkPluginSession<T>(input: {
     return { status: "refused", reason: "tool_policy" };
   }
   let admitted: SubagentForkedTurnSource | undefined;
+  let readOnly: boolean | undefined;
   const value = await input.run(() =>
     runSessionFork(
       {
         config: cfg,
         source,
         prompt: input.prompt,
+        readOnly:
+          input.readOnly === true ||
+          resolveEffectiveSessionReadOnly({
+            participationCeiling: input.operatorAuthority?.participationCeiling,
+          }),
         tools: input.tools,
         runId: input.runId,
         owner: `plugin:${input.pluginId}`,
@@ -293,6 +302,7 @@ export async function forkPluginSession<T>(input: {
         abortSignal: input.abortSignal,
         assertCallerCurrent: assertCurrent,
         onSourceAdmitted: (entry) => {
+          readOnly = entry.readOnly;
           admitted = {
             sessionId: entry.sessionId,
             lifecycleRevision: entry.lifecycleRevision ?? null,
@@ -301,7 +311,7 @@ export async function forkPluginSession<T>(input: {
       },
       async (outcome) => {
         assertCurrent();
-        const base = { runId: input.runId, ...(admitted ? { source: admitted } : {}) };
+        const base = { runId: input.runId, readOnly, ...(admitted ? { source: admitted } : {}) };
         if (!outcome.ok) {
           return await input.onSettled(
             { ...base, ok: false, error: outcome.error, cancelled: outcome.cancelled },
