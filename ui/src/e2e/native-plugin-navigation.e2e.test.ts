@@ -96,14 +96,14 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   await plugins.waitFor();
   await gateway.waitForRequest("plugins.controlUi.report");
   expect(pageErrors).toEqual([]);
-  if (!admin) {
-    expect(await customize.count()).toBe(0);
-    return;
-  }
-  await page.locator("openclaw-plugin-manager .settings-group").waitFor();
+  await customize.waitFor();
   expect(await page.getByRole("dialog").count()).toBe(0);
   const workspace = page.getByRole("combobox", { name: "Workspace", exact: true });
   expect(await workspace.inputValue()).toBe("");
+  if (!admin) {
+    expect(await button("Reload plugin UI").count()).toBe(0);
+    return;
+  }
   if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
     const dir = createControlUiE2eArtifactDir("customize");
     await page.screenshot({ path: `${dir}/workspace.png` });
