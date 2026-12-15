@@ -30,7 +30,7 @@ import {
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
+import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
@@ -1017,7 +1017,7 @@ export function createGatewayCronTargetResolver(
     },
     rescheduleDeferredSessionEvents(
       jobId: string,
-      from: number | ReadonlySet<string>,
+      from: number | ReadonlySet<string> | undefined,
       to: DeferredNoticePickup,
       overflowForJobCreatedAtMs?: number,
     ) {
@@ -1027,20 +1027,25 @@ export function createGatewayCronTargetResolver(
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
         const { toMs, previousJob, hookTo } =
           typeof to === "number" ? { toMs: to, previousJob: undefined, hookTo: to } : to;
+        const runningAtMs =
+          previousJob?.state.runningAtMs ??
+          (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
         for (const { key: id, value } of await store.entries()) {
           const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
+          const pickup = hook ? hookTo : toMs;
           const matches =
-            typeof from !== "number"
-              ? from.has(id)
-              : hook && previousJob?.activeHours
-                ? waitingForRun(previousJob, key, id, value) &&
-                  value.notBeforeRunAtMs > (previousJob.state.runningAtMs ?? -1)
-                : value.notBeforeRunAtMs === from;
-          if (matches || cancelled?.has(id)) {
+            hook && previousJob
+              ? waitingForRun(previousJob, key, id, value) &&
+                value.notBeforeRunAtMs > (runningAtMs ?? -1) &&
+                value.notBeforeRunAtMs !== pickup
+              : typeof from === "number"
+                ? value.notBeforeRunAtMs === from
+                : from?.has(id);
+          if (pickup !== undefined && (matches || cancelled?.has(id))) {
             const { overflowForJobCreatedAtMs: _previous, ...notice } = value;
             await store.register(id, {
               ...notice,
-              notBeforeRunAtMs: hook ? hookTo : toMs,
+              notBeforeRunAtMs: pickup,
               ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
             });
             withdrawAutomationSystemEvents("durableKey", id);

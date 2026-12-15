@@ -461,6 +461,77 @@ it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) =
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
 
+function openNoticeService(
+  nowMs: () => number,
+  onTurn: (notices: string[]) => Promise<void> | void,
+) {
+  const adapter = gateway();
+  return createCronServiceWithStateForTest(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const { notices } = sessionPreparation!;
+        notices.start();
+        await onTurn(notices.events.map((event) => event.text));
+        return { status: "ok", executionStarted: true };
+      },
+    }),
+  );
+}
+
+async function sendWebhook(cron: CronService) {
+  return cron.deferHookWake({
+    agentId: "main",
+    hookAction: "wake",
+    expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+    commitGuard: () => {},
+    text: "Parcel arrived",
+  });
+}
+
+it("delivers the waiting webhook when a weekly slot becomes a one-shot at the same time", async () => {
+  const start = Date.parse("2030-01-07T09:00:00Z");
+  const due = start + 3_600_000;
+  const activeHours = { start: "14:15", end: "14:45", timezone: "Asia/Kolkata" };
+  const turns: string[][] = [];
+  let now = start - 1;
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  try {
+    await cron.start();
+    const { id } = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "cron", expr: "0 8,9,10 * * 1", tz: "UTC", staggerMs: 0 },
+        activeHours,
+      }),
+    );
+    now = start;
+    await onTimer(state);
+    now += 60_000;
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    expect((await cron.readJob(id))?.state.nextRunAtMs).toBe(due);
+    await cron.update(id, {
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      activeHours: { ...activeHours, end: "16:00" },
+    });
+    now = due;
+    await onTimer(state);
+    expect(turns).toEqual([[], ["Parcel arrived"]]);
+    expect(await noticeStore(id).count()).toBe(0);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
 it.each([
   ["restart", "09:00", "10:00"],
   ["delayed start", "09:05", "10:05"],
@@ -473,29 +544,19 @@ it.each([
     const release = Promise.withResolvers<void>();
     const pickups: string[] = [];
     let now = at("08:00:01");
-    const openService = () => {
-      const adapter = gateway();
-      return createCronServiceWithStateForTest(
-        cronTestDeps({
-          storePath: resolveDefaultCronStorePath(process.env),
-          ...adapter,
-          resolveSessionEventTarget: adapter.resolveCronTarget,
-          nowMs: () => now,
-          runSessionEvent: async ({ sessionPreparation }) => {
-            const { notices } = sessionPreparation!;
-            notices.start();
-            for (const event of notices.events) {
-              pickups.push(`${new Date(now).toISOString()} ${event.text}`);
-            }
-            if (now === at(start)) {
-              entered.resolve();
-              await release.promise;
-            }
-            return { status: "ok", executionStarted: true };
-          },
-        }),
+    const openService = () =>
+      openNoticeService(
+        () => now,
+        async (notices) => {
+          for (const text of notices) {
+            pickups.push(`${new Date(now).toISOString()} ${text}`);
+          }
+          if (now === at(start)) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
       );
-    };
     const first = openService();
     let owner = first;
     let running: Promise<void> | undefined;
@@ -507,15 +568,6 @@ it.each([
           schedule: { kind: "every", everyMs: 3_600_000, anchorMs: at("08:00") },
         }),
       );
-      const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
-      const send = () =>
-        first.cron.deferHookWake({
-          agentId: "main",
-          hookAction: "wake",
-          expectedTarget,
-          commitGuard: () => {},
-          text: "Parcel arrived",
-        });
       if (scenario === "restart") {
         now = at("08:01");
         await first.cron.run(id, "force");
@@ -524,7 +576,7 @@ it.each([
       running = onTimer(first.state);
       await awaitGateBeforeSettlement(entered.promise, running, "Reminder did not start");
       now += 10_000;
-      expect(await send()).toEqual({ ok: true, eventOutcome: "queued" });
+      expect(await sendWebhook(first.cron)).toEqual({ ok: true, eventOutcome: "queued" });
       if (scenario === "restart") {
         first.cron.stop();
         advanceCronActiveJobGeneration();
@@ -542,7 +594,7 @@ it.each([
       } else {
         if (scenario === "duplicate") {
           now = at("10:01");
-          expect(await send()).toEqual({ ok: true, eventOutcome: "coalesced" });
+          expect(await sendWebhook(first.cron)).toEqual({ ok: true, eventOutcome: "coalesced" });
         } else {
           expect(await noticeStore(id).entries()).toMatchObject([
             { value: { notBeforeRunAtMs: at("10:00") } },

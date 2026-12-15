@@ -14,12 +14,7 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import {
-  findJobOrThrow,
-  isJobEnabled,
-  isRecurringTimeSchedule,
-  isTimeScheduledJob,
-} from "./jobs-scheduling.js";
+import { findJobOrThrow, isJobEnabled, isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import {
   cronJobMessageActionAuthorityInputsEqual,
   resolveCronJobRunRevision,
@@ -31,7 +26,7 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
-import { rescheduleDeferredNotices, resolveDeferredReceiver } from "./wake.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -172,28 +167,16 @@ export async function persistUpdatedJob(params: {
     },
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
-  const toMs = committedJob.state.nextRunAtMs;
   if (ownerChanged || !isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
-  } else if (recovered?.size && toMs !== undefined) {
-    await rescheduleDeferredNotices(state, committedJob, recovered, toMs);
+  } else if (recovered?.size) {
+    await rescheduleDeferredNotices(state, committedJob, recovered);
   } else if (
-    isTimeScheduledJob(previousJob) &&
-    isTimeScheduledJob(committedJob) &&
-    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
-      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
-    toMs !== undefined
+    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+    !isDeepStrictEqual(previousJob.pacing, committedJob.pacing) ||
+    !isDeepStrictEqual(previousJob.activeHours, committedJob.activeHours)
   ) {
-    const fromMs =
-      resolveDeferredReceiver(
-        state,
-        previousJob,
-        params.jobMutationSnapshot.nowMs,
-        params.jobMutationSnapshot.scheduler?.config.userTimezone,
-      )?.notBeforeRunAtMs ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined && fromMs !== toMs) {
-      await rescheduleDeferredNotices(state, committedJob, fromMs, toMs, previousJob);
-    }
+    await rescheduleDeferredNotices(state, committedJob, previousJob);
   }
   return committedJob;
 }
