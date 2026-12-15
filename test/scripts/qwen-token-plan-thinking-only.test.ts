@@ -7,7 +7,7 @@ import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-th
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
-import type { ThinkLevel } from "../../src/auto-reply/thinking.shared.js";
+import type { ThinkingCatalogEntry, ThinkLevel } from "../../src/auto-reply/thinking.shared.js";
 import * as providerThinking from "../../src/plugins/provider-thinking.js";
 import type { ProviderThinkingRegistry } from "../../src/plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../../src/plugins/types.js";
@@ -62,7 +62,7 @@ function prepare(candidate: Model, modelId = candidate.id, runtime = "openclaw")
 }
 
 function select(
-  candidate: Model,
+  candidate: ThinkingCatalogEntry,
   modelId: string,
   preparedModelProfile: PreparedCandidateModelProfile | undefined,
   level?: ThinkLevel,
@@ -210,9 +210,9 @@ const routes = [
   },
 ] as const;
 
-it.each(hooks.flatMap((hook) => routes.map((route) => ({ hook, ...route }))))(
-  "carries $modelId ($reasoning, $requested, alias=$alias) through $hook",
-  async ({ hook, modelId, baseUrl, reasoning, requested, alias }) => {
+it.each(hooks.flatMap((hook) => routes.map((route) => ({ hook, route }))))(
+  "carries $route.modelId ($route.reasoning, $route.requested, alias=$route.alias) through $hook",
+  async ({ hook, route: { modelId, baseUrl, reasoning, requested, alias } }) => {
     const candidate = model(alias ? "proxy/selected-model" : modelId, { baseUrl, reasoning });
     const prepared = prepare(candidate, modelId);
     const resolved = prepared.modelProfile.resolved;
