@@ -2,10 +2,16 @@ import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { resolveMemoryDreamingPluginConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  captureMemoryServicePublication,
+  listAgentIds,
+  resolveMemoryDreamingPluginConfig,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   MEMORY_DREAMING_SYSTEM_EVENT_TEXT as DREAMING_SYSTEM_EVENT_TEXT,
   resolveMemoryDeepDreamingConfig,
+  resolveMemoryDreamingConfig,
   resolveMemoryDreamingWorkspaces,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { OpenClawPluginApi, PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
@@ -23,15 +29,23 @@ import {
   formatRecallRepairDetails,
   includesSystemEventToken,
 } from "./dreaming-shared.js";
+import { normalizeMemoryCoreWorkspaceKey } from "./dreaming-state.js";
 import { resolveMemoryPromotionFileMaxChars } from "./memory-budget-config.js";
+import type { MemorySearchRecall } from "./memory-tool-contract.js";
+import { bindMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import type { PromotionRejectionCategory } from "./short-term-promotion-types.js";
+
+type DreamingOwner = (() => void) & {
+  isPublished: () => boolean;
+  recordSearchRecall: (recall: MemorySearchRecall) => Promise<void>;
+};
 
 const RUNTIME_CRON_RECONCILE_INTERVAL_MS = 60_000;
 const cronMaintenance = resolveGlobalSingleton(
   Symbol.for("openclaw.memoryCore.dreamingCron"),
   () => ({
     queue: new KeyedAsyncQueue(),
-    owners: new Map<string, Set<() => void>>(),
+    owners: new Map<string, Set<DreamingOwner>>(),
   }),
 );
 
@@ -365,7 +379,7 @@ async function runShortTermDreamingPromotion(params: {
   };
 }
 
-export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void {
+export function registerShortTermPromotionDreaming(api: OpenClawPluginApi) {
   let resolveServiceCron: (() => CronServiceLike | null) | null = null;
   let unavailableCronWarningEmitted = false;
   let missingOwnerWarningEmitted = false;
@@ -376,6 +390,7 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
   let disposed = true;
   let serviceStartedAtMs: number | undefined;
 
+  const currentOwner = () => [...(cronMaintenance.owners.get(stateDir) ?? [])].at(-1);
   const resolveCurrentConfig = (): OpenClawConfig =>
     (api.runtime.config?.current?.() ?? api.config) as OpenClawConfig;
 
@@ -391,10 +406,7 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     startupConfig?: OpenClawConfig;
   }): Promise<void> =>
     cronMaintenance.queue.enqueue(stateDir, async () => {
-      if (
-        disposed ||
-        [...(cronMaintenance.owners.get(stateDir) ?? [])].at(-1) !== requestCronReconcile
-      ) {
+      if (disposed || currentOwner() !== owner) {
         return;
       }
       const startupCfg =
@@ -461,7 +473,6 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       },
     });
   };
-  const requestCronReconcile = () => scheduleCronReconcile(0);
 
   const trackDreamingTask = async <T>(run: () => Promise<T>): Promise<T> => {
     const task = api.lifecycle.runInBackgroundContext
@@ -474,6 +485,30 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       dreamingTasks.delete(task);
     }
   };
+
+  const owner: DreamingOwner = Object.assign(() => scheduleCronReconcile(0), {
+    isPublished: captureMemoryServicePublication(),
+    recordSearchRecall: ({ agentId, ...recall }: MemorySearchRecall) =>
+      trackDreamingTask(
+        bindMemoryWorkspaceLock(async () => {
+          const { recordShortTermRecalls } = await import("./short-term-promotion-record.js");
+          const cfg = resolveCurrentConfig();
+          if (
+            !recall.workspaceDir ||
+            !resolveMemoryDreamingConfig({
+              cfg,
+              pluginConfig: resolveMemoryDreamingPluginConfig(cfg),
+            }).enabled ||
+            !listAgentIds(cfg).includes(agentId) ||
+            normalizeMemoryCoreWorkspaceKey(resolveAgentWorkspaceDir(cfg, agentId)) !==
+              normalizeMemoryCoreWorkspaceKey(recall.workspaceDir)
+          ) {
+            return;
+          }
+          await recordShortTermRecalls(recall);
+        }),
+      ),
+  });
 
   const startDreamingSessionCleanup = async (
     config: OpenClawConfig,
@@ -546,8 +581,8 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       disposed = false;
       scheduler = ctx.scheduler.scope();
       stateDir = ctx.stateDir;
-      const owners = cronMaintenance.owners.get(stateDir) ?? new Set<() => void>();
-      owners.add(requestCronReconcile);
+      const owners = cronMaintenance.owners.get(stateDir) ?? new Set<DreamingOwner>();
+      owners.add(owner);
       cronMaintenance.owners.set(stateDir, owners);
       resolveServiceCron = () => ctx.getCron?.() ?? null;
       void trackDreamingTask(async () => {
@@ -567,8 +602,8 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     },
     async stop() {
       const owners = cronMaintenance.owners.get(stateDir);
-      const wasCurrent = owners && [...owners].at(-1) === requestCronReconcile;
-      owners?.delete(requestCronReconcile);
+      const wasCurrent = currentOwner() === owner;
+      owners?.delete(owner);
       if (owners?.size === 0) {
         cronMaintenance.owners.delete(stateDir);
       }
@@ -576,7 +611,7 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       await Promise.allSettled(dreamingTasks);
       await scheduler?.stop();
       if (wasCurrent) {
-        [...(cronMaintenance.owners.get(stateDir) ?? [])].at(-1)?.();
+        currentOwner()?.();
       }
     },
   });
@@ -640,4 +675,13 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     },
     { eligibleTriggers: ["heartbeat", "cron"] },
   );
+
+  return (recall: MemorySearchRecall) => {
+    const owners = cronMaintenance.owners.get(stateDir);
+    if (!owners || (owners.size === 1 && owners.has(owner))) {
+      return undefined;
+    }
+    const active = [...owners].findLast((candidate) => candidate.isPublished?.());
+    return active && active !== owner ? active.recordSearchRecall(recall) : undefined;
+  };
 }

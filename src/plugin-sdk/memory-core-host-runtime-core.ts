@@ -1,3 +1,6 @@
+import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { getPluginInstanceOwner } from "../plugins/plugin-instance-scope.js";
+import { getPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
 export { SILENT_REPLY_TOKEN } from "../../packages/memory-host-sdk/src/runtime-core.js";
 export { resolveRememberAcrossConversations } from "../../packages/memory-host-sdk/src/host/config-utils.js";
 export { resolveEffectiveCompactionReserveTokens } from "../agents/agent-compaction-constants.js";
@@ -55,3 +58,13 @@ export {
 } from "../plugins/memory-state.js";
 
 export { parseAgentSessionKey } from "../routing/session-key.js";
+
+export function captureMemoryServicePublication(): () => boolean {
+  const instance = pluginInstanceInvocation.getStore()?.instance;
+  const owner = instance && getPluginInstanceOwner(instance);
+  return () =>
+    owner !== undefined &&
+    !owner.revoked &&
+    getPluginRegistryGatewayOwner(owner.registry)?.current()?.plugins.includes(owner.record) ===
+      true;
+}

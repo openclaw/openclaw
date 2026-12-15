@@ -7,11 +7,22 @@ import {
   type MemoryPromptSectionBuilder,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { TSchema } from "typebox";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 
+export type MemorySearchRecall = {
+  agentId: string;
+  workspaceDir?: string;
+  query: string;
+  results: MemorySearchResult[];
+  nowMs: number;
+  timezone?: string;
+};
+
 export type MemoryToolOptions = {
+  forwardSearchRecall?: (recall: MemorySearchRecall) => Promise<void> | undefined;
   config?: OpenClawConfig;
   getConfig?: () => OpenClawConfig | undefined;
   agentId?: string;

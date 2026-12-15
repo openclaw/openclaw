@@ -1,24 +1,40 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemorySearchManager } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   createPluginRegistryFixture,
   registerTestPlugin,
 } from "openclaw/plugin-sdk/plugin-test-contracts";
 import {
   createPluginRecord,
+  createPluginRegistryOwner,
   disposePluginRegistryInstances,
   getActivePluginRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import plugin from "../index.js";
-import { rankShortTermPromotionCandidates } from "./short-term-promotion.js";
+import {
+  resetMemoryToolMockState,
+  setMemoryWorkspaceDir,
+} from "./memory-tool-manager.test-mocks.js";
+import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
+import { recallResult } from "./recall-result.test-support.js";
+import {
+  rankShortTermPromotionCandidates,
+  readShortTermRecallEntries,
+} from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
   resetMemoryCoreDreamingStateForTests,
@@ -105,3 +121,117 @@ it("makes routed CLI recalls available to dreaming in the requested agent worksp
     await disposePluginRegistryInstances(registry.registry);
   }
 });
+
+it.each(["staged", "queued", "published"] as const)(
+  "records a surfaced memory across replacement with %s timing",
+  async (phase) => {
+    const root = roots.make("memory-search-reload-");
+    const workspaceDir = path.join(root, "workspace");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const config = {
+      agents: { entries: { main: { workspace: workspaceDir } } },
+      plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    resetMemoryToolMockState({
+      searchImpl: async () => {
+        started.resolve();
+        await release.promise;
+        return [recallResult];
+      },
+    });
+    setMemoryWorkspaceDir(workspaceDir);
+    const load = () => {
+      const { registry } = createPluginRegistryFixture(config);
+      const record = createPluginRecord({
+        id: "memory-core",
+        kind: "memory",
+        memorySlotSelected: true,
+        generationOverlap: true,
+        contracts: { tools: ["memory_search", "memory_get", "intent"] },
+      });
+      registerTestPlugin({
+        registry,
+        config,
+        record,
+        register(api) {
+          assert(api.lifecycle.runInBackgroundContext && api.lifecycle.onDispose);
+          api.lifecycle.runInBackgroundContext(() => plugin.register(api));
+          api.lifecycle.onDispose(() => stop());
+        },
+      });
+      const service = registry.registry.services.find(
+        (item) => item.id === "memory-core-dreaming",
+      )?.service;
+      assert(service?.apiVersion === 2);
+      const context = {
+        config,
+        stateDir: root,
+        logger: { info() {}, warn() {}, error() {} },
+        scheduler: createTestPluginServiceScheduler(),
+        getCron: () => undefined,
+      };
+      const stop = async () => {
+        await service.stop?.(context);
+        await context.scheduler.stop();
+      };
+      return {
+        registry: registry.registry,
+        start: () => service.start(context),
+      };
+    };
+    const prior = getActivePluginRegistry();
+    const first = load();
+    setActivePluginRegistry(first.registry);
+    const owner = createPluginRegistryOwner(first.registry);
+    const next = load();
+    try {
+      await first.start();
+      const tool = first.registry.tools
+        .find((item) => item.names.includes("memory_search"))
+        ?.factory({ config, agentId: "main" });
+      assert(tool && !Array.isArray(tool));
+      const searching = tool.execute("search", { query: "backup", corpus: "memory" });
+      await Promise.race([started.promise, searching]);
+      await next.start();
+      const publish = () => {
+        setActivePluginRegistry(next.registry);
+        owner.publish(next.registry, async () => {});
+      };
+      const finish = async () => {
+        release.resolve();
+        expect((await searching).details).toMatchObject({ results: [{ path: recallResult.path }] });
+        await vi.dynamicImportSettled();
+      };
+      if (phase === "queued") {
+        await withMemoryWorkspaceLock(workspaceDir, async () => {
+          await finish();
+          publish();
+        });
+      } else {
+        if (phase === "published") {
+          publish();
+        }
+        await finish();
+      }
+      await configureMemoryCoreDreamingStateForTests();
+      const entries = await withMemoryWorkspaceLock(workspaceDir, () =>
+        readShortTermRecallEntries({ workspaceDir }),
+      );
+      expect(entries).toMatchObject([{ path: recallResult.path, recallCount: 1 }]);
+    } finally {
+      release.resolve();
+      if (phase === "staged") {
+        await disposePluginRegistryInstances(next.registry);
+      }
+      const { pluginFailures } = await owner.close();
+      if (prior) {
+        setActivePluginRegistry(prior);
+      }
+      clearRuntimeConfigSnapshot();
+      expect(pluginFailures).toEqual([]);
+    }
+  },
+);

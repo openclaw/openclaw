@@ -458,7 +458,13 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   timezone: dreaming.timezone,
                 };
                 void import("./short-term-promotion-record.js")
-                  .then(({ recordShortTermRecalls }) => recordShortTermRecalls(recall))
+                  .then(({ recordShortTermRecalls }) =>
+                    recordShortTermRecalls({
+                      ...recall,
+                      forwardSearchRecall: () =>
+                        options.forwardSearchRecall?.({ agentId, ...recall }),
+                    }),
+                  )
                   .catch(() => {});
               }
               const attempts = [

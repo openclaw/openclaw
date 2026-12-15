@@ -287,7 +287,7 @@ export default definePluginEntry({
         stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
       });
     }
-    registerShortTermPromotionDreaming(api);
+    const forwardSearchRecall = registerShortTermPromotionDreaming(api);
     let stopIntentMaintenance: (() => void) | undefined;
     api.registerService({
       apiVersion: 2,
@@ -344,7 +344,7 @@ export default definePluginEntry({
         api.registerTool(
           (ctx) =>
             createLazyMemoryTool({
-              options: resolveMemoryToolOptions(ctx, host),
+              options: { ...resolveMemoryToolOptions(ctx, host), forwardSearchRecall },
               contract,
               load: (module, options) =>
                 contract.name === "memory_search"
