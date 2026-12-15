@@ -1079,6 +1079,17 @@ extension OpenClawSnapshotUITests {
         XCTAssertLessThan(copy.frame.midY, github.frame.midY)
     }
 
+    func testTranscriptPRChipOpensTheFullRepositoryTarget() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-pr-links-fixture", "--openclaw-activity-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let chip = app.links["itinerary#4182"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 8))
+        chip.tap()
+        XCTAssertTrue(app.staticTexts["chat-activity-pr-title"].waitForExistence(timeout: 5))
+    }
+
     func testPullRequestPillsOpenTheirSheet() throws {
         let checks = (1...16).map { ["name": "Check \($0)", "state": "success"] }
         let overview = try JSONSerialization.data(withJSONObject: [[
