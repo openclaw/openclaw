@@ -101,7 +101,10 @@ export async function detectSkillWorkshopReviewRuntimeDiagnostic(params: {
   }
   const agentId = params.agentId ?? resolveDefaultAgentId(params.config);
   const runtime = await params.resolveAgentCliRuntime({ config: params.config, agentId });
-  if (!runtime) {
+  if (
+    !runtime ||
+    (await isSkillWorkshopDeniedForAgent(params.explainToolAvailability, params.config, agentId))
+  ) {
     return null;
   }
   const source = resolveAgentConfig(params.config, agentId)?.model

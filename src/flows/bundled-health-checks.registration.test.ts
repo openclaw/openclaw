@@ -54,6 +54,10 @@ it.each([
         entries: {
           "cli-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" } },
           "api-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:api" } },
+          "opted-out": {
+            model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" },
+            tools: { deny: ["skill_workshop"] },
+          },
           cli: { model: { primary: "claude-cli/claude-sonnet-5" } },
         },
       },

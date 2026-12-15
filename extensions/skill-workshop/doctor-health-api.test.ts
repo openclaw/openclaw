@@ -123,7 +123,7 @@ describe("skill-workshop/tool-policy", () => {
   });
 
   describe("CLI runtimes", () => {
-    const cliCheck = registeredCheck(["cli", "sandboxed"]);
+    const cliCheck = registeredCheck(["cli", "opted-out", "sandboxed"]);
     const lint = (cfg: OpenClawConfig) =>
       runDoctorLintChecks(context(cfg, "lint"), { checks: [cliCheck] });
     const runtimeWarning = (target: string, path = `agents.entries.${target}.model`) =>
@@ -161,6 +161,25 @@ describe("skill-workshop/tool-policy", () => {
       ]);
       expect(exitCodeFromFindings(findings)).toBe(1);
     });
+
+    it.each(["skill_workshop", "group:agents"])(
+      "treats a %s deny as an opt-out for CLI agents",
+      async (deny) => {
+        const { findings } = await lint({
+          agents: {
+            ownership: "explicit",
+            entries: {
+              "opted-out": {
+                model: { primary: "claude-cli/claude-sonnet-5" },
+                tools: { deny: [deny] },
+              },
+              cli: { model: { primary: "claude-cli/claude-sonnet-5" } },
+            },
+          },
+        });
+        expect(findings).toEqual([runtimeWarning("cli")]);
+      },
+    );
 
     it("stays quiet when autonomous capture is off", async () => {
       const { findings } = await lint(
