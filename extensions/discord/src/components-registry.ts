@@ -193,13 +193,13 @@ async function registerRegistryEntries<T extends { id: string }>(params: {
   await Promise.all(
     params.entries.map(async (entry) => {
       const previous = params.entriesById.get(entry.id);
-      const memoryOnly = !previous || discordComponentRegistryState.memoryOnlyEntries.has(previous);
-      if (!store && !memoryOnly) {
+      const { entryPersistence } = discordComponentRegistryState;
+      if (!store && previous && entryPersistence.get(previous) !== "memory-only") {
         return;
       }
       params.entriesById.set(entry.id, entry);
       if (!store) {
-        discordComponentRegistryState.memoryOnlyEntries.add(entry);
+        entryPersistence.set(entry, "memory-only");
         return;
       }
       try {
@@ -211,10 +211,12 @@ async function registerRegistryEntries<T extends { id: string }>(params: {
         );
       } catch (error) {
         const persisted = await store.lookup(entry.id).catch(() => null);
-        if (persisted === undefined) {
-          discordComponentRegistryState.memoryOnlyEntries.add(entry);
+        if (persisted === null) {
+          entryPersistence.set(entry, "unconfirmed");
+        } else if (persisted === undefined) {
+          entryPersistence.set(entry, "memory-only");
         } else {
-          const durableEntry = readPersistedRegistryEntry(persisted ?? undefined);
+          const durableEntry = readPersistedRegistryEntry(persisted);
           if (durableEntry) {
             params.entriesById.set(entry.id, durableEntry);
           } else {
@@ -306,13 +308,26 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
   openStore: (state: DiscordRegistryPersistenceState) => DiscordRegistryStore<T> | undefined;
 }): Promise<T | null | undefined> {
   const inMemory = resolveEntry(params.entries, params.id);
+  const { entryPersistence } = discordComponentRegistryState;
+  const mode = inMemory && entryPersistence.get(inMemory);
   if (
     inMemory &&
-    (params.consume === false || discordComponentRegistryState.memoryOnlyEntries.has(inMemory))
+    (mode === "memory-only" || (params.consume === false && mode !== "unconfirmed"))
   ) {
     return inMemory;
   }
-  return resolvePersistentRegistryEntry({ ...params, fallback: inMemory ?? undefined });
+  const entry = await resolvePersistentRegistryEntry({
+    ...params,
+    fallback: inMemory ?? undefined,
+  });
+  if (entry && mode === "unconfirmed") {
+    if (entry === inMemory) {
+      entryPersistence.set(entry, "memory-only");
+    } else {
+      params.entries.set(params.id, entry);
+    }
+  }
+  return entry;
 }
 
 export async function resolveDiscordComponentEntryWithPersistence(params: {
@@ -333,7 +348,9 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
     const ids = resolveComponentConsumptionIds(entry);
     const durableIds = ids.filter((id) => {
       const sibling = entries.get(id);
-      return !sibling || !discordComponentRegistryState.memoryOnlyEntries.has(sibling);
+      return (
+        !sibling || discordComponentRegistryState.entryPersistence.get(sibling) !== "memory-only"
+      );
     });
     if (durableIds.length) {
       const state = getDiscordComponentRegistryPersistenceState();

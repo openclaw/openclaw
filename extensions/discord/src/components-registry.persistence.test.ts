@@ -163,6 +163,24 @@ it.each([false, true])(
   },
 );
 
+it("recovers new controls after both registration and lookup fail", async () => {
+  const { components, modals } = installDiscordRegistryStoresForTest();
+  const outage = new Error("Storage unavailable");
+  vi.spyOn(components, "register").mockRejectedValueOnce(outage);
+  vi.spyOn(modals, "register").mockRejectedValueOnce(outage);
+  vi.spyOn(components, "lookup").mockRejectedValueOnce(outage).mockRejectedValueOnce(outage);
+  vi.spyOn(modals, "lookup").mockRejectedValueOnce(outage);
+  await register([button("choice")], [modal("form")]);
+  persistence().persistentComponentStore = components;
+  expect(await resolveComponent({ id: "choice", consume: false })).toBeUndefined();
+  persistence().persistentComponentStore = components;
+  persistence().persistentModalStore = modals;
+  expect(await resolveComponent({ id: "choice" })).toMatchObject({ id: "choice" });
+  expect(await resolveModal({ id: "form" })).toMatchObject({ id: "form" });
+  expect(await resolveComponent({ id: "choice" })).toBeNull();
+  expect(await resolveModal({ id: "form" })).toBeNull();
+});
+
 it("captures registration entries and message id before waiting for earlier persistence", async () => {
   const { components, modals } = installDiscordRegistryStoresForTest();
   const release = gate();

@@ -44,15 +44,15 @@ export const discordComponentRegistryState = resolveGlobalSingleton(
     withRegistryLock: createAsyncLock(),
     componentEntries: new Map<string, DiscordComponentEntry>(),
     modalEntries: new Map<string, DiscordModalEntry>(),
-    memoryOnlyEntries: new WeakSet<object>(),
+    entryPersistence: new WeakMap<object, "memory-only" | "unconfirmed">(),
   }),
   (state) =>
     state.withRegistryLock(async () => {
       state.componentEntries.clear();
       state.modalEntries.clear();
-      state.memoryOnlyEntries = new WeakSet();
+      state.entryPersistence = new WeakMap();
       persistence.clearRuntime();
     }),
 );
 
-discordComponentRegistryState.memoryOnlyEntries ??= new WeakSet();
+discordComponentRegistryState.entryPersistence ??= new WeakMap();

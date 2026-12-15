@@ -8,7 +8,7 @@ import type { DiscordComponentEntry, DiscordModalEntry } from "./components.js";
 export function clearDiscordComponentEntriesForTest(): void {
   discordComponentRegistryState.componentEntries.clear();
   discordComponentRegistryState.modalEntries.clear();
-  discordComponentRegistryState.memoryOnlyEntries = new WeakSet();
+  discordComponentRegistryState.entryPersistence = new WeakMap();
   const persistence = getDiscordComponentRegistryPersistenceState();
   persistence.persistentComponentStore = undefined;
   persistence.persistentModalStore = undefined;
