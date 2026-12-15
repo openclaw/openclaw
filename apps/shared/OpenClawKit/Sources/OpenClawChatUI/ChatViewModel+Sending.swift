@@ -26,6 +26,7 @@ extension OpenClawChatViewModel {
     public var canSend: Bool {
         if self.usesSuggestionComposer { return self.canSubmitSuggestion }
         return !self.usesWebConversation &&
+            !self.requiresNewChatDestination &&
             !isSubmittingDraft &&
             !isSending &&
             self.composerPreparationAllowsSend &&
@@ -104,7 +105,7 @@ extension OpenClawChatViewModel {
 
     @discardableResult
     func send(queueMode: OpenClawChatQueueMode?, onLocalAcceptance: (@MainActor () -> Void)?) -> Task<Void, Never>? {
-        guard !self.usesWebConversation else { return nil }
+        guard !self.usesWebConversation, !self.requiresNewChatDestination else { return nil }
         if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.

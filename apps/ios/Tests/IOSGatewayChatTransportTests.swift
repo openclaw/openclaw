@@ -313,6 +313,7 @@ struct IOSGatewayChatTransportTests {
         swarmError: GatewayResponseError? = nil,
         healthOK: Bool = false,
         rejectFirstProjectCreate: Bool = false,
+        emptyHistory: Bool = false,
         modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
@@ -371,6 +372,11 @@ struct IOSGatewayChatTransportTests {
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
+                case "chat.history" where emptyHistory:
+                    try String(decoding: JSONSerialization.data(withJSONObject: [
+                        "sessionKey": #require(request.params["sessionKey"]?.value as? String),
+                        "messages": [],
+                    ]), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
                 case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
                 case "chat.send":
@@ -1239,6 +1245,62 @@ struct IOSGatewayChatTransportTests {
             })
             model.switchSession(to: draftKey)
             #expect(model.input.isEmpty)
+        }
+    }
+
+    enum RestoredDestination: CaseIterable {
+        case project, workspace, existingChat
+    }
+
+    @Test(arguments: RestoredDestination.allCases) @MainActor
+    func `restored local prompts need a destination only before the first binding`(
+        destination: RestoredDestination) async throws
+    {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "draft-reopen")
+        let key = "agent:reviewer:ios-\(UUID().uuidString.lowercased())"
+        let text = "Unsent project draft"
+        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        try await self.withSessionTransport(
+            healthOK: true,
+            emptyHistory: destination != .existingChat)
+        { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
+            defer { model.detachTransport() }
+            model.load()
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            try #require(model.input == text)
+            if destination == .existingChat {
+                #expect(!model.isNewChatDraft)
+            } else {
+                #expect(model.canSelectNewChatDraftProject)
+                #expect(!model.canSend)
+                #expect(await !model.prepareNewChatDraftProjectForTurn(focusedSessionKey: key))
+                await model.send()?.value
+                #expect(model.input == text)
+                let blocked = await recorder.all()
+                try #require(!blocked.contains { $0.method == "chat.send" || $0.method == "sessions.create" })
+                let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
+                model.selectNewChatDraftProject(destination == .project ? project : nil, for: key)
+                await model.composerDraftWrites?.value
+                await model.bootstrapTask?.value
+                #expect(model.sessionKey != key)
+                #expect(model.input == text)
+            }
+            let send = try #require(model.send())
+            await send.value
+            await model.outboxFlushTask?.value
+            let calls = await recorder.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
+            #expect(calls.map(\.method) == (destination == .project ? ["sessions.create", "chat.send"] : ["chat.send"]))
+            #expect(calls.last?.params["sessionKey"]?.value as? String == model.sessionKey)
+            if destination == .project {
+                #expect(calls.first?.params["worktree"]?.value as? Bool == true)
+                #expect(calls.first?.params["projectId"]?.value as? String == "sample-studio")
+            }
         }
     }
 

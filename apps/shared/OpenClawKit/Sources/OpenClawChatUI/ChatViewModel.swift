@@ -44,6 +44,7 @@ public final class OpenClawChatViewModel {
     }
 
     var newChatDraft: NewChatDraft?
+    var restoredLocalDraftKey: String?
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?

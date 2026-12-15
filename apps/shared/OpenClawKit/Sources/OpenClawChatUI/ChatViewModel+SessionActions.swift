@@ -1242,9 +1242,14 @@ extension OpenClawChatViewModel {
         }
     }
 
+    public var requiresNewChatDestination: Bool {
+        self.restoredLocalDraftKey == self.sessionKey && self.sessionId == nil &&
+            self.activeSessionEntry()?.sessionId == nil && !self.messages.contains(where: { $0.role == "user" })
+    }
+
     public var isNewChatDraft: Bool {
-        self.newChatDraft?.key == self.sessionKey &&
-            !self.messages.contains(where: { $0.role == "user" })
+        self.requiresNewChatDestination || (self.newChatDraft?.key == self.sessionKey &&
+            !self.messages.contains(where: { $0.role == "user" }))
     }
 
     public var newChatDraftProject: OpenClawChatDraftProject? {
@@ -1252,22 +1257,24 @@ extension OpenClawChatViewModel {
     }
 
     public var canSelectNewChatDraftProject: Bool {
-        self.isNewChatDraft && self.newChatDraft?.projectApplied == false && !self.isSubmittingDraft
+        !self.isSubmittingDraft && (self.requiresNewChatDestination ||
+            (self.isNewChatDraft && self.newChatDraft?.projectApplied == false))
     }
 
     public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
         guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
-        guard let draft = self.newChatDraft, draft.project != project else { return }
-        if draft.projectCreationAttempted {
-            guard self.canCreateSessionForImmediateSwitch() else { return }
-            self.moveNewChatDraft(toFreshKeyWith: project)
-            return
+        let draft: NewChatDraft
+        if self.requiresNewChatDestination {
+            draft = NewChatDraft(key: key, agentID: OpenClawChatSessionKey.agentID(from: key) ?? self.selectedAgentID)
+        } else {
+            guard let current = self.newChatDraft, current.project != project else { return }
+            guard current.projectCreationAttempted else {
+                self.newChatDraft?.project = project
+                return
+            }
+            draft = current
         }
-        self.newChatDraft?.project = project
-    }
-
-    private func moveNewChatDraft(toFreshKeyWith project: OpenClawChatDraftProject?) {
-        guard let draft = self.newChatDraft else { return }
+        guard self.canCreateSessionForImmediateSwitch() else { return }
         let freshKey = self.generatedNewSessionKey(agentID: draft.agentID)
         var fresh = NewChatDraft(
             key: freshKey,
@@ -1339,6 +1346,12 @@ extension OpenClawChatViewModel {
     }
 
     func prepareNewChatDraftProject(for session: SessionSnapshot) async -> Bool {
+        if self.sessionKey == session.key, self.requiresNewChatDestination {
+            self
+                .errorText =
+                String(localized: "Choose a project or Agent workspace before sending this restored draft.")
+            return false
+        }
         guard let draft = self.newChatDraft, draft.key == session.key,
               let project = draft.project, !draft.projectApplied
         else { return true }

@@ -11,6 +11,11 @@ struct ChatDraftProjectPicker: View {
     @State private var route: GatewayNodeSessionRoute?
     @State private var showsProjects = false
 
+    private var title: String {
+        if self.viewModel.requiresNewChatDestination { return String(localized: "Choose destination") }
+        return self.viewModel.newChatDraftProject?.name ?? String(localized: "Choose project")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if self.route != nil, self.appModel.isOperatorGatewayConnected {
@@ -20,7 +25,7 @@ struct ChatDraftProjectPicker: View {
                     HStack(spacing: 6) {
                         Image(systemName: self.viewModel.newChatDraftProject?.worktree == true
                             ? "arrow.triangle.branch" : "folder")
-                        Text(verbatim: self.viewModel.newChatDraftProject?.name ?? String(localized: "Choose project"))
+                        Text(verbatim: self.title)
                             .font(OpenClawType.subheadSemiBold)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
@@ -32,7 +37,8 @@ struct ChatDraftProjectPicker: View {
                 .buttonStyle(.bordered)
                 .disabled(!self.viewModel.canSelectNewChatDraftProject)
                 .accessibilityLabel("Project")
-                .accessibilityValue(self.viewModel.newChatDraftProject?.name ?? String(localized: "Agent workspace"))
+                .accessibilityValue(self.viewModel.requiresNewChatDestination
+                    ? self.title : self.viewModel.newChatDraftProject?.name ?? String(localized: "Agent workspace"))
                 .accessibilityIdentifier("chat-draft-project-picker")
             }
         }
@@ -43,11 +49,13 @@ struct ChatDraftProjectPicker: View {
                 return
             }
             let gateway = self.appModel.operatorSession
-            guard let route = await gateway.currentRoute(),
-                  await gateway.supportsServerMethod("projects.list", ifCurrentRoute: route) == true,
-                  await gateway.supportsServerMethod("sessions.create", ifCurrentRoute: route) == true,
-                  !Task.isCancelled
-            else { return }
+            guard let route = await gateway.currentRoute() else { return }
+            if !self.viewModel.requiresNewChatDestination {
+                guard await gateway.supportsServerMethod("projects.list", ifCurrentRoute: route) == true,
+                      await gateway.supportsServerMethod("sessions.create", ifCurrentRoute: route) == true
+                else { return }
+            }
+            guard !Task.isCancelled else { return }
             self.route = route
         }
         .sheet(isPresented: self.$showsProjects) {
@@ -57,7 +65,8 @@ struct ChatDraftProjectPicker: View {
                     gateway: self.appModel.operatorSession,
                     route: route,
                     agentID: self.agentID,
-                    selectedID: self.viewModel.newChatDraftProject?.id)
+                    selectedID: self.viewModel.newChatDraftProject?.id,
+                    requiresDestination: self.viewModel.requiresNewChatDestination)
                 { project in
                     self.viewModel.selectNewChatDraftProject(project, for: key)
                     self.showsProjects = false
@@ -73,6 +82,7 @@ private struct ChatDraftProjectSheet: View {
     let route: GatewayNodeSessionRoute
     let agentID: String
     let selectedID: String?
+    let requiresDestination: Bool
     let select: (OpenClawChatDraftProject?) -> Void
 
     @State private var projects: [ProjectsAddResult] = []
@@ -94,7 +104,9 @@ private struct ChatDraftProjectSheet: View {
             List {
                 if self.search.isEmpty {
                     Button { self.select(nil) } label: {
-                        self.projectLabel(String(localized: "Agent workspace"), selected: self.selectedID == nil)
+                        self.projectLabel(
+                            String(localized: "Agent workspace"),
+                            selected: self.selectedID == nil && !self.requiresDestination)
                     }
                     .buttonStyle(.plain)
                 }
