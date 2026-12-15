@@ -317,13 +317,18 @@ suite.define(() => {
       const branchPreview = "Creates branch openclaw/picker-inputs in a separate checkout.";
       await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
 
-      const box = await name.boundingBox();
-      expect(box).not.toBeNull();
-      await page.mouse.move(box!.x + box!.width - 8, box!.y + box!.height / 2);
+      // The pointer may already be over Name before it has a branch preview.
+      await baseRef.hover();
+      await name.hover();
       await expectBrowser(
         name.locator("..").getByRole("tooltip", { name: branchPreview, exact: true }),
       ).toBeVisible();
       await expectBrowser(name).toHaveAccessibleName("Name");
+      await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
+
+      const box = await name.boundingBox();
+      expect(box).not.toBeNull();
+      await page.mouse.move(box!.x + box!.width - 8, box!.y + box!.height / 2);
       await page.mouse.down();
       await page.mouse.move(box!.x - 12, box!.y + box!.height / 2, { steps: 6 });
       await page.mouse.up();
