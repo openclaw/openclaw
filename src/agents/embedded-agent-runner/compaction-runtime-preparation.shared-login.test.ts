@@ -94,6 +94,22 @@ it("keeps normal credential preparation when the provider does not approve the s
       },
     ],
   });
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  registerAgentHarness({
+    id: "native-test",
+    label: "Native test",
+    authBootstrap: "harness",
+    modelCatalogProviderIds: ["native-test", "shared"],
+    autoSelection: { providerIds: ["native-test"] },
+    supports: ({ modelProvider }) => ({
+      supported:
+        modelProvider?.preparedAuth?.source !== "profile" &&
+        modelProvider?.preparedAuth?.source !== "direct",
+    }),
+    runAttempt: async () => {
+      throw new Error("Compaction preparation must not run a turn");
+    },
+  });
   const prepared = await prepareCompactionHarnessAuth({
     config: {},
     provider: "shared",
