@@ -749,12 +749,17 @@ describe("Browser panel streaming", () => {
     const { controller, host } = setup();
     host.sessionKey = "agent:main:chat";
     await start(controller);
+    const request = { id: "request", tab: { ...otherRoute, targetId: "other-profile-tab" } };
     controller.beginNewTab();
     controller.setState("urlDraft", "https://example.test/new");
-    await controller.showLogin({ id: "request", tab: otherRoute }, true);
+    await controller.showLogin(request, true);
     expect(controller.login?.id).toBe("request");
+    expect(controller.loginUnavailable).toBe(false);
     expect(controller.pendingNewTab).toBe(true);
     expect(controller.urlDraft).toBe("https://example.test/new");
+    controller.setState("pendingNewTab", false);
+    await controller.showLogin(request);
+    expect(controller.operations.route?.profile).toBe(otherRoute.profile);
   });
 
   it("leaves inspect mode when sign-in reuses a live tab", async () => {

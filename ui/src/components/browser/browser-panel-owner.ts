@@ -411,6 +411,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       } finally {
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
+          if (panel.login?.waitingFor === "address") {
+            panel.checkLogin();
+          }
         }
       }
     },
@@ -604,13 +607,21 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
+    get editingAddress(): boolean {
+      return panel.pendingNewTab || panel.urlDraftEditing;
+    },
+
     async showLogin(request?: BrowserLogin, reveal = false): Promise<void> {
       const login =
         request && host.fixedTab && browserTabKey(host.fixedTab) !== browserTabKey(request.tab)
           ? undefined
           : request;
+      const waitingFor = panel.login?.waitingFor;
       const resume =
-        !panel.login?.sending && (reveal || (panel.login?.waitingForRelease && !panel.controlling));
+        !panel.login?.sending &&
+        (reveal ||
+          (waitingFor === "release" && !panel.controlling) ||
+          (waitingFor === "address" && !panel.editingAddress));
       if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
         return;
       }
@@ -644,10 +655,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           !current &&
           browserRouteKey(operations.route) !== browserRouteKey(login.tab)
         ) {
-          panel.setState("login", { ...login, waitingForRelease: true });
+          panel.setState("login", { ...login, waitingFor: "release" });
           return;
         }
-        if (!panel.pendingNewTab && !panel.urlDraftEditing) {
+        if (panel.editingAddress && !listed()) {
+          panel.setState("login", { ...login, waitingFor: "address" });
+          return;
+        }
+        if (!panel.editingAddress) {
           void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
             focusBrowserTab: false,
           });
@@ -663,9 +678,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
 
     get loginUnavailable(): boolean {
       const tab = panel.loginTab;
-      return Boolean(
-        panel.login && !panel.login.waitingForRelease && (!tab || tab.urlUnavailableReason),
-      );
+      return Boolean(panel.login && !panel.login.waitingFor && (!tab || tab.urlUnavailableReason));
     },
 
     async finishLogin(cancel: boolean): Promise<void> {
@@ -722,7 +735,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("controlling", status.byYou);
         if (status.byYou) {
           control.watch();
-        } else if (panel.login?.waitingForRelease) {
+        } else if (panel.login?.waitingFor === "release") {
           panel.checkLogin();
         }
       }, false);

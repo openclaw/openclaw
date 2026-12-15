@@ -435,7 +435,7 @@ export function BrowserPanelChrome(
   );
   const loginHere = () =>
     props.controller.login &&
-    !props.controller.login.waitingForRelease &&
+    !props.controller.login.waitingFor &&
     (props.controller.activeTargetId === props.controller.loginTab?.id ||
       props.controller.activeTargetId === props.controller.login.tab.targetId);
   function BrowserTabs() {
@@ -535,9 +535,9 @@ export function BrowserPanelChrome(
       {props.controller.login &&
       (loginHere() ||
         props.controller.loginUnavailable ||
-        props.controller.login.waitingForRelease) ? (
+        props.controller.login.waitingFor === "release") ? (
         <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
-          {props.controller.login?.waitingForRelease ? (
+          {props.controller.login?.waitingFor === "release" ? (
             <div>{t("browser.signInSwitch")}</div>
           ) : props.controller.loginUnavailable ? (
             <div>{t("browser.signInUnavailable")}</div>
@@ -565,7 +565,7 @@ export function BrowserPanelChrome(
           >
             {t("common.cancel")}
           </button>
-          {props.controller.login?.waitingForRelease || props.controller.loginUnavailable ? null : (
+          {props.controller.login?.waitingFor || props.controller.loginUnavailable ? null : (
             <button
               class="btn primary"
               disabled={

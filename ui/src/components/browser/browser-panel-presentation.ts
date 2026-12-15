@@ -233,6 +233,7 @@ export function createBrowserPanelPresentation(
       !element.available ||
       !element.client ||
       browser.login ||
+      browser.pendingNewTab ||
       !preferred ||
       !revision ||
       revision === consumedPreferredRevision
@@ -242,7 +243,8 @@ export function createBrowserPanelPresentation(
     const tab = readBrowserTabTarget(preferred.tab);
     if (
       !tab ||
-      (browser.controlling && browserRouteKey(browser.operations.route) !== browserRouteKey(tab))
+      ((browser.controlling || browser.urlDraftEditing) &&
+        browserRouteKey(browser.operations.route) !== browserRouteKey(tab))
     ) {
       return false;
     }
