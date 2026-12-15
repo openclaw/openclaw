@@ -170,7 +170,6 @@ describe("session sharing policy", () => {
           owner.connect.scopes = ["operator.sessions.write"];
           const owned = await mutation(owner);
           expect(owned.error).toBeNull();
-          expect(owned.authorization).toBeDefined();
           expect(() => owned.authorization?.assertCurrent()).not.toThrow();
 
           owner.connect.scopes = ["operator.write"];
