@@ -1331,7 +1331,9 @@ extension OpenClawChatView {
                     self.reactionPickerMessage = actionMessage
                 }
                 return pill.content.map { AnyView($0) }
-            }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel))
+            }, send: ChatUserSendPresentation(message: msg, viewModel: self.viewModel) {
+                self.composerFocusRequest += 1
+            })
         return bubble
         #else
         return bubble
