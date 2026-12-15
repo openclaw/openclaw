@@ -113,6 +113,9 @@ describe("provider failures in configured shared rooms", () => {
     "connect ECONNREFUSED fd00::1234:18800",
     "connect ECONNREFUSED fd00::1234:18800.",
     "Connection refused at http://model.internal:8080/v1",
+    "Connection refused at http://model:8080/v1",
+    "Connection refused at http://model.:8080/v1",
+    "Connection refused at http://model:invalid/v1",
   ])("keeps connection reasons without exposing the endpoint: %s", async (rawError) => {
     const payload = await replyTo(
       new FailoverError(rawError, {
@@ -126,7 +129,7 @@ describe("provider failures in configured shared rooms", () => {
     expect(text).toContain("fixture-proxy/fixture");
     expect(text).toMatch(/ECONNREFUSED|ENOTFOUND|Connection refused/u);
     expect(text).not.toMatch(
-      /10\.20\.30\.40|100\.100\.20\.30|model\.home\.arpa|fd00|model\.internal/u,
+      /10\.20\.30\.40|100\.100\.20\.30|model\.home\.arpa|fd00|model\.internal|http:\/\/model[.:]/u,
     );
     if (rawError.endsWith(".")) {
       expect(text).toMatch(/\.$/u);

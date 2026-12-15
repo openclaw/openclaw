@@ -1,9 +1,6 @@
 import { buildOpenAIClientHeaders } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import {
-  createAssistantMessageEventStream,
-  UNSUPPORTED_SERVICE_TIER_ERROR_CODE,
-} from "openclaw/plugin-sdk/llm";
+import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
@@ -151,7 +148,7 @@ it.each([false, true])(
     ).rejects.toMatchObject({
       message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
       type: "invalid_request_error",
-      code: Symbol.for(UNSUPPORTED_SERVICE_TIER_ERROR_CODE),
+      code: Symbol.for("openclaw_unsupported_service_tier"),
     });
   },
 );

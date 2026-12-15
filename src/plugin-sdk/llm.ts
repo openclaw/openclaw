@@ -29,7 +29,6 @@ export {
   clampReasoning,
 } from "@openclaw/ai/internal/shared";
 export { transformMessages } from "@openclaw/ai/internal/shared";
-export { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 export { complete, completeSimple, stream, streamSimple } from "../llm/stream.js";
 export {
   hasRuntimeContextMarker,

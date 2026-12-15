@@ -73,10 +73,20 @@ function redactProviderFailureText(value: string): string {
       ? `[host redacted]${address.slice(candidate.length)}`
       : address;
   };
-  return redactSensitiveText(
-    value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, redactSensitiveUrlLikeString),
-    { mode: "tools" },
-  )
+  const redactUrl = (url: string) => {
+    try {
+      const host = new URL(url).hostname.replace(/\.$/u, "");
+      if (!host.includes(".") && !host.includes(":")) {
+        return "[endpoint redacted]";
+      }
+    } catch {
+      return "[endpoint redacted]";
+    }
+    return redactSensitiveUrlLikeString(url);
+  };
+  return redactSensitiveText(value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, redactUrl), {
+    mode: "tools",
+  })
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "[email redacted]")
     .replace(/\b(?:org|acct|proj)[_-][\w-]+\b/giu, "[account redacted]")
     .replace(

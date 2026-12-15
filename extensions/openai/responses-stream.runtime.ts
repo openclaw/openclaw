@@ -1,8 +1,4 @@
-import {
-  streamSimple,
-  UNSUPPORTED_SERVICE_TIER_ERROR_CODE,
-  type SimpleStreamOptions,
-} from "openclaw/plugin-sdk/llm";
+import { streamSimple, type SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -18,6 +14,7 @@ import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
+const UNSUPPORTED_SERVICE_TIER_ERROR_CODE = "openclaw_unsupported_service_tier";
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
