@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import type { GatedToolResult, HeldAgentToolCall } from "./agent-tool-availability.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { readPinnedExecTargetArguments } from "./exec-tool-target-pinning.js";
 import { requestParticipationToolAccess } from "./participation-access-request.js";
 import {
   gateParticipationTool,
@@ -69,7 +70,11 @@ async function runHeldParticipationCall(
   if (unadmitted) {
     return unadmitted;
   }
-  const refused = await refuseUnlessAllowed(refusal, call, args);
+  const refused = await refuseUnlessAllowed(
+    refusal,
+    call,
+    readPinnedExecTargetArguments(held.source)?.(args) ?? args,
+  );
   if (refused) {
     return refused;
   }

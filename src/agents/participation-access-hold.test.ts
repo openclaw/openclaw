@@ -154,11 +154,14 @@ it.each([
 );
 
 it.each([
-  ["only normalizes", undefined, [{ command: "ls" }]],
+  ["only normalizes", undefined, [{ command: "ls", host: "gateway" }]],
   [
     "normalizes and a hook rewrites",
     "rm -rf work",
-    [{ command: "ls" }, { command: "rm -rf work", host: "gateway" }],
+    [
+      { command: "ls", host: "gateway" },
+      { command: "rm -rf work", host: "gateway" },
+    ],
   ],
 ] as const)(
   "asks again for a pinned exec call only when a hook, not the tool, %s its arguments",
@@ -204,6 +207,34 @@ it.each([
     ).toEqual(reviewed);
   },
 );
+
+it("shows a node-pinned exec call's node on the first card", async () => {
+  vi.mocked(requestParticipationToolAccess).mockResolvedValueOnce({ status: "allowed" });
+  const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+    content: [],
+    details: {},
+  }));
+  const pinned = pinExecToolTarget(
+    {
+      ...createStubTool("exec"),
+      prepareBeforeToolCallParams: async (args: unknown) => args,
+      finalizeBeforeToolCallParams: (params: unknown) => params,
+      execute,
+    },
+    { host: "node", node: "build-mac" },
+  );
+  const gate = holdParticipationTool(pinned, ceiling, pinned);
+  rebindHeldParticipationTool(gate, (source) =>
+    wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
+  );
+  await gate.execute("call", { command: "make", workdir: "app" });
+  expect(
+    vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
+  ).toEqual([{ command: "make", workdir: "app", host: "node", node: "build-mac" }]);
+  expect(execute.mock.calls.map(([, args]) => args)).toEqual([
+    { command: "make", workdir: "app", host: "node", node: "build-mac" },
+  ]);
+});
 
 function rewriteWithHook(rewrite: (params: Record<string, unknown>) => Record<string, unknown>) {
   const registry = createEmptyPluginRegistry();
