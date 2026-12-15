@@ -246,7 +246,7 @@ class NodeRuntimeWearProxyTest {
 
   @Test
   @Config(application = NodeApp::class)
-  fun watchReplyRecoveryUsesTheNotifyingGatewayWithoutChangingPhoneFocus() =
+  fun watchSendUsesTheNotifyingGatewayWithoutChangingPhoneFocus() =
     runBlocking {
       val app = RuntimeEnvironment.getApplication() as NodeApp
       val origin = NodeRuntimeWearGateway()
@@ -299,19 +299,6 @@ class NodeRuntimeWearProxyTest {
           while (secondary[origin.endpoint.stableId]?.let { ReflectionHelpers.getField<GatewaySession>(it, "session").isReady() } != true) delay(10)
         }
 
-        origin.failedRunId = "wear-origin-send"
-        other.failedRunId = "wear-other-send"
-        val history =
-          request(WearRpcMethod.ChatHistory).copy(
-            params =
-              buildJsonObject {
-                put("sessionKey", "agent:main:main")
-                notification["gatewayRoute"]?.let { put("gatewayRoute", it) }
-              },
-          )
-        val recovered = runtime.handleWearProxyRequest("watch-1", history)
-        assertTrue(recovered.ok)
-        assertEquals("wear-origin-send", checkNotNull(recovered.result).jsonObject["failedRunId"]?.jsonPrimitive?.content)
         assertTrue(runtime.handleWearProxyRequest("watch-1", send).ok)
         assertEquals(emptyList<JsonObject>(), other.wearSends.toList())
         assertEquals(
@@ -326,10 +313,17 @@ class NodeRuntimeWearProxyTest {
           origin.wearSends.toList(),
         )
         assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        for (reason in listOf(null, "chat-input-failed")) {
+          origin.wearSendError =
+            ErrorShape("UNAVAILABLE", "Send failed", GatewayErrorDetails(null, false, null, reason = reason))
+          assertEquals(reason ?: "UNAVAILABLE", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+          assertTrue(other.wearSends.isEmpty())
+          assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        }
+        origin.wearSendError = null
         runtime.setGatewayConnectionEnabled(origin.endpoint.stableId, false)
-        assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", history).error?.code)
         assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", send).error?.code)
-        assertEquals(1, origin.wearSends.size)
+        assertEquals(3, origin.wearSends.size)
         assertTrue(other.wearSends.isEmpty())
       } finally {
         closeNodeRuntimeTestFixture(runtime)
@@ -418,7 +412,7 @@ private class NodeRuntimeWearGateway : AutoCloseable {
 
   @Volatile var rejectOperatorProtocol = false
 
-  @Volatile var failedRunId: String? = null
+  @Volatile var wearSendError: ErrorShape? = null
   val wearSessionsRequests = AtomicInteger()
   val wearSends = CopyOnWriteArrayList<JsonObject>()
   val wearModelRequest = AtomicReference<JsonObject?>()
@@ -469,21 +463,8 @@ private class NodeRuntimeWearGateway : AutoCloseable {
         """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
       } else if (method == "chat.send") {
         wearSends += params
+        wearSendError?.let { error -> return { request.reject(error) } }
         "{}"
-      } else if (method == "chat.history") {
-        buildJsonObject {
-          params["sessionKey"]?.let { put("sessionKey", it) }
-          failedRunId?.let { runId ->
-            put(
-              "sessionInfo",
-              buildJsonObject {
-                put("status", "failed")
-                put("hasActiveRun", false)
-                put("lastRunId", runId)
-              },
-            )
-          }
-        }.toString()
       } else if (method == "sessions.list") {
         if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
           wearSessionsRequests.incrementAndGet()
