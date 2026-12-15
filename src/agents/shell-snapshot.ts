@@ -15,8 +15,8 @@ import { withChildProcessOperation } from "../process/spawn-diagnostics.js";
 import { spawnPlacedAgentShell } from "../process/spawn-utils.js";
 import {
   captureShellSnapshotEnvironment,
+  isSafeShellSnapshotEnvironmentName,
   SAFE_ENV_NAMES,
-  SECRET_ENV_PATTERN,
 } from "./shell-snapshot-env.js";
 
 const SNAPSHOT_VERSION = 1;
@@ -28,14 +28,7 @@ const ENV_MARKER = "__OPENCLAW_SHELL_SNAPSHOT_ENV__";
 const EXEC_SHELL_SNAPSHOT_ENV = "OPENCLAW_EXEC_SHELL_SNAPSHOT";
 const SNAPSHOT_SHELLS = new Set(["bash", "zsh"]);
 const SNAPSHOT_DISABLE_VALUES = new Set(["0", "false", "no", "off"]);
-const CAPTURE_ENV_NAMES = new Set([
-  ...SAFE_ENV_NAMES,
-  "HOME",
-  "OPENCLAW_SHELL",
-  "SHELL",
-  "USERPROFILE",
-  "ZDOTDIR",
-]);
+const CAPTURE_ENV_NAMES = new Set(["HOME", "OPENCLAW_SHELL", "SHELL", "USERPROFILE", "ZDOTDIR"]);
 const SECRET_SHELL_STATE_PATTERNS = [
   /\b(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|credential)\b\s*[:=]/i,
   /\b[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|API_KEY|ACCESS_KEY|SESSION)[A-Z0-9_]*\s*[:=]/,
@@ -129,7 +122,9 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
 function buildSafeEnvSignature(
   env: Record<string, string | undefined>,
 ): Array<[string, string | null]> {
-  return [...SAFE_ENV_NAMES]
+  return [
+    ...new Set([...SAFE_ENV_NAMES, ...Object.keys(env).filter(isSafeShellSnapshotEnvironmentName)]),
+  ]
     .toSorted()
     .map((key): [string, string | null] => [key, env[key] ?? null]);
 }
@@ -260,7 +255,7 @@ function buildSnapshotCaptureEnv(
 ): Record<string, string | undefined> {
   return Object.fromEntries(
     Object.entries(env).filter(
-      ([key]) => CAPTURE_ENV_NAMES.has(key) && !SECRET_ENV_PATTERN.test(key),
+      ([key]) => CAPTURE_ENV_NAMES.has(key) || isSafeShellSnapshotEnvironmentName(key),
     ),
   );
 }
@@ -318,9 +313,10 @@ function parseSafeEnvExports(envJson: string): string {
 }
 
 function buildRuntimeEnvRestoreScript(env: Record<string, string | undefined>): string {
-  return [...SAFE_ENV_NAMES]
+  return [...new Set([...Object.keys(process.env), ...Object.keys(env)])]
+    .filter(isSafeShellSnapshotEnvironmentName)
     .toSorted()
-    .filter((key) => env[key] !== process.env[key] && !SECRET_ENV_PATTERN.test(key))
+    .filter((key) => env[key] !== process.env[key])
     .map((key) =>
       typeof env[key] === "string" ? `export ${key}=${shQuote(env[key])}` : `unset ${key}`,
     )

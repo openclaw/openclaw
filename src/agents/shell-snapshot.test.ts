@@ -99,6 +99,8 @@ describe("exec shell snapshots", () => {
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_EXEC_SHELL_SNAPSHOT",
       "PNPM_HOME",
+      "CONDA_EXE",
+      "CONDA_PREFIX_1",
       "ZDOTDIR",
       "SHELL",
     ]);
@@ -220,7 +222,14 @@ describe("exec shell snapshots", () => {
       "alias oc_snap_alias='printf alias-ok'",
       'alias oc_snap_secret="printf $OPENAI_API_KEY"',
       '[ "$OPENCLAW_SHELL" = exec ] && alias oc_snap_exec_alias="printf marker-ok"',
-      "oc_snap_fn() { printf fn-ok; }",
+      'oc_snap_fn() { "$CONDA_EXE" "%s" "fn-ok:$CONDA_PREFIX_1:$CONDA_STACKED_2"; }',
+      'export CONDA_EXE="$(type -P printf)"',
+      'export CONDA_PREFIX_1="/snapshot/base"',
+      'export CONDA_STACKED_2="true"',
+      'export CONDA_PREFIX_1_TOKEN="snapshot-secret"',
+      'export __CONDA_ENV_VARS_1="opaque-state"',
+      'export __CONDA_SHLVL_1_PRIVATE="opaque-state"',
+      'export __MISE_DIFF="opaque-state"',
       'export PATH="/snapshot/bin:$PATH"',
       'export OPENAI_API_KEY="snapshot-secret"',
       "",
@@ -231,28 +240,34 @@ describe("exec shell snapshots", () => {
         "oc_snap_fn; printf ' '; oc_snap_alias; printf ' '; oc_snap_exec_alias; printf ' '; case \":$PATH:\" in *:/snapshot/bin:*) printf path-ok;; *) printf path-missing;; esac",
         { OPENCLAW_SHELL: "exec", OPENAI_API_KEY: "inherited-secret" },
       ),
-    ).toBe("fn-ok alias-ok marker-ok path-ok");
+    ).toBe("fn-ok:/snapshot/base:true alias-ok marker-ok path-ok");
     const snapshot = readSnapshot();
     expect(snapshot).toContain("oc_snap_fn");
     expect(snapshot).toContain("oc_snap_alias");
-    expect(snapshot).not.toMatch(/snapshot-secret|inherited-secret|OPENAI_API_KEY/);
+    expect(snapshot).not.toMatch(/snapshot-secret|inherited-secret|OPENAI_API_KEY|opaque-state/);
   });
 
-  it("preserves per-call safe env overrides after trusted capture", async () => {
-    const bash = resolveBashForTest();
-    if (!bash) {
-      return;
-    }
+  it.each(["PNPM_HOME", "CONDA_PREFIX_1"])(
+    "preserves trusted %s changes and per-call overrides",
+    async (key) => {
+      const bash = resolveBashForTest();
+      if (!bash) {
+        return;
+      }
 
-    const { home, run } = setup(bash);
-    process.env.PNPM_HOME = "/trusted";
-    writeRc(home, 'export PNPM_HOME="${PNPM_HOME}/from-rc"\n');
+      const { home, run } = setup(bash);
+      process.env[key] = "/trusted";
+      writeRc(home, "export " + key + '="${' + key + '}/from-rc"\n');
 
-    const runWithPnpmHome = (PNPM_HOME: string) => run(undefined, { PNPM_HOME });
+      const command = 'printf "%s" "${' + key + '-unset}"';
+      await expect(run(command, { [key]: "/first" })).resolves.toBe("/first");
+      await expect(run(command, { [key]: undefined })).resolves.toBe("unset");
+      await expect(run(command)).resolves.toBe("/trusted/from-rc");
 
-    await expect(runWithPnpmHome("/first")).resolves.toBe("/first");
-    await expect(runWithPnpmHome("/second")).resolves.toBe("/second");
-  });
+      process.env[key] = "/changed";
+      await expect(run(command)).resolves.toBe("/changed/from-rc");
+    },
+  );
 
   it.each(["USERPROFILE", "OS account"])(
     "uses %s when trusted HOME is blank without trimming a valid path",
