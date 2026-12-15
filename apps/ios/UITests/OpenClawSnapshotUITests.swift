@@ -359,7 +359,6 @@ final class OpenClawSnapshotUITests: XCTestCase {
         protectedInput.tap()
         XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
         self.attachScreenshot(named: "protected-question-focused")
-        XCTAssertTrue(keyboard.exists)
 
         protectedInput.typeText("synthetic-focus-probe")
         XCTAssertTrue(keyboard.exists)
@@ -368,6 +367,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
 
         let passiveText = app.staticTexts["Verifies protected entry focus."]
         self.waitForHittable(true, of: passiveText)
+        XCTAssertTrue(keyboard.exists)
         passiveText.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
