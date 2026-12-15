@@ -16,6 +16,10 @@ export class CloudWorkerConfigSave {
     this.notify();
   }
 
+  dismissRefusal(key: string) {
+    this.refusals.get(key)?.abort();
+  }
+
   dismissRefusals() {
     for (const refusal of this.refusals.values()) {
       refusal.abort();
@@ -30,6 +34,7 @@ export class CloudWorkerConfigSave {
         base: Readonly<Record<string, unknown>>,
       ) => { patch: Record<string, unknown>; replacePaths?: string[] } | { error: string };
       note: string;
+      refusalKey?: string;
       canDispatch: () => boolean;
       canPresent: () => boolean;
       failed: () => string;
@@ -40,6 +45,7 @@ export class CloudWorkerConfigSave {
     this.update({ busy: true, error: null, notice: null });
     let pending = true;
     let refusedBeforeStart = false;
+    const refusalKey = options.refusalKey ?? options.note;
     try {
       const patched = await runtimeConfig.patchFromSnapshot((base) => {
         const built = options.build(base);
@@ -47,7 +53,7 @@ export class CloudWorkerConfigSave {
           return { error: t(`cloudWorkersPage.errors.${built.error}`) };
         }
         if (pending && isCurrent() && options.canPresent()) {
-          this.refusals.get(options.note)?.abort();
+          this.dismissRefusal(refusalKey);
         }
         return {
           options: {
@@ -62,15 +68,15 @@ export class CloudWorkerConfigSave {
               refusedBeforeStart = true;
               if (isCurrent() && options.canPresent()) {
                 const controller = new AbortController();
-                this.refusals.set(options.note, controller);
+                this.refusals.set(refusalKey, controller);
                 showToast({
                   severity: "error",
                   message: options.notStarted(),
-                  dedupeKey: options.note,
+                  dedupeKey: refusalKey,
                   signal: controller.signal,
                   onDismiss: () => {
-                    if (this.refusals.get(options.note) === controller) {
-                      this.refusals.delete(options.note);
+                    if (this.refusals.get(refusalKey) === controller) {
+                      this.refusals.delete(refusalKey);
                     }
                   },
                 });

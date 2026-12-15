@@ -6,14 +6,24 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { CloudWorkerConfigSave } from "./cloud-worker-config-save.ts";
 
-export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void) {
+export function useCloudWorkerConfig(
+  reset: () => void,
+  onSnapshot?: () => void,
+  retireRefusalKey?: string,
+) {
   const context = useApplication();
   const runtime = projectRuntimeConfig(context.runtimeConfig);
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const save = new CloudWorkerConfigSave(() => setRevision((value) => value + 1));
   let lifetime = Promise.withResolvers<void>();
-  function retirePresentation() {
+  function endPresentation() {
     lifetime.resolve();
+    if (retireRefusalKey !== undefined) {
+      save.dismissRefusal(retireRefusalKey);
+    }
+  }
+  function retirePresentation() {
+    endPresentation();
     lifetime = Promise.withResolvers<void>();
   }
   const gateway = useGatewayPage({
@@ -50,7 +60,7 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     });
     return () => {
       stop();
-      lifetime.resolve();
+      endPresentation();
     };
   });
   const presentationLifetime = createMemo(() => {
@@ -88,6 +98,7 @@ export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void)
     ensureLoaded: () => context.runtimeConfig.ensureLoaded(),
     config: () => resolveEditableSnapshotConfig(runtime.read().state.configSnapshot),
     update: (patch: Parameters<CloudWorkerConfigSave["update"]>[0]) => save.update(patch),
+    dismissRefusal: (key: string) => save.dismissRefusal(key),
     dismissRefusals: () => save.dismissRefusals(),
     async save(
       options: Omit<Parameters<CloudWorkerConfigSave["save"]>[2], "canDispatch" | "canPresent">,
