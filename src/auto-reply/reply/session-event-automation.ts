@@ -170,6 +170,9 @@ export async function settleSessionEventTurn(params: {
   >
 > {
   const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
+  if (deliveryEvidence?.meta?.hadPotentialSideEffects) {
+    automation?.onPotentialSideEffects?.();
+  }
   const turn =
     turnStartedAtMs === undefined
       ? undefined

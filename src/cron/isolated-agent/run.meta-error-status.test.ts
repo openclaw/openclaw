@@ -414,7 +414,9 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expectComplete(resolved);
       expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
       mockAgentRun(resolved.result);
-      const res = await runTurn();
+      const onPotentialSideEffects = vi.fn();
+      const res = await runTurn({ onPotentialSideEffects });
+      expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
       expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
