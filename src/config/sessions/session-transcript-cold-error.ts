@@ -13,7 +13,10 @@ export function describeTranscriptCorrectionFailure(
   error: unknown,
   format: (error: unknown) => string,
 ): string {
-  return error instanceof SessionTranscriptColdError
+  return error instanceof SessionTranscriptColdError ||
+    (error instanceof Error &&
+      error.name === "SessionTranscriptColdError" &&
+      (error as { code?: unknown }).code === "TRANSCRIPT_COLD")
     ? `${action} skipped: transcript archived before the rewrite committed`
     : `${action} failed: ${format(error)}`;
 }

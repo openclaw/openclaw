@@ -16,6 +16,23 @@ it("names an archived transcript as a skipped correction", () => {
   ).toBe("webchat media finalization skipped: transcript archived before the rewrite committed");
 });
 
+it("recognizes an archived transcript error rebuilt from the SQLite worker", () => {
+  const transported = Object.assign(new Error("Transcript is in cold storage."), {
+    name: "SessionTranscriptColdError",
+    code: "TRANSCRIPT_COLD",
+  });
+  expect(
+    describeTranscriptCorrectionFailure("webchat failure correction", transported, format),
+  ).toBe("webchat failure correction skipped: transcript archived before the rewrite committed");
+  expect(
+    describeTranscriptCorrectionFailure(
+      "webchat failure correction",
+      Object.assign(new Error("other"), { code: "TRANSCRIPT_COLD" }),
+      format,
+    ),
+  ).toBe("webchat failure correction failed: other");
+});
+
 it("keeps other correction failures as failures", () => {
   expect(
     describeTranscriptCorrectionFailure(
