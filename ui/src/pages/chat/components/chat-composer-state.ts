@@ -3,6 +3,7 @@ import type { ChatGoalDraftMode, HumanMention } from "../../../lib/chat/chat-typ
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
 import { loadComposerTasksRuntime } from "../../../lib/chat/composer-tasks.ts";
 import { withoutMemberInvitations } from "../../../lib/chat/human-mentions.ts";
+import { projectChatFields } from "../chat-field-projection.ts";
 import {
   adjustTextareaHeight,
   disconnectComposerPopoverAnchorObserver,
@@ -20,8 +21,6 @@ function createChatComposerState(): ChatComposerState {
     goalExpandedId: null,
     queuedSubmit: null,
   });
-  let pendingRecall: number | null = null;
-  const [recallChange, notifyRecallChange] = createSignal(undefined, { equals: false });
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
@@ -33,14 +32,7 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
-    get pendingRecallRevision() {
-      recallChange();
-      return pendingRecall;
-    },
-    set pendingRecallRevision(value) {
-      pendingRecall = value;
-      notifyRecallChange(undefined);
-    },
+    pendingRecallRevision: null,
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,
@@ -70,7 +62,7 @@ function createChatComposerState(): ChatComposerState {
       }),
     taskPresenters: 0,
   };
-  return state;
+  return projectChatFields(state, ["pendingRecallRevision"]);
 }
 
 export function presentComposerTasks(state: ChatComposerState) {

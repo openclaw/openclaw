@@ -65,6 +65,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import {
   chatFailureRunId,
   dismissChatRunError,
@@ -609,7 +610,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       getDraft: () => state.chatMessage,
       mediaOwner: state,
       isRecallPending: () => {
-        const pending = state.chatInputRecall?.pending;
+        const pending = activeChatInputRecall(state)?.pending;
         return Boolean(pending && !pending.error);
       },
       onHistoryKeydown: state.handleChatInputHistoryKey,
