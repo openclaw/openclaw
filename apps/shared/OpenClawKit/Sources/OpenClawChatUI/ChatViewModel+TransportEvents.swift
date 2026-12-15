@@ -780,11 +780,13 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
-            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
-        // The Gateway leaves out text the run already saved in its own rows.
+        let live = self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ?? live
+        // The Gateway leaves out text the run already saved in its own rows. Older Gateways send the whole
+        // buffer, but their live words are already that display tail.
         let content = event?.message.flatMap(Self.gatewayDisplayContent(in:)) ??
-            received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
+            received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
+            .map { Self.anchoringText(in: $0, at: live) } ??
             words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
         guard !content.isEmpty || self.runStarted(run) else { return }
@@ -825,6 +827,26 @@ extension OpenClawChatViewModel {
         self.liveRunStateStorage[run] != nil || self.streamingAssistantRunID == run ||
             self.turnToolCallsById.values.contains { $0.runID == run } ||
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
+    }
+
+    static func anchoringText(
+        in content: [OpenClawChatMessageContent],
+        at shown: String?) -> [OpenClawChatMessageContent]
+    {
+        let isText = { (block: OpenClawChatMessageContent) in
+            ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant")
+        }
+        let text = content.filter(isText).compactMap(\.text).joined(separator: "\n")
+        guard let shown = ChatPayloadDecoding.trimmedNonEmptyString(shown),
+              let start = text.range(of: shown, options: .backwards)?.lowerBound,
+              start != text.startIndex
+        else { return content }
+        var placed = false
+        return content.compactMap { block in
+            guard isText(block) else { return block }
+            defer { placed = true }
+            return placed ? nil : OpenClawChatMessageContent(type: "text", text: String(text[start...]))
+        }
     }
 
     private static func gatewayDisplayContent(in message: AnyCodable) -> [OpenClawChatMessageContent]? {

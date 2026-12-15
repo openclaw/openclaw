@@ -235,8 +235,10 @@ extension OpenClawChatViewModel {
         }
         #if os(iOS)
         if existing.isInterruptedReply, incoming.role.lowercased() == "assistant" {
-            // The saved row has no blocks that only the live stop carried, such as an inline widget.
+            // The saved row has no blocks that only the live stop carried, such as an inline widget. An older
+            // Gateway saves the whole buffer; keep it from the text the stopped row already shows.
             adopted.isOwnerAborted = true
+            adopted.content = Self.anchoringText(in: adopted.content, at: existing.rawText)
             for block in existing.content
                 where !ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") &&
                 !adopted.content.contains(block)
