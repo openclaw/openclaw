@@ -1,10 +1,7 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
-import {
-  resolveCronDeliverySessionKey,
-  resolveCronSessionTargetSessionKey,
-} from "../session-target.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from "../types.js";
 
 export type CronNotificationRouting = { defaultAgentId?: string };
@@ -110,11 +107,7 @@ export function resolveCronFailureAlertSessionRoute(
     ownerKey &&
     (!owner?.agentId || owner.agentId === agentId) &&
     parseAgentSessionKey(ownerKey)?.agentId === agentId;
-  const named = resolveCronSessionTargetSessionKey(job.sessionTarget);
-  if (
-    (sourceKey && sourceAgent !== agentId) ||
-    (named && (sourceKey !== named || (ownerKey && (!sameAgentOwner || ownerKey !== named))))
-  ) {
+  if (sourceKey && sourceAgent !== agentId) {
     return { sessionKey };
   }
   if (sourceKey) {

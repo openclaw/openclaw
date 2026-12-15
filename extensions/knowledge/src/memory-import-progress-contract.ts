@@ -44,9 +44,41 @@ export const MemoryImportProgressInput = Type.Union([
     { additionalProperties: false },
   ),
 ]);
+export const SavedMemoryImportInput = Type.Union([
+  ...MemoryImportProgressInput.anyOf,
+  Type.Object({ operation: Type.Literal("import_lancedb") }, { additionalProperties: false }),
+]);
+
+const lanceDbRecovery = Type.Union([
+  Type.Literal("migration-required"),
+  Type.Literal("plugin-required"),
+]);
+export const LanceDbImportRecovery = Type.Object({ lanceDbStatus: lanceDbRecovery });
+export const LanceDbImportPage = Type.Object({
+  entries: Type.Array(
+    Type.Object({
+      id: Type.String({ minLength: 1 }),
+      text: Type.String({ minLength: 1 }),
+      createdAt: Type.Number(),
+      category: Type.String(),
+    }),
+  ),
+  nextCursor: Type.Optional(Type.String({ minLength: 1 })),
+});
+
 export const MemoryImportProgressOutput = Type.Object({
   files: Type.Optional(Type.Array(file, { maxItems: MEMORY_IMPORT_CHECK_LIMIT })),
-  completed: Type.Array(MemoryImportPath, { maxItems: MEMORY_IMPORT_CHECK_LIMIT }),
+  completed: Type.Array(Type.Union([MemoryImportPath, Type.Literal("lancedb")]), {
+    maxItems: MEMORY_IMPORT_CHECK_LIMIT,
+  }),
+  lanceDbStatus: Type.Optional(
+    Type.Union([
+      Type.Literal("unavailable"),
+      Type.Literal("failed"),
+      Type.Literal("incomplete"),
+      lanceDbRecovery,
+    ]),
+  ),
   nextAction: Type.Optional(Type.String()),
   saved: Type.Optional(Type.Integer({ minimum: 0 })),
   alreadyKnown: Type.Optional(Type.Integer({ minimum: 0 })),

@@ -336,6 +336,7 @@ export function buildChatItems(
       items[index] = {
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,
+        fallback: { phase: restored ? "restored" : "active", source: msg },
         systemEvent: "info",
         label: t(
           restored ? "chat.composer.modelRestoredEvent" : "chat.composer.modelFallbackEvent",
