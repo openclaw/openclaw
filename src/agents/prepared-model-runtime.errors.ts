@@ -3,6 +3,7 @@ import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error
 import {
   isPreparedModelRuntimePluginLifecycleFailure,
   isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
@@ -14,6 +15,7 @@ import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.j
 export {
   isPreparedModelRuntimePluginLifecycleFailure,
   isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
