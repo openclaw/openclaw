@@ -90,7 +90,9 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
       value: raw.apiKey,
       path: "plugins.entries.voice-call.config.streaming.providers.deepgram.apiKey",
     }),
-    baseUrl: normalizeOptionalString(raw.baseUrl),
+    baseUrl:
+      normalizeOptionalString(raw.baseUrl) ??
+      normalizeOptionalString(process.env.DEEPGRAM_BASE_URL),
     model: normalizeOptionalString(raw.model ?? raw.sttModel),
     language: normalizeOptionalString(raw.language),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),

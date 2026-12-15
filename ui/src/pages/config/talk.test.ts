@@ -1144,7 +1144,14 @@ describe("Talk settings page revamp", () => {
           providers: [
             { id: "acme", label: "Acme", local: true, configured: false },
             { id: "other", label: "Other", configured: true },
-            { id: "deepgram", label: "Deepgram", local: false, configured: true },
+            {
+              id: "deepgram",
+              label: "Deepgram",
+              aliases: ["deepgram-realtime"],
+              selectionId: "deepgram-realtime",
+              local: false,
+              configured: true,
+            },
             {
               id: "keyed",
               aliases: ["key-alias"],
@@ -1215,6 +1222,11 @@ describe("Talk settings page revamp", () => {
     select("");
     expect(stt(page)?.params.options[0]?.description).toBe(
       t("talkPage.transcription.automaticHint"),
+    );
+    stt(page)?.params.onChange("deepgram");
+    expect(runtimeConfig.patchForm).toHaveBeenLastCalledWith(
+      ["talk", "transcription", "provider"],
+      "deepgram-realtime",
     );
     select("missing");
     expect(stt(page)?.params.options[0]).toMatchObject({

@@ -130,6 +130,20 @@ export async function buildTalkTranscriptionCatalog(
       ) {
         entry.local = provider.local;
       }
+      // Preserve the exact config entry used to evaluate this choice.
+      if (
+        provider.id === streamingProviderId &&
+        streamingConfig.provider &&
+        streamingConfig.provider !== provider.id &&
+        rawConfig !==
+          getVoiceProviderConfig({
+            providerConfigs: streamingConfig.providers,
+            provider,
+            configuredProviderId: provider.id,
+          })
+      ) {
+        entry.selectionId = streamingConfig.provider;
+      }
       if (provider.apiKeyRequired === true) {
         // apiKeyRequired is an actionable signal for the chat mic, not a capability.
         entry.authRoute = "api-key";

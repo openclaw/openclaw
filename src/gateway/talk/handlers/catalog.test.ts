@@ -110,6 +110,34 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it("keeps the inherited alias that supplied readiness when the canonical entry is empty", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "openai",
+        label: "OpenAI",
+        aliases: ["openai-realtime"],
+        isConfigured: ({ providerConfig }) => providerConfig.enabled === true,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: voiceCallConfig({
+        streaming: {
+          provider: "openai-realtime",
+          providers: { openai: {}, "openai-realtime": { enabled: true } },
+        },
+      }),
+    });
+    expect(mockCallArg(respond, 0, 1)).toMatchObject({
+      transcription: {
+        ready: true,
+        providers: [{ id: "openai", configured: true, selectionId: "openai-realtime" }],
+      },
+    });
+  });
+
   it("does not retain the previous setup owner or cleared Talk override on the first read after saving", async () => {
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([
       {

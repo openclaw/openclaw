@@ -221,7 +221,8 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
       value: xai.apiKey,
       path: "plugins.entries.voice-call.config.streaming.providers.xai.apiKey",
     }),
-    baseUrl: normalizeOptionalString(xai.baseUrl),
+    baseUrl:
+      normalizeOptionalString(xai.baseUrl) ?? normalizeOptionalString(process.env.XAI_BASE_URL),
     sampleRate: parseFiniteNumber(xai.sampleRate ?? xai.sample_rate),
     encoding: normalizeRealtimeTranscriptionEncoding(xai.encoding),
     interimResults: parseBooleanValue(xai.interimResults ?? xai.interim_results),

@@ -14,6 +14,13 @@ const provider = buildDeepgramRealtimeTranscriptionProvider({
 });
 const savedKeyLookup = { provider: "deepgram", cfg: {}, profileTypes: ["api_key"] };
 
+it("exposes a custom environment endpoint to the transcription catalog", () => {
+  vi.stubEnv("DEEPGRAM_BASE_URL", "https://example.test");
+  expect(provider.resolveConfig?.({ cfg: {}, rawConfig: {} })).toMatchObject({
+    baseUrl: "https://example.test",
+  });
+});
+
 async function createScenario(onConnection: (ws: WebSocket) => void, endpointingMs?: number) {
   const { baseUrl, requests } = await createSocketServer(onConnection, "/deepgram/v1");
   const callbacks = {

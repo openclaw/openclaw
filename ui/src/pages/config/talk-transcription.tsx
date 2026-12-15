@@ -78,6 +78,7 @@ type TranscriptionOption = {
   badgeText?: string;
   setup?: "plugins" | "models" | "retry";
   setupProvider?: string;
+  selectionId?: string;
   ready?: boolean;
 };
 
@@ -137,6 +138,7 @@ function transcriptionOptions(
     const status = talkProviderStatus(media ? undefined : catalog, provider);
     const option: TranscriptionOption = {
       value: provider.id,
+      selectionId: provider.selectionId,
       label: provider.label,
       badgeText:
         provider.local === undefined
@@ -249,9 +251,14 @@ function TalkProviderPicker(props: {
     }
     if (next) {
       const original = committed();
+      const evaluated = options().find((option) => option.value === next)?.selectionId;
       context.runtimeConfig.patchForm(
         ["talk", "transcription", "provider"],
-        canonicalChoice(loaded(), original) === next ? original : next,
+        canonicalChoice(loaded(), original) === next
+          ? original
+          : evaluated && canonicalChoice(loaded(), evaluated) === next
+            ? evaluated
+            : next,
       );
     } else {
       context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);

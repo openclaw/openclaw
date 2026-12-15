@@ -96,7 +96,9 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
   const raw = readNestedMistralConfig(config);
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
-    baseUrl: normalizeOptionalString(raw.baseUrl),
+    baseUrl:
+      normalizeOptionalString(raw.baseUrl) ??
+      normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL),
     model: normalizeOptionalString(raw.model ?? raw.sttModel),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeMistralEncoding(raw.encoding),
