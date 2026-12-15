@@ -217,11 +217,11 @@ describe("private Tailscale Serve claims", () => {
           JSON.stringify({ argv: [...retry, "serve", "--yes", "--bg=false", "19000"] }),
         ]);
         const removals = runExecMock.mock.calls.filter(([, args]) => args.at(-1) === "off");
-        expect(removals.map(([bin, args]) => [bin, ...args])).toEqual(
+        expect(removals).toEqual(
           predecessor
             ? [
-                ["tailscale", ...remove],
-                [...retry, ...remove],
+                ["tailscale", remove, expect.any(Object)],
+                ["sudo", ["-n", "tailscale", ...remove], expect.any(Object)],
               ]
             : [],
         );
