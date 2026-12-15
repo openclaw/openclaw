@@ -248,9 +248,6 @@ export async function prepareOperatorAdmission(
             policy: resolveUserChannelAuthorizationPolicy(readConfig().gateway),
           })
         : undefined;
-    if (facts.kind === "channel" && !native) {
-      throw new OperatorRefusalError("channel-access-ended");
-    }
     const channelIdentity = native?.linked.identity;
     const link =
       native && channelIdentity
@@ -259,6 +256,9 @@ export async function prepareOperatorAdmission(
             prepared: native,
           })
         : undefined;
+    if (link?.state === "denied" && link.refusal === "access-check-unavailable") {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
     const channel = link?.state === "linked" ? link : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
@@ -465,12 +465,6 @@ type OperatorAdmissionDecision = {
   release: () => void;
 };
 
-export class SavedDeviceSignInEndedError extends OperatorRefusalError {
-  constructor() {
-    super("sign-in-ended");
-  }
-}
-
 export function decideOperatorAdmission(
   facts: Extract<Facts, { kind: "gateway" }>,
   prepared: PreparedOperatorAdmission,
@@ -633,7 +627,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         paired.deviceId === device.deviceId &&
         listApprovedPairedDeviceRoles(paired).includes("operator");
       if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
-        throw new SavedDeviceSignInEndedError();
+        refuse();
       }
       scopes = intersectOperatorScopes(scopes, [
         ...(tokenCurrent

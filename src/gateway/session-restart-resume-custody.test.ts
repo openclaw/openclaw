@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
 import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -44,6 +45,7 @@ import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
@@ -66,6 +68,8 @@ it.each([
   { requester: "current", ended: true, correction: false },
   { requester: "current", ended: false, correction: "role" },
   { requester: "current", ended: false, correction: "revoked" },
+  { requester: "current", ended: false, correction: "rotated" },
+  { requester: "current", ended: false, correction: "scope" },
   { requester: "current", ended: false, correction: "superseded" },
   { requester: "current", ended: false, correction: "stopped" },
 ] as const)(
@@ -74,7 +78,10 @@ it.each([
     withOpenClawTestState(
       {
         scenario: "minimal",
-        env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
+        env: {
+          OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1",
+          ...(correction === "scope" ? { OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE: "new" } : {}),
+        },
       },
       async ({ stateDir }) => {
         setRuntimeConfigSnapshot({});
@@ -96,6 +103,7 @@ it.each([
                 config: {},
                 scopes: [READ_SCOPE, WRITE_SCOPE],
                 device: pairedOperator(),
+                sharedGeneration: correction === "rotated" ? "previous" : undefined,
                 sessionKey: target.sessionKey,
                 sessionId: target.sessionId,
               })
@@ -113,6 +121,9 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
+        if (correction === "scope") {
+          replaceSessionEntrySync(target, { ...entry, lifecycleRestartScope: "previous" });
+        }
         const savedTranscript = "Previously saved task transcript";
         expect(
           await appendSessionTranscriptReport(target, {
@@ -278,6 +289,21 @@ it.each([
               ),
             ).toBe(false);
           }
+          if (correction === "scope") {
+            expect(stores![0]!.outOfScope.has(target.sessionKey)).toBe(true);
+            const dispatch = vi
+              .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+              .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+            try {
+              await deliverLateExecCompletion(child, () => context);
+              expect(dispatch).not.toHaveBeenCalled();
+              expect((await readSessionQueuedInputPage(target)).rows).toEqual([]);
+              expect(subagentRuns.get(child.runId)?.lateExecCompletion?.settled).toBe(true);
+            } finally {
+              dispatch.mockRestore();
+            }
+            return;
+          }
           await continueSessionQueuedInputs(context, target, {
             ...restart,
             assertCurrent: custody.assertCurrent,
@@ -318,6 +344,11 @@ it.each([
                 cleanup: "keep",
                 queued: true,
               });
+            } else if (correction === "rotated") {
+              context.sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState(
+                { current: "new", required: null },
+              );
+              await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
             } else if (correction === "revoked") {
               revokePairedDevice(stateDir, pairedOperator());
               await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });

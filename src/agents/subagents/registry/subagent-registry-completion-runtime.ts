@@ -37,12 +37,13 @@ export async function persistWatchdogDecision<T>(params: {
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   isCurrent: () => boolean;
+  deadline?: () => number;
   write: () => Promise<T>;
 }): Promise<T | undefined> {
   const { runs, context, runId } = params;
   let reconcile = false;
   let reported = false;
-  while (params.isCurrent()) {
+  while (params.isCurrent() && (!params.deadline || Date.now() < params.deadline())) {
     assertSubagentRegistryWriteSourceCurrent(context);
     try {
       if (reconcile) {
@@ -60,9 +61,11 @@ export async function persistWatchdogDecision<T>(params: {
         throw error;
       }
       reconcile ||= hasSqliteWorkerOutcomeUnknown(error);
-      if (reported) {
-        await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
-      } else {
+      if (reported || params.deadline) {
+        const remaining = params.deadline ? Math.max(0, params.deadline() - Date.now()) : Infinity;
+        await delay(Math.min(GATEWAY_ADMISSION_RETRY_DELAY_MS, remaining));
+      }
+      if (!reported) {
         reported = true;
         subagentRegistryLog.warn("watchdog registry write is pending", { runId, error });
       }

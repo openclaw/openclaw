@@ -6,6 +6,7 @@ import {
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
+import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
@@ -25,7 +26,6 @@ import {
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
@@ -47,11 +47,10 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
+import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
+import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
-import {
-  isDefiniteRecoveryRefusal,
-  restoreGatewayQueuedOperatorRecovery,
-} from "./operator-run-recovery.js";
+import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -69,6 +68,21 @@ const RESTART_COMPLETION_REFUSED_NOTICE = operatorRefusalText(
 );
 const REFUSED_NOTICE_SOURCE = "restart-completion-refused";
 const REFUSED_NOTICE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
+function isDefiniteRecoveryRefusal(error: unknown): boolean {
+  if (!(error instanceof OperatorRefusalError)) {
+    return false;
+  }
+  if (error.refusal === "requester-source-unavailable") {
+    return true;
+  }
+  const cause = error.cause;
+  return (
+    cause instanceof UserProfileNotFoundError ||
+    (cause instanceof GatewayOperatorAccessDeniedError &&
+      (cause.accessCause === "grant-revoked" || cause.accessCause === "access-record-inactive"))
+  );
+}
 
 export async function hasInterruptedCommittedRequesterSettleInput(
   scope: PendingInputScope,
@@ -143,10 +157,9 @@ export async function prepareRestartCompletionCustody(
         return false;
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
-      const requester = entries.find(({ sessionKey }) => sessionKey === row.session_key)?.entry;
+      const parent = entries.find(({ sessionKey }) => sessionKey === row.session_key)?.entry;
       if (
-        requester?.sessionId === row.session_id &&
-        requester.archivedAt === undefined &&
+        parent?.sessionId === row.session_id &&
         (!yieldedRunId || yieldedRunId === row.run_id) &&
         runs.some(
           (entry) =>
@@ -156,15 +169,7 @@ export async function prepareRestartCompletionCustody(
             entry.requesterAgentId === agentId &&
             entry.requesterOperatorSource !== undefined &&
             entry.childSessionKey === message.provenance?.sourceSessionKey &&
-            entry.completionRequesterSessionId !== undefined &&
-            matchesSessionGeneration(
-              {
-                sessionId: entry.completionRequesterSessionId,
-                lifecycleRevision: entry.completionRequesterLifecycleRevision,
-                exact: "transcript",
-              },
-              requester,
-            ),
+            matchesCorrectionRequester(entry, parent),
         )
       ) {
         return true;
