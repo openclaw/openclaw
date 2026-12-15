@@ -99,7 +99,7 @@ function scriptedProvider(otherNodeId: () => string) {
         });
       }
       if (results.length === 1) {
-        return call("github_publish", { action: "readiness" });
+        return call("dispatch_action", { id: "github_publish", args: { action: "readiness" } });
       }
       return writeNativeCompletion(response, `xd-${side}-final`, modelId!, "CROSS-DEVICE DONE");
     },
@@ -253,9 +253,13 @@ it.skipIf(process.platform === "win32")(
         const local = provider.toolResults.get("local") ?? [];
         const paired = provider.toolResults.get("paired") ?? [];
         expect(provider.toolNames.get("local")).toEqual(
-          expect.arrayContaining(["exec", "github_publish"]),
+          expect.arrayContaining(["exec", "dispatch_action"]),
         );
         expect(local[0]).toContain("CROSS-DEVICE-ON-B");
+        expect(local[1]).toBeDefined();
+        expect(local[1]).not.toMatch(
+          /unknown tool|not available|requires an active Gateway conversation/iu,
+        );
         expect
           .soft(paired, "paired tool results match local")
           .toEqual(
