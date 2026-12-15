@@ -492,10 +492,10 @@ struct ChatProTab: View {
     }
 
     private func composerAccessory(for viewModel: OpenClawChatViewModel) -> AnyView? {
-        if viewModel.isNewChatDraft {
-            guard viewModel.requiresNewChatDestination, !self.appModel.isOperatorGatewayConnected else { return nil }
+        if viewModel.requiresNewChatDestination {
             return AnyView(self.draftProjectPicker(for: viewModel))
         }
+        guard !viewModel.isNewChatDraft else { return nil }
         return AnyView(ChatSessionApproval(
             sessionKey: viewModel.sessionKey,
             agentID: self.appModel.chatAgentId,
@@ -544,7 +544,7 @@ struct ChatProTab: View {
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
             }
-            if self.appModel.isOperatorGatewayConnected {
+            if !viewModel.requiresNewChatDestination {
                 self.draftProjectPicker(for: viewModel)
             }
         }
