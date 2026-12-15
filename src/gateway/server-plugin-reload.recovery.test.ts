@@ -925,7 +925,7 @@ it.for([
 
 registerPluginServiceRecoveryTests(createRecoveryFixture);
 
-it("starts the first configured transcript capture after plugin reload", async ({ signal }) => {
+it("starts the first configured capture and resumes it on re-enable", async ({ signal }) => {
   const stateDir = makeTrackedTempDir("gateway-transcript-first-start-", tempDirs);
   await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
     const {
@@ -947,15 +947,40 @@ it("starts the first configured transcript capture after plugin reload", async (
         },
       };
       await fixture.reload(config, [], ["transcripts.autoStart"]);
-      await vi.waitFor(() => expect(provider.watches).toHaveLength(1));
-      await provider.waitForCapture(1, signal);
+      const original = await provider.waitForActiveCapture(1, signal);
+      expect(provider.watches).toHaveLength(1);
       expect(provider.watches[0]?.cfg).toEqual(config);
+      const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      });
+      await original.onUtterance({ text: "Before disable", final: true });
+
+      const disabled = { ...config, transcripts: { ...config.transcripts, enabled: false } };
+      await fixture.reload(disabled, [], ["transcripts.enabled"]);
+      expect(provider.unwatch).toHaveBeenCalledOnce();
+      expect(provider.stop).toHaveBeenCalledOnce();
+      expect(provider.watches).toHaveLength(1);
+      expect(provider.captures).toHaveLength(1);
+      await original.onUtterance({ text: "While disabled", final: true });
+      expect((await store.readSummary(original.session)).summary?.transcript).toEqual([
+        "Before disable",
+      ]);
+
+      await fixture.reload(config, [], ["transcripts.enabled"]);
+      const resumed = await provider.waitForActiveCapture(2, signal);
+      expect(provider.watches).toHaveLength(2);
+      expect(resumed.session.sessionId).toBe(original.session.sessionId);
+      await original.onUtterance({ text: "Retired callback", final: true });
+      await original.onStatus?.({ active: false, sessionId: original.session.sessionId });
+      await resumed.onUtterance({ text: "After re-enable", final: true });
+      const lines = await store.readUtterancesForSession(resumed.session);
+      expect(lines.map((line) => line.text)).toEqual(["Before disable", "After re-enable"]);
       expectSiblingRetained(fixture);
     } finally {
       await sidecars.stop();
     }
-    expect(provider.unwatch).toHaveBeenCalledOnce();
-    expect(provider.stop).toHaveBeenCalledOnce();
+    expect(provider.unwatch).toHaveBeenCalledTimes(2);
+    expect(provider.stop).toHaveBeenCalledTimes(2);
   });
 });
 
