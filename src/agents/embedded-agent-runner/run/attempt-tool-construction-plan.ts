@@ -206,12 +206,14 @@ type ConstructionPlan<Grant extends ToolGrant> = {
   codingToolConstructionPlan: OpenClawCodingToolConstructionPlan;
 };
 
+export function resolveEmbeddedAttemptToolConstructionPlan<Options extends ConstructionOptions>(
+  params: Options,
+): ConstructionPlan<
+  Options extends ConstructionOptions & { toolsAllow?: string[] } ? string[] : ToolGrant
+>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions & { toolsAllow?: string[] },
 ): ConstructionPlan<string[]>;
-export function resolveEmbeddedAttemptToolConstructionPlan(
-  params: ConstructionOptions,
-): ConstructionPlan<ToolGrant>;
 export function resolveEmbeddedAttemptToolConstructionPlan(
   params: ConstructionOptions,
 ): ConstructionPlan<ToolGrant> {

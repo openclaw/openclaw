@@ -253,7 +253,11 @@ export async function createCopilotToolBridge(
 
 async function buildOpenClawCodingToolsOptions(
   input: CopilotToolBridgeInput,
-  toolPlan: ReturnType<typeof resolveEmbeddedAttemptToolConstructionPlan>,
+  toolPlan: Pick<
+    ReturnType<typeof resolveEmbeddedAttemptToolConstructionPlan>,
+    "includeCoreTools" | "codingToolConstructionPlan"
+  > &
+    Pick<OpenClawCodingToolsOptions, "runtimeToolAllowlist">,
   toolSurfaceRuntime?: Pick<
     AgentHarnessToolSurfaceRuntime,
     | "config"
