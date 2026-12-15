@@ -824,11 +824,22 @@ it.each([
       managerRename ||
       captureRace
     ) {
-      console.log(
-        `CONTINUATION_FLOOR ${scenario} ${JSON.stringify({ state, modelAdmissions, entered, reads, writes, results, rejected })}`,
-      );
-      expect(state.lastError ?? "").not.toContain("I did not run this automation");
+      expect(state.lastRunStatus, state.lastError).toBe("ok");
+      expect(modelAdmissions).toBe(1);
+      expect(entered).toBe(1);
       expect(writes).toEqual([]);
+      expect(merged).toBe(false);
+      if (scenario === "foreign target") {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+        expect(rejected).toContain(`Session "${foreignKey}" was not found.`);
+      } else {
+        expect(reads).toBe(1);
+        expect(results).toHaveLength(1);
+        expect(rejected).toContain(
+          "I did not run the merge action on this PR. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.",
+        );
+      }
       expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
       return;
     }

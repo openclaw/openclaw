@@ -19,6 +19,7 @@ import {
   matchesSessionParticipationTarget,
 } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledRequesterCeiling } from "../cron/execution-context-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
@@ -115,10 +116,11 @@ export type GitHubPublicationRequesterBasis =
   | { stored: string | null | undefined; getCommittedRuntimeConfig: () => OpenClawConfig };
 
 export function captureGitHubPublicationActionAuthority(requester: GitHubPublicationRequesterV2) {
-  const scopes =
-    getGatewayToolCallerIdentity() && requester.snapshot.actor.kind === "system"
-      ? []
-      : requester.snapshot.scopes;
+  const caller = getGatewayToolCallerIdentity();
+  const scheduledSystem = caller && requester.snapshot.actor.kind === "system";
+  const scopes = scheduledSystem ? [] : requester.snapshot.scopes;
+  const refusal =
+    (scheduledSystem && readScheduledRequesterCeiling(caller)?.refusal) || "role-denies";
   const operatorWrite =
     !requester.snapshot.participation &&
     roleScopesAllow({
@@ -130,11 +132,12 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
   return {
     scopes,
     operatorWrite,
+    refusal,
     assertCurrent: requester.assertCurrent,
     assertOperatorWrite: () => {
       requester.assertCurrent();
       if (!operatorWrite) {
-        throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
+        throw new OperatorRefusalError(refusal, { action: "work on another person's PR" });
       }
     },
   };

@@ -166,13 +166,13 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   };
   const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
-  if (
-    params.action === "merge" &&
-    !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
-  ) {
-    throw new OperatorRefusalError("role-denies", {
-      action: `run the ${params.action} action on this PR`,
-    });
+  if (params.action === "merge") {
+    const authority = captureGitHubPublicationActionAuthority(admitted.requester);
+    if (!authority.operatorWrite) {
+      throw new OperatorRefusalError(authority.refusal, {
+        action: `run the ${params.action} action on this PR`,
+      });
+    }
   }
   const assertRequester = () => {
     target.assertCurrent();
