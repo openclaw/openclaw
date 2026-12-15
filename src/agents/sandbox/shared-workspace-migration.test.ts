@@ -334,27 +334,30 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it("recovers an unmarked primary workspace before restoring configured read-only access", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  owner.assertCurrent();
-  config.agents!.defaults!.workspace = agentWorkspace;
-  config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
-  const layout = resolveSandboxWorkspaceLayoutPaths({
-    cfg: resolveSandboxConfigForAgent(config, "private"),
-    rawSessionKey: "agent:private:main",
-    agentId: "private",
-    workspaceDir: agentWorkspace,
-  });
-  const workspace = layout.workspaceDir;
-  await fs.mkdir(workspace, { recursive: true });
-  await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: workspace });
-  mounts = [
-    { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
-    { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: false },
-  ];
-  expect((await prepare())?.workspaceDir).toBe(workspace);
-  expect(legacyExists).toBe(false);
-});
+it.each([false, true])(
+  "enforces configured read-only access on an unmarked primary workspace (writable=%s)",
+  async (writable) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: resolveSandboxConfigForAgent(config, "private"),
+      rawSessionKey: "agent:private:main",
+      agentId: "private",
+      workspaceDir: agentWorkspace,
+    });
+    const workspace = layout.workspaceDir;
+    await fs.mkdir(workspace, { recursive: true });
+    await registerLegacy(layout.scopeKey, "docker", false, { workspaceDir: workspace });
+    mounts = [
+      { Type: "bind", Source: workspace, Destination: "/workspace", RW: false },
+      { Type: "bind", Source: agentWorkspace, Destination: "/agent", RW: writable },
+    ];
+    expect((await prepare())?.workspaceDir).toBe(workspace);
+    expect(legacyExists).toBe(!writable);
+  },
+);
 
 it("retains another unmarked primary workspace before restoring read-only sharing", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
