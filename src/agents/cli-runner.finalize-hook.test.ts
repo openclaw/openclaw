@@ -21,7 +21,6 @@ const finalizeHook = (reason: string) => ({
   handler: vi.fn((_event: unknown, _ctx: unknown) => ({ action: "revise" as const, reason })),
 });
 
-// Runs one plugin-owned CLI turn whose backend answers a native Stop through the relay.
 async function relayStop(
   setup: (context: Awaited<ReturnType<typeof createExecution>>["context"]) => void = () => {},
   scope: (relay: () => Promise<unknown>) => Promise<unknown> = (relay) => relay(),
@@ -73,9 +72,12 @@ describe("CLI before_agent_finalize relay", () => {
     expect(ctx).toMatchObject({ runId, channel: "telegram", senderId: "sender-1" });
   });
 
-  it("drops a revision the model request gate rejects", async () => {
+  it.each([
+    ["rejects", 1],
+    ["blanks", "  "],
+  ])("drops a revision the model request gate %s", async (_name, prompt) => {
     const reject = async (event: unknown) =>
-      promptOf(event).includes("check") ? { payload: { prompt: 1 } } : undefined;
+      promptOf(event).includes("check") ? { payload: { prompt } } : undefined;
     initializeGlobalHookRunner(
       createMockPluginRegistry([
         finalizeHook("check it"),

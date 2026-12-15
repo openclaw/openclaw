@@ -216,7 +216,6 @@ export type PreparedCliRunContext = {
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
-  /** Runs `before_agent_finalize` for a CLI's native Stop hook. */
   runBeforeAgentFinalize?: (
     stop: Pick<
       import("../../plugins/hook-agent-finalize.types.js").PluginHookBeforeAgentFinalizeEvent,

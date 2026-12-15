@@ -366,8 +366,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     if (scenario.startsWith("stop-hook-loop")) {
-      // -reset: a background task keeps the turn open past the first answer's result.
       if (scenario.endsWith("-reset")) tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
+      if (scenario.endsWith("-prior")) {
+        system("init", { capabilities: ["msg_lifecycle_v1"] });
+        system("task_started", { task_id: "prior-agent", task_type: "local_agent" });
+        lifecycle("started", message.uuid);
+        system("task_notification", { task_id: "prior-agent", status: "completed" });
+      }
       hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Done." });
       continue;
     }
@@ -388,6 +393,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         nativeResult("", { num_turns: 1 });
         system("task_notification", { task_id: "stop-agent", status: "completed" });
         hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Agent done." });
+      } else if (scenario.endsWith("-prior") && firstStops === undefined) {
+        firstStops = stops;
+        nativeResult("", { num_turns: 1, origin: { kind: "task-notification" } });
+        hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Own answer." });
+      } else if (firstStops && scenario.endsWith("-prior")) {
+        result({ stops, firstStops, lastStopDecision: response });
       } else if (firstStops) {
         nativeResult(JSON.stringify({ stops, firstStops, lastStopDecision: response }), { origin: { kind: "task-notification" } });
       } else result({ stops, lastStopDecision: response });

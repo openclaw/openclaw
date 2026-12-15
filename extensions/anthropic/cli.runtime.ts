@@ -194,7 +194,6 @@ async function handleRequest(
   }
   if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
     const finalize = signal.aborted ? undefined : turn?.context.runBeforeAgentFinalize;
-    // Each answer (one per CLI result) may be revised at most three times.
     if (!turn || !finalize || turn.finalizeRevisions >= 3) {
       return {};
     }
@@ -530,7 +529,6 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let priorInputResult = false;
   let failed = false;
   if (message.type === "result") {
-    turn.finalizeRevisions = 0;
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
     const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
@@ -557,6 +555,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       message.result === "" &&
       message.stop_reason === null &&
       message.terminal_reason === undefined;
+    turn.finalizeRevisions = 0;
     if (!priorInputResult) {
       await emitHeldInterimResult(turn);
       for (const [replayedId, state] of turn.taskNotifications) {

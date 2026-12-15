@@ -768,6 +768,7 @@ describe("Claude native stdio boundary", () => {
       { firstStops: 4, stops: 4 },
       6,
     ],
+    ["an earlier input's task answer", "stop-hook-loop-prior", { firstStops: 4, stops: 4 }, 6],
   ])("allows three native Stop revisions for %s", async (_, scenario, stops, calls) => {
     const runBeforeAgentFinalize = vi.fn(async () => revise);
     const detail = await runDetail(await createContext(scenario, { runBeforeAgentFinalize }));

@@ -347,17 +347,13 @@ async function runPreparedCliAgentOwned(
       if (outcome.action !== "revise" || !gate) {
         return outcome;
       }
-      // The revision reason becomes model input, so it passes the same request gate.
-      let failure = "it left no text";
-      const gated = await gate({ prompt: outcome.reason }).catch((error: unknown) => {
-        failure = formatErrorMessage(error);
-      });
+      const gated = await gate({ prompt: outcome.reason }).catch(() => undefined);
       const parts = [gated?.prependContext, gated?.prompt, gated?.appendContext];
-      const reason = parts.filter(Boolean).join("\n\n");
+      const reason = parts.filter((part) => part?.trim()).join("\n\n");
       if (reason) {
         return { action: "revise", reason };
       }
-      log.warn(`before_model_request dropped a before_agent_finalize revision: ${failure}`);
+      log.warn("before_model_request blocked or emptied a before_agent_finalize revision");
       return { action: "continue" };
     };
   }
