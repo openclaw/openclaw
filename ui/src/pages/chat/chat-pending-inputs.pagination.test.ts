@@ -207,7 +207,10 @@ describe("server-owned pending input pagination", () => {
     await loadChatPendingInputs(host);
     expectPage(host, latestPage);
     expect(await queueText(host)).toEqual(["old", "new"]);
-    expect(host.request).toHaveBeenCalledTimes(2);
+    expect(host.request.mock.calls.map(([, params]) => params)).toEqual([
+      expect.objectContaining({ limit: 20, maxBytes: 8 * 1024 }),
+      expect.objectContaining({ limit: 20, maxBytes: 8 * 1024, pendingBefore: 21 }),
+    ]);
     applyChatPendingInputs(host, latestPage);
     expect(readChatInputRunIds(host)).toContain(oldest.runId);
     await loadChatHistory(host);
