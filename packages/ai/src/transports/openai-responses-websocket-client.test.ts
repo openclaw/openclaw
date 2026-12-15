@@ -79,7 +79,11 @@ vi.mock("openai/resources/responses/ws.js", () => ({
     }
 
     send(request: Record<string, unknown>) {
-      transport.wsRequests.push(request);
+      this.sendRaw(JSON.stringify(request));
+    }
+
+    sendRaw(wire: string) {
+      transport.wsRequests.push(JSON.parse(wire));
       this.responseMessages = transport.responseBatches.shift() ?? [];
     }
 
@@ -362,6 +366,50 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       },
     ]);
   });
+
+  it.each([
+    { tier: "ultrafast", omit: false, expected: 0.072 },
+    { tier: "ultrafast", omit: true, expected: 0.012 },
+    { tier: "fast", omit: false, expected: 0.024 },
+  ])(
+    "prices WebSocket tier $tier after serialization (omit=$omit)",
+    async ({ tier, omit, expected }) => {
+      const completed = completedEvent("priced", "ok");
+      completed.response.usage = { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 };
+      transport.responseBatches.push([message(completed)]);
+      const result = await (
+        await createStreamFn()(
+          {
+            ...model,
+            id: "gpt-6.1-sol",
+            cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+          },
+          history(user("hello", 1)),
+          {
+            apiKey: "test-key",
+            transport: "websocket",
+            onPayload: (payload: unknown) => ({
+              ...(payload as Record<string, unknown>),
+              service_tier: tier,
+              ...(omit
+                ? {
+                    toJSON(this: Record<string, unknown>) {
+                      const wire = { ...this };
+                      delete wire.toJSON;
+                      delete wire.service_tier;
+                      return wire;
+                    },
+                  }
+                : {}),
+            }),
+          },
+        )
+      ).result();
+      expect(transport.wsRequests[0]?.service_tier).toBe(omit ? undefined : tier);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+    },
+  );
 
   it.each(["after-output", "registered-hook", "active-hook", "no-fast"] as const)(
     "recovers tier rejection only before output: %s",
