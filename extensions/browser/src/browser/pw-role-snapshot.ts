@@ -389,9 +389,7 @@ export async function redactAiSnapshotFieldValues(
           (field.tagName === "INPUT" || field.tagName === "TEXTAREA")
         ) {
           for (const { index } of values) {
-            if (index !== lineIndex) {
-              ordinaryValueRows.add(index);
-            }
+            ordinaryValueRows.add(index);
           }
         }
         return;
@@ -428,9 +426,6 @@ export async function redactAiSnapshotFieldValues(
       }
       continue;
     }
-    if (ordinaryValueRows.has(index)) {
-      continue;
-    }
     const { role, tail, nameToken } = parsed;
     const name = decodeSnapshotName(nameToken);
     if (name && nameToken) {
@@ -448,7 +443,7 @@ export async function redactAiSnapshotFieldValues(
         maskName();
       }
     }
-    if (tail.startsWith(": ") && line.endsWith(tail)) {
+    if (!ordinaryValueRows.has(index) && tail.startsWith(": ") && line.endsWith(tail)) {
       const text = decodeSnapshotScalar(tail.slice(2));
       const maskValue = () => {
         const current = lines[index]!;

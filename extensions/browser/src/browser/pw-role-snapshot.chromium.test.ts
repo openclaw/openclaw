@@ -393,6 +393,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
+          <input type="password" value="RedRedBlueSky">
+          <h2 aria-label="Weather"><img alt="Red"><strong><img alt="Red"></strong><span role="group" aria-label="Blue">Blue</span><img alt="Sky"></h2>
+          <input type="password" value="OfficeMaple">
+          <input aria-label="Office" value="Maple">
           <button aria-label="Alpha">BetaGamma</button>
           <input type="password" value="RedBlueSunSunSky">
           <h2 aria-label="Weather"><img alt="Red"><span role="group" aria-label="Blue">Blue</span><img alt="Sun"><img alt="Sun"><img alt="Sky"></h2>
@@ -462,6 +466,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(masked.cdpRole.snapshot).toContain(`StaticText "${part}"`);
           }
           expect(masked.aiFull.snapshot).toContain("Step 2");
+          expect(masked.aiFull.snapshot).toContain("Maple");
           expect(masked.aiFull.snapshot).toContain("Ordinary");
           expect(masked.aiFull.snapshot).toContain("Order 91234567");
           for (const text of ["Unrelated heading", "Region content"]) {

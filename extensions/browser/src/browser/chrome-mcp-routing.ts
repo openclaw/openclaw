@@ -122,12 +122,16 @@ export function resolveChromeMcpSnapshotRef(
   return resolved;
 }
 
+type RoutedCallOptions = ChromeMcpCallOptions & { optionalFieldInspection?: true };
+
+export class ChromeMcpFieldInspectionTimeout extends Error {}
+
 async function callTool(
   profileName: string,
   profileOptions: NormalizedChromeMcpProfileOptions,
   name: string,
   args: Record<string, unknown>,
-  options: ChromeMcpCallOptions,
+  options: RoutedCallOptions,
   lease: ChromeMcpSessionLease,
 ): Promise<ChromeMcpToolResult> {
   const timeoutMs = options.timeoutMs;
@@ -147,13 +151,24 @@ async function callTool(
   try {
     result = await rawCall;
   } catch (err) {
+    const timedOut = timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE;
+    if (
+      timedOut &&
+      options.optionalFieldInspection &&
+      !signal?.aborted &&
+      lease.session.transport.pid !== null
+    ) {
+      throw new ChromeMcpFieldInspectionTimeout("Browser field inspection timed out.", {
+        cause: err,
+      });
+    }
     if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
       await lease.owner.close(lease.session);
     }
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
-    if (timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE) {
+    if (timedOut) {
       throw new Error(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },
@@ -198,7 +213,7 @@ type ChromeMcpOperation = {
   callTool: (
     name: string,
     args: Record<string, unknown>,
-    options?: ChromeMcpCallOptions,
+    options?: RoutedCallOptions,
   ) => Promise<ChromeMcpToolResult>;
   listTargets: (
     options?: ChromeMcpCallOptions,

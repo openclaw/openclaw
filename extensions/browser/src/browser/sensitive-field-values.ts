@@ -474,18 +474,18 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-type LabelScope = {
-  depth: number;
-  fragments: Array<{ depth: number; text: string; mask: () => void }>;
-};
+type LabelFragment = { text: string; mask: () => void; first: number };
+type LabelScope = { depth: number; fragments: LabelFragment[] };
 
 export class SnapshotLabelFragments {
   private readonly scopes: LabelScope[] = [{ depth: -1, fragments: [] }];
+  private readonly ancestors: LabelFragment[] = [];
 
   constructor(private readonly sensitive: SensitiveSnapshotValues) {}
 
   enter(depth: number, role: string, named: boolean): boolean {
     this.flush(depth);
+    this.ancestors.length = depth;
     const independent =
       (named && this.scopes.length === 1 && role !== "img" && role !== "image") ||
       INTERACTIVE_ROLES.has(role) ||
@@ -498,7 +498,13 @@ export class SnapshotLabelFragments {
   }
 
   add(depth: number, text: string, mask: () => void) {
-    this.scopes.at(-1)!.fragments.push({ depth, text, mask });
+    const { fragments } = this.scopes.at(-1)!;
+    const parent = this.ancestors[depth - 1];
+    const first =
+      parent?.text === text && parent === fragments.at(-1) ? parent.first : fragments.length;
+    const fragment = { text, mask, first };
+    fragments.push(fragment);
+    this.ancestors[depth] = fragment;
   }
 
   flush(depth = -1) {
@@ -507,19 +513,20 @@ export class SnapshotLabelFragments {
       if (fragments.length < 2) {
         continue;
       }
-      const parts = fragments.map(({ text }) => text);
-      const collapsed = parts.filter(
-        (text, i) => text !== parts[i - 1] || fragments[i]!.depth <= fragments[i - 1]!.depth,
-      );
-      if (collapsed.length === parts.length) {
-        this.sensitive.matchText(parts, (part) => fragments[part]!.mask());
-        continue;
+      const distinct = fragments.filter((fragment, i) => fragment.first === i);
+      const matched = new Set<number>();
+      const compare = (parts: LabelFragment[]) => {
+        this.sensitive.matchText(
+          parts.map(({ text }) => text),
+          (part) => matched.add(parts[part]!.first),
+        );
+      };
+      compare(fragments);
+      if (distinct.length !== fragments.length) {
+        compare(distinct);
       }
-      const matched = new Set<string>();
-      this.sensitive.matchText(parts, (part) => matched.add(parts[part]!));
-      this.sensitive.matchText(collapsed, (part) => matched.add(collapsed[part]!));
       for (const fragment of fragments) {
-        if (matched.has(fragment.text)) {
+        if (matched.has(fragment.first)) {
           fragment.mask();
         }
       }

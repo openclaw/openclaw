@@ -1497,6 +1497,37 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
 
+  it("preserves sibling refs on an optional field inspection timeout", async () => {
+    const clicks: unknown[] = [];
+    const { session, targets } = await setupSnapshotSession(
+      {
+        take_snapshot: (call) =>
+          snapshotResult(buttonDocument(call.arguments?.pageId === 1 ? "-1" : "-2", "Continue")),
+        evaluate_script: (call) => {
+          if (call.arguments?.pageId === 2) {
+            throw new SdkError(SdkErrorCode.RequestTimeout, "Request timed out");
+          }
+          return textResult(
+            JSON.stringify([{ tagName: "BUTTON", type: null, autocomplete: null }]),
+          );
+        },
+        click: (call) => {
+          clicks.push([call.arguments?.pageId, call.arguments?.uid]);
+          return { content: [] };
+        },
+      },
+      [1, 2],
+    );
+    const close = vi.spyOn(session.client, "close");
+    const sibling = targets[0]!;
+    const ref = (await takeChromeMcpSnapshot(sibling)).children![0]!.id!;
+    const result = await takeChromeMcpSnapshot({ ...targets[1]!, timeoutMs: 500 });
+    expect(result.children?.[0]?.name).toBe(REDACTED_FIELD_VALUE);
+    expect(close).not.toHaveBeenCalled();
+    await clickChromeMcpElement({ ...sibling, uid: ref });
+    expect(clicks).toEqual([[1, "button-1"]]);
+  });
+
   it("probes snapshot availability without inspecting controls", async () => {
     const inspect = vi.fn();
     const capture = vi.fn(() => snapshotResult(buttonDocument()));

@@ -19,6 +19,7 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage, extractSnapshot } from "./chrome-mcp-result.js";
 import {
+  ChromeMcpFieldInspectionTimeout,
   callTargetTool,
   getChromeMcpRoutingState,
   resolveChromeMcpSnapshotRef,
@@ -82,7 +83,7 @@ async function redactChromeMcpSensitiveFieldValues(
       signal?.throwIfAborted();
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) {
-        throw new Error("Browser field inspection timed out. Retry the snapshot.");
+        return uids.map(() => null);
       }
       try {
         const result = extractJsonMessage(
@@ -94,7 +95,7 @@ async function redactChromeMcpSensitiveFieldValues(
               args: [documentUid, ...uids],
               waitForStableDom: false,
             },
-            { signal, timeoutMs: remaining },
+            { signal, timeoutMs: remaining, optionalFieldInspection: true },
           ),
         );
         if (Array.isArray(result)) {
@@ -104,6 +105,9 @@ async function redactChromeMcpSensitiveFieldValues(
         signal?.throwIfAborted();
         if (target.session.transport.pid === null) {
           throw error;
+        }
+        if (error instanceof ChromeMcpFieldInspectionTimeout) {
+          return uids.map(() => null);
         }
       }
       if (uids.length === 1 || retries < 2) {
