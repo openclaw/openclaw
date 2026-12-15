@@ -13,6 +13,7 @@ import {
 import type { BrowserTab, BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
+import { touchSessionBrowserTab } from "./browser/session-tab-registry.js";
 import {
   findRetainedBrowserDashboardTab,
   readBrowserDashboardTabs,
@@ -177,6 +178,16 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
   }
   login.sending = true;
   try {
+    if (!cancelled) {
+      await touchSessionBrowserTab({
+        sessionKey,
+        profile: login.tab.profile,
+        targetId: login.tab.targetId,
+      });
+      if (login.closed || browserLoginForSession(sessionKey) !== login) {
+        throw new Error("This sign-in request has ended.");
+      }
+    }
     const tab = JSON.stringify(login.tab);
     const receipt = runtime.system.enqueueSessionEvent(
       cancelled

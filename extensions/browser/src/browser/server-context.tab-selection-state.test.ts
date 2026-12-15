@@ -827,6 +827,7 @@ it("keeps a confirmed close when handback fails during notification", async () =
     accepted: accepted.promise,
   }));
   const handback = finishBrowserLogin(sessionKey, "request", false);
+  await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledOnce());
   await openclaw.closeTab("app");
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
   accepted.reject(new Error("notification unavailable"));
@@ -895,7 +896,11 @@ it.each(["panel", "website", "failed notification", "browser exit", "stopped ret
   },
 );
 
-async function signInRequest(targetId: string, profile = "openclaw") {
+async function signInRequest(
+  targetId: string,
+  profile = "openclaw",
+  sessionKey = "agent:main:chat",
+) {
   const enqueueSessionEvent = vi
     .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
     .mockReturnValue({
@@ -911,7 +916,6 @@ async function signInRequest(targetId: string, profile = "openclaw") {
     },
     system: { captureSessionEventTarget, enqueueSessionEvent },
   });
-  const sessionKey = "agent:main:chat";
   const tab = { target: "host" as const, profile, targetId };
   state.loginRequests = new Map([
     [
@@ -994,10 +998,22 @@ it.each([{ idleMs: 10 }, { maxTabsPerSession: 1 }])(
   },
 );
 
-it("skips the sign-in tab during managed eviction", async () => {
-  const { openclaw, closed, cleanup } = setupManagedTabEviction();
-  await signInRequest("OLD8");
-  await openclaw.openTab("http://127.0.0.1:3009");
-  await cleanup.promise;
-  expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD7"]);
-});
+it.each(["pending", "handed back"])(
+  "keeps the %s sign-in tab during managed eviction",
+  async (phase) => {
+    const { openclaw, closed, cleanup } = setupManagedTabEviction();
+    const { sessionKey } = await signInRequest("OLD8", "openclaw", "agent:main:eviction");
+    seedVolatileTabActivity(
+      Array.from({ length: 8 }, (_, i) => ({
+        targetId: `OLD${8 - i}`,
+        lastUsedAt: i + 1,
+      })),
+    );
+    if (phase === "handed back") {
+      await finishBrowserLogin(sessionKey, "request", false);
+    }
+    await openclaw.openTab("http://127.0.0.1:3009");
+    await cleanup.promise;
+    expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD7"]);
+  },
+);

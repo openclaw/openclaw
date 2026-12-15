@@ -109,7 +109,7 @@ export async function withSnapshotFrameGuard<T>(opts: {
       assertCurrent();
       observation.signInForm = await opts.page
         .locator(
-          ':is(main, [role="main"], dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible)) ' +
+          ':is(main, [role="main"], article, dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible)) ' +
             'form:not(:has(input[autocomplete~="new-password"])) ' +
             'input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"]):visible',
         )

@@ -2272,12 +2272,19 @@ it("keeps the matching session tab at sign-in, including for a labeled open", as
   expect(sessionTabs.trackSessionBrowserTab).not.toHaveBeenCalled();
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
   sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  client.browserSnapshot.mockImplementationOnce(async () => {
+  client.browserSnapshot.mockClear();
+  await tool.execute("copy", { ...open, label: "comparison" });
+  expect(client.browserSnapshot).not.toHaveBeenCalled();
+  expect(client.browserOpenTab).toHaveBeenCalledOnce();
+  client.browserOpenTab.mockClear();
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
+  actions.browserPageText.mockImplementationOnce(async () => {
     const observed = getBrowserRequestScope()?.observed;
     if (observed) {
       observed.signInForm = true;
     }
-    return { ok: true, format: "ai", targetId: tab.targetId, url: tab.url, snapshot: "Sign in" };
+    return { ok: true, targetId: tab.targetId, url: tab.url, text: "S" };
   });
   const labeled = await tool.execute("same", { ...open, label: "new" });
   expect(labeled.details).toMatchObject({ targetId: "live", reused: true });
@@ -2287,6 +2294,9 @@ it("keeps the matching session tab at sign-in, including for a labeled open", as
   expect(client.browserOpenTab).not.toHaveBeenCalled();
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
   await tool.execute("unowned", open);
+  const copies = [tab, { ...tab, targetId: "second" }];
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: copies });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce(copies);
   await tool.execute("separate", { ...open, label: "new" });
   expect(client.browserOpenTab).toHaveBeenCalledTimes(2);
 });
@@ -2393,6 +2403,13 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   expect(actions.browserPageText).toHaveBeenCalledTimes(2);
   await tool.execute("again", byUrl);
   const next = expectDefined(browserLoginForTab("raw"), "second sign-in");
+  const tab = { targetId: "raw", url: byUrl.targetUrl, title: "Account" };
+  const reopen = () => {
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+    return tool.execute("retry", { ...byUrl, action: "open", label: "fresh" });
+  };
+  expect((await reopen()).details).toMatchObject({ status: "login_pending" });
+  expect(client.browserOpenTab).not.toHaveBeenCalled();
   await finishBrowserLogin(sessionKey, next.id, true);
   expect(getBrowserStateRuntime().loginRequests?.get("raw")).toEqual({
     cancelled: true,
@@ -2408,12 +2425,9 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
     message: expect.stringContaining("another tab"),
   });
   expect(JSON.stringify(cancelled)).not.toContain("cancelled page");
-  const closedRequest = { targetId: "raw", url: byUrl.targetUrl, title: "Account" };
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [closedRequest] });
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([closedRequest]);
-  client.browserOpenTab.mockResolvedValueOnce({ ...closedRequest, targetId: "fresh" });
-  const retry = await tool.execute("retry", { ...byUrl, action: "open", label: "fresh" });
-  expect(retry.details).toMatchObject({ targetId: "fresh" });
+  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
+  client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "fresh" });
+  expect((await reopen()).details).toMatchObject({ targetId: "fresh" });
   expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(true);
 });
 
