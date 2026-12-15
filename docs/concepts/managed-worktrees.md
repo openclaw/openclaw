@@ -711,9 +711,9 @@ stay under the maintenance policy above.
 Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
 
 If a fetch finds a ref tip in the commit graph but not in the object store,
-OpenClaw attempts one bounded repair before retrying. Older Git versions that
-report only the missing object ID also require that object to be a missing local
-ref tip or worktree HEAD before repair proceeds. It prunes only origin
+OpenClaw attempts one bounded repair before retrying. For Git versions that
+report only the missing object ID, repair requires a physically missing commit
+that was explicitly requested or is named by a local ref or worktree HEAD. It prunes only origin
 tracking branches confirmed deleted upstream (unless the fetch explicitly uses
 `--no-prune`), preserving tracking refs required by local symbolic refs or
 worktree HEADs, then fetches missing ref and
