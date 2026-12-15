@@ -104,7 +104,9 @@ describe.each(["simple", "managed"])("Google %s thinking requests", (route) => {
         const result = await (await stream(model, context, options)).result();
         expect(result.stopReason, result.errorMessage).toBe("stop");
         expect(upstream).toHaveBeenCalledTimes(1);
-        const [input, init] = upstream.mock.calls[0]!;
+        const call = upstream.mock.calls[0];
+        assert(call);
+        const [input, init] = call;
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const body = init?.body;
