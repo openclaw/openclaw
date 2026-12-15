@@ -11,7 +11,10 @@ import {
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
-import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
+import {
+  isDashboardSessionKey,
+  isOneShotRunSessionKey,
+} from "../../../sessions/session-key-utils.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
@@ -148,11 +151,40 @@ function hasRetainedControllerExecution(entry: SubagentRunRecord): boolean {
   return resolver ? getRpcSourceForGateway(current.runId, resolver) !== undefined : false;
 }
 
+/**
+ * A requesterless plugin run continues an ordinary persistent conversation that the
+ * user also drives (`subagent.run` without `completionDelivery: "current-requester"`
+ * on an existing session), so its background commands must survive the turn and
+ * wake the session when they exit. A plugin run *with* a requester stays a
+ * hidden one-shot task whose processes are still stopped when the task ends.
+ *
+ * Uses the host-recorded plugin identity (`execution.startedByPluginId`) rather
+ * than the display label, because a native `sessions_spawn` run can set a
+ * `plugin:` label without being a Gateway-registered plugin run. The run must
+ * also record no external requester: a fresh independent turn records the
+ * session itself as its requester, while a run that resumed a paused hidden
+ * task (`sessions_yield` adoption) keeps the original task's requester fields —
+ * that successor continues the original task, so its leftover commands must
+ * still be stopped when it ends. Finally the session must be an ongoing
+ * conversation, not a one-shot worker session (`subagent:` / `cron:` key): a
+ * requesterless `subagent.run` can also start a fresh hidden worker whose
+ * session dies with the task, and those keep the existing task-end drain.
+ */
+function isRequesterlessPluginTurn(run: SubagentRunRecord): boolean {
+  return (
+    !isOneShotRunSessionKey(run.childSessionKey) &&
+    run.execution.startedByPluginId !== undefined &&
+    run.requesterOrigin === undefined &&
+    run.requesterSessionKey === run.childSessionKey
+  );
+}
+
 function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
   if (isDashboardSessionKey(childSessionKey)) {
     return undefined;
   }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
+  // Active or preserved runs make the entire session ineligible for cleanup.
   if (
     runs.length === 0 ||
     runs.some(
@@ -165,6 +197,42 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
   ) {
     return undefined;
   }
+  // All runs have ended. If every ended run is a requesterless plugin turn,
+  // their background commands must survive and deliver the exit wake — no cleanup.
+  if (runs.every(isRequesterlessPluginTurn)) {
+    return undefined;
+  }
+  // Identify the runs of the ending hidden task (everything that is not a
+  // requesterless plugin turn). Only commands those runs started stop when the
+  // task ends; commands recording a different starting run belong to another
+  // turn in the same session and survive to deliver their own exit wake. A run
+  // that continued an earlier task (`sessions_yield` adoption, steer restart)
+  // keeps the original run under `taskRunId` and every replaced physical run id
+  // under `taskHistoryRunIds` — the replaced rows are gone from the registry,
+  // but commands launched during those executions still record their run ids,
+  // so the whole task history is part of the task's run ids.
+  const taskRunIds = new Set<string>();
+  let ownedSelection = true;
+  for (const run of runs) {
+    if (isRequesterlessPluginTurn(run)) {
+      continue;
+    }
+    taskRunIds.add(run.runId);
+    if (run.taskRunId !== undefined && run.taskRunId !== run.runId) {
+      taskRunIds.add(run.taskRunId);
+    }
+    for (const historicalRunId of run.taskHistoryRunIds ?? []) {
+      taskRunIds.add(historicalRunId);
+    }
+  }
+  if (isOneShotRunSessionKey(childSessionKey)) {
+    // A dedicated one-shot worker session contains only the task's own work:
+    // there is no other turn whose commands could be caught by a scope drain,
+    // and rows carried over from before run history was tracked (or their
+    // durable commands started by replaced runs) must still stop. Keep the
+    // original scope-and-time drain there.
+    ownedSelection = false;
+  }
   return {
     scopes: new Set(
       runs.flatMap((run) => [
@@ -173,6 +241,7 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
       ]),
     ),
     endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
+    taskRunIds: ownedSelection ? taskRunIds : undefined,
   };
 }
 
@@ -189,6 +258,12 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
     if (!ended) {
       continue;
     }
+    // Stop only commands the ending task owns. Processes recording a different
+    // starting run (a requesterless plugin turn's or an ordinary chat turn's
+    // command in the same session) survive the task's end and deliver their own
+    // exit wake; unrecorded leftovers of the task's session are still stopped.
+    // ProcessSession.startedByRunId is set by the exec tool when a command is
+    // launched during a turn, so it identifies which run started the command.
     void runWithGatewayDetachedWorkContinuation(
       () =>
         stopSessionExecProcesses(
@@ -199,6 +274,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
             }
           },
           ended.endedAt,
+          ended.taskRunIds,
         ),
       "subagents:task-end-processes",
     ).catch((error: unknown) => {
@@ -209,7 +285,13 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 
 export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
   const ended = endedSubagentTask(childSessionKey, childAgentId);
-  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
+  if (!ended) {
+    return undefined;
+  }
+  // Report only commands the ending task owns, so a requester is told about
+  // work that is actually being stopped and not about commands of other turns
+  // in the same session that keep running.
+  return describeEndedTaskCommands(ended.scopes, ended.endedAt, ended.taskRunIds);
 }
 
 export function captureSubagentRetainedWork() {

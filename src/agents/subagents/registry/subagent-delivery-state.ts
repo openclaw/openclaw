@@ -125,6 +125,15 @@ export function projectSubagentRunForMaintenance(
 
 export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRunRecord {
   entry.taskRunId = normalizeOptionalString(entry.taskRunId);
+  entry.taskHistoryRunIds = entry.taskHistoryRunIds?.some((id) => id.trim())
+    ? [
+        ...new Set(
+          entry.taskHistoryRunIds
+            .map((id) => normalizeOptionalString(id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+    : undefined;
   const requesterTurnRunId = normalizeOptionalString(entry.requesterTurnRunId);
   entry.requesterTurnRunId = requesterTurnRunId;
   entry.requesterTurnYielded =

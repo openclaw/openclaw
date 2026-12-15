@@ -11,6 +11,7 @@ import {
   cancelBackgroundExecSession,
   isBackgroundExecCancellable,
   isConfirmedRequestedStop,
+  isExecSessionOwnedByRuns,
 } from "./bash-process-control.js";
 import {
   compareProcessSessionStartOrder,
@@ -131,13 +132,15 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
 export function describeEndedTaskCommands(
   scopeKeys: ReadonlySet<string>,
   endedAt: number,
+  ownedRunIds?: ReadonlySet<string>,
 ): string | undefined {
   const sessions = listExecSessionsForCancellation()
     .filter(
       (session) =>
         session.scopeKey !== undefined &&
         scopeKeys.has(session.scopeKey) &&
-        session.startedAt <= endedAt,
+        session.startedAt <= endedAt &&
+        isExecSessionOwnedByRuns(session, ownedRunIds),
     )
     .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const stopped = sessions.filter(
