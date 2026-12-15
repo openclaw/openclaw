@@ -449,10 +449,9 @@ public struct OpenClawChatView: View {
         // Ensure the message list claims vertical space on the first layout pass.
         .frame(maxHeight: .infinity, alignment: .top)
         .layoutPriority(1)
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                self.dismissKeyboardIfNeeded()
-            })
+        #if os(iOS)
+        .gesture(ChatTranscriptDismissTap())
+        #endif
         .onChange(of: self.viewModel.isLoading) { _, isLoading in
             guard !isLoading, !self.hasPerformedInitialScroll else { return }
             self.restoreInitialScrollPosition()
@@ -1063,16 +1062,6 @@ extension OpenClawChatView {
         self.hasNewerContentBelow = true
         self.expandedUserMessageIDs.insert(messageID)
         self.moveScrollPosition(to: messageID, anchor: .top)
-    }
-
-    private func dismissKeyboardIfNeeded() {
-        #if canImport(UIKit)
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil,
-            from: nil,
-            for: nil)
-        #endif
     }
 }
 

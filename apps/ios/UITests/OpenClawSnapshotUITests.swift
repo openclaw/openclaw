@@ -93,7 +93,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         // Repositioning within an already-focused protected field must not let the
         // message-list background gesture resign its first responder.
         protectedInput.tap()
-        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
         self.attachScreenshot(named: "protected-question-focused")
         XCTAssertTrue(keyboard.exists)
 
@@ -101,6 +101,11 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(keyboard.exists)
         self.waitForEnabled(submit)
         self.attachScreenshot(named: "protected-question-typed")
+
+        let passiveText = app.staticTexts["Verifies protected entry focus."]
+        self.waitForHittable(true, of: passiveText)
+        passiveText.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {
@@ -1303,7 +1308,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(app.staticTexts[
-            "Authentication failed. Review the provider credential or sign-in, then retry.",
+            "Authentication failed. Review the provider credential or sign-in, then retry."
         ].waitForExistence(timeout: 3))
         self.attachScreenshot(named: "chat-composer-model-auth-failed")
     }
