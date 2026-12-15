@@ -70,12 +70,7 @@ export const iconData = {
     ["line", { x1: "18", x2: "18", y1: "20", y2: "4" }],
     ["line", { x1: "6", x2: "6", y1: "20", y2: "16" }],
   ]),
-  layoutDashboard: strokeIconData([
-    ["rect", { width: "7", height: "9", x: "3", y: "3", rx: "1" }],
-    ["rect", { width: "7", height: "5", x: "14", y: "3", rx: "1" }],
-    ["rect", { width: "7", height: "9", x: "14", y: "12", rx: "1" }],
-    ["rect", { width: "7", height: "5", x: "3", y: "16", rx: "1" }],
-  ]),
+  layoutDashboard: navigationIconData.dashboards,
   coins: strokeIconData([
     ["circle", { cx: "8", cy: "8", r: "6" }],
     ["path", { d: "M18.09 10.37A6 6 0 1 1 10.34 18" }],
@@ -239,12 +234,7 @@ export const iconData = {
     ["path", { d: "M7 19h5" }],
     ["rect", { width: "6", height: "10", x: "16", y: "12", rx: "2" }],
   ]),
-  server: strokeIconData([
-    ["rect", { width: "20", height: "8", x: "2", y: "2", rx: "2", ry: "2" }],
-    ["rect", { width: "20", height: "8", x: "2", y: "14", rx: "2", ry: "2" }],
-    ["line", { x1: "6", x2: "6.01", y1: "6", y2: "6" }],
-    ["line", { x1: "6", x2: "6.01", y1: "18", y2: "18" }],
-  ]),
+  server: navigationIconData.systems,
   sun: strokeIconData([
     ["circle", { cx: "12", cy: "12", r: "4" }],
     ["path", { d: "M12 2v2" }],
@@ -293,12 +283,7 @@ export const iconData = {
     "M20 5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5a1.5 1.5 0 0 1 1.2.6l.6.8a1.5 1.5 0 0 0 1.2.6z",
     "M3 8.268a2 2 0 0 0-1 1.738V19a2 2 0 0 0 2 2h11a2 2 0 0 0 1.732-1",
   ),
-  kanban: strokeIconData([
-    ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }],
-    ["path", { d: "M8 7v7" }],
-    ["path", { d: "M12 7v4" }],
-    ["path", { d: "M16 7v9" }],
-  ]),
+  kanban: navigationIconData.workboard,
   blobster: strokeIconData([
     [
       "path",
@@ -497,15 +482,7 @@ export const iconData = {
     ["circle", { cx: "15.5", cy: "7.5", r: "5.5" }],
   ]),
   // Lucide key-round (ISC).
-  keyRound: strokeIconData([
-    [
-      "path",
-      {
-        d: "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z",
-      },
-    ],
-    ["circle", { cx: "16.5", cy: "7.5", r: ".5", fill: "currentColor" }],
-  ]),
+  keyRound: navigationIconData.access,
   flag: strokePathData("M5 22V4", "M5 4c5-4 9 4 14 0v11c-5 4-9-4-14 0"),
   rocket: strokePathData(
     "M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5",
