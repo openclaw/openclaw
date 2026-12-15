@@ -66,5 +66,7 @@ it.each([
       output_config: { effort },
     });
   }
-  expect({ model, context, options }).toEqual(before);
+  expect(model).toStrictEqual(before.model);
+  expect(context).toStrictEqual(before.context);
+  expect(Object.entries(options)).toStrictEqual(Object.entries(before.options));
 });
