@@ -411,16 +411,18 @@ export async function finalizeCronRun(params: {
   const hasIntentionalSilentReply = replyDisposition === "silent";
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
     await cleanupRunSession("cron-delete-after-run-fatal-error");
+    const verified = sourceDeliveryOutcome.verifiedMessageToolDelivery;
+    const delivered = !verified && execution.unconfirmedSendToTarget ? undefined : verified;
     const deliveryTrace = buildCronDeliveryTrace({
       deliveryPlan: prepared.deliveryPlan,
       resolvedDelivery: prepared.resolvedDelivery,
       sourceDeliveryOutcome,
       fallbackUsed: false,
-      delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
+      delivered,
     });
     return resolveRunOutcome({
-      delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
-      deliveryAttempted: sourceDeliveryOutcome.verifiedMessageToolDelivery,
+      delivered,
+      deliveryAttempted: delivered !== false,
       delivery: deliveryTrace,
     });
   }

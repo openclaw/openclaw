@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import type { SourceDeliveryMessageToolTarget } from "../infra/outbound/source-delivery-plan.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import {
   readUserTurnPromptReactionSource,
@@ -37,6 +38,7 @@ type ScheduledMessageActionAuthority = {
 type MessageActionDeliveryAttempt = {
   beforeAttempt: () => Promise<void>;
   assertCurrent: SessionSourceAssertion;
+  onUnconfirmedSend?: (target: SourceDeliveryMessageToolTarget) => void;
 };
 
 type PromptReactionBinding = {
@@ -237,6 +239,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
   const deliveryAttempt = params.deliveryAttempt;
   if (deliveryAttempt) {
     capability.deliveryAttempt = {
+      onUnconfirmedSend: deliveryAttempt.onUnconfirmedSend,
       assertCurrent: composeSessionSourceAssertion(
         [deliveryAttempt.assertCurrent],
         (assertSource) => {

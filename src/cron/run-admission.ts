@@ -25,6 +25,7 @@ import {
 } from "../gateway/message-action-turn-capability.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
+import type { SourceDeliveryMessageToolTarget } from "../infra/outbound/source-delivery-plan.types.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -47,6 +48,7 @@ export function prepareCronRunAdmission(params: {
   sourceReplySessionKey?: string;
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  onUnconfirmedSend?: (target: SourceDeliveryMessageToolTarget) => void;
   channelRequester?: CronAuthenticatedChannelRequester;
   toolsAllow?: string[];
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -129,6 +131,7 @@ export function prepareCronRunAdmission(params: {
             : undefined,
         deliveryAttempt: {
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
+          onUnconfirmedSend: params.onUnconfirmedSend,
           assertCurrent: composeSessionSourceAssertion([
             assertAdmittedRun,
             deliveryAttemptFence.assertCurrent,
