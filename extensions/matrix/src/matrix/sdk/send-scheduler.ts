@@ -7,10 +7,16 @@ type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
+type PendingRecord = {
+  event: MatrixEvent;
+  trackedId: string | undefined;
+};
+
 type RoomQueueEntry = {
   scheduler: MatrixScheduler<SendOutcome>;
-  pendingById: Map<string, Set<MatrixEvent>>;
-  pendingWithoutId: Set<MatrixEvent>;
+  pendingById: Map<string, Set<PendingRecord>>;
+  pendingWithoutId: Set<PendingRecord>;
+  pendingByEvent: Map<MatrixEvent, Set<PendingRecord>>;
   pendingCount: number;
 };
 
@@ -31,56 +37,84 @@ export class MatrixSendScheduler extends MatrixScheduler {
     super();
   }
 
-  private trackPendingEvent(entry: RoomQueueEntry, event: MatrixEvent): void {
-    const eventId = event.getId();
-    if (eventId !== undefined) {
-      let bucket = entry.pendingById.get(eventId);
+  private trackPendingEvent(entry: RoomQueueEntry, event: MatrixEvent): PendingRecord {
+    const trackedId = event.getId();
+    const record: PendingRecord = { event, trackedId };
+    if (trackedId !== undefined) {
+      let bucket = entry.pendingById.get(trackedId);
       if (!bucket) {
         bucket = new Set();
-        entry.pendingById.set(eventId, bucket);
+        entry.pendingById.set(trackedId, bucket);
       }
-      if (!bucket.has(event)) {
-        bucket.add(event);
-        entry.pendingCount += 1;
-      }
-      return;
+      bucket.add(record);
+    } else {
+      entry.pendingWithoutId.add(record);
     }
-    if (!entry.pendingWithoutId.has(event)) {
-      entry.pendingWithoutId.add(event);
-      entry.pendingCount += 1;
+    let byEvent = entry.pendingByEvent.get(event);
+    if (!byEvent) {
+      byEvent = new Set();
+      entry.pendingByEvent.set(event, byEvent);
     }
+    byEvent.add(record);
+    entry.pendingCount += 1;
+    return record;
   }
 
-  private untrackSettledEvent(entry: RoomQueueEntry, event: MatrixEvent): void {
-    const eventId = event.getId();
-    if (eventId !== undefined) {
-      const bucket = entry.pendingById.get(eventId);
-      if (bucket?.delete(event)) {
-        entry.pendingCount -= 1;
+  private untrackRecord(entry: RoomQueueEntry, record: PendingRecord): boolean {
+    let removed = false;
+    if (record.trackedId !== undefined) {
+      const bucket = entry.pendingById.get(record.trackedId);
+      if (bucket?.delete(record)) {
+        removed = true;
         if (bucket.size === 0) {
-          entry.pendingById.delete(eventId);
+          entry.pendingById.delete(record.trackedId);
         }
       }
-      return;
+    } else if (entry.pendingWithoutId.delete(record)) {
+      removed = true;
     }
-    if (entry.pendingWithoutId.delete(event)) {
-      entry.pendingCount -= 1;
+    if (!removed) {
+      return false;
     }
+    const byEvent = entry.pendingByEvent.get(record.event);
+    if (byEvent) {
+      byEvent.delete(record);
+      if (byEvent.size === 0) {
+        entry.pendingByEvent.delete(record.event);
+      }
+    }
+    entry.pendingCount -= 1;
+    return true;
   }
 
   private untrackRemovedEvent(entry: RoomQueueEntry, event: MatrixEvent): void {
-    const eventId = event.getId();
-    if (eventId !== undefined) {
-      const bucket = entry.pendingById.get(eventId);
-      if (bucket) {
-        entry.pendingCount -= bucket.size;
-        entry.pendingById.delete(eventId);
+    const currentId = event.getId();
+    let untracked = 0;
+    const byEvent = entry.pendingByEvent.get(event);
+    if (byEvent) {
+      for (const record of [...byEvent]) {
+        if (this.untrackRecord(entry, record)) {
+          untracked += 1;
+        }
       }
-      return;
     }
-    if (entry.pendingWithoutId.size > 0) {
-      entry.pendingCount -= entry.pendingWithoutId.size;
-      entry.pendingWithoutId.clear();
+    const idCandidates =
+      currentId !== undefined ? entry.pendingById.get(currentId) : entry.pendingWithoutId;
+    if (idCandidates) {
+      for (const record of [...idCandidates]) {
+        if (record.event.getId() === currentId && this.untrackRecord(entry, record)) {
+          untracked += 1;
+        }
+      }
+    }
+    if (untracked === 0) {
+      for (const records of [...entry.pendingByEvent.values()]) {
+        for (const record of [...records]) {
+          if (record.event.getId() === currentId) {
+            this.untrackRecord(entry, record);
+          }
+        }
+      }
     }
   }
 
@@ -130,6 +164,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
         scheduler,
         pendingById: new Map(),
         pendingWithoutId: new Set(),
+        pendingByEvent: new Map(),
         pendingCount: 0,
       };
       this.roomQueues.set(queueKey, entry);
@@ -140,10 +175,10 @@ export class MatrixSendScheduler extends MatrixScheduler {
       return null;
     }
     const activeEntry = entry;
-    this.trackPendingEvent(activeEntry, event);
+    const record = this.trackPendingEvent(activeEntry, event);
     return queued.then(
       (outcome) => {
-        this.untrackSettledEvent(activeEntry, event);
+        this.untrackRecord(activeEntry, record);
         this.pruneRoomQueueIfIdle(queueKey, activeEntry);
         if (outcome.kind === "rejected") {
           throw outcome.error;
@@ -151,7 +186,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
         return outcome.result;
       },
       (error) => {
-        this.untrackSettledEvent(activeEntry, event);
+        this.untrackRecord(activeEntry, record);
         this.pruneRoomQueueIfIdle(queueKey, activeEntry);
         throw error;
       },

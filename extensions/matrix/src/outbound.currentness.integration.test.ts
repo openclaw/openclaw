@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { MatrixClient as MatrixJsClient, MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
+import { MatrixClient as MatrixJsClient, MatrixEvent, Room } from "matrix-js-sdk/lib/matrix.js";
 import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -118,8 +118,12 @@ async function readRequestJson(request: http.IncomingMessage): Promise<unknown> 
   return parsed;
 }
 
+class FixtureMatrixClient extends MatrixClient {
+  readonly sdk = this.client;
+}
+
 type MatrixFixture = {
-  client: MatrixClient;
+  client: FixtureMatrixClient;
   senders: ReturnType<typeof registeredSenders>;
   context: Pick<ChannelOutboundContext, "cfg" | "to" | "deps" | "mediaLocalRoots">;
   pendingText: (
@@ -193,7 +197,7 @@ async function withMatrixFixture(
     });
   };
   await withServer(handler, async (url) => {
-    const resolvedClient = new MatrixClient(url, "fixture-token", {
+    const resolvedClient = new FixtureMatrixClient(url, "fixture-token", {
       userId: "@bot:example.org",
       deviceId: "fixture",
       encryption: false,
@@ -660,4 +664,38 @@ describe("registered Matrix sender currentness", () => {
       });
     },
   );
+
+  it(`${registration} releases the room send queue after Matrix replaces a synced room local event ID`, async () => {
+    await withMatrixFixture(registration, async ({ client, pendingText, handlers, pause }) => {
+      const roomId = "!synced:example.org";
+      const room = new Room(roomId, client.sdk, "@bot:example.org");
+      room.updateMyMembership("join");
+      client.sdk.store.storeRoom(room);
+      const sendResponse = pause();
+      handlers.timeline = async ({ response, path }) => {
+        if (!path.includes(`/rooms/${roomId}/`)) {
+          throw new Error(`unexpected synced room path: ${path}`);
+        }
+        await sendResponse.wait();
+        respondJson(response, { event_id: "$synced-accepted" });
+      };
+      const probe = new MatrixEvent({
+        room_id: roomId,
+        type: "m.room.message",
+        content: { msgtype: "m.text", body: "probe" },
+      });
+      const resultPromise = pendingText("synced room message", { to: roomId });
+      await waitForBoundary(sendResponse.entered, resultPromise, "the synced timeline request");
+      const queued = client.sdk.getScheduler()?.getQueueForEvent(probe);
+      expect(queued).toHaveLength(1);
+      const localEvent = queued![0]!;
+      expect(localEvent.getId()).toMatch(/^~!synced:example\.org:/);
+
+      sendResponse.release();
+      const result = await resultPromise;
+      expectAccepted(result, "$synced-accepted");
+      expect(localEvent.getId()).toBe("$synced-accepted");
+      expect(client.sdk.getScheduler()?.getQueueForEvent(probe)).toBeNull();
+    });
+  });
 });

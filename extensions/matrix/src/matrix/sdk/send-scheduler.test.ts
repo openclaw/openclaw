@@ -99,4 +99,37 @@ describe("MatrixSendScheduler", () => {
     }
     expect(scheduler.getQueueForEvent(makeMessageEvent("probe", "!burst:example.test"))).toBeNull();
   });
+
+  it("releases a room queue after Matrix replaces a local event ID before settlement", async () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    const event = makeMessageEvent("~!synced:example.test:m1", "!synced:example.test");
+    scheduler.setProcessFunction(async (queuedEvent) => {
+      queuedEvent.replaceLocalEventId("$server-1");
+      return { event_id: "$server-1" };
+    });
+
+    const getQueueSpy = vi.spyOn(MatrixScheduler.prototype, "getQueueForEvent");
+    try {
+      await expect(scheduler.queueEvent(event)).resolves.toEqual({ event_id: "$server-1" });
+      expect(event.getId()).toBe("$server-1");
+      expect(getQueueSpy).not.toHaveBeenCalled();
+    } finally {
+      getQueueSpy.mockRestore();
+    }
+    expect(
+      scheduler.getQueueForEvent(makeMessageEvent("probe", "!synced:example.test")),
+    ).toBeNull();
+  });
+
+  it("releases a room queue when a queued event is removed after its local ID is replaced", () => {
+    const scheduler = new MatrixSendScheduler(() => false);
+    const event = makeMessageEvent("~!removed:example.test:m1", "!removed-mutated:example.test");
+
+    expect(scheduler.queueEvent(event)).not.toBeNull();
+    event.replaceLocalEventId("$server-removed");
+    expect(scheduler.removeEventFromQueue(event)).toBe(true);
+    expect(
+      scheduler.getQueueForEvent(makeMessageEvent("probe", "!removed-mutated:example.test")),
+    ).toBeNull();
+  });
 });
