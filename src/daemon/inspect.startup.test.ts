@@ -717,6 +717,8 @@ describe("inventory projections", () => {
     'start "Nightly check" /d "C:/npm" /b .\\openclaw.cmd status',
     'call "%APPDATA%/npm/openclaw.cmd" status',
     "@call openclaw status",
+    'cd /d "C:/npm"\r\ncd "D:/other"\r\nnode .\\node_modules\\openclaw\\dist\\entry.js --version',
+    'cd /d "C:/npm/node_modules/openclaw"\r\nnode .\\dist\\entry.js --version',
     'node.exe "C:/npm/node_modules/openclaw/openclaw.mjs" status',
     'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
   ])("checks a Startup command without managing its batch file: %s", async (command) => {
@@ -724,10 +726,11 @@ describe("inventory projections", () => {
     const directory = path.dirname(resolveStartupEntryPath(env));
     await fs.mkdir(directory, { recursive: true });
     const file = path.join(directory, "OpenClaw Node.bat");
+    const commented = command.replaceAll("\r\n", "\r\n@rem ");
     const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot);
     await fs.writeFile(
       file,
-      `@echo off\r\n@rem ${command}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
+      `@echo off\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
     );
     await expect(blocked()).resolves.toBe(false);
     await fs.writeFile(file, command);

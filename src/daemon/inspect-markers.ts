@@ -23,6 +23,7 @@ import {
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { splitArgsPreservingQuotes } from "./arg-split.js";
+import { parseCmdScriptCommandLine, stripTrailingCmdRedirections } from "./cmd-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
   GATEWAY_SERVICE_KIND,
@@ -422,6 +423,7 @@ export function detectLauncherGatewayMarker(
   npmCommands?: Set<string>,
 ): Marker | null {
   const environment: Record<string, string> = {};
+  let cwd: string | undefined;
   for (const line of contents.split(/\r?\n/)) {
     const text = npmCommands ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
     const command = normalizeLowercaseStringOrEmpty(text);
@@ -435,9 +437,27 @@ export function detectLauncherGatewayMarker(
     if (/^(?:#|;|'|rem\s)/.test(command) || (npmCommands && /^(?:::|echo\s)/.test(command))) {
       continue;
     }
+    if (npmCommands && /^(?:cd|chdir)\s/u.test(command)) {
+      const directoryCommand = text.trimEnd();
+      const args = parseCmdScriptCommandLine(directoryCommand);
+      const changeDrive = args[1]?.toLowerCase() === "/d";
+      const index = changeDrive ? 2 : 1;
+      const target = args[index];
+      if (
+        target &&
+        args.length === index + 1 &&
+        stripTrailingCmdRedirections(directoryCommand) === directoryCommand
+      ) {
+        const next = cwd && isLocalAbsolutePath(cwd) ? path.win32.resolve(cwd, target) : target;
+        if (changeDrive || !cwd || !path.win32.isAbsolute(path.win32.relative(cwd, next))) {
+          cwd = next;
+        }
+        continue;
+      }
+    }
     if (npmCommands && (command.includes("node") || command.includes("openclaw"))) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
-      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands, text);
+      const marker = detectWindowsServiceExecutionMarker(args, cwd, npmCommands, text);
       if (marker) {
         return marker;
       }
