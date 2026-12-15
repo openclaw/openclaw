@@ -180,6 +180,16 @@ function buildParams(overrides: Partial<ApplyAuthChoiceParams> = {}): ApplyAuthC
 }
 
 describe("applyAuthChoiceLoadedPluginProvider", () => {
+  it("keeps the selected runtime when onboarding sets a provider default", async () => {
+    const method = mockProviderChoice();
+    const defaultModel = "anthropic/claude-opus-5-5";
+    method.run = async () => ({ profiles: [], defaultModel, agentRuntimeId: "claude-cli" });
+    const result = await applyAuthChoiceLoadedPluginProvider(buildParams());
+    expect(result?.config.agents?.defaults?.models?.[defaultModel]?.agentRuntime).toEqual({
+      id: "claude-cli",
+    });
+  });
+
   it("checks the persistent-effect guard before accepting plugin capabilities", async () => {
     const beforePersistentEffect = vi.fn(async () => {
       throw new Error("setup was cancelled");

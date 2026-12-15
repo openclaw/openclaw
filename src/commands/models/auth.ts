@@ -293,7 +293,9 @@ async function runProviderAuthMethod(
           if (setPrimaryDefault && defaultModel) {
             return profiles.length > 0
               ? applyProviderLoginDefaultModel(next, defaultModel)
-              : applyPrimaryModel(next, defaultModel);
+              : applyPrimaryModel(next, defaultModel, {
+                  agentRuntimeId: login.result.agentRuntimeId,
+                });
           }
           return next;
         },

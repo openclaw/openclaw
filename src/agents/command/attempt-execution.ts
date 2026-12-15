@@ -15,6 +15,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import { isRunModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
@@ -620,7 +621,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),
-    modelSelectionLocked: !isRawModelRun && params.sessionEntry?.modelSelectionLocked === true,
+    modelSelectionLocked: !isRawModelRun && isRunModelSelectionLocked(params.sessionEntry),
     agentHarnessRuntimeOverride: embeddedAgentHarnessOverride,
     agentHarnessRuntimePreparationHint:
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,

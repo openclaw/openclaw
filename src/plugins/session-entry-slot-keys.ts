@@ -165,6 +165,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "modelProvider",
   "model",
   "modelSelectionLocked",
+  "subscriptionOnly",
   "agentHarnessId",
   "fallbackNotice",
   "contextTokens",

@@ -82,7 +82,9 @@ export async function pickAuthMethod(params: {
     ? provider.auth.filter((method) => method.kind === "token")
     : provider.auth;
   const preferred = methods.find((method) =>
-    params.tokenOnly ? method.id === "setup-token" : method.kind === "oauth",
+    params.tokenOnly
+      ? method.id === "setup-token"
+      : method.kind === "oauth" && method.autoSelect !== false,
   );
   if (preferred || methods.length <= 1) {
     return preferred ?? methods[0] ?? null;

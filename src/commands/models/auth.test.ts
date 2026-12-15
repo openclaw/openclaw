@@ -771,6 +771,39 @@ it("does not persist credentials returned after app-owned cancellation", async (
   );
 });
 
+it("offers existing login methods instead of starting subscription setup implicitly", async () => {
+  const run = vi.fn(async () => ({ profiles: [] }));
+  const { select } = usePrompter(vi.fn(async () => "cli"));
+  useProvider("anthropic", "Anthropic", [
+    { id: "cli", label: "Claude CLI", kind: "custom", run },
+    { id: "setup-token", label: "Setup token", kind: "token", run },
+    { id: "api-key", label: "API key", kind: "api_key", run },
+    { id: "subscription", label: "Claude subscription", kind: "oauth", autoSelect: false, run },
+  ]);
+  const result = await loginFlow({ provider: "anthropic" });
+  expect(result.methodId).toBe("cli");
+  expect(
+    select.mock.calls[0]?.[0].options.map((option: { value: string }) => option.value),
+  ).toEqual(["cli", "setup-token", "api-key", "subscription"]);
+});
+
+it("binds the runtime returned by profile-free login to the selected default", async () => {
+  const defaultModel = "anthropic/claude-opus-5-5";
+  useProvider("anthropic", "Anthropic", [
+    {
+      id: "subscription",
+      label: "Claude subscription",
+      kind: "oauth",
+      run: async () => ({ profiles: [], defaultModel, agentRuntimeId: "claude-cli" }),
+    },
+  ]);
+  await loginCommand({ provider: "anthropic", method: "subscription", setDefault: true });
+  expect(currentConfig.agents?.defaults?.model).toEqual({ primary: defaultModel });
+  expect(currentConfig.agents?.defaults?.models?.[defaultModel]?.agentRuntime).toEqual({
+    id: "claude-cli",
+  });
+});
+
 it("keeps workspace plugins untrusted while applying the selected login model", async () => {
   currentConfig = { agents: { defaults: claudeDefaults("anthropic") } };
   const migrated = claudeDefaults("claude-cli");

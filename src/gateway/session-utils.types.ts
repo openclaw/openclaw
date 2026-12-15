@@ -93,6 +93,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   queueMode?: QueueMode;
   effectiveQueueMode?: QueueMode;
   modelSelectionLocked?: boolean;
+  subscriptionOnly?: boolean;
   runtimeSelectionLocked?: boolean;
   agentRuntime?: GatewayAgentRuntime;
   contextBudgetStatus?: SessionEntry["contextBudgetStatus"];

@@ -765,9 +765,18 @@ async function createGatewaySessionInScope(
               : "trusted initial session state requires an authorized owner",
           );
         }
-        const catalogResolvedModel = params.catalogTarget
-          ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
-          : undefined;
+        const subscriptionOnly = createdNewEntry && params.subscriptionOnly === true;
+        const pinnedModel =
+          params.catalogTarget || subscriptionOnly
+            ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
+            : undefined;
+        if (
+          subscriptionOnly &&
+          (pinnedModel?.provider !== "anthropic" ||
+            patched.entry.agentRuntimeOverride !== "claude-cli")
+        ) {
+          return invalidSessionRequest("Could not select the requested Claude subscription model");
+        }
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
@@ -796,15 +805,19 @@ async function createGatewaySessionInScope(
             spawnedCwd,
             preparedLifecycle,
           }),
-          ...(catalogResolvedModel && catalogAgentRuntime
+          ...(pinnedModel && (catalogAgentRuntime || subscriptionOnly)
             ? {
-                providerOverride: catalogResolvedModel.provider,
-                modelOverride: catalogResolvedModel.model,
+                providerOverride: pinnedModel.provider,
+                modelOverride: pinnedModel.model,
                 modelOverrideSource: "user" as const,
                 modelOverrideRouteResolution: "resolved" as const,
-                agentRuntimeOverride: catalogAgentRuntime,
-                modelSelectionLocked: true,
-                pluginOwnerId: catalogPluginOwnerId,
+                ...(subscriptionOnly
+                  ? { subscriptionOnly: true }
+                  : {
+                      agentRuntimeOverride: catalogAgentRuntime,
+                      modelSelectionLocked: true,
+                      pluginOwnerId: catalogPluginOwnerId,
+                    }),
               }
             : {}),
           ...(params.deviceFolder ? { deviceFolder: { ...params.deviceFolder } } : {}),

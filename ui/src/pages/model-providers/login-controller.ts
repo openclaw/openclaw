@@ -137,6 +137,7 @@ export function createModelProviderLogin(options: {
     getScope: options.getScope,
     getGeneration: () => generation,
     getModel: () => completionModel,
+    subscriptionOnly: () => signIn.claudeSubscription,
     canStart: options.canContinue,
     onCreated: reset,
     onError: (error) => {

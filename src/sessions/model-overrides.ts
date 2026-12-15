@@ -23,6 +23,12 @@ export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean
   return entry?.modelSelectionLocked === true;
 }
 
+export function isRunModelSelectionLocked(
+  entry: Pick<SessionEntry, "modelSelectionLocked" | "subscriptionOnly"> | undefined,
+): boolean {
+  return entry?.modelSelectionLocked === true || entry?.subscriptionOnly === true;
+}
+
 export function assertModelSelectionUnlocked(
   entry: SessionEntry,
   message = MODEL_SELECTION_LOCKED_MESSAGE,
@@ -93,6 +99,9 @@ export function applyModelOverrideToSessionEntry(params: {
       "modelOverrideFallbackOriginModel",
     ) || updated;
 
+  if (selectionUpdated && selectionSource === "user") {
+    delete entry.subscriptionOnly;
+  }
   const runtimeModel = normalizeOptionalString(entry.model) ?? "";
   const runtimeProvider = normalizeOptionalString(entry.modelProvider) ?? "";
   const runtimePresent = runtimeModel.length > 0 || runtimeProvider.length > 0;

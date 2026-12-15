@@ -7,6 +7,7 @@ type ResetPreservedSelectionState = Pick<
   | "providerOverride"
   | "modelOverride"
   | "modelOverrideSource"
+  | "subscriptionOnly"
   | "modelOverrideRouteResolution"
   | "agentRuntimeOverride"
   | "agentRuntimeOverrideSource"
@@ -43,6 +44,9 @@ export function resolveResetPreservedSelection(params: {
     preserved.providerOverride = entry.providerOverride;
     preserved.modelOverride = entry.modelOverride;
     preserved.modelOverrideSource = "user";
+    if (entry.subscriptionOnly) {
+      preserved.subscriptionOnly = true;
+    }
     if (entry.agentRuntimeOverride !== undefined) {
       preserved.agentRuntimeOverride = entry.agentRuntimeOverride;
       if (entry.agentRuntimeOverrideSource !== undefined) {

@@ -141,6 +141,7 @@ export type ProviderAuthMethod = {
   label: string;
   hint?: string;
   kind: "oauth" | "api_key" | "token" | "device_code" | "custom";
+  autoSelect?: false;
   starterModel?: string;
   credentialImport?: {
     migrationProviderId: string;

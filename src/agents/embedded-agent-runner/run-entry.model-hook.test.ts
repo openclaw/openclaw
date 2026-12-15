@@ -80,17 +80,52 @@ it("stops a late routing result when the logical run closes before admission", a
   });
 });
 
-it.each<[string, string[] | undefined, string[], boolean, boolean | "claude-cli"]>([
+it("does not start an embedded candidate when a subscription-only chat loses Claude CLI", async () => {
+  await withOpenClawTestState({ label: "subscription-runtime-unavailable" }, async (state) => {
+    const cfg = createModelFallbackConfig("fixture/primary", ["fixture/backup"]);
+    setRuntimeConfigSnapshot(cfg);
+    const runId = "subscription-runtime-unavailable";
+    const attempt = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    await expect(
+      runEmbeddedAgentEntry({
+        selection: {
+          cfg,
+          provider: "fixture",
+          model: "primary",
+          agentDir: state.agentDir(),
+          sessionEntry: {
+            sessionId: runId,
+            updatedAt: 1,
+            agentRuntimeOverride: "claude-cli",
+            subscriptionOnly: true,
+          },
+        },
+        modelResolve: { prompt: "Synthetic local request", modelSelectionLocked: true },
+        identity: { runId, agentId: "main", sessionId: runId },
+        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        behavior: { kind: "maintenance" },
+        sessionOverride: { kind: "preserve" },
+        runCandidate: attempt,
+      }),
+    ).rejects.toThrow("This chat requires Claude Code");
+    expect(attempt).not.toHaveBeenCalled();
+  });
+});
+
+it.each<[string, string[] | undefined, string[], boolean, boolean, boolean?]>([
   ["empty", [], ["local"], false, false],
   ["local-only", ["fixture/local-backup"], ["local", "local-backup"], true, false],
   ["null", null as unknown as string[], ["local"], false, false],
   ["bare string", "fixture/local-backup" as unknown as string[], ["local"], false, false],
   ["omitted", undefined, ["primary", "configured-backup"], true, false],
-  ["Claude subscription", undefined, ["primary"], false, "claude-cli"],
+  ["user-selected Claude CLI", undefined, ["primary", "configured-backup"], true, false, true],
+  ["locked Claude subscription", undefined, ["primary"], false, true, true],
   ["locked", ["fixture/local-backup"], ["primary"], false, true],
 ])(
   "uses the %s hook fallback chain at the logical run boundary",
-  async (name, fallbacksOverride, expected, succeeds, locked) => {
+  async (name, fallbacksOverride, expected, succeeds, locked, claudeCli) => {
     await withOpenClawTestState({ label: "hook-fallback-chain" }, async (state) => {
       const cfg = createModelFallbackConfig("fixture/primary", ["fixture/configured-backup"]);
       setRuntimeConfigSnapshot(cfg);
@@ -103,8 +138,7 @@ it.each<[string, string[] | undefined, string[], boolean, boolean | "claude-cli"
           fallbacksOverride,
         };
       });
-      const registry =
-        locked === "claude-cli" ? harnessRegistry(locked) : createEmptyPluginRegistry();
+      const registry = claudeCli ? harnessRegistry("claude-cli") : createEmptyPluginRegistry();
       registry.typedHooks.push({
         pluginId: "local-routing",
         hookName: "before_model_resolve",
@@ -122,12 +156,12 @@ it.each<[string, string[] | undefined, string[], boolean, boolean | "claude-cli"
           provider: "fixture",
           model: "primary",
           agentDir: state.agentDir(),
-          ...(locked === "claude-cli"
+          ...(claudeCli
             ? {
                 sessionEntry: {
                   sessionId: name,
                   updatedAt: 1,
-                  agentRuntimeOverride: locked,
+                  agentRuntimeOverride: "claude-cli",
                   agentRuntimeOverrideSource: "user" as const,
                 },
               }
@@ -141,17 +175,14 @@ it.each<[string, string[] | undefined, string[], boolean, boolean | "claude-cli"
             {},
             { prepare: async () => void dispatchOrder.push("adopt") },
           ),
-          modelSelectionLocked: locked === true,
+          modelSelectionLocked: locked,
           awaitSessionDiffBaseline: () => {
             captureAwaited.resolve();
             return capture.promise;
           },
         },
         identity: { runId: `hook-${name}`, agentId: "main", sessionId: name },
-        harness: createDirectHarness(
-          state.workspaceDir,
-          locked === "claude-cli" ? locked : "openclaw",
-        ),
+        harness: createDirectHarness(state.workspaceDir, claudeCli ? "claude-cli" : "openclaw"),
         behavior: { kind: "maintenance" },
         sessionOverride: { kind: "preserve" },
         runCandidate: async (provider, model, options) => {

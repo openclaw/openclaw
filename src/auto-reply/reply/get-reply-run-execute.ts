@@ -31,6 +31,7 @@ import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js"
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
+import { isRunModelSelectionLocked } from "../../sessions/model-overrides.js";
 import {
   isSessionPersonalBootstrapTurn,
   readSessionInputProfileId,
@@ -232,7 +233,7 @@ export async function executePreparedReplyRun(
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
     (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    !isRunModelSelectionLocked(preparedSessionState.sessionEntry);
   const authority = opts?.operatorAuthority;
   // Channel command permission is not Settings access. Require a linked Gateway
   // admin in their own direct reply, and leave the Control UI's checks in place.
@@ -640,7 +641,7 @@ export async function executePreparedReplyRun(
       provider,
       model,
       requestedRouteResolution,
-      modelSelectionLocked: preparedSessionState.sessionEntry?.modelSelectionLocked === true,
+      modelSelectionLocked: isRunModelSelectionLocked(preparedSessionState.sessionEntry),
       hasSessionModelOverride: runHasSessionModelOverride,
       modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
       hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,

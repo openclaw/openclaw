@@ -14,6 +14,7 @@ import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { isRunModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
@@ -310,7 +311,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...run,
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
-          modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          modelSelectionLocked: isRunModelSelectionLocked(activeEntry),
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,
@@ -401,7 +402,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               sessionFile: resolveRunSessionFile(turn.queued.run),
               cliSessionBindingFacts: undefined,
               autoFallbackPrimaryProbe: undefined,
-              modelSelectionLocked: entry.modelSelectionLocked === true,
+              modelSelectionLocked: isRunModelSelectionLocked(entry),
             },
           };
         }

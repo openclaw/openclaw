@@ -23,7 +23,7 @@ export async function resolveRunEntryModelSelection(
   > & { workspaceDir: string; assertCurrent: () => void },
 ): Promise<ResolvedRunEntryModelSelection | undefined> {
   const input = params.modelResolve;
-  if (!input) {
+  if (!input || input.modelSelectionLocked) {
     return undefined;
   }
   const generation = getPreparedModelRuntimePluginGeneration();

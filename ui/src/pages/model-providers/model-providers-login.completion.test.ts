@@ -144,7 +144,12 @@ it("starts the verified Claude chat without claiming to change an existing defau
     starter()!.click();
     await waitForSolid(() =>
       expect(create).toHaveBeenCalledWith(
-        { agentId: "writer", model: "anthropic/claude-test", agentRuntime: "claude-cli" },
+        {
+          agentId: "writer",
+          model: "anthropic/claude-test",
+          agentRuntime: "claude-cli",
+          subscriptionOnly: true,
+        },
         { signal: expect.any(AbortSignal) },
       ),
     );

@@ -521,6 +521,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       label: p.label,
       displayName: preparedDisplayName,
       category: p.category,
+      subscriptionOnly: p.subscriptionOnly,
       ...(catalogTarget
         ? { catalogTarget: catalogTarget.target }
         : { model: requestedModel, agentRuntime: p.agentRuntime }),

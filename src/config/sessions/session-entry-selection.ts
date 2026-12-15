@@ -59,6 +59,7 @@ type SessionModelOverrideSelection = Pick<
   | "modelOverride"
   | "providerOverride"
   | "modelOverrideSource"
+  | "subscriptionOnly"
   | "modelOverrideRouteResolution"
   | "agentRuntimeOverride"
   | "agentRuntimeOverrideSource"
@@ -71,6 +72,7 @@ export function selectSessionModelOverride(
     modelOverride: entry.modelOverride,
     providerOverride: entry.providerOverride,
     modelOverrideSource: entry.modelOverrideSource,
+    ...(entry.subscriptionOnly ? { subscriptionOnly: true } : {}),
     modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
     agentRuntimeOverride: entry.agentRuntimeOverride,
     agentRuntimeOverrideSource: entry.agentRuntimeOverrideSource,

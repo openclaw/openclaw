@@ -436,11 +436,6 @@ export function buildAnthropicProvider(): ProviderPlugin {
     ],
     auth: [
       {
-        ...subscription,
-        run: async (ctx: ProviderAuthContext) =>
-          (await import("./claude-subscription.js")).connectClaudeSubscription(ctx),
-      },
-      {
         ...cli,
         wizard: {
           ...cli.wizard,
@@ -476,6 +471,11 @@ export function buildAnthropicProvider(): ProviderPlugin {
       {
         ...apiKeyAuth,
         run: async (ctx) => (await loadAuthRuntime()).runAnthropicApiKeyAuth(ctx, apiKeyAuth.run),
+      },
+      {
+        ...subscription,
+        run: async (ctx: ProviderAuthContext) =>
+          (await import("./claude-subscription.js")).connectClaudeSubscription(ctx),
       },
     ],
     catalog: {

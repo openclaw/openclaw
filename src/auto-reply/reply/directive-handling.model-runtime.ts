@@ -64,7 +64,10 @@ export function resolveModelRuntimeDirective(params: {
 export function applyModelRuntimeDirective(
   entry: Pick<
     SessionEntry,
-    "agentRuntimeOverride" | "agentRuntimeOverrideSource" | "nativeRuntimeConsent"
+    | "agentRuntimeOverride"
+    | "agentRuntimeOverrideSource"
+    | "nativeRuntimeConsent"
+    | "subscriptionOnly"
   >,
   resolution: ModelRuntimeDirectiveResolution,
 ): { updated: boolean } {
@@ -73,6 +76,9 @@ export function applyModelRuntimeDirective(
   }
   const runtime = resolution.kind === "set" ? resolution.runtime : undefined;
   const runtimeChanged = entry.agentRuntimeOverride !== runtime;
+  if (runtimeChanged) {
+    delete entry.subscriptionOnly;
+  }
   const retiresPin = resolution.kind === "clear" || resolution.replace === true;
   const source =
     resolution.kind === "set"

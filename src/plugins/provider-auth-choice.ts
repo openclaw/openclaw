@@ -169,6 +169,7 @@ async function prepareProviderPluginAuthMethod(
 ): Promise<{
   config: OpenClawConfig;
   defaultModel?: string;
+  agentRuntimeId?: string;
   authProfiles: ProviderAuthResult["profiles"];
   persistAuthProfiles: (profiles?: ProviderAuthResult["profiles"]) => Promise<void>;
 }> {
@@ -228,6 +229,7 @@ async function prepareProviderPluginAuthMethod(
   return {
     config: nextConfig,
     ...(defaultModel ? { defaultModel } : {}),
+    agentRuntimeId: result.agentRuntimeId,
     authProfiles: result.profiles,
     persistAuthProfiles,
   };
@@ -482,6 +484,7 @@ export async function prepareAuthChoiceLoadedPluginProvider<T>(
             : nextConfig;
         nextConfig = applyPrimaryModel(defaultModelConfig, selectedModel, {
           preserveExistingPrimary: params.preserveExistingDefaultModel === true,
+          agentRuntimeId: applied.agentRuntimeId,
         });
         if (!preservesDifferentPrimary) {
           const runtimePlugins = await import("../commands/runtime-plugin-install.js");

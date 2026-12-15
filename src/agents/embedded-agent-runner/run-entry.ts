@@ -153,19 +153,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       },
     });
   }
-  const selectionLocked =
-    params.modelResolve?.modelSelectionLocked ||
-    (params.selection.sessionEntry?.agentRuntimeOverrideSource === "user" &&
-      params.selection.sessionEntry.agentRuntimeOverride === "claude-cli");
-  const hookSelection = selectionLocked
-    ? undefined
-    : await resolveRunEntryModelSelection({
-        ...params,
-        workspaceDir: params.harness.workspaceDir,
-        assertCurrent,
-      });
+  const hookSelection = await resolveRunEntryModelSelection({
+    ...params,
+    workspaceDir: params.harness.workspaceDir,
+    assertCurrent,
+  });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
-  const runSelection = selectionLocked
+  const runSelection = params.modelResolve?.modelSelectionLocked
     ? { ...params.selection, fallbacksOverride: [] }
     : hookOwnsFallbacks && hookSelection
       ? {
@@ -205,8 +199,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     model: string,
     sessionRuntimeOverride: string | undefined,
     configuredAuthProfileId: string | undefined,
-  ) =>
-    resolveRunEntryCandidateRoute({
+  ) => {
+    const route = resolveRunEntryCandidateRoute({
       config: params.selection.cfg,
       provider,
       model,
@@ -217,6 +211,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       sessionRuntimeOverride,
       pinnedHarnessId: params.selection.pinnedHarnessId,
     });
+    if (
+      params.selection.sessionEntry?.subscriptionOnly &&
+      (route.kind !== "cli" || route.backend !== "claude-cli")
+    ) {
+      throw new Error(
+        "This chat requires Claude Code. Reconnect Claude Code or choose a different model.",
+      );
+    }
+    return route;
+  };
   const planCandidate = createRunEntryCandidatePlanner({
     cfg: params.selection.cfg,
     requested: params.selection,
