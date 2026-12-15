@@ -2,6 +2,7 @@ import {
   deriveSessionTotalTokens,
   hasBillableUsage,
   hasNonzeroUsage,
+  resolveRecordedUsageCost,
   type NormalizedUsage,
 } from "../../agents/usage.js";
 import { accountSessionGoalUsage } from "./goals-transitions.js";
@@ -39,7 +40,7 @@ export function projectSessionUsageSnapshot(
       outputTokens: undefined,
       cacheRead: undefined,
       cacheWrite: undefined,
-      estimatedCostUsd: undefined,
+      estimatedCostUsd: resolveRecordedUsageCost(usage),
       totalTokens: undefined,
       totalTokensFresh: false,
       totalTokensVersion: undefined,

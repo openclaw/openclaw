@@ -1,7 +1,12 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
-import { hasBillableUsage, hasNonzeroUsage, type NormalizedUsage } from "../../agents/usage.js";
+import {
+  hasBillableUsage,
+  hasNonzeroUsage,
+  resolveRecordedUsageCost,
+  type NormalizedUsage,
+} from "../../agents/usage.js";
 import type { SessionEntryUsageUpdate } from "../../config/sessions/session-entry-usage.js";
 import type { SessionEntry, SessionSystemPromptReport } from "../../config/sessions/types.js";
 
@@ -31,7 +36,8 @@ export function prepareSessionUsageUpdate(params: SessionUsageUpdateParams) {
     model: params.modelUsed,
   };
   const hasUsage = hasNonzeroUsage(params.usage);
-  const hasBilling = hasBillableUsage(params.usage);
+  const hasBilling =
+    hasBillableUsage(params.usage) || resolveRecordedUsageCost(params.usage) !== undefined;
   const hasPromptTokens =
     params.promptTokens !== undefined &&
     Number.isFinite(params.promptTokens) &&

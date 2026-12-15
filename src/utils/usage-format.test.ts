@@ -39,6 +39,89 @@ describe("usage-format", () => {
 });
 
 describe("usage cost estimation", () => {
+  it.each([
+    {
+      name: "reported cost",
+      usage: {
+        usageReport: { state: "unavailable" as const },
+        cost: { total: 0.4, totalOrigin: "provider-billed" as const },
+      },
+      expected: 0.4,
+    },
+    {
+      name: "reported zero",
+      usage: {
+        usageReport: { state: "unavailable" as const },
+        cost: { total: 0, totalOrigin: "provider-billed" as const },
+      },
+      expected: 0,
+    },
+    {
+      name: "complete priced cost",
+      usage: {
+        usageReport: { state: "unavailable" as const },
+        cost: { total: 0.4 },
+        costStatus: "complete" as const,
+      },
+      expected: 0.4,
+    },
+    {
+      name: "incomplete price",
+      usage: {
+        usageReport: { state: "unavailable" as const },
+        cost: { total: 0.4 },
+        costStatus: "unavailable" as const,
+      },
+      expected: undefined,
+    },
+    {
+      name: "uncertified interrupted subtotal",
+      usage: { usageReport: { state: "unavailable" as const }, cost: { total: 0.4 } },
+      expected: undefined,
+    },
+    {
+      name: "unrecorded zero",
+      usage: { usageReport: { state: "unavailable" as const }, cost: { total: 0 } },
+      expected: undefined,
+    },
+    {
+      name: "partial counters cannot be repriced",
+      usage: { usageReport: { state: "unavailable" as const }, input: 10 },
+      expected: undefined,
+    },
+  ])("keeps $name independent of token availability", ({ usage, expected }) => {
+    expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBe(expected);
+  });
+
+  it.each([
+    {
+      name: "billed amount",
+      cost: { total: 0.4, totalOrigin: "provider-billed" as const },
+      expected: 0.4,
+    },
+    {
+      name: "partial amount",
+      cost: { total: 0.4, status: "partial" as const },
+      expected: undefined,
+    },
+    {
+      name: "unavailable amount",
+      cost: { total: 0.4, status: "unavailable" as const },
+      expected: undefined,
+    },
+    { name: "complete zero", cost: { total: 0, status: "complete" as const }, expected: 0 },
+  ])("preserves normalized $name without inventing token counts", ({ cost, expected }) => {
+    const usage = normalizeUsage({ usageReport: { state: "unavailable" }, cost });
+    expect(usage?.usageReport?.state).toBe("unavailable");
+    expect(usage?.input).toBeUndefined();
+    expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBe(expected);
+  });
+
+  it("does not promote a partial CLI price to a full amount", () => {
+    const usage = normalizeUsage({ input: 100, cost: { total: 0.4, status: "partial" } });
+    expect(estimateAggregateUsageCost({ usage, cost: inputRates(10) })).toBeUndefined();
+  });
+
   it("never reprices an incomplete mixed-model total after another aggregation", () => {
     const attempt = accumulate(
       { input: 100, costStatus: "unavailable" },

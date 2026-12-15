@@ -8,6 +8,7 @@ import * as runRegistry from "../../infra/agent-run-registry.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import type { NormalizedUsage } from "../usage.js";
+import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
@@ -20,6 +21,7 @@ import {
   type FallbackRunnerParams,
 } from "./run-entry.test-support.js";
 import type { EmbeddedAgentMeta } from "./types.js";
+import { createUsageAccumulator } from "./usage-accumulator.js";
 
 const state = setupRunEntryTestState();
 
@@ -713,6 +715,53 @@ describe("fallback usage accounting", () => {
       expect([reply.turnUsd, session?.estimatedCostUsd]).toEqual([expected, expected]);
     },
   );
+  it.each([
+    {
+      name: "billed cost",
+      primary: { cost: { total: 0.4, totalOrigin: "provider-billed" as const } },
+      expected: 0.65,
+    },
+    {
+      name: "billed zero",
+      primary: { cost: { total: 0, totalOrigin: "provider-billed" as const } },
+      expected: 0.25,
+    },
+    {
+      name: "explicitly incomplete cost",
+      primary: {
+        cost: { total: 0.4, totalOrigin: "provider-billed" as const },
+        costStatus: "unavailable" as const,
+      },
+      expected: undefined,
+    },
+    { name: "unknown price", primary: {}, expected: undefined },
+  ])(
+    "retains $name independently of unknown fallback token counts",
+    async ({ primary, expected }) => {
+      const meta = await accounted(primary, {
+        input: 7,
+        cost: { total: 0.25, totalOrigin: "provider-billed" },
+      });
+      expect(resolveSettledSessionGoalTokens(meta.usage)).toBeUndefined();
+      expect(meta.usage?.usageReport?.state).toBe("unavailable");
+      expect(meta.costUsd).toEqual(
+        expected === undefined ? undefined : expect.closeTo(expected, 10),
+      );
+      const usage = createUsageAccumulator();
+      const diagnosticUsage = createUsageAccumulator();
+      await mergeCompletedAgentUsage({ usage, diagnosticUsage, agentMetas: [meta], config: {} });
+      const nested = { ...meta, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
+      expect(resolveSettledSessionGoalTokens(nested.usage)).toBeUndefined();
+      expect(nested.costUsd).toEqual(
+        expected === undefined ? undefined : expect.closeTo(expected, 10),
+      );
+      const { reply, session } = await costs(nested);
+      for (const cost of [reply.turnUsd, session?.estimatedCostUsd]) {
+        expect(cost).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 10));
+      }
+    },
+  );
+
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
       await expect(

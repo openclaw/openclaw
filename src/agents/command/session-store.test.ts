@@ -141,6 +141,42 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
+  it("persists billed dollars and fresh context while Goal usage remains unavailable", async ({
+    s,
+  }) => {
+    const initial = await s.seed({ activeWriterRunId: "priced-context-writer" });
+    const goal = buildCreatedSessionGoal(
+      initial,
+      { objective: "Keep billing and token facts independent", tokenBudget: 100 },
+      1,
+    );
+    await s.seed({ ...initial, goal });
+    await s.update({
+      result: runResult(
+        {
+          agentHarnessId: "openclaw",
+          usage: {
+            usageReport: { state: "unavailable" },
+            costStatus: "complete",
+            cost: { total: 0.65, totalOrigin: "provider-billed" },
+          },
+          lastCallUsage: { input: 40, output: 2, total: 42 },
+        },
+        { providerStarted: true },
+      ),
+      goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+    });
+    for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
+      expect(entry).toMatchObject({
+        estimatedCostUsd: expect.closeTo(0.65, 10),
+        totalTokens: 42,
+        totalTokensFresh: true,
+        usageReport: { state: "unavailable" },
+        goal: { id: goal.id, status: "usage_limited", tokensUsed: 0 },
+      });
+    }
+  });
+
   it.for([
     {
       name: "unknown aggregate, measured last call",
