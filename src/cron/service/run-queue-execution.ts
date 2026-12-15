@@ -35,7 +35,7 @@ import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-executio
 import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
-import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { hasUnconfirmedNoticeDelivery, preparesCronSessionEvents } from "./timer-session-route.js";
 
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
@@ -228,7 +228,8 @@ export async function launchCronRun(
   if (
     activeJobMarker &&
     executionJob.schedule.kind === "at" &&
-    preparesCronSessionEvents(executionJob)
+    preparesCronSessionEvents(executionJob) &&
+    !hasUnconfirmedNoticeDelivery(executionJob)
   ) {
     activeJobMarker.unreadNoticeThroughMs = isJobEnabled(executionJob)
       ? entry.runReceipt.startedAtMs

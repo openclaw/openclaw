@@ -32,10 +32,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
-import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
-import { canReceiveDeferredSessionEvents } from "../cron/service/timer-session-route.js";
+import {
+  canReceiveDeferredSessionEvents,
+  hasUnconfirmedNoticeDelivery,
+} from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import {
   CRON_DEFERRED_NOTICE_OWNER,
@@ -112,7 +114,7 @@ function isParkedOverflow(job: CronStoredJob, notice: Notice) {
 function interruptedNotice(job: CronStoredJob, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
-    job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+    hasUnconfirmedNoticeDelivery(job) &&
     !isParkedOverflow(job, notice) &&
     (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
   );

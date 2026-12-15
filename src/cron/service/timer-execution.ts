@@ -196,6 +196,9 @@ export async function executeJobCore(
         settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job, () => {
           hasNoticeOverflow = true;
         });
+        if (marker && settleSavedNotices && job.enabled && job.schedule.kind === "at") {
+          marker.unreadNoticeThroughMs = runningAtMs;
+        }
         const { automationEndsAfterSuccess, prepareAutomationSystemEvents } =
           await import("../../infra/system-events.js");
         sessionPreparation = {
