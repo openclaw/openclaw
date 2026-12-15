@@ -5,6 +5,7 @@ import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { listThinkingLevels } from "../auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { captureEnv } from "../test-utils/env.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
@@ -179,6 +180,32 @@ describe("provider public artifacts", () => {
         ?.resolveThinkingProfile?.({ provider: "openai", modelId: "gpt-5.5" })
         ?.levels.map((level) => level.id),
     ).toContain("xhigh");
+  });
+
+  it("requires a discovered Astra deadline but accepts legacy custom efforts", () => {
+    const model = {
+      provider: "clawrouter",
+      id: "openai/gpt-6.3-astra",
+      api: "openai-responses",
+      baseUrl: "https://clawrouter.example/v1",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"] },
+    };
+    const levels = (
+      entry: typeof model & { params?: Record<string, unknown>; catalogReasoningEfforts?: boolean },
+    ) => listThinkingLevels(entry.provider, entry.id, [entry], "openclaw");
+    const route = { api: model.api, baseUrl: model.baseUrl };
+    expect(levels(model)).toContain("persistent");
+    expect(levels({ ...model, catalogReasoningEfforts: true })).not.toContain("persistent");
+    expect(levels({ ...model, params: { clawrouterRoute: route } })).not.toContain("persistent");
+    expect(
+      levels({
+        ...model,
+        params: { clawrouterRoute: { ...route, persistentReasoningDeadline: "24h" } },
+      }),
+    ).toContain("persistent");
+    expect(levels({ ...model, id: "openai/gpt-6.2-astra" })).not.toContain("persistent");
+    expect(levels({ ...model, api: "openai-completions" })).not.toContain("persistent");
   });
 
   it("loads Kimi Code K3 thinking policy before runtime registration", () => {

@@ -1,4 +1,8 @@
-import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderDefaultThinkingPolicyContext,
+  ProviderRuntimeModel,
+  ProviderThinkingProfile,
+} from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ProviderFastModePolicyContext,
   ProviderNativeWebSearchPolicyContext,
@@ -70,4 +74,80 @@ export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): bool
     return undefined;
   }
   return resolveServiceTiers(ctx)?.includes("priority") ?? false;
+}
+
+export const CLAWROUTER_REASONING_EFFORT_LEVELS = [
+  ["none", "off"],
+  ["minimal", "minimal"],
+  ["low", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const;
+type CatalogReasoningEffort = (typeof CLAWROUTER_REASONING_EFFORT_LEVELS)[number][0];
+
+export function normalizeClawRouterReasoningEfforts(
+  value: unknown,
+): CatalogReasoningEffort[] | undefined {
+  if (!Array.isArray(value) || value.length > CLAWROUTER_REASONING_EFFORT_LEVELS.length) {
+    return undefined;
+  }
+  const advertised = new Set(value);
+  const efforts = CLAWROUTER_REASONING_EFFORT_LEVELS.filter(([effort]) =>
+    advertised.has(effort),
+  ).map(([effort]) => effort);
+  return efforts.length > 0 ? efforts : undefined;
+}
+
+export function supportsPersistentReasoning(ctx: ProviderDefaultThinkingPolicyContext): boolean {
+  if (
+    ctx.provider !== "clawrouter" ||
+    ctx.api !== "openai-responses" ||
+    ctx.modelId !== "openai/gpt-6.3-astra" ||
+    ctx.reasoning === false ||
+    ctx.compat?.supportsReasoningEffort === false
+  ) {
+    return false;
+  }
+  const route = ctx.params?.[CLAWROUTER_ROUTE_METADATA_KEY];
+  if (route !== undefined) {
+    const metadata = asOptionalRecord(route);
+    return (
+      metadata?.api === ctx.api &&
+      metadata.baseUrl === ctx.baseUrl &&
+      metadata.persistentReasoningDeadline === "24h"
+    );
+  }
+  return (
+    !ctx.catalogReasoningEfforts &&
+    (ctx.compat?.thinkingLevels?.includes("persistent") ??
+      ctx.compat?.supportedReasoningEfforts?.includes("max") ??
+      false)
+  );
+}
+
+export function resolveThinkingProfile(
+  ctx: ProviderDefaultThinkingPolicyContext,
+): ProviderThinkingProfile | undefined {
+  const efforts = normalizeClawRouterReasoningEfforts(ctx.compat?.supportedReasoningEfforts);
+  if (!efforts) {
+    return undefined;
+  }
+  const supported = new Set(efforts);
+  const levels: Array<ProviderThinkingProfile["levels"][number]> =
+    CLAWROUTER_REASONING_EFFORT_LEVELS.filter(([effort]) => supported.has(effort)).map(
+      ([, id]) => ({ id }),
+    );
+  const runtime = ctx.agentRuntime?.trim().toLowerCase();
+  if (
+    levels.some((level) => level.id === "max") &&
+    (runtime === "openclaw" || runtime === "auto")
+  ) {
+    levels.push({ id: "ultra" });
+  }
+  if (runtime === "openclaw" && supportsPersistentReasoning(ctx)) {
+    levels.push({ id: "persistent" });
+  }
+  return { levels };
 }

@@ -517,6 +517,7 @@ export interface OpenAICompletionsCompat {
 }
 
 export interface OpenAIResponsesCompat {
+  supportsPersistentReasoning?: boolean;
   supportedServiceTiers?: string[];
   retryOnServiceTierNotAllowed?: boolean;
   supportsStrictMode?: boolean;

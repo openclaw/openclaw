@@ -195,6 +195,11 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
+        const persistentSupported =
+          nativeEndpoint ||
+          (model.compat &&
+            "supportsPersistentReasoning" in model.compat &&
+            model.compat.supportsPersistentReasoning === true);
         const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
         const asyncToolExecutionEligible =
           nativeAstra &&
@@ -232,7 +237,7 @@ function createResponsesTransportExecutor(config: {
           params = sanitizeResponsesImagePayload(params);
           if (
             !persistent &&
-            nativeEndpoint &&
+            persistentSupported &&
             Array.isArray(params.input) &&
             params.input.some(isTimingItem)
           ) {
@@ -240,7 +245,7 @@ function createResponsesTransportExecutor(config: {
           }
           if (persistent) {
             if (
-              !nativeEndpoint ||
+              !persistentSupported ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||
@@ -249,10 +254,11 @@ function createResponsesTransportExecutor(config: {
               "background" in params
             ) {
               throw new Error(
-                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
+                "Persistent requires a supported GPT-6.3 Astra Responses route. Choose a fixed effort for this route.",
               );
             }
             Object.assign(params, {
+              ...(!nativeEndpoint ? { store: false } : {}),
               reasoning: persistent.reasoning,
               tools: [...(params.tools ?? []), { type: "clock" }],
             });
@@ -316,7 +322,13 @@ function createResponsesTransportExecutor(config: {
         const persistentClaim = persistent?.prepare({
           apiKey,
           baseUrl: model.baseUrl,
-          headers: httpHeaders,
+          headers: nativeEndpoint
+            ? httpHeaders
+            : Object.fromEntries(
+                Object.entries(httpHeaders).filter(
+                  ([name]) => name.toLowerCase() !== "x-request-id",
+                ),
+              ),
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
           missingDeadline: responsesOptions?.missingCompactedDeadline,
@@ -596,7 +608,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && nativeEndpoint) {
+          if (terminal && admitted && (nativeEndpoint || persistent)) {
             recordResponsesReasoningState(
               output,
               model,
