@@ -254,8 +254,9 @@ describe("cloud turn media boundary", () => {
       type: "message",
       message: { role: "assistant", content: [{ type: "text", text }] },
     });
-    expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantTranscriptSource).toEqual({
-      committedMessageId: terminal!.id,
+    expect(getReplyPayloadMetadata(result.payloads![0]!)).toMatchObject({
+      assistantTranscriptOwned: true,
+      assistantTranscriptSource: { committedMessageId: terminal!.id },
     });
   });
 

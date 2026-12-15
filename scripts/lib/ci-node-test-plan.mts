@@ -3417,12 +3417,12 @@ function selectHostedToolingTailDonation(
   return best;
 }
 
-function hasStorageModuleWork(group: NodeTestShardGroup): boolean {
+function hasStorageModuleWork(group: Pick<NodeTestShardGroup, "configs">): boolean {
   return group.configs.length === 1 && group.configs[0] === "test/vitest/vitest.infra.config.ts";
 }
 
-function storageModuleWorkFloor(
-  group: NodeTestShardGroup,
+export function storageModuleWorkFloor(
+  group: Pick<NodeTestShardGroup, "configs" | "includePatterns">,
   runnerBackend: string | undefined,
 ): number {
   if (runnerBackend === "github" || !hasStorageModuleWork(group)) {
@@ -4282,12 +4282,6 @@ export function createSelectedNodeTestShardBundles(
           : `changed-${timingParent}`,
         stripes: [includePatterns],
       });
-      const selectedSeconds = Math.max(
-        fallbackSeconds,
-        ...includePatterns.map(stripeFileWeight),
-        selectedTimings[timingKeys[0]!] ?? 0,
-      );
-      retainedSeconds += selectedSeconds;
       const projectedGroup = {
         ...group,
         configs: selectedConfigs,
@@ -4295,6 +4289,13 @@ export function createSelectedNodeTestShardBundles(
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
         timing_key: timingKeys[0]!,
       };
+      const selectedSeconds = Math.max(
+        fallbackSeconds,
+        ...includePatterns.map(stripeFileWeight),
+        selectedTimings[timingKeys[0]!] ?? 0,
+        storageModuleWorkFloor(projectedGroup, options.runnerBackend),
+      );
+      retainedSeconds += selectedSeconds;
       groupSeconds.set(projectedGroup, selectedSeconds);
       canonicalFamilies.set(projectedGroup, compactStripeFamily(group));
       return [projectedGroup];

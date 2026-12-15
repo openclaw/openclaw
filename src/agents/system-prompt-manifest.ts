@@ -8,6 +8,8 @@ export type SystemPromptSectionSpec = {
   readonly budgetBytes: number;
 };
 
+export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
+
 export const SYSTEM_PROMPT_SECTIONS = [
   {
     id: "identity",
@@ -281,7 +283,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (dynamicSuffix)",
     region: "dynamic",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
   },
   {
     id: "watched_sessions",

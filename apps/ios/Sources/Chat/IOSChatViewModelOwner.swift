@@ -159,6 +159,10 @@ final class IOSChatViewModelOwner {
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
             activeAgentId: appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
+            displayProfileID: { [weak appModel] in
+                guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
+                return appModel.sidebarProfileID
+            },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
