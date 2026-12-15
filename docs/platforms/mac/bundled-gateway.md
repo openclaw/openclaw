@@ -83,6 +83,17 @@ change Chrome data. For setup and troubleshooting, see
 
 ## Manual recovery
 
+**OpenClaw couldn’t repair your saved startup settings.** If you see this alert
+at startup, run `openclaw gateway status --deep` in Terminal. Use the
+[command for the affected profile](/platforms/mac/bundled-gateway#terminal-commands).
+
+- If OpenClaw can't verify the saved startup command, the app leaves the service
+  alone. Don't force a reinstall. Ask whoever set up that Gateway to check the
+  command and restore the original settings.
+- If the command matches the service this app manages for that profile, run
+  `openclaw gateway install --force`. This can restart the Gateway. Reopen
+  OpenClaw after the repair succeeds.
+
 Use **Retry setup** after a failed bundled setup. If the bundled runtime is
 missing or incompatible, reinstall OpenClaw.app. Installing a global CLI does
 not repair the app's runtime.
