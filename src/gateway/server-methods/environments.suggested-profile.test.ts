@@ -581,3 +581,14 @@ it("refuses a resolver that materializes a different provider", async () => {
     expect.objectContaining({ code: "UNAVAILABLE" }),
   );
 });
+
+it("accepts the displayed OS of a machine when the backend lists no OS choices", async () => {
+  const resolveSelection = vi.fn(() => ({ profile: suggested.profile }));
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    { ...suggested, machines: [{ id: "small", label: "small", os: "linux" }], resolveSelection },
+  ]);
+  const { options, respond } = adoptById("aws", { os: "linux", machine: "small" });
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(resolveSelection).toHaveBeenCalledWith({ os: "linux", machine: "small" });
+  expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
+});

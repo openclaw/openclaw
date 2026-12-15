@@ -75,8 +75,16 @@ function parseCrabboxProviderCatalogs(stdout: string): CrabboxCatalog[] {
           isRecord(memory) && (memory.unit === "GB" || memory.unit === "GiB")
             ? asPositiveSafeInteger(memory.value)
             : undefined;
+        const arch =
+          raw.architecture === "amd64" ? "x64" : raw.architecture === "arm64" ? "arm64" : undefined;
         return [
-          { class: machineClass, os, ...(cpu ? { cpu } : {}), ...(memoryGb ? { memoryGb } : {}) },
+          {
+            class: machineClass,
+            os,
+            ...(cpu ? { cpu } : {}),
+            ...(memoryGb ? { memoryGb } : {}),
+            ...(arch ? { arch } : {}),
+          },
         ];
       });
     });

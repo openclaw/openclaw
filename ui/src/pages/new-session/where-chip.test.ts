@@ -143,7 +143,9 @@ describe("Where chip", () => {
       },
     );
     option(container, "suggested-cloud:hetzner")?.click();
-    expect(onAdoptSuggestedProfile.mock.calls).toEqual([["hetzner", {}]]);
+    expect(onAdoptSuggestedProfile.mock.calls).toEqual([
+      ["hetzner", { os: "linux", machine: "small" }],
+    ]);
   });
 
   it("adopts with the clicked operating system when it offers one machine", async () => {

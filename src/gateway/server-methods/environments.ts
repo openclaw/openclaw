@@ -97,6 +97,7 @@ function summarizeSuggestedWorkerProfile(
 }
 
 const MAX_SUGGESTED_WORKER_PROFILES = 64;
+const NO_SUGGESTED_WORKER_PROFILES: SuggestedWorkerProfiles = { suggestedProfiles: [] };
 
 function legacySuggestedWorkerProfile<T extends { unavailableReason?: string }>(
   suggestions: readonly T[],
@@ -150,7 +151,11 @@ function resolveSuggestionSelection(
   }
   const os =
     params.os ?? (operatingSystems.find((option) => option.default) ?? operatingSystems[0])?.id;
-  if (params.os !== undefined && !operatingSystems.some((option) => option.id === params.os)) {
+  const offeredOs =
+    advertised.length > 0
+      ? operatingSystems.some((option) => option.id === params.os)
+      : (suggestion.machines ?? []).some((option) => option.os === params.os);
+  if (params.os !== undefined && !offeredOs) {
     return `${params.os} is no longer offered for this backend. Refresh and choose again.`;
   }
   if (
@@ -201,6 +206,7 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       const suggestions = await resolveSuggestedWorkerProfiles({
         config: snapshot.config,
         refresh: true,
+        ...(params.id ? { id: params.id } : {}),
       });
       authority.assertCurrent();
       const suggestion =
@@ -631,13 +637,13 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           params.includeDesktopSetup,
         );
       }
-      const profiles =
-        params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
       const isAdmin = authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, scopes).allowed;
-      const suggested =
+      const [profiles, suggested] = await Promise.all([
+        params.includeProfiles === false ? [] : listWorkerProfilesWithMachines(context),
         params.includeProfiles === false || !isAdmin
-          ? { suggestedProfiles: [] }
-          : await listSuggestedWorkerProfiles(context);
+          ? NO_SUGGESTED_WORKER_PROFILES
+          : listSuggestedWorkerProfiles(context),
+      ]);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
       const includeCurrentPreparedDetails = includePreparedDetails && isAdmin;

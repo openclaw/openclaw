@@ -21,6 +21,7 @@ const log = createSubsystemLogger("plugins");
 export async function resolveSuggestedWorkerProfiles(params: {
   config: OpenClawConfig;
   refresh?: boolean;
+  id?: string;
 }): Promise<SuggestedWorkerProfile[]> {
   const profiles = params.config.cloudWorkers?.profiles ?? {};
   const normalizedConfig = normalizePluginsConfig(params.config.plugins);
@@ -82,7 +83,11 @@ export async function resolveSuggestedWorkerProfiles(params: {
           "worker-profile-api must export discoverWorkerProfiles or discoverWorkerProfile",
         );
       });
-      const discovered = await discover({ refresh: params.refresh, profiles });
+      const discovered = await discover({
+        refresh: params.refresh,
+        profiles,
+        ...(params.id ? { id: params.id } : {}),
+      });
       for (const suggestion of discovered) {
         if (!owner.contracts?.workerProfileSuggestions?.includes(suggestion.profile.provider)) {
           throw new Error("suggested profile uses an undeclared worker provider");

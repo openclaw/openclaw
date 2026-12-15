@@ -252,13 +252,36 @@ it("retries discovery that found nothing usable, such as before sign-in", async 
   expect(await discover({ profiles: {} })).toHaveLength(3);
 });
 
-it("rechecks only backends that are not ready and never probes configured ones", async () => {
+it("rechecks not-ready backends after a pause and never probes configured ones", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
   const { discover, runCommand } = fixture();
   const profiles = { mine: { provider: "crabbox", settings: { provider: "aws" } } };
   await discover({ profiles });
   expect(doctorCalls(runCommand).toSorted()).toEqual(["daytona", "hetzner"]);
   await discover({ profiles });
+  expect(doctorCalls(runCommand)).toHaveLength(2);
+  now.mockReturnValue(1_000 + 60_000);
+  await discover({ profiles });
   expect(doctorCalls(runCommand).toSorted()).toEqual(["daytona", "daytona", "hetzner"]);
+});
+
+it("rechecks only the chosen backend when adoption refreshes discovery", async () => {
+  const { discover, runCommand } = fixture();
+  await discover({ profiles: {} });
+  const before = doctorCalls(runCommand).length;
+  const adopted = await discover({ profiles: {}, refresh: true, id: "hetzner" });
+  expect(adopted.map(({ id }) => id)).toEqual(["hetzner"]);
+  expect(doctorCalls(runCommand).slice(before)).toEqual(["hetzner"]);
+});
+
+it("reports the machine architecture for the install decision", async () => {
+  const { discover } = fixture();
+  const [aws] = await discover({ profiles: {} });
+  expect(aws?.resolveSelection?.({}).nodeRuntimeTarget).toEqual({ platform: "linux", arch: "x64" });
+  expect(aws?.resolveSelection?.({ os: "macos" }).nodeRuntimeTarget).toEqual({
+    platform: "darwin",
+    arch: "arm64",
+  });
 });
 
 it("materializes the chosen operating system and machine into the saved profile", async () => {
@@ -266,7 +289,7 @@ it("materializes the chosen operating system and machine into the saved profile"
   const aws = (await discover({ profiles: {} }))[0]!;
   expect(aws.resolveSelection?.({})).toEqual({
     profile: aws.profile,
-    nodeRuntimeTarget: { platform: "linux" },
+    nodeRuntimeTarget: { platform: "linux", arch: "x64" },
   });
   expect(aws.machines?.filter((machine) => machine.os === "macos")).toEqual([
     expect.objectContaining({ id: "mac", default: true }),
@@ -277,7 +300,7 @@ it("materializes the chosen operating system and machine into the saved profile"
       ...aws.profile,
       settings: { ...aws.profile.settings, target: "macos", class: "mac" },
     },
-    nodeRuntimeTarget: { platform: "darwin" },
+    nodeRuntimeTarget: { platform: "darwin", arch: "arm64" },
   });
   expect(() => aws.resolveSelection?.({ os: "macos", machine: "small" })).toThrow();
   expect(() => aws.resolveSelection?.({ os: "windows" })).toThrow();

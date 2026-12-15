@@ -105,6 +105,7 @@ export type CrabboxMachineShape = Readonly<{
   cpu?: number;
   memoryGb?: number;
   label?: string;
+  arch?: "x64" | "arm64";
 }>;
 
 export const CRABBOX_WORKER_PROVIDER_ID = "crabbox";
