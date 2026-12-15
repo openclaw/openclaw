@@ -25,15 +25,35 @@ import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
 
+const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
+
+export async function systemdPinRefusal(prefix: string, env: NodeJS.ProcessEnv) {
+  const location =
+    process.platform === "linux"
+      ? await readSystemdServiceCommandLocation(env).catch(ignoreNonCleanupCommandError)
+      : undefined;
+  if (location?.kind !== "command") {
+    return undefined;
+  }
+  const pinned = await findPinnedGatewayReleaseEntry(
+    location.command,
+    path.join(prefix, "releases"),
+  );
+  return pinned
+    ? refuse(
+        "service-pins-release",
+        `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
+      )
+    : undefined;
+}
+
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    try {
-      await fs.access(current);
+    if (
+      path.dirname(current) === current ||
+      (await fs.access(current).then(() => true, ignoreMissingPath))
+    ) {
       return current;
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") || path.dirname(current) === current) {
-        throw error;
-      }
     }
   }
 }
@@ -70,11 +90,6 @@ export async function preflight(params: {
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
-  const refuse = (reason: string, message: string): PreflightResult => ({
-    ok: false,
-    reason,
-    message,
-  });
   let reason = "prefix-not-writable";
   try {
     const ancestor = await existingAncestor(params.prefix);
@@ -89,23 +104,10 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    if (process.platform === "linux") {
-      reason = "service-pins-release";
-      const location = await readSystemdServiceCommandLocation(env).catch(
-        ignoreNonCleanupCommandError,
-      );
-      if (location?.kind === "command") {
-        const pinned = await findPinnedGatewayReleaseEntry(
-          location.command,
-          path.join(params.prefix, "releases"),
-        );
-        if (pinned) {
-          return refuse(
-            reason,
-            `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(params.prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
-          );
-        }
-      }
+    reason = "service-pins-release";
+    const pin = await systemdPinRefusal(params.prefix, env);
+    if (pin) {
+      return pin;
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
@@ -215,9 +217,7 @@ export async function preflight(params: {
   } catch (error) {
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
-      (hasErrnoCode(error, "EACCES") ||
-        hasErrnoCode(error, "EPERM") ||
-        hasErrnoCode(error, "EROFS"))
+      ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
     ) {
       try {
         const ancestor = await fs.realpath(await existingAncestor(params.prefix));

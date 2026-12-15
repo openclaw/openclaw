@@ -41,6 +41,7 @@ import {
   readGitPinInstallation,
   readNodeOnlyPendingTrial,
 } from "../../update/installation-identity.js";
+import { systemdPinRefusal } from "../../update/preflight.js";
 import {
   assertNoLiveSlotSibling,
   assertTrialIdle,
@@ -195,6 +196,10 @@ export async function previewUpdateCommand(params: {
               serving.selection &&
               currentGitVersion === undefined
             ) {
+              const pin = await systemdPinRefusal(prefix, previewEnv);
+              if (pin) {
+                throw new UpdatePreMutationError(pin.reason, pin.message);
+              }
               await assertNoLiveSlotSibling(serving.selection.slot, previewEnv);
             }
           }

@@ -8,10 +8,13 @@ import { writePackageDistInventory } from "../../scripts/lib/package-dist-invent
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
+import { previewUpdateCommand } from "../cli/update-cli/update-command-schema.js";
+import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import * as configMutation from "../config/mutate.js";
 import * as managedGatewayBindings from "../daemon/managed-gateway-bindings.js";
 import { mockSiblingSystemdGateway } from "../daemon/managed-gateway-sibling.test-support.js";
 import * as nodeService from "../daemon/node-service.js";
+import * as serviceLayout from "../daemon/service-layout.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
@@ -24,7 +27,9 @@ import {
   isolateGitIdentity,
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -905,11 +910,29 @@ describe("preparing the selected Git release", () => {
       await fs.writeFile(sourcePath, baseUnit);
       await fs.writeFile(dropIn, override);
       const readLocation = vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation");
-      const update = async (entry: string) => {
-        readLocation.mockResolvedValue({
-          kind: "command",
-          command: { sourcePath, programArguments: [node, entry, "gateway"] },
+      const pinCheck = vi.spyOn(serviceLayout, "findPinnedGatewayReleaseEntry");
+      vi.spyOn(managedGatewayBindings, "discoverManagedGatewayBindings").mockResolvedValue([
+        { env: process.env },
+      ]);
+      const readBinding = vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState");
+      const select = (entry: string) => {
+        const command = { sourcePath, programArguments: [node, entry, "gateway"] };
+        readLocation.mockClear().mockResolvedValue({ kind: "command", command });
+        readBinding.mockResolvedValue({
+          env: process.env,
+          installed: true,
+          loadState: { status: "loaded" },
+          running: true,
+          command,
+          runtime: {
+            status: "running",
+            systemd: { scope: "user", unit: "openclaw-gateway.service", managerUid: 1000 },
+          },
         });
+        pinCheck.mockClear();
+      };
+      const update = async (entry: string) => {
+        select(entry);
         const { runId } = await createUpdateRunAsync({ trigger: "cli" });
         const result = await prepareUpdate({
           runId,
@@ -919,7 +942,76 @@ describe("preparing the selected Git release", () => {
           sha: targetSha,
           node,
         });
-        return { result, record: await getUpdateRunAsync(runId) };
+        return {
+          result,
+          record: await getUpdateRunAsync(runId),
+          pinChecks: pinCheck.mock.calls.length,
+        };
+      };
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const staging = vi.spyOn(updateStore, "allocateStaging");
+      const preview = async (entry: string) => {
+        select(entry);
+        output.mockClear();
+        staging.mockClear();
+        await previewUpdateCommand({
+          runId: "linux-pin-preview",
+          opts: { dryRun: true, json: true },
+          updateStepTimeoutMs: 10000,
+          target: {
+            root: updater,
+            mode: "git",
+            updateInstallKind: "git",
+            switchToGit: false,
+            switchToPackage: false,
+            channel: "dev",
+            storedChannel: "dev",
+            tag: "dev",
+            explicitTag: null,
+            currentVersion: targetVersion,
+            targetVersion: null,
+            packageAlreadyCurrent: false,
+            downgradeRisk: false,
+            refuseUpdate: async () => {
+              throw new Error("Preview used execution refusal");
+            },
+            configSnapshot: createTestConfigSnapshot({}, {}, path.join(root, "openclaw.json")),
+            configReadFailure: undefined,
+            legacyConfigPlan: undefined,
+            requestedChannel: null,
+            fallbackToLatest: false,
+            packageInstallSpec: null,
+            packageInstallEnv: undefined,
+            packageInstallTarget: undefined,
+            packageTargetSchemaVersions: undefined,
+            packageRuntimeTarget: undefined,
+            managedServiceRootRedirect: null,
+            managedServiceRoot: undefined,
+            managedServiceNodeRunner: undefined,
+            packageUpdateNodeRunner: undefined,
+            devTarget: undefined,
+          },
+          prepared: {
+            shouldRestart: false,
+            installKind: "git",
+            requestedChannel: null,
+            controlPlaneUpdateSentinelMeta: null,
+            packageActivationNotes: [],
+            nodeSecurityWarning: undefined,
+          },
+          preflight: {
+            packageSchemaPreflight: { incompatible: [], indeterminate: [] },
+            preflightNotes: [],
+            preflightFailures: [],
+            service: undefined,
+            gitPin: undefined,
+            gitTargetSha: targetSha,
+            releaseVersion: undefined,
+          },
+        });
+        expect(staging).not.toHaveBeenCalled();
+        expect(output).toHaveBeenCalledOnce();
+        return { document: output.mock.calls[0]?.[0], pinChecks: pinCheck.mock.calls.length };
       };
       const blocked = await update(alias);
       expect(blocked.result).toMatchObject({ status: "failed", reason: "service-pins-release" });
@@ -939,12 +1031,46 @@ describe("preparing the selected Git release", () => {
       expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
       expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);
       expect(await fs.readFile(dropIn, "utf8")).toBe(override);
-      expect((await update(launcher)).result.status).toBe("pending");
+      const pinnedPreview = await preview(alias);
+      const launcherPreview = await preview(launcher);
+      expect(await readTrial()).toEqual(previousTrial);
+      expect(await fs.readFile(sourcePath, "utf8")).toBe(baseUnit);
+      expect(await fs.readFile(dropIn, "utf8")).toBe(override);
+      const restored = await update(launcher);
+      expect(restored.result.status).toBe("pending");
       expect(await readTrial()).toMatchObject({
         phase: "pending",
         attempts: 0,
         version: targetVersion,
       });
+      assert(blocked.result.status === "failed");
+      expect({
+        pinnedPreview: pinnedPreview.document,
+        launcherPreview: launcherPreview.document,
+        preparePinChecks: restored.pinChecks,
+        previewPinChecks: launcherPreview.pinChecks,
+      }).toMatchObject({
+        pinnedPreview: {
+          failures: [{ reason: "service-pins-release", message: blocked.result.message }],
+        },
+        launcherPreview: { dryRun: true },
+        preparePinChecks: 1,
+        previewPinChecks: 1,
+      });
+      expect(launcherPreview.document).not.toHaveProperty("failures");
+      const pending = await readTrial();
+      readLocation.mockRejectedValueOnce(new Error("manager unavailable"));
+      expect((await preview(launcher)).document).not.toHaveProperty("failures");
+      const cleanup = new CommandProcessCleanupError();
+      readLocation.mockRejectedValueOnce(cleanup);
+      await expect(preview(launcher)).rejects.toBe(cleanup);
+      readLocation.mockRejectedValueOnce(cleanup);
+      expect((await update(launcher)).result).toMatchObject({
+        status: "failed",
+        reason: "service-pins-release",
+        message: expect.stringContaining(cleanup.message),
+      });
+      expect(await readTrial()).toEqual(pending);
     },
   );
 

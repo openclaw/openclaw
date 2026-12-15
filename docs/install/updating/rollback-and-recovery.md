@@ -54,7 +54,15 @@ recipe below addresses a different installation layout and does not apply here.
 
 ## Selected service bypasses the launcher
 
-A `service-pins-release` refusal means the selected service starts a release runtime
+On Linux, preview and preparation use the same effective systemd `ExecStart` check,
+including loaded drop-ins. Its `service-pins-release` refusal names the unit, pinned
+entrypoint and absolute resident-launcher path. Follow that refusal: restore the
+launcher path in the owning unit or drop-in, preserve its runtime and Gateway
+arguments, then reload the systemd manager before retrying. OpenClaw does not edit
+the unit or drop-in. This operator-owned pin is checked once at preflight; later
+sibling identity and liveness observations remain separate.
+
+On other platforms, a `service-pins-release` refusal means the selected service starts a release runtime
 directly instead of the resident launcher. Stopping that service does not change
 its command: a stop/retry/start sequence still cannot activate a new release
 trial. The updater refuses a release change even while that service is stopped.

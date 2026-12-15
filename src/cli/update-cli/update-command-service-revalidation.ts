@@ -295,6 +295,7 @@ async function findLiveManagedGatewayConsumer(params: {
       params.assertCurrent,
     );
     if (
+      process.platform !== "linux" &&
       selectedState?.command &&
       (await findPinnedGatewayReleaseEntry(
         selectedState.command,
