@@ -638,6 +638,12 @@ it("stops live edit reads on close and refreshes both steers at the ordinary che
 it("leaves a steer uncommitted when the active run stops during a checkpoint read", async () => {
   const { session, sessionManager } = await createTestSession();
   const held = holdInitialRequest("Unexpected reply");
+  const ended = vi.fn();
+  session.subscribe((event) => {
+    if (event.type === "agent_end") {
+      ended(event.messages);
+    }
+  });
   await withHeldPrompt(session, held, async (queue) => {
     await queue("Unsent DM", {
       userTurnTranscriptRecorder: editableSteer("Unsent DM", async () => {
@@ -650,6 +656,8 @@ it("leaves a steer uncommitted when the active run stops during a checkpoint rea
   expect(
     sessionManager.buildSessionContext().messages.filter((m) => m.role === "user"),
   ).toHaveLength(1);
+  expect(ended).toHaveBeenCalledExactlyOnceWith(session.messages);
+  expect(session.messages).toContainEqual(expect.objectContaining({ stopReason: "aborted" }));
   expect(session.getSteeringMessages()).toEqual(["Unsent DM"]);
 });
 

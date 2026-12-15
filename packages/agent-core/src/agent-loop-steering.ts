@@ -28,12 +28,14 @@ export async function commitInputMessages(
     if (signal && hasInternalSteeringPreparation(message)) {
       batchStartedAt ??= performance.now();
       const finish = await prepareInternalSteeringMessage(message, signal, batchStartedAt);
-      if (signal.aborted || config.consumeQueuedMessageCancellation?.(message)) {
-        finish?.(false);
-        signal.throwIfAborted();
+      const cancelled = config.consumeQueuedMessageCancellation?.(message);
+      finish?.(!signal.aborted && !cancelled);
+      if (signal.aborted) {
+        break;
+      }
+      if (cancelled) {
         continue;
       }
-      finish?.(true);
     }
     await emit({ type: "message_start", message });
     if (config.consumeQueuedMessageCancellation?.(message)) {

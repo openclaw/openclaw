@@ -479,7 +479,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
               try {
                 const original = message.content;
                 const prepared = await userTurnTranscriptRecorder?.resolveMessage();
-                signal.throwIfAborted();
                 message.content = this.createUserMessage(
                   annotateInterSessionPromptText(refresh.edited.prompt, prepared?.provenance),
                   images,

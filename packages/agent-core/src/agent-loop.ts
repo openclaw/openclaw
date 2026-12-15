@@ -215,16 +215,12 @@ async function runLoop(
         firstTurn = false;
       }
 
-      let injectedMessage = false;
-      if (pendingMessages.length > 0) {
-        injectedMessage = await commitPendingMessages();
-        if (!injectedMessage && !hasMoreToolCalls) {
-          continue;
-        }
-      }
-
+      const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
         return newMessages;
+      }
+      if (!injectedMessage && !hasMoreToolCalls) {
+        continue;
       }
 
       if (prepareContinuation) {
