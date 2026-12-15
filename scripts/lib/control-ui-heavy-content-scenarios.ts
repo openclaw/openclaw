@@ -6,9 +6,9 @@ import type {
   MockGatewayWindow,
 } from "../../ui/src/test-helpers/control-ui-e2e-contract.ts";
 import { controlUiSessionPath } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-import { frames } from "./control-ui-interaction-navigation.ts";
 import { createHeavyContentImageSources } from "./control-ui-heavy-content-images.ts";
 import { createHeavyWindowScenarios } from "./control-ui-heavy-window-scenarios.ts";
+import { frames } from "./control-ui-interaction-navigation.ts";
 import type {
   InteractionEvidence,
   InteractionScenario,

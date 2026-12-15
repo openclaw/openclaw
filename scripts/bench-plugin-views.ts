@@ -26,6 +26,7 @@ import {
 } from "./lib/control-ui-cold-load-trace.ts";
 import { frames } from "./lib/control-ui-interaction-navigation.ts";
 import { summarizeInteractionTrace } from "./lib/control-ui-interaction-trace.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 import {
   createClawRouterFixture,
   createKnowledgeFixture,
@@ -42,7 +43,6 @@ import {
   remainingPluginReady,
 } from "./lib/plugin-view-benchmark-flows.ts";
 import { runPluginViewLeakCheck } from "./lib/plugin-view-leak-check.ts";
-import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {

@@ -12,7 +12,7 @@ describe("summarizeBenchmarkDistribution", () => {
     },
     {
       samples: [],
-      expected: { median: NaN, p95: undefined, min: undefined, max: undefined },
+      expected: { median: Number.NaN, p95: undefined, min: undefined, max: undefined },
     },
   ])("summarizes $samples without reordering them", ({ samples, expected }) => {
     const original = [...samples];
