@@ -139,6 +139,12 @@ export function createRealtimeCallPlayback(params: {
         finish();
       }
     };
+    const armPlaybackFallback = () => {
+      if (pending?.playbackMark && pending.checkIn?.audible) {
+        clearTimeout(deadline);
+        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
+      }
+    };
     const completePlayback = (definitive: boolean) => {
       const current = pending;
       if (
@@ -164,10 +170,7 @@ export function createRealtimeCallPlayback(params: {
         finish();
       });
       audioPacer.sendMark(markName);
-      if (current.checkIn.audible) {
-        clearTimeout(deadline);
-        deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
-      }
+      armPlaybackFallback();
     };
     return {
       isActive: () => Boolean(pending),
@@ -220,8 +223,9 @@ export function createRealtimeCallPlayback(params: {
         if (!pending) {
           return;
         }
-        if (pending.checkIn) {
+        if (pending.checkIn && !pending.checkIn.audible) {
           pending.checkIn.audible = true;
+          armPlaybackFallback();
         }
         if (!waitsForResponse()) {
           const current = pending;

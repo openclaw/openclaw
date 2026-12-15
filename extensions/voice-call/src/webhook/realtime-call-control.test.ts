@@ -267,12 +267,16 @@ it("gives the caller a full reply window when check-in audio arrives just before
   await expectReplyWindow(endCall);
   expect(triggerGreeting).toHaveBeenCalledOnce();
 });
-it.each(["carrier mark", "provider completion"] as const)(
+it.each(["carrier mark", "mark after leading silence", "provider completion"] as const)(
   "bounds a missing %s without consuming the reply window",
   async (missing) => {
     const { request, ws, endCall, receivedAudio } = await startCheckIn();
-    request.onAudio(modelAudio(3_000));
-    if (missing === "carrier mark") {
+    const audio = modelAudio(3_000);
+    if (missing === "mark after leading silence") {
+      audio.fill(0xff, 0, 1_600);
+    }
+    request.onAudio(audio);
+    if (missing !== "provider completion") {
       request.onResponseDone?.({ status: "completed" });
     }
     await vi.advanceTimersByTimeAsync(3_999);
