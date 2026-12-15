@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type FileAttachmentOutcome,
+  isSkippedFileOutcome,
   renderFileAttachmentOutcome,
 } from "./file-attachment-outcomes.js";
 
@@ -77,5 +78,27 @@ describe("renderFileAttachmentOutcome", () => {
       renderFileAttachmentOutcome(outcome, { selfServeLocalPath });
     expect(stagedPath("media/inbound/report.doc")).toContain("media/inbound/report.doc");
     expect(stagedPath("media/inbound/../secrets.txt")).toBe(unsupportedWord);
+  });
+
+  it("renders too-large outcomes with exact limits and marks them skipped", () => {
+    expect(isSkippedFileOutcome({ kind: "too-large", limitBytes: 1024 * 1024 })).toBe(true);
+    expect(renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 1024 * 1024 })).toBe(
+      "[Attachment too large for inline extraction (inline limit 1 MiB)]",
+    );
+    expect(renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 1536 * 1024 })).toBe(
+      "[Attachment too large for inline extraction (inline limit 1536 KiB)]",
+    );
+    expect(renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 512 * 1024 })).toBe(
+      "[Attachment too large for inline extraction (inline limit 512 KiB)]",
+    );
+    expect(renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 5_000_000 })).toBe(
+      "[Attachment too large for inline extraction (inline limit 5000000 bytes)]",
+    );
+    expect(renderFileAttachmentOutcome({ kind: "too-large", limitBytes: 500 })).toBe(
+      "[Attachment too large for inline extraction (inline limit 500 bytes)]",
+    );
+    expect(renderFileAttachmentOutcome({ kind: "too-large" })).toBe(
+      "[Attachment too large for inline extraction]",
+    );
   });
 });
