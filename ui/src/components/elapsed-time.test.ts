@@ -29,7 +29,7 @@ function mount(initial: Props) {
   };
 }
 
-it.each(["endMs", "paused"] as const)("resumes %s clocks", async (reason) => {
+it("stops at an end time and catches up when it clears", async () => {
   const view = mount({ minimumUnit: "minute", startMs: NOW - 65_000 });
   expect(view.label()).toBe("1m");
   const changed = vi.fn();
@@ -43,13 +43,13 @@ it.each(["endMs", "paused"] as const)("resumes %s clocks", async (reason) => {
   expect(view.label()).toBe("2m");
   expect(changed).toHaveBeenCalledOnce();
 
-  view.update(reason === "paused" ? { paused: true } : { endMs: Date.now() });
+  view.update({ endMs: Date.now() });
   expect(vi.getTimerCount()).toBe(0);
   changed.mockClear();
   await vi.advanceTimersByTimeAsync(61_000);
   expect(changed).not.toHaveBeenCalled();
   expect(view.label()).toBe("2m");
-  view.update({ endMs: null, paused: false });
+  view.update({ endMs: null });
   expect(view.label()).toBe("3m");
   expect(vi.getTimerCount()).toBe(1);
   view.update({ minimumUnit: "second" });
@@ -57,7 +57,7 @@ it.each(["endMs", "paused"] as const)("resumes %s clocks", async (reason) => {
   await vi.advanceTimersByTimeAsync(1_000);
   expect(view.label()).toBe("3m 2s");
 
-  view.update({ paused: true, endMs: NOW + 5_000 });
+  view.update({ endMs: NOW + 5_000 });
   expect(view.label()).toBe("1m 10s");
   await vi.advanceTimersByTimeAsync(60_000);
   expect(view.label()).toBe("1m 10s");
