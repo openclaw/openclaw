@@ -663,7 +663,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     const lifecycle = opts?.turnAdoptionLifecycle;
     const read = lifecycle?.readQueuedEdit;
     const readEditedBodies =
-      lifecycle?.admission === "exclusive" && read && !isRoomEvent && !isBareSessionReset
+      lifecycle?.admission === "exclusive" &&
+      read &&
+      inboundEventKind !== "room_event" &&
+      !isBareSessionReset
         ? async () => {
             const latest = await read();
             if (latest === undefined) {

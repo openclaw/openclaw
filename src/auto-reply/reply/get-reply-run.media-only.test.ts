@@ -859,7 +859,6 @@ describe("runPreparedReply media-only handling", () => {
     async (source) => {
       const sessionEntry: SessionEntry = {
         sessionId: "session-thinking",
-        sessionFile: "/tmp/session-thinking.jsonl",
         thinkingLevel: "high",
         updatedAt: 1,
       };
@@ -1031,58 +1030,65 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it.each([
-    ["", "A new caption"],
-    ["An old caption", ""],
-  ])("refreshes a queued Telegram photo caption from '%s' to '%s'", async (initial, latest) => {
-    resetFollowupTurnTestState();
-    const key = "agent:default:telegram:direct:123";
-    const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
-    let caption = initial;
-    await runPrepared({
-      ...turn(initial, {
-        ...createProviderSurface("telegram"),
-        ChatType: "direct",
-        RawBody: initial,
-        media,
-      }),
-      sessionKey: key,
-      opts: {
-        turnAdoptionLifecycle: {
-          admission: "exclusive",
-          readQueuedEdit: async () => caption,
-          onAdopted: () => {},
+    ["", "A new caption", ""],
+    ["An old caption", "", ""],
+    ["See https://example.com/page", "Explain https://example.com/page", "Prepared page"],
+  ])(
+    "refreshes a queued Telegram photo caption from '%s' to '%s'",
+    async (initial, latest, page) => {
+      resetFollowupTurnTestState();
+      const key = "agent:default:telegram:direct:123";
+      const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
+      let caption = initial;
+      const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
+      await runPrepared({
+        ...turn(withPage(initial), {
+          ...createProviderSurface("telegram"),
+          ChatType: "direct",
+          RawBody: initial,
+          LinkUnderstanding: page ? [page] : undefined,
+          media,
+        }),
+        selectPreparedLinks: page ? () => page : undefined,
+        sessionKey: key,
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            readQueuedEdit: async () => caption,
+            onAdopted: () => {},
+          },
         },
-      },
-    });
-    const { followupRun } = requireRunReplyAgentCall();
-    await replaceSessionEntry(
-      { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
-      { sessionId: followupRun.run.sessionId, updatedAt: 1 },
-    );
-    expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
-    caption = latest;
-    let failure: unknown;
-    scheduleFollowupDrain(key, async (queued) => {
-      try {
-        await executeQueuedFollowupTurnForTest(queued, { runId: "photo", admit: true });
-      } catch (error) {
-        failure = error;
-      }
-    });
-    await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
-    expect(failure).toBeUndefined();
-    const expected = latest || "[User sent media without caption]";
-    expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        commandBody: expect.stringContaining(expected),
-        transcriptCommandBody: expect.stringContaining(expected),
-      }),
-    );
-    expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
-      content: latest,
-      __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
-    });
-  });
+      });
+      const { followupRun } = requireRunReplyAgentCall();
+      await replaceSessionEntry(
+        { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+        { sessionId: followupRun.run.sessionId, updatedAt: 1 },
+      );
+      expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
+      caption = latest;
+      let failure: unknown;
+      scheduleFollowupDrain(key, async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, { runId: "photo", admit: true });
+        } catch (error) {
+          failure = error;
+        }
+      });
+      await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
+      expect(failure).toBeUndefined();
+      const expected = withPage(latest) || "[User sent media without caption]";
+      expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: expect.stringContaining(expected),
+          transcriptCommandBody: expect.stringContaining(expected),
+        }),
+      );
+      expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
+        content: withPage(latest),
+        __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
+      });
+    },
+  );
 
   it("uses the thread starter when history is absent", async () => {
     const params = baseParams({ isNewSession: false });
