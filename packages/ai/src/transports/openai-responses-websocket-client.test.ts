@@ -247,6 +247,7 @@ async function run(
   context: Context,
   overrides: NonNullable<Parameters<ReturnType<typeof createStreamFn>>[2]> & {
     model?: Model<"openai-responses">;
+    reasoningEffort?: "low" | "medium" | "high";
     observations?: ResponsesPromptObservation[];
     acceptanceObserver?: (acceptance: ProviderAcceptance) => void;
   } = {},
@@ -515,6 +516,40 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       previous_response_id: "resp_tool",
       input: [{ type: "function_call_output", call_id: "call_read", output: "file contents" }],
     });
+  });
+
+  it("keeps restored effort controls on SSE when the socket closes before dispatch", async () => {
+    const selected = { ...model, id: "gpt-6-astra" };
+    transport.responseBatches.push(
+      reply("resp_first", "first answer"),
+      reply("resp_second", "second answer"),
+    );
+    const messages: Context["messages"] = [user("first", 1)];
+    messages.push(await run(history(...messages), { model: selected }), user("second", 2));
+    messages.push(
+      await run(history(...messages), { model: selected, reasoningEffort: "high" }),
+      user("third", 3),
+    );
+    cleanupSessionResources();
+    transport.handshakeMessages.push({ type: "close", code: 1006 });
+    transport.sdkOutcomes.push(sdkCompletion("resp_fallback"));
+    const answer = await run(history(...messages), { model: selected, reasoningEffort: "medium" });
+    expect(answer.stopReason).toBe("stop");
+    expectCounts(2, 1);
+    expect(transport.sdkRequests[0]).toMatchObject({
+      stream: true,
+      reasoning: { effort: "low" },
+      input: [
+        { role: "user" },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "high" } },
+        { role: "user" },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "medium" } },
+        { role: "user" },
+      ],
+    });
+    expect(transport.sdkRequests[0]).not.toHaveProperty("previous_response_id");
   });
 
   it("awaits the SSE response hook before start after a WebSocket fallback", async () => {

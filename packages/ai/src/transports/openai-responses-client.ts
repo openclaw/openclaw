@@ -409,7 +409,9 @@ function createResponsesTransportExecutor(config: {
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
             continuationClaim?.request ??
-            params) as typeof params,
+            (websocketMode && fullHistory
+              ? { ...params, ...fullHistory }
+              : params)) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
