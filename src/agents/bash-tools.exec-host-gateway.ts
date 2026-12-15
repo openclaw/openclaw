@@ -910,7 +910,12 @@ export async function processGatewayAllowlist(
           : {}),
       });
 
-    if (unavailableReason === null && params.approvalFollowupMode === undefined) {
+    if (
+      params.approvalFollowupMode === undefined &&
+      (unavailableReason === null ||
+        (unavailableReason === "initiating-platform-unsupported" &&
+          (approvalRoute.hasAlternateDeliveryRoute || typeof preResolvedDecision === "string")))
+    ) {
       const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
         if (params.runId) {
           emitAgentEvent({

@@ -122,6 +122,7 @@ const subagentRetainedPayloadPaths = [
   "$.completion.resultText",
   "$.completion.fallbackResultText",
   "$.completion.terminalReply",
+  "$.lateExecCompletion.pendingMessage",
   "$.delivery.payload",
   "$.delivery.lastError",
   "$.execution.outcome.error",
