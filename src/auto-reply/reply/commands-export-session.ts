@@ -194,10 +194,10 @@ export async function buildExportSessionReply(params: HandleCommandsParams): Pro
 
   const replacements: Array<[string, string]> = [
     ["CSS", templateCss],
-    ["SESSION_DATA", sessionDataBase64],
     ["MARKED_JS", markedJs],
     ["HIGHLIGHT_JS", hljsJs],
     ["JS", templateJs],
+    ["SESSION_DATA", sessionDataBase64],
   ];
   const html = replacements.reduce((currentHtml, [name, value]) => {
     let replaced = false;
