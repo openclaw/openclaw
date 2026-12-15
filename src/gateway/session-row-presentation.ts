@@ -684,17 +684,25 @@ export function prepareProjectedSessionPresentation(
             )
         : undefined;
     const route = parent?.entry.$backgroundTurn;
+    const attached = record.entry.$backgroundTurn;
     const movedRunId =
-      parent &&
-      route &&
-      route.endedAt === undefined &&
-      route.sourceId === parent.entry.sessionId &&
-      route.key === record.key &&
-      route.sessionId === record.entry.sessionId &&
-      route.lifecycleRevision === record.entry.lifecycleRevision &&
-      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
-        ? route.runId
-        : undefined;
+      attached && attached.sourceId === record.entry.sessionId && attached.endedAt === undefined
+        ? attached.runId
+        : parent &&
+            route &&
+            route.endedAt === undefined &&
+            route.sourceId === parent.entry.sessionId &&
+            route.key === record.key &&
+            route.sessionId === record.entry.sessionId &&
+            route.lifecycleRevision === record.entry.lifecycleRevision &&
+            canReadLinkedEntry(
+              parent.key,
+              parent.entry,
+              parent.agentId,
+              parent.storeTarget.storePath,
+            )
+          ? route.runId
+          : undefined;
     recipientFacts[12] = movedRunId;
     recipientFacts.length = 13;
     const variants = signature === undefined ? undefined : views?.get(signature);

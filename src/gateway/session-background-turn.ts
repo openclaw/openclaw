@@ -1,15 +1,21 @@
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
+import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
-import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getAgentRunContext, hasLiveAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  hasLiveAgentRunContext,
+  listAgentRunsForSession,
+} from "../infra/agent-run-registry.js";
 import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
+import type { ChatRunState } from "./server-chat-state.js";
 import type { CreatedGatewaySession } from "./session-create-service.types.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 
 export type BackgroundTurn = {
+  executionRunId?: string;
   runId: string;
   skillName: string;
   sessionKey: string;
@@ -26,21 +32,35 @@ export function findBackgroundableTurn(
   requestedKey: string,
   runId: string,
   sessionId?: string,
+  chatRuns?: ChatRunState,
 ): BackgroundTurn | undefined {
   const sessionKey = resolveSessionStoreKey({ cfg, sessionKey: requestedKey });
-  const run = getAgentRunContext(runId);
+  const executionRunId = chatRuns
+    ? (listAgentRunsForSession({ sessionKey, anySessionId: true }).find(({ runId: id }) => {
+        const link = chatRuns.registry.peek(id);
+        return link?.sessionKey === sessionKey && link.clientRunId === runId;
+      })?.runId ?? runId)
+    : runId;
+  const run = getAgentRunContext(executionRunId);
   if (
     run?.sessionKey !== sessionKey ||
     (sessionId &&
       run.sessionId &&
       !isSameSessionOccurrence({ sessionId }, { sessionId: run.sessionId })) ||
-    !hasLiveAgentRunContext(runId) ||
-    getSubagentRunByRunId(runId)
+    !hasLiveAgentRunContext(executionRunId) ||
+    getSubagentRunByRunId(executionRunId)
   ) {
     return undefined;
   }
-  const skill = readRunWorkflowSkill(runId);
-  return skill ? { runId, skillName: skill.name, sessionKey } : undefined;
+  const skill = readRunWorkflowSkill(executionRunId);
+  return skill
+    ? {
+        runId,
+        ...(executionRunId !== runId ? { executionRunId } : {}),
+        skillName: skill.name,
+        sessionKey,
+      }
+    : undefined;
 }
 
 export async function bindWorkflowResult(params: {
@@ -48,6 +68,7 @@ export async function bindWorkflowResult(params: {
   cfg: OpenClawConfig;
   copy: CreatedGatewaySession;
   assertCurrent: () => void;
+  chatRuns?: ChatRunState;
 }) {
   const { turn, cfg, copy, assertCurrent } = params;
   const origin = copy.entry.forkSource;
@@ -56,7 +77,14 @@ export async function bindWorkflowResult(params: {
   }
   const assertLive = () => {
     assertCurrent();
-    if (!findBackgroundableTurn(cfg, turn.sessionKey, turn.runId, origin.sessionId)) {
+    const live = findBackgroundableTurn(
+      cfg,
+      turn.sessionKey,
+      turn.runId,
+      origin.sessionId,
+      params.chatRuns,
+    );
+    if (!live || live.executionRunId !== turn.executionRunId) {
       throw new Error("The workflow is no longer running.");
     }
   };
@@ -87,6 +115,7 @@ export async function bindWorkflowResult(params: {
         runId: turn.runId,
         sourceId: source.sessionId,
         skillName: turn.skillName,
+        executionRunId: turn.executionRunId,
         key: copy.key,
         sessionId: target.sessionId,
         lifecycleRevision: target.lifecycleRevision,
@@ -103,30 +132,68 @@ export async function saveWorkflowResult(
   destination: NonNullable<SessionEntry["$backgroundTurn"]>,
   agentId: string,
   storePath: string,
-  result: string | { interrupted: string },
+  result: string | { interrupted: string } | { notice: string },
   assertCurrent?: () => void,
+  sourceKey?: string,
 ) {
-  const { appendAssistantMessageToSessionTranscript } =
-    await import("../config/sessions/transcript.runtime.js");
+  const { commitBackgroundResultToSession } =
+    await import("../sessions/background-session-result.js");
   const target = {
+    config: getRuntimeConfig(),
     sessionKey: destination.key,
     agentId,
-    storePath,
-    ...sessionEntryViewPrecondition(destination),
+    expectedTarget: {
+      storePath,
+      sessionId: destination.sessionId,
+      lifecycleRevision: destination.lifecycleRevision,
+    },
     idempotencyKey: "workflow-result:" + destination.runId,
     assertCurrent,
   };
-  const saved = await appendAssistantMessageToSessionTranscript({
+  let text =
+    typeof result === "string"
+      ? result
+      : "interrupted" in result
+        ? result.interrupted
+        : result.notice;
+  if (sourceKey && typeof result === "string" && text.endsWith("…")) {
+    const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
+    const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
+    const { readTranscriptEventMessage } =
+      await import("../config/sessions/session-accessor.sqlite-read.js");
+    const source = await findTranscriptEvent(
+      { agentId, storePath, sessionKey: sourceKey, sessionId: destination.sourceId },
+      { kind: "visible-final", runId: destination.executionRunId ?? destination.runId },
+      undefined,
+      "background-result",
+    );
+    const full = source && extractStoredAssistantText(readTranscriptEventMessage(source.event));
+    if (full?.startsWith(text.slice(0, -1).trimEnd())) {
+      text = full;
+    }
+  }
+  const saved = await commitBackgroundResultToSession({
     ...target,
+    text,
+    ...(sourceKey ? { provenance: { kind: "session" as const, sessionKey: sourceKey } } : {}),
     ...(typeof result === "string"
-      ? { text: result }
-      : { text: result.interrupted, stopReason: "aborted" as const }),
-  }).catch(() => undefined);
-  if (saved?.ok || saved?.code) {
+      ? {}
+      : {
+          displayOnly: true as const,
+          ...("interrupted" in result ? { stopReason: "aborted" as const } : {}),
+        }),
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.name === "TranscriptTurnAdmissionConflictError") {
+      throw error;
+    }
+    return undefined;
+  });
+  if (saved) {
     return saved;
   }
-  return appendAssistantMessageToSessionTranscript({
+  return commitBackgroundResultToSession({
     ...target,
+    displayOnly: true,
     text: "The workflow finished. Check the original chat for its outcome.",
   });
 }

@@ -285,7 +285,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           "backgroundRunId requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
         );
       }
-      backgroundTurn = findBackgroundableTurn(cfg, parentSessionKey, p.backgroundRunId);
+      backgroundTurn = findBackgroundableTurn(
+        cfg,
+        parentSessionKey,
+        p.backgroundRunId,
+        undefined,
+        context.chatRunState,
+      );
       if (!backgroundTurn) {
         return respondError(
           respond,
@@ -601,7 +607,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
-      movedRunId: backgroundTurn?.runId,
+      movedRunId: backgroundTurn?.executionRunId ?? backgroundTurn?.runId,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,
@@ -691,6 +697,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         if (backgroundTurn) {
           attachedRunId = await bindWorkflowResult({
             turn: backgroundTurn,
+            chatRuns: context.chatRunState,
             cfg,
             copy: session,
             assertCurrent: assertSessionCreateCurrent,

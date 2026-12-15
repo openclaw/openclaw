@@ -42,6 +42,8 @@ export async function commitBackgroundResultToSession(params: {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  expectedTarget?: { storePath: string; sessionId: string; lifecycleRevision?: string };
+  stopReason?: "stop" | "aborted";
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -89,6 +91,15 @@ export async function commitBackgroundResultToSession(params: {
           if (!current?.sessionId) {
             return { ok: false, reason: `session deleted for sessionKey: ${sessionKey}` };
           }
+          const expected = params.expectedTarget;
+          if (
+            expected &&
+            (expected.storePath !== storePath ||
+              current.sessionId !== expected.sessionId ||
+              current.lifecycleRevision !== expected.lifecycleRevision)
+          ) {
+            return { ok: false, reason: "background result destination changed" };
+          }
           const sessionId = current.sessionId;
           const unavailable = resolveSessionWorkStartError(sessionKey, current, {
             expectedSessionId: sessionId,
@@ -125,7 +136,7 @@ export async function commitBackgroundResultToSession(params: {
             provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
             model: AUTOMATION_RESULT_MODEL,
             usage: makeZeroUsageSnapshot(),
-            stopReason: "stop",
+            stopReason: params.stopReason ?? "stop",
             timestamp: Date.now(),
             idempotencyKey,
             ...(params.displayOnly

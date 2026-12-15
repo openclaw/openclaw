@@ -17,6 +17,7 @@ import { buildSkillSnapshot } from "../skills/loading/workspace-skill-prompt.js"
 import { syncWorkspaceSkills } from "../skills/loading/workspace-skill-sync.runtime.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { writeWorkspaceSkills } from "../skills/test-support/e2e-test-helpers.js";
+import { createChatRunState } from "./server-chat-state.js";
 import { findBackgroundableTurn } from "./session-background-turn.js";
 
 const fixture = useLoadingFixture("background-turn-");
@@ -109,6 +110,15 @@ describe("findBackgroundableTurn", () => {
     });
     expect(findBackgroundableTurn({}, "dashboard:a", "finished-run")).toBeUndefined();
     expect(findBackgroundableTurn({}, "dashboard:a", "run-workflow")?.runId).toBe("run-workflow");
+    const runs = createChatRunState();
+    runs.registry.add("run-workflow", {
+      sessionKey: "agent:main:dashboard:a",
+      clientRunId: "queued",
+    });
+    expect(findBackgroundableTurn({}, "dashboard:a", "queued", undefined, runs)).toMatchObject({
+      runId: "queued",
+      executionRunId: "run-workflow",
+    });
     seedSubagentRunForReadTest({
       runId: "run-workflow",
       childSessionKey: "agent:main:dashboard:a",

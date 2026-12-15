@@ -282,7 +282,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     persisted &&
     persisted.sessionId === route.sourceId &&
     route.endedAt !== undefined &&
-    (route.runId === params.event.runId ||
+    ((route.executionRunId ?? route.runId) === params.event.runId ||
       route.runId === (params.clientRunId ?? params.event.clientRunId))
   ) {
     const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
@@ -293,7 +293,12 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         ? { interrupted: route.skillName }
         : persisted.status === "done" && reply?.disposition === "visible"
           ? reply.text
-          : undefined;
+          : persisted.status === "failed" || persisted.status === "timeout"
+            ? {
+                notice:
+                  "The background workflow couldn’t finish. Check the original chat for details.",
+              }
+            : undefined;
     if (result) {
       try {
         const { saveWorkflowResult } = await import("./session-background-turn.js");
@@ -303,6 +308,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           sessionEntry.storePath,
           result,
           params.assertCommitAllowed,
+          sessionEntry.canonicalKey,
         );
         if (!saved.ok) {
           logWarn("The workflow finished but its copy could not receive the result.");

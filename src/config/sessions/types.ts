@@ -490,6 +490,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   publicShare?: { id: string; sessionId: string; createdAt: number };
   $backgroundTurn?: {
     runId: string;
+    executionRunId?: string;
     skillName?: string;
     sourceId: string;
     key: string;

@@ -137,7 +137,8 @@ export function observeMovedTurn(
     publish();
     void retryChatHistoryRead({
       method: "chat.history",
-      controller,
+      controller: new AbortController(),
+      signal: controller.signal,
       isCurrent: () => Boolean(active()),
       request: (signal) =>
         client.request<ChatHistoryResult>(
