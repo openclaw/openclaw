@@ -76,6 +76,14 @@ must pass. This adds one checkout/setup while removing the serial dependency
 between the two groups. Non-TypeScript guards and hourly/manual/release commands
 retain their existing execution owners.
 
+Canonical PRs with CI test-planner changes and root test files can select their
+compiler graphs without dropping the full guard checks required by tooling
+changes. Selection includes every compiler graph that consumes a changed file.
+Declaration, configuration, other script, missing-file and incomplete-inventory
+inputs retain full type checks. This tooling optimization is disabled when full
+extension lint is forced. Hourly, manual and release validation keep their
+existing coverage.
+
 Kysely guardrails run in the parallel source-check row when TypeScript under `src/`,
 `extensions/`, or `packages/` changes. Two raw-SQL boundary violations reached
 main after the deferral.
