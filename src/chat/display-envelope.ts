@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { extractInboundSenderLabel } from "../auto-reply/reply/strip-inbound-meta.js";
 import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { mapChatDisplayMessages } from "./display-map.js";
 import { projectChatWorkContextForDisplay } from "./work-context.js";
 
@@ -84,6 +85,14 @@ export function stripEnvelopeFromMessage(message: unknown): unknown {
     }
   }
 
+  const displayContent = entry[ASSISTANT_DISPLAY_CONTENT_FIELD];
+  if (role === "assistant" && Array.isArray(displayContent)) {
+    const stripped = stripEnvelopeFromContentWithRole(displayContent, role);
+    if (stripped !== displayContent) {
+      next ??= { ...entry };
+      next[ASSISTANT_DISPLAY_CONTENT_FIELD] = stripped;
+    }
+  }
   return next ?? projected;
 }
 

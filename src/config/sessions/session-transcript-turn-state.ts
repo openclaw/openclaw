@@ -143,7 +143,7 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
           (candidate) =>
             !isSilentAssistantTranscriptMessage(candidate) &&
             !isHeartbeatOkResponse(
-              prepareAssistantHistoryMessage(candidate) as { role: string; content?: unknown },
+              prepareTranscriptActivityDisplay(candidate) as { role: string; content?: unknown },
             ),
         );
     }

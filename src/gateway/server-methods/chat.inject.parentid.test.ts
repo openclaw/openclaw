@@ -155,8 +155,8 @@ it("ends a stopped partial's model content with the interruption tag, never empt
 
 it.each([
   ["counts a display-only attachment as unread activity", undefined],
-  ["keeps a bare heartbeat out of unread activity", "HEARTBEAT_OK"],
   ["keeps a prepared heartbeat out of unread activity", "NO_REPLY\nHEARTBEAT_OK\nNO_REPLY"],
+  ["hides a timestamped heartbeat", "[Tue 2026-12-15 10:00 UTC] HEARTBEAT_OK ack"],
 ])("%s", (_label, heartbeat) =>
   withOpenClawTestState(
     {
