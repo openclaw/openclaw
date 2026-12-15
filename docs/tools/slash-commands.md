@@ -107,6 +107,9 @@ Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
 The original topic keeps its session; future replies in the new topic use the
 copied session. The new topic has the same supergroup audience.
 
+A fork of a group or channel session keeps that room's tool policy, including
+for scheduled runs it creates, and so do forks of that fork.
+
 The new topic starts with a literal recap of the last three available visible
 text messages. This recap is not the context limit: the session fork inherits the
 existing conversation snapshot. Hidden reasoning and tool output are not posted.

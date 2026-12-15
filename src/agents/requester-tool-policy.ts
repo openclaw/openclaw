@@ -1,9 +1,15 @@
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
+import {
+  readSessionConversationScope,
+  resolveSessionKeyConversationScope,
+} from "../sessions/session-conversation-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -28,6 +34,7 @@ import { resolveRequesterStoreKey } from "./subagents/announce/subagent-requeste
 import {
   isSubagentEnvelopeSession,
   resolvePersistedSubagentToolPolicyEnvelope,
+  resolveSessionCapabilityEntry,
   resolveSubagentCapabilityStore,
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
@@ -106,6 +113,7 @@ type RequesterToolPolicyParams = {
   groupPolicySessionKey?: string;
   requireConfiguredGroupAccount?: boolean;
   conversationPolicy?: SandboxToolPolicy;
+  conversationScope?: SessionConversationScope;
 };
 
 function policyFromEnvelope(
@@ -345,8 +353,44 @@ export function resolveRequesterConversationToolPolicy(
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
+          conversationScope: params.conversationScope,
         }))
   );
+}
+
+// Only sessions created as forks (channel /fork, app fork, spawn fork) record a room.
+const FORK_SESSION_PREFIXES = ["fork:", "dashboard:"];
+
+/**
+ * The room a forked session recorded, for a turn that names no group itself (scheduled runs):
+ * the fork then runs under the same room policy as the room's own session.
+ */
+function readRecordedConversationScope(
+  params: RequesterToolPolicyParams,
+): SessionConversationScope | undefined {
+  const requester = params.requesterOrigin ?? params;
+  const sessionKey =
+    params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey;
+  const rest = sessionKey ? parseAgentSessionKey(sessionKey)?.rest : undefined;
+  if (
+    !sessionKey ||
+    !rest ||
+    params.requesterOrigin?.groupId ||
+    normalizeChatType(requester.chatType) === "direct" ||
+    resolveSessionKeyConversationScope(sessionKey) ||
+    !(isSubagentSessionKey(sessionKey) || FORK_SESSION_PREFIXES.some((p) => rest.startsWith(p)))
+  ) {
+    return undefined;
+  }
+  const entry =
+    params.preparedSessionEntry?.sessionKey === sessionKey
+      ? params.preparedSessionEntry.entry
+      : resolveSessionCapabilityEntry({
+          sessionKey,
+          cfg: params.config,
+          store: params.preparedSessionCapabilityStore,
+        });
+  return readSessionConversationScope(entry?.conversationScope);
 }
 
 export function hasVerifiedRequesterCompletionHandoff(
@@ -396,7 +440,10 @@ export function resolveRequesterToolPolicies(
     senderPolicyMode === "always" ||
     (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
   const groupPolicy = resolveCurrentRequesterPolicy
-    ? resolveRequesterConversationToolPolicy(params)
+    ? resolveRequesterConversationToolPolicy({
+        ...params,
+        conversationScope: params.conversationScope ?? readRecordedConversationScope(params),
+      })
     : undefined;
   const senderPolicy =
     resolveCurrentRequesterPolicy && shouldResolveSenderPolicy

@@ -229,6 +229,10 @@ The latest recap survives restart and archival. Deleting the session removes it;
 
 A child-placement scheduled run stores one optional, private `scheduledMemoryParent` object in its `:run:` row's existing `session_nodes.entry_json`. It records the parent session the occurrence was admitted against (key, session ID, lifecycle revision) and the occurrence's admitted owner bit, so sessions the run spawns resolve memory through that parent. Only cron run preparation writes it; it adds no SQL table, column, or schema-version change. See [scheduled run parent receipts](/reference/database-schemas/storage-changes#scheduled-run-parent-receipts) for its writer, lifetime, and upgrade and downgrade behavior.
 
+### Fork conversation scope
+
+A session forked from a channel group or channel session stores one optional, private `conversationScope` object (`channel`, `kind`, `id`) in its existing `session_nodes.entry_json`, written once when the fork is created. Scheduled runs owned by the fork use it to apply the room's tool policy. It adds no SQL table, column, or schema-version change. See [fork conversation scope](/reference/database-schemas/storage-changes#fork-conversation-scope) for its writer, lifetime, and upgrade and downgrade behavior.
+
 ### User-turn model prompt projections
 
 Stored user messages may include the optional private field

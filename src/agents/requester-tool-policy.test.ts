@@ -405,6 +405,30 @@ describe("resolveRequesterToolPolicies", () => {
     ).toBe(false);
   });
 
+  it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {
+    const room = { channel: "telegram", kind: "group" as const, id: "dev" };
+    await writeSession("agent:main:fork:room", { conversationScope: room });
+    await writeSession("agent:main:fork:of-fork", { conversationScope: room });
+    await writeSession("agent:main:fork:before-upgrade", {});
+    const cfg = config({
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+    });
+    const scheduled = (ownerSessionKey: string) =>
+      resolvePolicy({
+        config: cfg,
+        sessionKey: "agent:main:cron:job",
+        groupPolicySessionKey: ownerSessionKey,
+        senderPolicyMode: "never",
+      });
+
+    expect((await scheduled("agent:main:telegram:group:dev")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:room")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:fork:of-fork")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
+  });
+
   it("does not re-resolve group sender policy for a verified child", async () => {
     const parentSessionKey = "agent:main:telegram:group:dev";
     const childSessionKey = "agent:main:subagent:group-child";

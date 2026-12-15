@@ -3562,3 +3562,28 @@ one), and the occurrence's admitted owner bit.
   check. Sessions spawned by the older Gateway behave as before this change.
 
 There is no SQL migration, table, column, index, or schema-version change.
+
+## Fork conversation scope
+
+A session forked from a channel group or channel session (channel `/fork`, a
+Control UI fork, or a fork of such a fork) records the room it belongs to in one
+optional, private `conversationScope` object in its existing
+`session_nodes.entry_json`: `{ channel, kind: "group" | "channel", id }`. It is
+room identity only, never a sender, account, or resolved permission. Turns
+without an inbound message, such as scheduled runs the fork owns, read it to
+apply the room's tool policy, the same way the room's own session applies it
+from its key.
+
+- **Writer:** only `sessions.create` when it creates a new fork entry, once.
+  The value comes from the room the parent's key names, otherwise from the
+  parent's own recorded room. Forks of direct or main sessions record none.
+- **Not settable elsewhere:** `sessions.create` and `sessions.patch` params do
+  not accept it, and the plugin session-store slot key is reserved.
+- **Lifetime:** reset and rollover keep it with the rest of the session
+  lineage; deleting the session removes it.
+- **Upgrade:** forks created before this change carry no field and keep their
+  earlier behavior. There is no backfill.
+- **Downgrade:** older Gateways keep the unknown optional field but ignore it,
+  so scheduled runs in those forks behave as before this change.
+
+There is no SQL migration, table, column, index, or schema-version change.
