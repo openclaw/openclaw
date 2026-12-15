@@ -182,7 +182,7 @@ export function readOperatorRefusalCause(
   error: string | undefined,
 ): OperatorRefusalCause | undefined {
   const text = error?.trim();
-  return text?.startsWith("I did not ") && !text.includes("\n")
+  return text?.includes("I did not ")
     ? (Object.keys(refusalCauses) as OperatorRefusalCause[]).find((cause) =>
         text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
       )

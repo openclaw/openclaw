@@ -340,7 +340,7 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal
+        : refusal && !params.failureNotificationDetail
           ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
           : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const nextRunAtMs = params.job.state.nextRunAtMs;
@@ -507,11 +507,20 @@ function maybeEmitFailureAlert(
   const cause = sha256Hex(
     JSON.stringify([
       params.status,
-      params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim(),
+      params.errorReason ??
+        readOperatorRefusalCause(params.error) ??
+        params.failureNotificationDetail ??
+        null,
     ]),
   );
-  const streakBase =
-    streakCause === cause ? Number(streakStart) : Math.max(0, params.consecutiveCount - 1);
+  const kept = Number(streakStart);
+  const streakBase = !streakCause
+    ? 0
+    : streakCause !== cause
+      ? params.consecutiveCount - 1
+      : kept < params.consecutiveCount
+        ? kept
+        : 0;
   tracked.signature = `${notified}~${cause}@${streakBase}`;
   const consecutiveCount = params.consecutiveCount - streakBase;
   const terminal = params.terminalOneShot === true;

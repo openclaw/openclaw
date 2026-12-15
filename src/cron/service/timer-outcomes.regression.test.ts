@@ -7,10 +7,15 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { operatorRefusalGuidance, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalGuidance,
+  operatorRefusalText,
+} from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
+import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -628,14 +633,19 @@ it.each([
   { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
   { order: "before", after: 1, owner: undefined },
   { order: "after", after: 2, owner: undefined },
+  { order: "after", after: 1, owner: undefined, wrapped: true },
 ])(
   "alerts an operator refusal $order an unrelated error as its own cause and streak (after $after)",
-  ({ order, after, owner }) => {
+  ({ order, after, owner, wrapped }) => {
     const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
       failureAlert: { after, cooldownMs: 0 },
       ...(owner ? { owner } : {}),
     });
-    const refusal = operatorRefusalText("automation-account-missing", "run this automation");
+    const refusal = wrapped
+      ? new CronOperatorSourceError(
+          new OperatorRefusalError("automation-account-missing", { action: "run this automation" }),
+        ).message
+      : operatorRefusalText("automation-account-missing", "run this automation");
     const errors = ["Selected account catalog changed", refusal];
     const ordered = order === "after" ? errors : errors.toReversed();
     const fail = (error: string, index: number) =>
