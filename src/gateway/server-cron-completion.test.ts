@@ -39,6 +39,7 @@ import * as deliveryQueueStorage from "../infra/outbound/delivery-queue-storage.
 import * as outboundSession from "../infra/outbound/outbound-session.js";
 import { telegramMessagingForTest } from "../infra/outbound/targets.test-helpers.js";
 import { getChildLogger } from "../logging.js";
+import type { PluginHookMessageSendingEvent } from "../plugins/hook-message.types.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -171,7 +172,7 @@ async function createCompletionFixture(
       registry: pluginRegistry,
       pluginId: "telegram",
       hookName: "message_sending",
-      handler: (event) => {
+      handler: (event: PluginHookMessageSendingEvent) => {
         hookInputs.push(event.content);
         return { content: hookText };
       },
@@ -724,11 +725,8 @@ describe("completion announcement", () => {
           deliveryAttempted: true,
           deliveryError: undefined,
         });
-        const deliveredText = text;
-        expect(fixture.sendText).toHaveBeenCalledWith(
-          expect.objectContaining({ text: deliveredText }),
-        );
-        await fixture.assertText(deliveredText);
+        expect(fixture.sendText).toHaveBeenCalledWith(expect.objectContaining({ text }));
+        await fixture.assertText(text);
       });
     },
   );

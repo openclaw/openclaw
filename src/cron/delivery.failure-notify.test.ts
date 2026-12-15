@@ -179,6 +179,40 @@ describe("sendCronAnnouncePayloadStrict", () => {
   });
 
   it.each([
+    ["user:U012345678", true],
+    ["team:T987654321:user:U012345678", false],
+  ] as const)("matches a Slack owner in the selected workspace: %s", async (to, linked) => {
+    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+      pluginId: "slack",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    const messaging = slackPlugin.messaging;
+    usePlugin({
+      ...slackPlugin,
+      messaging: {
+        ...messaging,
+        resolveDirectTarget: (params) => {
+          const dm = messaging?.resolveDirectTarget?.(params);
+          return params.accountId === "work" && dm?.kind === "direct" && !dm.to.startsWith("team:")
+            ? { ...dm, to: "team:T012345678:" + dm.to }
+            : dm;
+        },
+      },
+    });
+    const result = await send({
+      jobId,
+      cfg: { gateway: { publicOrigin }, commands: { ownerAllowFrom: ["slack:U012345678"] } },
+      target: { channel: "slack", accountId: "work", to },
+      recordedRunAtMs: 1000,
+      payload: { text: "Report" },
+    });
+    expect(result).toMatchObject({
+      status: "sent",
+      payloads: [{ text: linked ? "Report\nInspect: " + url : "Report" }],
+    });
+  });
+
+  it.each([
     "owner",
     "wrong account",
     "wildcard",
@@ -225,11 +259,11 @@ describe("sendCronAnnouncePayloadStrict", () => {
         channel: "fixture",
         to,
         accountId: reason === "wrong account" ? "bot-b" : "bot-a",
-        threadId: reason === "thread" ? 42 : JSON.parse("null"),
+        threadId: reason === "thread" ? 42 : undefined,
       },
       transcriptRoute: {
         ...ownerRoute,
-        threadId: reason === "transcript thread" ? 42 : JSON.parse("null"),
+        threadId: reason === "transcript thread" ? 42 : undefined,
       },
       recordedRunAtMs: reason === "NaN" ? Number.NaN : reason === "Infinity" ? Infinity : 1000,
     });

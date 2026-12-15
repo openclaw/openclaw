@@ -192,18 +192,16 @@ export async function sendCronAnnouncePayloadStrict(params: {
       messaging?.inferTargetChatType?.({ to: target }) === "direct"
     ) {
       const scope = { cfg, accountId: delivery.accountId };
-      const canonical = messaging.normalizeTarget?.(target);
+      const directAddress = (senderId: string) => {
+        const dm = messaging.resolveDirectTarget?.({ ...scope, senderId });
+        return dm?.kind === "direct" && dm.threadId == null && messaging.normalizeTarget?.(dm.to);
+      };
+      const canonical = directAddress(target);
       const isOwner =
         canonical &&
-        resolveOwnerAllowFromList({ ...scope, providerId: channelId, plugin }).some((senderId) => {
-          const dm = senderId !== "*" && messaging.resolveDirectTarget?.({ ...scope, senderId });
-          return (
-            dm &&
-            dm.kind === "direct" &&
-            dm.threadId == null &&
-            messaging.normalizeTarget?.(dm.to) === canonical
-          );
-        });
+        resolveOwnerAllowFromList({ ...scope, providerId: channelId, plugin }).some(
+          (senderId) => senderId !== "*" && directAddress(senderId) === canonical,
+        );
       if (isOwner) {
         const route = await messaging.resolveOutboundSessionRoute?.({ ...scope, agentId, target });
         if (route?.chatType === "direct" && route.threadId == null) {
