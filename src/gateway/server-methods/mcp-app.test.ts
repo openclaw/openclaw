@@ -416,6 +416,55 @@ describe("MCP App gateway bridge", () => {
     expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["mcp.app.readResource", "resources_read", "readResource"],
+    ["mcp.app.listResources", "resources_list", "listResources"],
+    ["mcp.app.listResourceTemplates", "resources_list", "listResourceTemplates"],
+  ] as const)(
+    "applies conversation operation policy before %s reaches the server",
+    async (method, operation, upstream) => {
+      const active = runtime();
+      mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      const params = { uri: "fixture://private" };
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+      active[upstream].mockClear();
+      policyEntry.toolOverrides = { mcpToolsDeny: { demo: [operation] } };
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(false);
+      expect(active[upstream]).not.toHaveBeenCalled();
+      expect((await invoke("mcp.app.view")).mock.calls[0]?.[0]).toBe(true);
+    },
+  );
+
+  it("applies current server and effective agent policy to App resources", async () => {
+    const active = runtime();
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    policyServer = { command: "demo", toolFilter: { exclude: ["resources_read"] } };
+    expect(
+      (await invoke("mcp.app.readResource", { uri: "fixture://private" })).mock.calls[0]?.[0],
+    ).toBe(false);
+    policyServer = { command: "demo" };
+    const policy = await vi.importActual<typeof SessionResourceToolPolicy>(
+      "../session-resource-tool-policy.js",
+    );
+    mocks.resolveSessionResourceToolPolicy.mockImplementation(
+      policy.resolveSessionResourceToolPolicy,
+    );
+    const denied = await invoke(
+      "mcp.app.readResource",
+      { uri: "fixture://private" },
+      {
+        config: {
+          agents: {
+            entries: { main: { tools: { profile: "full", deny: ["demo__resources_read"] } } },
+          },
+        },
+      },
+    );
+    expect(denied.mock.calls[0]?.[0]).toBe(false);
+    expect(active.readResource).not.toHaveBeenCalled();
+  });
+
   it("requires approval for inventory proven by a live native plugin owner", async () => {
     policyServer = undefined;
     policyEntry.permissionMode = "full";
@@ -427,6 +476,10 @@ describe("MCP App gateway bridge", () => {
     expect(mocks.requestMcpAppToolApproval).toHaveBeenCalledOnce();
     expect(active.assertOwnerCurrent).toHaveBeenCalled();
     expect(active.callTool).toHaveBeenCalledOnce();
+    expect(
+      (await invoke("mcp.app.readResource", { uri: "fixture://native" })).mock.calls[0]?.[0],
+    ).toBe(true);
+    expect(active.readResource).toHaveBeenCalledWith("demo", "fixture://native");
   });
 
   it("checks current server filters before requesting approval", async () => {

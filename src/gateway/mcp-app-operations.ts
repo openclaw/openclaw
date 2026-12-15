@@ -128,15 +128,22 @@ async function getRequestCatalog(runtime: SessionMcpRuntime) {
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
 }
 
-async function projectedMcpAppTool(catalog: McpToolCatalog, serverName: string, toolName: string) {
+async function projectedMcpAppTool(
+  catalog: McpToolCatalog,
+  serverName: string,
+  toolName: string,
+  operation: "tool" | "resources_read" | "resources_list" = "tool",
+) {
   const { buildBundleMcpToolsFromCatalog } =
     await import("../agents/agent-bundle-mcp-materialize.js");
   return buildBundleMcpToolsFromCatalog({
     catalog,
-    includeAppOnlyInventory: true,
+    includeAppOnlyInventory: operation === "tool",
   }).find((entry) => {
     const mcp = getPluginToolMeta(entry)?.mcp;
-    return mcp?.operation === "tool" && mcp.serverName === serverName && mcp.toolName === toolName;
+    return (
+      mcp?.operation === operation && mcp.serverName === serverName && mcp.toolName === toolName
+    );
   });
 }
 
@@ -268,6 +275,79 @@ async function withMcpAppReadAuthority<T>(
     const result = await operation();
     await requireMcpAppInteraction(active.view);
     return result;
+  });
+}
+
+async function assertMcpAppResourcePolicy(
+  active: McpAppActiveView,
+  operation: "resources_read" | "resources_list",
+  request: Parameters<typeof executeMcpAppOperation>[2],
+): Promise<void> {
+  const [
+    { loadSessionMcpConfig },
+    { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
+    { getSessionRowProjection },
+    { resolveSessionResourceToolPolicy },
+  ] = await Promise.all([
+    import("../agents/agent-bundle-mcp-runtime-config.js"),
+    import("../agents/mcp-tool-filter.js"),
+    import("./session-row-projection-access.js"),
+    import("./session-resource-tool-policy.js"),
+  ]);
+  const { runtime, view } = active;
+  const context = request?.options ? request.options.context : request?.context;
+  const client = request?.options?.client ?? null;
+  const projection = getSessionRowProjection(context);
+  if (!runtime.sessionKey || !context || !projection) {
+    throw new Error("MCP App current session policy is unavailable");
+  }
+  const cfg = context.getRuntimeConfig();
+  const catalog = await getRequestCatalog(runtime);
+  const projected = await projectedMcpAppTool(catalog, view.serverName, operation, operation);
+  request?.assertCurrent?.();
+  request?.options?.signal?.throwIfAborted();
+  runtime.assertOwnerCurrent?.();
+  const current = projection.sharingTarget({ agentId: view.agentId, key: runtime.sessionKey });
+  if (
+    context.getRuntimeConfig() !== cfg ||
+    cfg.mcp?.apps?.enabled !== true ||
+    getSessionRowProjection(context) !== projection ||
+    !current ||
+    current.entry.sessionId !== runtime.sessionId ||
+    view.sessionId !== runtime.sessionId ||
+    (view.requesterId !== undefined && resolveMcpAppRequesterId(client) !== view.requesterId)
+  ) {
+    throw new Error("MCP App requester or session changed");
+  }
+  const { loaded } = loadSessionMcpConfig({
+    workspaceDir: runtime.workspaceDir,
+    cfg,
+    toolOverrides: current.entry.toolOverrides,
+  });
+  const rawServer = loaded.mcpServers[view.serverName];
+  const server = catalog.servers[view.serverName];
+  if (
+    !projected ||
+    !server ||
+    (!rawServer && !(runtime.assertOwnerCurrent && server.pluginId)) ||
+    current.entry.toolOverrides?.mcpServers?.[view.serverName] === false ||
+    current.entry.toolOverrides?.mcpToolsDeny?.[view.serverName]?.includes(operation) ||
+    (rawServer &&
+      !createMcpToolFilter(
+        normalizeMcpToolFilter(rawServer.toolFilter),
+        mcpCatalogToolFilterScope(catalog, view.serverName),
+      )(operation))
+  ) {
+    throw new Error("MCP App resource operation is denied by current policy");
+  }
+  resolveSessionResourceToolPolicy({
+    config: cfg,
+    client,
+    current,
+    readPreparedSessionEntry: (source) => projection.sharingTarget(source)?.entry,
+    toolName: projected.name,
+    toolMeta: getPluginToolMeta(projected),
+    assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
   });
 }
 
@@ -552,6 +632,13 @@ export async function executeMcpAppOperation(
     });
   }
   return await withMcpAppReadAuthority(active, async () => {
+    if (operation.method !== "tools/list") {
+      await assertMcpAppResourcePolicy(
+        active,
+        operation.method === "resources/read" ? "resources_read" : "resources_list",
+        request,
+      );
+    }
     switch (operation.method) {
       case "tools/list": {
         if (!runtime.listTools) {

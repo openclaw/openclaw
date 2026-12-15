@@ -77,7 +77,9 @@ function createFixture(
 ) {
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === "mcpServerStatus/list") {
-      return { data: [{ name: server, tools }] };
+      return {
+        data: [{ name: server, tools, serverCapabilities: { resources: { listChanged: true } } }],
+      };
     }
     if (method === "mcpServer/resource/read") {
       return {
@@ -152,6 +154,11 @@ describe("Codex native MCP Apps", () => {
     expect(
       vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].allowedAppToolNames,
     ).toEqual(new Set(["show_options", "show_menu"]));
+    expect(
+      await vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime.getCatalog(),
+    ).toMatchObject({
+      servers: { sample: { resources: { listChanged: true } } },
+    });
   });
 
   it.each(["call-other", undefined])(
