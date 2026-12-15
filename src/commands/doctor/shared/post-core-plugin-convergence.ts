@@ -80,11 +80,11 @@ function disableNewInstallsMissingConfig(params: {
   env: NodeJS.ProcessEnv;
   records: Record<string, PluginInstallRecord>;
   pluginIds: string[];
-}): { config: OpenClawConfig; changes: string[] } {
+}): { config: OpenClawConfig; notices: string[] } {
   let config = params.config;
-  const changes: string[] = [];
+  const notices: string[] = [];
   if (params.pluginIds.length === 0) {
-    return { config, changes };
+    return { config, notices };
   }
   const registry = loadPluginManifestRegistryCore({
     config,
@@ -98,12 +98,12 @@ function disableNewInstallsMissingConfig(params: {
       resolvePluginConfigEnablement({ config, pluginId: manifest.id, manifest }).mode === "missing"
     ) {
       config = prepareConfigForDisabledInstall(config, manifest.id);
-      changes.push(
+      notices.push(
         `Installed plugin "${manifest.id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${manifest.id}\`.`,
       );
     }
   }
-  return { config, changes };
+  return { config, notices };
 }
 
 function formatPeerLinkPackageReadWarning(failure: { error: unknown }): PostCoreConvergenceWarning {
@@ -243,16 +243,17 @@ async function runPostCorePluginConvergenceWithLease(
     ...recovered.notices.map((message) => convergenceNotice(message, [REPAIR_GUIDANCE])),
   );
   const unconfigured =
-    params.configPersistence === "caller"
+    params.configPersistence === "caller" && convergenceBaseline
       ? disableNewInstallsMissingConfig({
           config: recovered.config,
           env,
           records,
           pluginIds: (repair.repairedPluginIds ?? []).filter(
-            (pluginId) => !convergenceBaseline?.[pluginId],
+            (pluginId) => !Object.hasOwn(convergenceBaseline, pluginId),
           ),
         })
-      : { config: recovered.config, changes: [] };
+      : { config: recovered.config, notices: [] };
+  notices.push(...unconfigured.notices.map((message) => convergenceNotice(message, [])));
   const smokeRecords = filterRecordsToActive({ cfg: unconfigured.config, records, env });
   const smoke = await runPluginPayloadSmokeCheck({ records: smokeRecords, env });
   if (repairVersionDrift) {
@@ -312,7 +313,7 @@ async function runPostCorePluginConvergenceWithLease(
 
   return {
     config: unconfigured.config,
-    configChanges: [...recovered.changes, ...unconfigured.changes],
+    configChanges: recovered.changes,
     installedPluginIdRecovery: recovered.recovery,
     changes: [
       ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(

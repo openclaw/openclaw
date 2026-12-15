@@ -447,9 +447,9 @@ describe("runPostCorePluginConvergence", () => {
       fresh: { enabled: false },
       existing: { enabled: true },
     });
-    expect(result.configChanges).toContain(
+    expect(result.notices?.map((notice) => notice.message)).toEqual([
       'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
-    );
+    ]);
   });
 
   it("retires payload and record state before repair across two starts", async () => {
