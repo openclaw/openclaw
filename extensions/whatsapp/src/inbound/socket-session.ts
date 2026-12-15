@@ -103,10 +103,6 @@ function isRetryableSendDisconnectError(error: unknown): boolean {
   return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
 }
 
-// Baileys uploads media inside generateWAMessage, before relayMessage, and throws this when every
-// media host rejects the upload, so that attempt reached nobody. An earlier attempt that failed
-// after reaching sendMessage may still have been relayed, so the rejection counts as not
-// dispatched only when no earlier attempt of this send got that far.
 const BAILEYS_MEDIA_UPLOAD_FAILED = "Media upload failed on all hosts";
 
 function markMediaUploadNotDispatched(error: unknown, earlierSendMayHaveRelayed: boolean): unknown {
@@ -230,12 +226,13 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     );
   };
 
-  const currentSocketOperations = (currentSock: WASocket) =>
+  const currentSocketOperations = (currentSock: WASocket, onProviderCall?: () => void) =>
     createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
       assertCurrent: () => {
         if (getCurrentSock() !== currentSock) {
           throw new Error(RECONNECT_IN_PROGRESS_ERROR);
         }
+        onProviderCall?.();
       },
       onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
     });
@@ -327,22 +324,19 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
-        let sendStarted = false;
+        let reachedBaileys = false;
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          sendStarted = true;
-          const result = await currentSocketOperations(currentSock).sendMessage(
-            jid,
-            content,
-            trackedOptions,
-          );
+          const result = await currentSocketOperations(currentSock, () => {
+            reachedBaileys = true;
+          }).sendMessage(jid, content, trackedOptions);
           rememberOutboundMessage(jid, result);
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
             throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }
-          earlierSendMayHaveRelayed ||= sendStarted;
+          earlierSendMayHaveRelayed ||= reachedBaileys;
           lastError = error;
           if (
             shouldClearSocketRefAfterSendFailure(error) &&
