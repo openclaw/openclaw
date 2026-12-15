@@ -28,6 +28,9 @@ openclaw-systems-page {
 }
 
 /* Header: the Sessions column, but the subtitle carries live status here. */
+openclaw-systems-page .sessions-hub-header {
+  flex: 0 0 auto;
+}
 openclaw-systems-page .sessions-hub-header .page-subtitle {
   display: block;
   margin-top: 4px;
@@ -401,7 +404,7 @@ button.systems-card:hover {
 }
 .systems-offline-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   column-gap: var(--space-4);
 
   & button {
@@ -819,6 +822,9 @@ button.systems-card:hover {
   .systems-workspace {
     padding-inline: 16px;
   }
+  openclaw-systems-page .content-header.hub-page-header.hub-page-header--stacked.sessions-hub-header {
+    padding-inline: 16px;
+  }
   .systems-band__stats {
     flex-wrap: wrap;
     gap: var(--space-4);
@@ -841,9 +847,6 @@ button.systems-card:hover {
   }
   .systems-chart-axis {
     margin-inline: 0;
-  }
-  .systems-offline-list {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 .systems-sidebar {

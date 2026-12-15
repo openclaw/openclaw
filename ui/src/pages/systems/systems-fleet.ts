@@ -15,6 +15,16 @@ export function workerHostId(row: SystemsInventoryRow): string | undefined {
     : undefined;
 }
 
+/** Latest moment the machine was heard from; pairing records only refresh `lastSeenAtMs` on connect. */
+export function lastSeenAt(row: SystemsInventoryRow): number | undefined {
+  const seen = [
+    row.environment.lastSeenAtMs,
+    row.node?.lastSeenAtMs,
+    row.node?.hostStats?.updatedAtMs,
+  ].filter((value): value is number => typeof value === "number");
+  return seen.length ? Math.max(...seen) : undefined;
+}
+
 export function busyPercent(row: SystemsInventoryRow): number | undefined {
   const stats = systemMeasurements(row);
   const load = stats?.loadAverage?.[0];

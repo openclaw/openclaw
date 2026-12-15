@@ -4,7 +4,13 @@ import { formatResourceBytes as bytes, formatTimeAgo } from "../../lib/format.ts
 import { t } from "../../lib/reactive/i18n.ts";
 import { SystemsChart } from "./systems-chart.tsx";
 import type { SystemsInventoryRow } from "./systems-data.ts";
-import { busyPercent, isMachine, machineSessions, systemAbilities } from "./systems-fleet.ts";
+import {
+  busyPercent,
+  isMachine,
+  lastSeenAt,
+  machineSessions,
+  systemAbilities,
+} from "./systems-fleet.ts";
 import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
 import { SessionLink } from "./systems-session-link.tsx";
 import { systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
@@ -234,12 +240,9 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
                       />
                       <span class="text-ellipsis">{systemName(row())}</span>
                       <span class="systems-num muted">
-                        {(row().environment.lastSeenAtMs ?? row().node?.lastSeenAtMs)
-                          ? formatTimeAgo(
-                              props.now -
-                                (row().environment.lastSeenAtMs ?? row().node!.lastSeenAtMs!),
-                            )
-                          : systemStatus(row())}
+                        {lastSeenAt(row()) === undefined
+                          ? systemStatus(row())
+                          : formatTimeAgo(props.now - lastSeenAt(row())!)}
                       </span>
                     </button>
                   </li>

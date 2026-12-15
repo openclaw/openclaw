@@ -1,7 +1,13 @@
 import type { EnvironmentSummary } from "@openclaw/gateway-protocol";
 import { describe, expect, it } from "vitest";
 import type { SystemsInventoryRow } from "./systems-data.ts";
-import { busyPercent, machineSessions, systemAbilities, workerHostId } from "./systems-fleet.ts";
+import {
+  busyPercent,
+  lastSeenAt,
+  machineSessions,
+  systemAbilities,
+  workerHostId,
+} from "./systems-fleet.ts";
 import {
   fleetSeries,
   latestValue,
@@ -180,5 +186,21 @@ describe("fleet helpers", () => {
     );
     expect(busyPercent(node)).toBe(100);
     expect(busyPercent(row("node:quiet"))).toBeUndefined();
+  });
+
+  it("dates an offline machine by its last report, not its last connect", () => {
+    const node = row(
+      "node:mac",
+      { status: "unavailable", lastSeenAtMs: 1_000 },
+      {
+        node: {
+          nodeId: "mac",
+          lastSeenAtMs: 1_000,
+          hostStats: { cpuCount: 8, memoryTotalBytes: 1, memoryFreeBytes: 1, updatedAtMs: 5_000 },
+        },
+      },
+    );
+    expect(lastSeenAt(node)).toBe(5_000);
+    expect(lastSeenAt(row("node:never"))).toBeUndefined();
   });
 });
