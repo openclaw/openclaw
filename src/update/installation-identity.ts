@@ -292,12 +292,7 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
   const prefix = resolvePrefix(env);
   const target = await fs
     .realpath(forPin ? servingGitReleaseSlot(prefix) : path.join(prefix, "openclaw"))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+    .catch(ignoreMissingPath);
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
@@ -382,12 +377,7 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
 
 export async function resolveInstalledPackageFrontend(root: string) {
   const prefix = resolvePrefix();
-  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
   if (!selected) {
     return undefined;
   }
