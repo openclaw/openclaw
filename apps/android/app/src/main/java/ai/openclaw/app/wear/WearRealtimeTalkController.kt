@@ -2,7 +2,6 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.node.parseJsonParamsObject
-import ai.openclaw.app.voice.REALTIME_AGENT_CONSULT_TOOL
 import ai.openclaw.app.voice.RealtimeAgentConsult
 import ai.openclaw.app.voice.RealtimeAgentConsultPhase
 import ai.openclaw.app.voice.RealtimeAgentCoordinator
@@ -346,11 +345,6 @@ internal class WearRealtimeTalkController(
       }
 
     when (obj["type"].asStringOrNull()) {
-      // Input audio acknowledgments do not change conversation progress.
-      "ready" -> {
-        updateProgressIfCurrent(owner, currentSessionId, WearRealtimeTalkProgress::relayReady)
-      }
-
       "audio" -> {
         val encoded = obj["audioBase64"].asStringOrNull() ?: return
         if (encoded.length > OUTPUT_QUEUE_BASE64_CHAR_CAPACITY) {
@@ -473,7 +467,6 @@ internal class WearRealtimeTalkController(
           else -> return
         }
       upsertConversation(role, text, final)
-      if (role == WearRealtimeTalkRole.USER && final) updateProgress(WearRealtimeTalkProgress::userTurnFinished)
     }
   }
 
@@ -486,14 +479,12 @@ internal class WearRealtimeTalkController(
       if (!isCurrent(owner, activeSessionId)) return
       val callId = obj["callId"].asStringOrNull() ?: return
       val name = obj["name"].asStringOrNull() ?: return
-      val forced = obj["forced"].asBooleanOrNull() == true
       realtimeAgentCoordinator.handleToolCall(
         callId = callId,
         name = name,
         args = obj["args"],
-        forced = forced,
+        forced = obj["forced"].asBooleanOrNull() == true,
       )
-      if (name == REALTIME_AGENT_CONSULT_TOOL) updateProgress { it.consultCalled(callId, forced) }
     }
   }
 
