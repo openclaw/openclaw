@@ -56,7 +56,7 @@ async function disconnectedWorker() {
     to: "attached",
     patch: support.attachedPatch(environmentId, REQUEST.sessionId),
   });
-  const active = await harness.placements.seedActive(attached.ownerEpoch);
+  const active = await harness.placements.seedActive(attached.ownerEpoch, "remote-exec");
   if (active.state !== "active") {
     throw new Error("Expected active placement");
   }
@@ -115,8 +115,6 @@ async function disconnectedWorker() {
     getEnvironment: store.get,
     listEnvironments: store.list,
     getTransport: () => transport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
     workspaceTransfer: nodeSupport.workspaceTransfer({
       closeAll: async () => {},
       prepareSync: async () => ({
@@ -142,7 +140,7 @@ async function disconnectedWorker() {
   });
   const destroy = vi.fn(async () => {});
   const service = support.createService(
-    support.createProvider({ supportedExecutionModes: ["worker-turn"], inspect, destroy }),
+    support.createProvider({ supportedExecutionModes: ["remote-exec"], inspect, destroy }),
     {
       nodeTunnelManager: tunnels,
       placementStore: createWorkerSessionPlacementGate(placements),

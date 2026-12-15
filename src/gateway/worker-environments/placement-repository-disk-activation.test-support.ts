@@ -148,7 +148,7 @@ export async function repositoryActivationFixture(
   let destroyed = false;
   const provider = support.createProvider({
     requiresNodeEnrollment: true,
-    supportedExecutionModes: ["worker-turn"],
+    supportedExecutionModes: ["remote-exec"],
     supportsResourceReceipts: true,
     resolveAllocation: async () => ({ leaseId: ORIGINAL_RESOURCE.leaseId, sharedHost: false }),
     provision,
@@ -266,7 +266,8 @@ export async function repositoryActivationFixture(
     dispatch: () =>
       harness.service.dispatch({
         ...REQUEST,
-        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+        executionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
       }),
     get tunnel() {
       if (!handle) {

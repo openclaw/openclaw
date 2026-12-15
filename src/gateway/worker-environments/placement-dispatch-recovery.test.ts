@@ -34,6 +34,8 @@ import {
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
 
+const REMOTE_EXEC_REQUEST = { ...REQUEST, executionMode: "remote-exec" as const };
+
 function createPlacementStore() {
   return createWorkerSessionPlacementStore({
     database: support.testState.stateDb,
@@ -59,7 +61,7 @@ describe("worker placement restart recovery", () => {
         reconcileFails,
         resumeFails: true,
       });
-      const active = await harness.placements.seedActive(2);
+      const active = await harness.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
       harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
       const claim = await placements.claimTurn(makeClaimInput(active, "pending-claim"));
@@ -79,8 +81,6 @@ describe("worker placement restart recovery", () => {
   );
 
   it.each([
-    { executionMode: "worker-turn", replaceInterrupted: false },
-    { executionMode: "worker-turn", replaceInterrupted: true },
     { executionMode: "remote-exec", replaceInterrupted: false },
     { executionMode: "remote-exec", replaceInterrupted: true },
   ] as const)(
@@ -118,7 +118,7 @@ describe("worker placement restart recovery", () => {
   it("cancels an unfinished provisioning request instead of resuming it", async () => {
     const placements = createPlacementStore();
     const harness = await createHarness(support.testState.stateDb, placements);
-    const provisioning = await harness.placements.seedProvisioning();
+    const provisioning = await harness.placements.seedProvisioning("remote-exec");
 
     await harness.service.reconcile("startup");
 
@@ -151,7 +151,7 @@ describe("worker placement restart recovery", () => {
       const base = await manifestFor(workspacePath);
       const placements = createPlacementStore();
       const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2);
+      const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
       const claim = interruptedDrain
         ? undefined
@@ -180,7 +180,6 @@ describe("worker placement restart recovery", () => {
         restarted.markEnvironmentProtocolFeatures([]);
       }
       const tunnel = restarted.tunnelHandle(active.activeOwnerEpoch);
-      const launchTurn = vi.spyOn(tunnel, "launchTurn");
       vi.mocked(tunnel.reconcileWorkspace).mockImplementation(
         async ({ source, baseManifestRef }) => {
           assert(source.kind === "local");
@@ -255,7 +254,6 @@ describe("worker placement restart recovery", () => {
       expect(await restartedStore.listPendingWorkspaceResultsAsync()).toEqual([]);
       expect(restarted.environments.destroy).toHaveBeenCalledTimes(interruptedDrain ? 1 : 0);
       expect(restarted.environments.createWithRequest).not.toHaveBeenCalled();
-      expect(launchTurn).not.toHaveBeenCalled();
     },
   );
 
@@ -264,7 +262,7 @@ describe("worker placement restart recovery", () => {
     async (scenario) => {
       const placements = createPlacementStore();
       const harness = await createHarness(support.testState.stateDb, placements);
-      const active = await harness.placements.seedActive(2);
+      const active = await harness.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
       harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
       if (scenario === "claimed turn") {
@@ -308,7 +306,10 @@ describe("worker placement restart recovery", () => {
         let harness = await createHarness(support.testState.stateDb, placements, {
           workspacePath: support.testState.root,
         });
-        const active = await harness.placements.seedActive(harness.attached.ownerEpoch);
+        const active = await harness.placements.seedActive(
+          harness.attached.ownerEpoch,
+          "remote-exec",
+        );
         assert(active.state === "active", "retirement fixture did not produce an active placement");
         const error =
           scenario === "provider loss" ? "provider lost worker" : STALE_WORKER_BUILD_REASON;
@@ -459,7 +460,7 @@ describe("worker placement restart recovery", () => {
       vi.mocked(harness.environments.destroy).mockRejectedValue(
         new Error("node role revoked before stop confirmation"),
       );
-      await harness.placements.seedActive(environment.ownerEpoch);
+      await harness.placements.seedActive(environment.ownerEpoch, "remote-exec");
 
       if (mode === "startup") {
         await harness.service.reconcile("startup");
@@ -585,13 +586,13 @@ describe("worker placement restart recovery", () => {
       const request =
         creation === "inherited"
           ? {
-              ...REQUEST,
+              ...REMOTE_EXEC_REQUEST,
               inheritedProfile: {
                 providerId: "fake",
                 profileSnapshot: { install: "bundle" as const, settings: { region: "parent" } },
               },
             }
-          : REQUEST;
+          : REMOTE_EXEC_REQUEST;
 
       await expect(harness.service.dispatch(request)).rejects.toThrow(
         "current worker launch contract",
@@ -618,7 +619,7 @@ describe("worker placement restart recovery", () => {
   it("fails a placement interrupted before its environment intent and permits redispatch", async () => {
     const placements = createPlacementStore();
     const harness = await createHarness(support.testState.stateDb, placements);
-    const provisioning = await harness.placements.seedProvisioning();
+    const provisioning = await harness.placements.seedProvisioning("remote-exec");
     vi.mocked(harness.environments.get).mockReturnValue(undefined);
 
     await harness.service.reconcile();
@@ -638,7 +639,7 @@ describe("worker placement restart recovery", () => {
     const redispatch = await createHarness(support.testState.stateDb, placements, {
       environmentGeneration: failed.generation + 1,
     });
-    const active = await redispatch.service.dispatch(REQUEST);
+    const active = await redispatch.service.dispatch(REMOTE_EXEC_REQUEST);
 
     expect(active).toMatchObject({
       state: "active",
@@ -650,7 +651,7 @@ describe("worker placement restart recovery", () => {
   it("keeps file custody when an old launch dialect cannot reconnect for cleanup", async () => {
     const placements = createPlacementStore();
     const originalHarness = await createHarness(support.testState.stateDb, placements);
-    const active = await originalHarness.placements.seedActive(2);
+    const active = await originalHarness.placements.seedActive(2, "remote-exec");
     assert(active.state === "active", "active placement fixture was not active");
     const claim = await placements.claimTurn(
       makeClaimInput(active, "legacy-worker-claim", "legacy-worker-run"),
@@ -688,7 +689,7 @@ describe("worker placement restart recovery", () => {
       ownerEpoch: harness.ready.ownerEpoch,
       sessionId: "session-1",
     });
-    await harness.placements.seedActive(harness.attached.ownerEpoch);
+    await harness.placements.seedActive(harness.attached.ownerEpoch, "remote-exec");
     harness.markEnvironmentProtocolFeatures([WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE]);
 
     await harness.service.reconcile();
@@ -752,6 +753,7 @@ describe("worker placement restart recovery", () => {
       const active = await seedActivePlacement(placements, {
         environmentId,
         ownerEpoch: attached.ownerEpoch,
+        executionMode: "remote-exec",
       });
       assert(active.state === "active", "active placement fixture was not active");
       const claim = await placements.claimTurn(
@@ -790,7 +792,7 @@ describe("worker placement restart recovery", () => {
       const priorConflictRef = workerWorkspaceResultRef("prior-conflict");
       const priorConflict = { paths: ["result.txt"], stagedResultRef: priorConflictRef };
       const original = await createHarness(database, placementStore, { workspacePath });
-      const active = await original.placements.seedActive(2);
+      const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active", "expected an active placement");
       if (reclaim) {
         await placementStore.startDrain({
