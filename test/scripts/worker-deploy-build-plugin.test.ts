@@ -129,7 +129,7 @@ describe("worker deploy build plugin", () => {
 
     afterEach(() => fixtureLifetime.cleanup());
 
-    beforeAll(async () => {
+    beforeAll(async function buildPortableGraph() {
       const { default: configs } = await import("../../tsdown.config.ts");
       const config = configs.find(
         (candidate) =>
@@ -254,25 +254,23 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
           },
         ],
       });
-      try {
-        const { collectWorkerDeployArtifactErrors } =
-          await import("../../scripts/check-cli-bootstrap-imports.mts");
-        expect(
-          collectWorkerDeployArtifactErrors({
-            rootDir: root,
-          }),
-        ).toEqual([]);
-        preparedArchive = (
-          await createWorkerBundleProducer({
-            packageRoot: root,
-            cacheDir: path.join(root, "cache"),
-          }).prepare()
-        ).tarballPath;
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
       }
+    });
+
+    // Inspect and package only the finalized on-disk graph, after releasing the compiler.
+    beforeAll(async function preparePortableArchive() {
+      const root = path.dirname(preparedDist);
+      const { collectWorkerDeployArtifactErrors } =
+        await import("../../scripts/check-cli-bootstrap-imports.mts");
+      expect(collectWorkerDeployArtifactErrors({ rootDir: root })).toEqual([]);
+      preparedArchive = (
+        await createWorkerBundleProducer({
+          packageRoot: root,
+          cacheDir: path.join(root, "cache"),
+        }).prepare()
+      ).tarballPath;
     });
 
     it("loads the prewarmed turn without thousands of module requests", async () => {
