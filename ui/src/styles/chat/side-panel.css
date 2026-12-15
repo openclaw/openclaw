@@ -495,48 +495,50 @@ openclaw-chat-detail-panel,
   }
 }
 
-.sidebar-region--desktop .side-panel__header--occupied {
-  padding-top: var(--rail-divider-size);
-  border-bottom: var(--rail-divider-size) solid var(--rail-divider-color);
-}
+.sidebar-region--desktop {
+  .side-panel__header--occupied {
+    padding-top: var(--rail-divider-size);
+    border-bottom: var(--rail-divider-size) solid var(--rail-divider-color);
+  }
 
-.sidebar-region--desktop .side-panel__frame-action > .oc-menu-item__label {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
+  .side-panel__frame-action > .oc-menu-item__label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
 
-.sidebar-region--desktop .side-panel__frame-action:is(:hover, :focus-visible) {
-  color: var(--text);
-}
+  .side-panel__frame-action:is(:hover, :focus-visible) {
+    color: var(--text);
+  }
 
-.sidebar-region--desktop.sidebar-region--bottom .side-panel-launcher {
-  width: min(100%, 34rem);
-  flex-shrink: 0;
-  margin-block: auto;
-  margin-inline: auto;
-}
+  &.sidebar-region--bottom {
+    .side-panel-launcher {
+      width: min(100%, 34rem);
+      flex-shrink: 0;
+      margin-block: auto;
+      margin-inline: auto;
+    }
 
-.sidebar-region--desktop.sidebar-region--bottom .side-panel-launcher__quick {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-  gap: 12px;
-}
+    .side-panel-launcher__quick {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+      gap: 12px;
+    }
 
-.sidebar-region--desktop.sidebar-region--bottom
-  .side-panel-launcher__quick
-  .side-panel-launcher__card {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  text-align: start;
-}
+    .side-panel-launcher__quick .side-panel-launcher__card {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      text-align: start;
+    }
 
-.sidebar-region--desktop.sidebar-region--bottom .side-panel-launcher__explore {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 6px 12px;
+    .side-panel-launcher__explore {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+      gap: 6px 12px;
+    }
+  }
 }
 
 .side-panel-position {
