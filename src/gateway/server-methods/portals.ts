@@ -7,7 +7,6 @@ import {
   validatePortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveConfiguredToolPolicies } from "../../agents/agent-tools.policy.js";
-import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
 import { createToolPolicyMatcher } from "../../agents/tool-policy-match.js";
 import { admitGatewayPortalOpen, readGatewayRequestAdmission } from "../operator-admission.js";
@@ -24,7 +23,11 @@ import {
   readSessionEnvironmentToolCaller,
   resolveSessionEnvironmentCaller,
 } from "./environments.session.js";
-import { broadcastPortalChange, sessionPortalHandlers } from "./portals.session.js";
+import {
+  assertGatewayPortalOpenPolicy,
+  broadcastPortalChange,
+  sessionPortalHandlers,
+} from "./portals.session.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
@@ -50,7 +53,7 @@ async function portalOperations(
   const admission = readGatewayRequestAdmission(options.client);
   const configuredPermanent = opening && !environmentId && service.isPermanentPort(openingPort);
   if (opening && !configuredPermanent) {
-    assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
+    assertGatewayPortalOpenPolicy(options.context);
   }
   const toolCaller = readSessionEnvironmentToolCaller(options.client);
   if (!environmentId) {

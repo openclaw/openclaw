@@ -301,7 +301,16 @@ it.each([
       async () => {
         expect((await open("worker:another-conversation"))?.[0]).toBe(false);
         state.config.tools = { deny: ["portal"] };
-        expect(await open(environmentId)).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
+        expect(await open(environmentId)).toMatchObject([
+          false,
+          undefined,
+          {
+            code: "FORBIDDEN",
+            message: expect.stringContaining(
+              "Ask a Gateway admin to change the session's tool policy",
+            ),
+          },
+        ]);
         state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
         if (owner) {
           await expect(

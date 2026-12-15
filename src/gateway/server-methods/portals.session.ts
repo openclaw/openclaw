@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import {
   createPortalOperations,
   redactPortalSummary,
@@ -15,6 +16,22 @@ import {
 import { captureSessionPortalTarget } from "../worker-environments/session-portal-target.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
+
+export function assertGatewayPortalOpenPolicy(
+  context: Pick<GatewayRequestHandlerOptions["context"], "getRuntimeConfig">,
+) {
+  try {
+    assertGatewayToolActionAllowed("portal", "open", context.getRuntimeConfig());
+  } catch (error) {
+    if (error instanceof ToolAuthorizationError) {
+      throw new OperatorRefusalError("gateway-tool-policy-denies", {
+        action: "open a portal",
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
 
 function sessionPortalOwner(
   options: GatewayRequestHandlerOptions,
@@ -33,7 +50,7 @@ function sessionPortalOwner(
     );
   }
   if (opening) {
-    assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
+    assertGatewayPortalOpenPolicy(options.context);
   }
   const target = captureSessionPortalTarget(
     environments,
@@ -102,7 +119,9 @@ function sessionPortalOwner(
 
 function sessionPortalError(error: unknown) {
   return errorShape(
-    error instanceof ToolAuthorizationError ? ErrorCodes.FORBIDDEN : ErrorCodes.INVALID_REQUEST,
+    error instanceof OperatorRefusalError || error instanceof ToolAuthorizationError
+      ? ErrorCodes.FORBIDDEN
+      : ErrorCodes.INVALID_REQUEST,
     error instanceof Error ? error.message : "Session preview request failed",
   );
 }

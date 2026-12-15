@@ -88,6 +88,11 @@ describe("portal gateway methods", () => {
       });
       expect(response.mock.calls[0]?.[0]).toBe(false);
       expect(response.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
+      expect(response.mock.calls[0]?.[2]?.message).toContain(
+        scopes.includes("operator.admin")
+          ? "Ask a Gateway admin to change the Gateway-wide tool policy."
+          : "Ask the Gateway owner to do it.",
+      );
       expect(service.list()).toEqual([]);
     }
     const owner = harness(service, ["operator.admin"], {

@@ -95,7 +95,12 @@ describe("session-scoped attached worker portals", () => {
     expect(await f.invoke("open", { port: 3000 })).toMatchObject([
       false,
       undefined,
-      { code: "FORBIDDEN", message: expect.stringContaining("Gateway tool policy denies") },
+      {
+        code: "FORBIDDEN",
+        message: expect.stringContaining(
+          "Ask a Gateway admin to change the Gateway-wide tool policy.",
+        ),
+      },
     ]);
     expect(f.environments.openNodePortal).not.toHaveBeenCalled();
   });

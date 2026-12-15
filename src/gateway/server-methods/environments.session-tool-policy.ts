@@ -6,6 +6,7 @@ import { isRuntimeToolAllowed, isToolAllowedByPolicyName } from "../../agents/to
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { WorkerEnvironmentSessionIdentity } from "../worker-environments/session-attachment.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -18,6 +19,10 @@ export function captureSessionEnvironmentToolPolicy(
   },
   tool: "exec" | "process" | "screen" | "portal",
 ) {
+  const authorizationDenied = (message: string) =>
+    new ToolAuthorizationError(
+      tool === "portal" ? operatorRefusalText("tool-policy-denies", "open a portal") : message,
+    );
   const ambient = getGatewayToolCallerIdentity();
   const runtime = options.client?.internal?.agentRuntimeIdentity;
   const run = ambient?.operationalRunInstance;
@@ -42,21 +47,19 @@ export function captureSessionEnvironmentToolPolicy(
             (runtime.operationalRunInstance.instanceId !== run.instanceId ||
               runtime.operationalRunInstance.runId !== run.runId))
         ) {
-          throw new ToolAuthorizationError(
-            `Environment ${tool} has no matching captured tool authority`,
-          );
+          throw authorizationDenied(`Environment ${tool} has no matching captured tool authority`);
         }
         try {
           assertCapturedToolAllowed(tool);
         } catch (error) {
-          throw error instanceof ToolAuthorizationError
+          throw tool !== "portal" && error instanceof ToolAuthorizationError
             ? error
-            : new ToolAuthorizationError(
+            : authorizationDenied(
                 error instanceof Error ? error.message : `Conversation policy denies ${tool}`,
               );
         }
       } else if ((runtime || options.client?.internal?.agentToolCaller) && !inheritedPolicy) {
-        throw new ToolAuthorizationError(`Environment ${tool} has no captured tool authority`);
+        throw authorizationDenied(`Environment ${tool} has no captured tool authority`);
       }
       const config = options.context.getRuntimeConfig();
       const readCapabilityEntry = (
@@ -93,7 +96,7 @@ export function captureSessionEnvironmentToolPolicy(
           (!isRuntimeToolAllowed(tool, inheritedPolicy.allow) ||
             !isToolAllowedByPolicyName(tool, { deny: inheritedPolicy.deny })))
       ) {
-        throw new ToolAuthorizationError(`Conversation policy denies ${tool}`);
+        throw authorizationDenied(`Conversation policy denies ${tool}`);
       }
     },
   };
