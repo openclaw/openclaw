@@ -320,18 +320,24 @@ export async function prepareDelegatedSystemAgentApproval(params: {
           throw new Error("OpenClaw change is no longer pending. Retry the request.");
         }
         const guidance =
-          proposal.operation.kind === "config-unset"
-            ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."
-            : "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+          configReview.retry === "arguments"
+            ? "No change was made. Retry with config set and the complete updated args list so the command and its credential arguments can be reviewed together."
+            : configReview.retry === "reference"
+              ? "No change was made. Retry with config set-ref and the complete SecretRef source, provider, and id so its target can be reviewed."
+              : proposal.operation.kind === "config-unset"
+                ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."
+                : "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
         params.session.engine.noteAssistantMessage(guidance);
         return { kind: "completed", reply: { ...reply, text: guidance } };
       }
       const operationDescription =
         configReview === undefined
-          ? (proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation))
-          : escapeApprovalReviewText(configReview.description).replace(/\n/g, "\\u{A}");
+          ? escapeApprovalReviewText(
+              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+            )
+          : configReview.description;
       const description = approvalReason
-        ? `${operationDescription}\n\n${approvalReason}`
+        ? `${operationDescription}\n\n${escapeApprovalReviewText(approvalReason)}`
         : operationDescription;
       const request: SystemAgentApprovalRequestPayload = {
         title: "OpenClaw change",

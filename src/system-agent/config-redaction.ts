@@ -35,6 +35,7 @@ import {
   parseEnvTemplateSecretRef,
 } from "../config/types.secrets.js";
 import { ChannelsSchema } from "../config/zod-schema.channels-config.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
@@ -470,14 +471,20 @@ function describeConfigStringReferences(value: string): string | undefined {
 
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
-): { description: string } | { unavailable: true } | undefined {
+): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
+  const displayPath = (path: string) =>
+    escapeApprovalReviewJson(path) === path && !/[\\\n]/.test(path)
+      ? path
+      : escapeApprovalReviewJson(JSON.stringify(path));
   if (operation.kind === "config-unset") {
     try {
       const parts = parseConfigSetPath(operation.path);
-      return contextualArgsConfigPathKind(parts) === "entry" ||
-        hasSensitiveConfigPathData(parts, resolveSystemAgentConfigRedactionMetadata())
-        ? { unavailable: true }
-        : { description: `remove config ${operation.path}` };
+      if (hasSensitiveConfigPathData(parts, resolveSystemAgentConfigRedactionMetadata())) {
+        return { unavailable: true };
+      }
+      return contextualArgsConfigPathKind(parts) === "entry"
+        ? { unavailable: true, retry: "arguments" }
+        : { description: `remove config ${displayPath(operation.path)}` };
     } catch {
       return { unavailable: true };
     }
@@ -503,7 +510,6 @@ export function describeSystemAgentConfigApproval(
       inheritedSensitive || hint?.sensitive === true || isSensitiveConfigPath(canonicalPath);
     if (contextualArgsConfigPathKind(parts) === "array") {
       if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
-        unavailable = true;
         return "<redacted>";
       }
       return redactConfigArgv(value).map((entry, index) => {
@@ -532,7 +538,6 @@ export function describeSystemAgentConfigApproval(
       return value;
     }
     if (isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value)) {
-      unavailable = true;
       return "<redacted>";
     }
     if (Array.isArray(value)) {
@@ -569,7 +574,7 @@ export function describeSystemAgentConfigApproval(
     return { unavailable: true };
   }
   if (contextualArgsConfigPathKind(parts) === "entry") {
-    return { unavailable: true };
+    return { unavailable: true, retry: "arguments" };
   }
   const referenceFields = ["source", "provider", "id"];
   const parent = parts.slice(0, -1);
@@ -584,7 +589,7 @@ export function describeSystemAgentConfigApproval(
           (field) => classifyConfigSchemaPathSegment(metadata.schema, parent, field) === "property",
         )))
   ) {
-    return { unavailable: true };
+    return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {
     return { unavailable: true };
@@ -606,10 +611,14 @@ export function describeSystemAgentConfigApproval(
       ? `store provider ${JSON.stringify(operation.provider)}`
       : "the existing or default store provider";
     return {
-      description: `save the provided secret as a new entry based on ${JSON.stringify(operation.id)} using ${provider}, then set config ${operation.path} to the new SecretRef`,
+      description: escapeApprovalReviewJson(
+        `save the provided secret as a new entry based on ${JSON.stringify(operation.id)} using ${provider}, then set config ${displayPath(operation.path)} to the new SecretRef`,
+      ),
     };
   }
-  return { description: `set config ${operation.path} to ${JSON.stringify(projected)}` };
+  return {
+    description: `set config ${displayPath(operation.path)} to ${escapeApprovalReviewJson(JSON.stringify(projected))}`,
+  };
 }
 
 function classifyConfigPath(
@@ -687,7 +696,7 @@ function isSensitiveConfigContainerKey(path: readonly string[], index: number): 
 
 function hasSensitiveContainerAssignment(path: readonly string[], index: number): boolean {
   return (
-    (isSensitiveConfigContainerKey(path, index) && /[=:\s]/.test(path[index] ?? "")) ||
+    (isSensitiveConfigContainerKey(path, index) && /[=\s]|:\s/.test(path[index] ?? "")) ||
     (isHeaderConfigContainerKey(path, index) && !isValidHttpHeaderName(path[index] ?? ""))
   );
 }

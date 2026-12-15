@@ -24,6 +24,31 @@ describe("configuration approval evidence", () => {
   const configSet = (path: string, value: unknown) =>
     describeSystemAgentConfigApproval({ kind: "config-set", path, value: JSON.stringify(value) });
 
+  it("preserves JSON command identity without executable control characters", () => {
+    const command = "C:\\tools\\u202e\\runner\u202E.exe";
+    const result = configSet("mcp.servers.docs", {
+      command,
+      env: { TOKEN: "synthetic-secret" },
+    });
+    expect(result).toHaveProperty("description");
+    if (!result || !("description" in result)) {
+      throw new Error("Expected reviewable configuration");
+    }
+    const projected = JSON.parse(
+      result.description.slice("set config mcp.servers.docs to ".length),
+    );
+    expect(projected).toEqual({ command, env: { TOKEN: "<redacted>" } });
+    expect(result.description).not.toContain("\u202E");
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])("keeps literal %s environment keys reviewable", (root) => {
+    const path = `${root}.servers.docs.env["TRACE:LABEL"]`;
+    expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(path)).toBe(false);
+    expect(configSet(path, "visible-label")).toEqual({
+      description: `set config ${path} to "<redacted>"`,
+    });
+  });
+
   it.each(["mcp", "nodeHost.mcp"])(
     "retains executable identity under sensitive-looking %s record names",
     (root) => {
@@ -60,7 +85,7 @@ describe("configuration approval evidence", () => {
         [`${root}.servers["docs.with.dots"].args.1`, "visible-looking-value"],
       ];
       for (const [path, value] of indexedWrites) {
-        expect(configSet(path, value)).toEqual({ unavailable: true });
+        expect(configSet(path, value)).toEqual({ unavailable: true, retry: "arguments" });
         expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
       }
       expect(
@@ -75,18 +100,23 @@ describe("configuration approval evidence", () => {
     },
   );
 
-  it.each(["mcp", "nodeHost.mcp"])("declines malformed %s argv before ordinary review", (root) => {
-    for (const invalid of [null, 1, false, {}, ["nested"]]) {
-      const args = ["--token", "synthetic-review-credential", invalid];
-      expect(configSet(`${root}.servers.docs.args`, args)).toEqual({ unavailable: true });
-      expect(configSet(`${root}.servers.docs`, { command: "/usr/bin/true", args })).toEqual({
-        unavailable: true,
-      });
-      expect(configSet(root, { servers: { docs: { command: "/usr/bin/true", args } } })).toEqual({
-        unavailable: true,
-      });
-    }
-  });
+  it.each(["mcp", "nodeHost.mcp"])(
+    "redacts malformed %s argv and leaves validation to the writer",
+    (root) => {
+      for (const invalid of [null, 1, false, {}, ["nested"]]) {
+        const args = ["--token", "synthetic-review-credential", invalid];
+        expect(configSet(`${root}.servers.docs.args`, args)).toEqual({
+          description: `set config ${root}.servers.docs.args to "<redacted>"`,
+        });
+        expect(configSet(`${root}.servers.docs`, { command: "/usr/bin/true", args })).toEqual({
+          description: `set config ${root}.servers.docs to {"command":"/usr/bin/true","args":"<redacted>"}`,
+        });
+        expect(configSet(root, { servers: { docs: { command: "/usr/bin/true", args } } })).toEqual({
+          description: `set config ${root} to {"servers":{"docs":{"command":"/usr/bin/true","args":"<redacted>"}}}`,
+        });
+      }
+    },
+  );
 
   it.each(["mcp", "nodeHost.mcp"])("declines embedded credentials in %s map keys", (root) => {
     for (const container of ["env", "headers"]) {
@@ -202,7 +232,10 @@ describe("configuration approval evidence", () => {
         ["source", "env"],
         ["provider", "default"],
       ]) {
-        expect(configSet(`${path}.${field}`, replacement)).toEqual({ unavailable: true });
+        expect(configSet(`${path}.${field}`, replacement)).toEqual({
+          unavailable: true,
+          retry: "reference",
+        });
       }
     }
   });
@@ -237,11 +270,14 @@ describe("configuration approval evidence", () => {
       description: `set config ${path} to {"source":"exec","command":"/usr/bin/true","args":["--token","<redacted>","visible-policy-argument"]}`,
     });
     for (const value of ["visible-looking-value", "--token=synthetic-policy-secret"]) {
-      expect(configSet(`${path}.args[1]`, value)).toEqual({ unavailable: true });
+      expect(configSet(`${path}.args[1]`, value)).toEqual({
+        unavailable: true,
+        retry: "arguments",
+      });
       expect(isSystemAgentSensitiveConfigValueImpl(`${path}.args[1]`, value)).toBe(true);
     }
     expect(configSet(`${path}.args`, ["--token", "synthetic-policy-secret", null])).toEqual({
-      unavailable: true,
+      description: `set config ${path}.args to "<redacted>"`,
     });
   });
 
@@ -259,7 +295,7 @@ describe("configuration approval evidence", () => {
       ["--token", "synthetic-scalar-secret", null],
     ]) {
       expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
-      expect(configSet(path, value)).toEqual({ unavailable: true });
+      expect(configSet(path, value)).toEqual({ description: `set config ${path} to "<redacted>"` });
     }
     expect(isSystemAgentSensitiveConfigValueImpl(path, ["--verbose"])).toBe(false);
   });
@@ -276,15 +312,19 @@ describe("configuration approval evidence", () => {
             source,
             id: ref.id,
           }),
-        ).toEqual({ unavailable: true });
-        expect(configSet(`${root}.args`, ref)).toEqual({ unavailable: true });
-        expect(configSet(root, { args: ref })).toEqual({ unavailable: true });
+        ).toEqual({ description: `set config ${root}.args to "<redacted>"` });
+        expect(configSet(`${root}.args`, ref)).toEqual({
+          description: `set config ${root}.args to "<redacted>"`,
+        });
+        expect(configSet(root, { args: ref })).toEqual({
+          description: `set config ${root} to {"args":"<redacted>"}`,
+        });
       }
       expect(configSet(`${root}.args`, "${OCF_663_SYNTHETIC_ARGV_REF}")).toEqual({
-        unavailable: true,
+        description: `set config ${root}.args to "<redacted>"`,
       });
       expect(configSet(root, { args: "${OCF_663_SYNTHETIC_ARGV_REF}" })).toEqual({
-        unavailable: true,
+        description: `set config ${root} to {"args":"<redacted>"}`,
       });
     },
   );
@@ -372,7 +412,7 @@ describe("configuration approval evidence", () => {
   it.each(["mcp", "nodeHost.mcp"])(
     "declines pasted colon assignments in %s environment keys",
     (root) => {
-      for (const name of ["API_KEY: synthetic-colon-env-secret", "TRACE:LABEL"]) {
+      for (const name of ["API_KEY: synthetic-colon-env-secret"]) {
         const env = { [name]: "visible-label" };
         const controls: Array<[string, unknown]> = [
           [`${root}.servers.docs.env[${JSON.stringify(name)}]`, "visible-label"],
@@ -395,7 +435,7 @@ describe("configuration approval evidence", () => {
     const url = "https://user:synthetic-url-value-secret@example.test/v1";
     for (const value of [[url], { endpoint: url }]) {
       expect(isSystemAgentSensitiveConfigValueImpl(path, value)).toBe(true);
-      expect(configSet(path, value)).toEqual({ unavailable: true });
+      expect(configSet(path, value)).toEqual({ description: `set config ${path} to "<redacted>"` });
     }
     expect(isSystemAgentSensitiveConfigValueImpl(path, url)).toBe(true);
     expect(JSON.stringify(configSet(path, url))).not.toContain("synthetic-url-value-secret");
@@ -429,7 +469,7 @@ describe("configuration approval evidence", () => {
     (root) => {
       expect(
         describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.args[0]` }),
-      ).toEqual({ unavailable: true });
+      ).toEqual({ unavailable: true, retry: "arguments" });
       expect(
         describeSystemAgentConfigApproval({ kind: "config-unset", path: `${root}.args` }),
       ).toEqual({ description: `remove config ${root}.args` });
@@ -448,7 +488,7 @@ describe("configuration approval evidence", () => {
         `[{env:{API_KEY:${JSON.stringify(secret)}}}`,
       ]) {
         expect(describeSystemAgentConfigApproval({ kind: "config-set", path, value: raw })).toEqual(
-          { unavailable: true },
+          { description: `set config ${path} to "<redacted>"` },
         );
         expect(isSystemAgentSensitiveConfigValueImpl(path, raw)).toBe(true);
       }
@@ -479,7 +519,8 @@ describe("configuration approval evidence", () => {
         [parent, { [field]: [server] }],
       ];
       for (const [target, value] of controls) {
-        expect(configSet(target, value)).toEqual({ unavailable: true });
+        expect(configSet(target, value)).toHaveProperty("description");
+        expect(JSON.stringify(configSet(target, value))).not.toContain(secret);
         expect(isSystemAgentSensitiveConfigValueImpl(target, value)).toBe(true);
       }
       expect(configSet(path, server)).toHaveProperty(
@@ -620,7 +661,10 @@ describe("configuration approval evidence", () => {
     "tools.media.models[0].request.auth.token",
   ])("requires a complete reference at %s", (path) => {
     for (const field of ["id", "source", "provider"]) {
-      expect(configSet(`${path}.${field}`, "synthetic")).toEqual({ unavailable: true });
+      expect(configSet(`${path}.${field}`, "synthetic")).toEqual({
+        unavailable: true,
+        retry: "reference",
+      });
     }
     for (const source of ["env", "store"] as const) {
       const ref = { source, provider: "default", id: "SYNTHETIC_TOKEN" };

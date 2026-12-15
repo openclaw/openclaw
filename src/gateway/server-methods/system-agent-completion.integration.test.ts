@@ -23,7 +23,7 @@ import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-regist
 import { prepareExecApprovalPresentation } from "../../infra/approval-presentation.js";
 import { buildPendingApprovalView } from "../../infra/approval-view-model.js";
 import { buildForwardedSystemAgentPendingPayload } from "../../infra/exec-approval-forwarder.messages.js";
-import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
+import { escapeApprovalReviewJson } from "../../infra/exec-approval-text-sanitize.js";
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { SecretInput, SecretRef } from "../../secrets/ref-contract.js";
@@ -1056,19 +1056,15 @@ it.for([
                     }
                     if (
                       pathHiddenUnset ||
-                      structuredInvalid ||
                       (rawSpace && !rawSpaceSafe) ||
                       rawIndexedUnset ||
-                      urlMalformed ||
-                      colonEnv ||
+                      (colonEnv && !colonSafe) ||
                       richPath ||
                       pathEmbedding ||
-                      wholeArgv ||
                       indexed ||
-                      malformed ||
                       embeddedKey ||
                       edgeAuth?.unavailable ||
-                      policyChange?.unavailable ||
+                      policyScalar ||
                       reference?.unavailable
                     ) {
                       const result = await withinTest(
@@ -1086,9 +1082,13 @@ it.for([
                             scenario === "edge-auth pasted bracket" ||
                             (colonEnv && (scenario.endsWith(" direct") || colonSafe))
                             ? "Invalid config path. Check its quoting or escaping"
-                            : rawIndexedUnset || pathHiddenUnset
-                              ? "openclaw config unset locally"
-                              : "openclaw config set locally",
+                            : rawIndexedUnset || indexed || policyScalar
+                              ? "complete updated args list"
+                              : reference?.field
+                                ? "complete SecretRef"
+                                : pathHiddenUnset
+                                  ? "openclaw config unset locally"
+                                  : "openclaw config set locally",
                         ),
                       });
                       expect(JSON.stringify(result)).not.toContain("synthetic-argv-secret");
@@ -1218,10 +1218,10 @@ it.for([
                     assert(record);
                     if (longText) {
                       expect(record.request.description).toContain(
-                        escapeApprovalReviewText(JSON.stringify(value)),
+                        escapeApprovalReviewJson(JSON.stringify(value)),
                       );
                       expect(record.request.description).not.toContain("\u202E");
-                      expect(record.request.description).toContain("\\u{202E}");
+                      expect(record.request.description).toContain("\\u202e");
                     }
                     expect(record.request.description).not.toContain("synthetic-argv-secret");
                     expect(record.request.proposalHash).toBe(proposalHash);
@@ -1285,6 +1285,29 @@ it.for([
                         "synthetic-argv-secret",
                       );
                     }
+                    if (
+                      structuredInvalid ||
+                      urlMalformed ||
+                      wholeArgv ||
+                      malformed ||
+                      policyInvalid
+                    ) {
+                      expect(record.request.description).toContain("<redacted>");
+                      for (const secret of [
+                        structuredSecret,
+                        urlSecret,
+                        "synthetic-argv-secret",
+                        "synthetic-policy-secret",
+                        "synthetic-scalar-secret",
+                      ]) {
+                        expect(record.request.description).not.toContain(secret);
+                      }
+                      await manager.resolve(record.id, "allow-once", "human-operator");
+                      await withinTest(pending, test.signal);
+                      expect(applied).toBe(false);
+                      expect(await readValue()).toEqual(originalValue);
+                      return;
+                    }
                     if (pathIdentity) {
                       if (pathHiddenUnset) {
                         expect(record.request.description).toContain(
@@ -1293,7 +1316,9 @@ it.for([
                         expect(evidence[0]?.request.description).not.toContain(pathTarget);
                       } else {
                         expect(evidence[0]?.request.description).toContain(
-                          escapeApprovalReviewText(pathTarget),
+                          pathControlUnset
+                            ? escapeApprovalReviewJson(JSON.stringify(pathTarget))
+                            : pathTarget,
                         );
                         expect(evidence[0]?.request.description).not.toContain("\u202E");
                       }

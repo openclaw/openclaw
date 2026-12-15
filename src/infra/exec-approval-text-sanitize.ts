@@ -13,6 +13,17 @@ function escapeApprovalCodePoint(char: string): string {
   return `\\u{${char.codePointAt(0)?.toString(16).toUpperCase() ?? "FFFD"}}`;
 }
 
+export function escapeApprovalReviewJson(text: string): string {
+  return text.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
+    char === "\n"
+      ? "\n"
+      : Array.from(
+          { length: char.length },
+          (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, "0")}`,
+        ).join(""),
+  );
+}
+
 export function escapeApprovalReviewText(text: string): string {
   return text
     .replace(/\\/g, "\\\\")

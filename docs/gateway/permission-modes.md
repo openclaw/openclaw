@@ -116,6 +116,9 @@ apply it through the existing [config CLI](/cli/config#config-set-modes).
 For MCP server arguments, submit the complete `args` list for delegated review.
 OpenClaw declines individual indexed argument changes because the proposal does
 not include the surrounding arguments needed to identify credential values.
+Retry by submitting the complete updated list through the same delegated flow.
+Likewise, submit a complete SecretRef instead of changing its identity fields
+individually. The configuration writer continues to validate proposed values.
 
 Use [`tools.openclaw.autoApproveChanges`](/gateway/config-tools/built-in-tools#tools.openclaw)
 globally or at `agents.entries.<agentId>.tools.openclaw.autoApproveChanges` to
