@@ -111,13 +111,7 @@ export async function updateInstallationMismatch(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
   const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
-  const matches =
-    "gitCommonDir" in checkout && "gitCommonDir" in installed
-      ? checkout.gitCommonDir === installed.gitCommonDir
-      : "packageRoot" in checkout &&
-        "packageRoot" in installed &&
-        checkout.packageRoot === installed.packageRoot;
-  if (matches) {
+  if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
   const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)

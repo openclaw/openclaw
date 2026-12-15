@@ -41,6 +41,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { remainingUntil } from "./prepare-git.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
 
@@ -162,14 +163,12 @@ export async function updateSystemServicePackage(
   unit: SystemdServiceAccountMismatch,
 ): Promise<void> {
   const deadline = Date.now() + (parseUpdateTimeoutMs(opts.timeout) ?? PREPARE_DEADLINE_MS);
-  const remaining = () => {
-    const timeoutMs = deadline - Date.now();
-    if (timeoutMs <= 0) {
-      throw new Error("System-service update timed out.");
-    }
-    return timeoutMs;
-  };
-  const channel = parseUpdateChannel(opts.channel);
+  const remaining = () => remainingUntil(deadline, "System-service update timed out.");
+  const { channel } = resolveEffectiveUpdateChannel({
+    configChannel: parseUpdateChannel(opts.channel),
+    currentVersion: VERSION,
+    installKind: "package",
+  });
   if (
     opts.sha ||
     opts.reapplyLocalOverrides ||
@@ -195,11 +194,7 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: resolveEffectiveUpdateChannel({
-            configChannel: channel,
-            currentVersion: VERSION,
-            installKind: "package",
-          }).channel,
+          channel,
         },
       },
       unit,
@@ -222,11 +217,7 @@ export async function updateSystemServicePackage(
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
   const target = await resolveTarget({
     kind: "package",
-    channel: resolveEffectiveUpdateChannel({
-      configChannel: channel,
-      currentVersion: VERSION,
-      installKind: "package",
-    }).channel,
+    channel,
     tag: normalizeTag(opts.tag) ?? undefined,
     timeoutMs: remaining(),
   });
@@ -265,11 +256,12 @@ export async function updateSystemServicePackage(
       `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
-  const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
-    throw new Error(`Service account lookup failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
+  const failed = (check: string) => (cause: unknown) => {
+    throw new Error(`${check} failed: ${formatErrorMessage(cause)}. ${nextStep}`, { cause });
+  };
+  const account = await resolveServiceAccountName(unit.serviceUser).catch(
+    failed("Service account lookup"),
+  );
   const probe = await runCommandWithTimeout(
     serviceAccountArgv({ runuser, account, argv: [executable, "--version"] }),
     {
@@ -279,11 +271,7 @@ export async function updateSystemServicePackage(
       timeoutMs: Math.min(remaining(), 10_000),
       killProcessTree: true,
     },
-  ).catch((cause: unknown) => {
-    throw new Error(`Service runtime check failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
+  ).catch(failed("Service runtime check"));
   if (probe.code !== 0) {
     throw new Error(
       `Service runtime check failed: ${probe.stderr.trim() || probe.stdout.trim() || `exit ${probe.code}`}. ${nextStep}`,

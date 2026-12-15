@@ -15,7 +15,6 @@ import {
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -61,7 +60,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { checkNodeNpm, preflight } from "./preflight.js";
+import { checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -132,14 +131,14 @@ export async function prepareUpdate(params: {
   const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
     recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
-  const finishRun = (result: FinishUpdateRunInput) =>
-    finishUpdateRunAsync(params.runId, result, { env });
+  const finishRun = (result: FinishUpdateRunInput, runId = params.runId) =>
+    finishUpdateRunAsync(runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
-      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+      await finishRun({ status: "failed", reason: "interrupted" }, runId);
     }
   };
   const maintainPlugins = async (root: string) => {
@@ -170,9 +169,7 @@ export async function prepareUpdate(params: {
     message: string,
     output?: string,
   ): Promise<UpdateRunOutcome> => {
-    const detail = output
-      ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
-      : undefined;
+    const detail = sliceUtf16Safe(stripAnsi(output ?? "").trim(), -UPDATE_RUN_TEXT_LIMIT);
     const record = await finishRun({
       status:
         reason === "cancelled" || reason === "downgrade-confirmation-required"
@@ -287,11 +284,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
+          await finishRun({ status: "failed", reason: "interrupted" }, run.runId);
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -314,10 +307,7 @@ export async function prepareUpdate(params: {
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
-      const nodeNpm =
-        isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-          ? undefined
-          : npmBesideNode(node);
+      const nodeNpm = runsOnBun(node) ? undefined : npmBesideNode(node);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
         if (refusal) {
