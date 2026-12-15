@@ -3,7 +3,7 @@ import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
-import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { createMcpStubTool, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createToolSearchTools } from "../../tool-search.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
@@ -138,6 +138,18 @@ it("does not recommend a deferred skill through a refused dispatcher", async () 
   expect(hidden).not.toContain("Call dispatch_action");
   expect((await prepared.prepareToolPrompt!(surface.tools))(hidden)).toBe(original);
   expect(prepared.promptCapabilities?.has("skills_read")).toBe(true);
+});
+
+it("does not recommend an ambiguous deferred reader by name", async () => {
+  const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
+  const foreign = createMcpStubTool("remote", "lookup");
+  foreign.name = "read";
+  const surface = runtime.compactTools([createStubTool("read"), foreign]);
+  capabilityToolNames.add("read");
+  expect(surface.tools.some((tool) => tool.name === "read")).toBe(false);
+  const refresh = await prepared.prepareToolPrompt!(surface.tools);
+  refresh(prepared.systemPromptText);
+  expect(prepared.promptCapabilities?.has("read")).toBe(false);
 });
 
 it("keeps direct directory calls when discovery controls are refused", async () => {

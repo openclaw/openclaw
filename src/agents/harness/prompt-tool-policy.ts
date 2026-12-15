@@ -23,6 +23,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
+import { resolveToolSearchConfig } from "../tool-search-config.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SEARCH_CONTROL_TOOL_NAMES,
@@ -230,22 +231,29 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
           .filter((tool) => catalog.directOnlyToolNames?.has(tool.name))
           .map((tool) => tool.name),
       );
+      const callableTools = tools.filter(isAgentToolExecutionAvailable);
+      const controlNames = new Set(
+        callableTools
+          .map((tool) => normalizeToolPolicyName(tool.name))
+          .filter((name) => catalog.controlNames.has(name)),
+      );
       const catalogReachable =
         catalogCount > 0 &&
-        tools.some((tool) => catalog.controlNames.has(normalizeToolPolicyName(tool.name)));
-      const diagnosticCatalogReachable =
-        catalogReachable &&
-        tools.some(
-          (tool) =>
-            catalog.controlNames.has(normalizeToolPolicyName(tool.name)) &&
-            isAgentToolExecutionAvailable(tool),
-        );
+        (params.codeModeControlsEnabled
+          ? controlNames.has(CODE_MODE_EXEC_TOOL_NAME)
+          : controlNames.has(TOOL_CALL_RAW_TOOL_NAME) ||
+            (params.catalogPrompt
+              ? (
+                  params.catalogPrompt.toolSearchConfig ??
+                  resolveToolSearchConfig(params.catalogPrompt.config)
+                ).mode === "directory"
+              : controlNames.size > 0));
       warnLargeCatalog(
-        diagnosticCatalogReachable
+        catalogReachable
           ? tools.filter((tool) => !catalog.controlNames.has(normalizeToolPolicyName(tool.name)))
           : tools,
         params.diagnosticIdentity,
-        diagnosticCatalogReachable ? allowedEntries : [],
+        catalogReachable ? allowedEntries : [],
       );
       return {
         tools,
@@ -260,14 +268,15 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
               : buildToolSchemaDirectoryPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   {
+                    controlNames,
                     contextTokenBudget: params.catalogPrompt.contextTokenBudget,
                     usageRanking: params.catalogPrompt.usageRanking,
                   },
                 )
             : undefined,
         callableToolNames: normalizeUniqueStringEntries([
-          ...tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
-          ...(diagnosticCatalogReachable
+          ...callableTools.map((tool) => tool.name),
+          ...(catalogReachable
             ? allowedEntries
                 .filter((entry) => isAgentToolExecutionAvailable(entry.tool))
                 .map((entry) => entry.name)

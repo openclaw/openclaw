@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
-import { bindAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  bindAgentToolAvailability,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { createAgentHarnessPromptToolPolicy } from "./harness/prompt-tool-policy.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { filterToolsByPolicy } from "./tool-operation-policy.js";
@@ -197,6 +200,27 @@ describe("Tool Search selectors", () => {
       expect(surface.tools.includes(trusted[1]!)).toBe(mode === "tools");
       for (const target of lookalikes) {
         expect(surface.tools).not.toContain(target);
+      }
+    },
+  );
+
+  it.each(["tools", "directory"] as const)(
+    "advertises only executable discovery routes in %s mode",
+    (mode) => {
+      using ctx = catalog({}, mode);
+      const surface = applyCatalog(ctx, [tool("fixture_lookup")]);
+      for (const control of surface.tools) {
+        if (control.name !== "tool_search") {
+          markAgentToolExecutionUnavailable(control);
+        }
+      }
+      const result = promptPolicy(ctx, surface.tools).apply();
+      expect(result.callableToolNames.includes("fixture_lookup")).toBe(mode === "directory");
+      expect(result.toolSchemaDirectoryPrompt ?? "").not.toMatch(/dispatch_action|tool_describe/);
+      if (mode === "directory") {
+        expect(result.toolSchemaDirectoryPrompt).toContain("Call a unique name directly.");
+      } else {
+        expect(result.toolSchemaDirectoryPrompt).toBeUndefined();
       }
     },
   );

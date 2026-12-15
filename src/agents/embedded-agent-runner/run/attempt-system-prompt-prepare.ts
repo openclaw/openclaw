@@ -42,7 +42,11 @@ import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
-import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
+import {
+  buildRunGrantedToolDirectory,
+  buildToolSchemaDirectoryPrompt,
+  resolveToolSearchCatalogTool,
+} from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
 import {
   buildWatchedSessionsPromptLines,
@@ -311,6 +315,17 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       const direct = new Set(tools.map((tool) => tool.name));
       for (const name of capabilities) {
         if (!direct.has(name)) {
+          capabilities.delete(name);
+        }
+      }
+    }
+    if (params.deferredToolsDirectlyCallable && catalogEntries) {
+      for (const name of ["read", "skills_read", "skills_search"]) {
+        if (
+          capabilities.has(name) &&
+          !tools.some((tool) => tool.name === name) &&
+          !resolveToolSearchCatalogTool({ catalogRef: params.toolSearchCatalogRef }, name)
+        ) {
           capabilities.delete(name);
         }
       }
