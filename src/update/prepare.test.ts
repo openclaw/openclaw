@@ -637,7 +637,8 @@ describe("Windows staging rename resilience", () => {
 describe("interrupted npm downloads", () => {
   it.each([
     {
-      stderr: "npm error code ECONNRESET",
+      stderr:
+        "\u001b[1mnpm\u001b[22m \u001b[31merror\u001b[39m \u001b[94mcode\u001b[39m ECONNRESET",
       failures: 1,
       steps: ["pack", "pack", "install", "install"],
     },
@@ -646,7 +647,7 @@ describe("interrupted npm downloads", () => {
       failures: 1,
       steps: ["pack", "pack", "install", "install"],
     },
-    { stderr: "npm error code ECONNRESET", failures: 2, steps: ["pack", "pack"] },
+    { stderr: "npm ERR! code ECONNRESET", failures: 2, steps: ["pack", "pack"] },
     { stderr: "npm error code E404", failures: 1, steps: ["pack"] },
     { stderr: "npm error code EINTEGRITY", failures: 1, steps: ["pack"] },
     {
@@ -668,8 +669,12 @@ describe("interrupted npm downloads", () => {
       const started: string[] = [];
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
         const step = argv[1]!;
-        started.push(step);
-        const interrupted = started.filter((name) => name === step).length <= failures;
+        const versionProbe = step === "--version";
+        if (!versionProbe) {
+          started.push(step);
+        }
+        const interrupted =
+          !versionProbe && started.filter((name) => name === step).length <= failures;
         const cwd = (options as processExec.CommandOptions).cwd!;
         if (step === "install") {
           const installed = path.join(cwd, "node_modules", "openclaw");
@@ -678,11 +683,11 @@ describe("interrupted npm downloads", () => {
             path.join(installed, interrupted ? "partial" : "package.json"),
             manifest,
           );
-        } else if (!interrupted) {
+        } else if (step === "pack" && !interrupted) {
           await fs.copyFile(archive, path.join(cwd, "openclaw.tgz"));
         }
         return {
-          stdout: "",
+          stdout: versionProbe ? "11.21.3\n" : "",
           stderr: interrupted ? stderr : "",
           code: interrupted ? 1 : 0,
           signal: null,

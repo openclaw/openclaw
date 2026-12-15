@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -58,10 +59,11 @@ export async function preparePackage(params: {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
-        const code = /\bnpm (?:ERR!|error) code (\S+)/u.exec(String(err))?.[1];
+        const code = /\bnpm (?:ERR!|error) code (\S+)/u.exec(stripAnsi(String(err)))?.[1];
         return code === "ECONNRESET" || code === "EIDLETIMEOUT";
       },
-      onRetry: () => fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true }),
+      onRetry: () =>
+        fs.rm(path.join(cwd, "node_modules"), { recursive: true, force: true, maxRetries: 5 }),
     });
   let reason = "package-install-failed";
   try {
