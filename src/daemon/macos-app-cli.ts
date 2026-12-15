@@ -57,13 +57,19 @@ export function macosAppCliDispatch(
   const bin = path.join(state, "bin");
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
-  const sibling = path.join(path.dirname(process.execPath), "openclaw");
-  const allowSibling = dirs.has(bin) ? `[ "$cli" = ${quote(sibling)} ] || ` : "";
   const matches = [cli.script, ...cli.previous]
     .map((script) => `printf '%s' ${quote(script)} | /usr/bin/cmp -s - "$profile"`)
     .join(" || ");
   return `profile=${quote(path.join(bin, "openclaw"))}
-if { ${allowSibling}{ [ "$cli" -ef "$profile" ] && [ ! -L "$cli" ]; }; } &&
+use_profile_cli() {
+  if [ "$cli" -ef "$profile" ] && [ ! -L "$cli" ]; then return 0; fi
+  [ "\${cli%/*}" -ef ${quote(path.dirname(process.execPath))} ] || return 1
+  for dir in ${[...dirs].map(quote).join(" ")}; do
+    [ "$dir" -ef ${quote(bin)} ] && return 0
+  done
+  return 1
+}
+if use_profile_cli &&
    [ -f "$profile" ] && [ -x "$profile" ] && [ ! -L "$profile" ] && { ${matches}; }; then
   OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 exec ${quote(process.execPath)} ${quote(entry)} "$@"
 fi`;

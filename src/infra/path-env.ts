@@ -133,7 +133,9 @@ exec "$cli" "$@"
     fs.chmodSync(directory, 0o500);
     return directory;
   } catch (error) {
-    process.emitWarning(`Could not preserve the Gateway CLI selection: ${String(error)}`);
+    process.emitWarning(
+      `Could not start the app's CLI launcher. Plugins will look for openclaw on the normal PATH. If a command fails, reopen OpenClaw.app and retry. ${String(error)}`,
+    );
     return undefined;
   }
 }
