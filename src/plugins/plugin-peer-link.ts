@@ -262,6 +262,11 @@ export async function reconcileRegisteredOpenClawHostLinks(
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
     mode: "audit" | "repair";
+    /**
+     * Set only by Gateway startup: an OpenClaw.app build is the host only when it serves.
+     * The app's terminal command can run a newer build than an older pinned service.
+     */
+    gatewayStart?: boolean;
     logger?: PluginPeerLinkLogger;
     onPackageReadError?: (error: unknown, packageDir: string) => void;
     beforePersistentApply?: () => void;
@@ -300,7 +305,8 @@ export async function reconcileRegisteredOpenClawHostLinks(
       const host = resolveOpenClawHostRoot();
       const hostRoot = host ? await safeRealpath(host) : null;
       const gitReleasePrefix = hostRoot
-        ? (resolveServingGitReleasePrefix(hostRoot) ?? resolveAppRuntimeGitReleasePrefix(hostRoot))
+        ? (resolveServingGitReleasePrefix(hostRoot) ??
+          (params.gatewayStart ? resolveAppRuntimeGitReleasePrefix(hostRoot) : null))
         : null;
       if (!hostRoot || !gitReleasePrefix) {
         continue;
@@ -399,6 +405,7 @@ export async function repairInstalledOpenClawHostLinks(
     managedNpmRoots: string[];
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
+    gatewayStart?: boolean;
     logger: PluginPeerLinkLogger;
     onPackageReadError?: (
       error: unknown,

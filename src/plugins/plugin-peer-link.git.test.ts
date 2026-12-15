@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { refreshStartupPluginQuarantine } from "../commands/doctor-config-preflight-plugin-verification.js";
+import { maybeRepairPluginOpenClawHostLinks } from "../commands/doctor-plugin-host-links.js";
 import { repairInstalledOpenClawHostLinks } from "./plugin-peer-link.js";
 import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
+import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-peer-link-git", () => {
   vi.unstubAllGlobals();
@@ -151,10 +154,29 @@ describe("registered Git plugin host links", () => {
     fs.symlinkSync(previous, link, "junction");
     vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
 
-    const result = await repairInstalledOpenClawHostLinks(options);
+    const result = await repairInstalledOpenClawHostLinks({
+      ...options,
+      gatewayStart: host === newApp,
+    });
 
     expect(result.registeredRepaired).toBe(repaired ? 1 : 0);
     expect(fs.realpathSync(link)).toBe(repaired ? hostRoot : previous);
+  });
+
+  it("moves a link to an OpenClaw.app build at Gateway start but not from Doctor", async () => {
+    const { options, link, previous } = gitPeerFixture();
+    const hostRoot = path.join(options.stateDir, newApp);
+    writePackage(hostRoot, { name: "openclaw" });
+    vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
+    const { env, installRecords } = options;
+    const cfg = { plugins: { allow: ["peer-plugin"] } };
+    await seedInstalledPluginIndex(installRecords, { config: cfg, env });
+
+    await maybeRepairPluginOpenClawHostLinks({ env, prompter: { shouldRepair: true } });
+    expect(fs.realpathSync(link)).toBe(previous);
+
+    await refreshStartupPluginQuarantine({ cfg, env });
+    expect(fs.realpathSync(link)).toBe(hostRoot);
   });
 
   it.each([false, true])(
