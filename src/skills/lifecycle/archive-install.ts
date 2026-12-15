@@ -115,7 +115,7 @@ async function normalizeClawHubInstructions(
           continue;
         }
         if (skillFileStat?.isFile() && skillFileStat.size > maxBytes) {
-          if (hadNoParent && mayHaveSkillDescription(skillDir, skillDirRealPath, maxBytes)) {
+          if (mayHaveSkillDescription(skillDir, skillDirRealPath, maxBytes)) {
             return false;
           }
           continue;

@@ -309,6 +309,19 @@ describe("skill archive install", () => {
     }
   });
 
+  it("discovers an oversized child when the file limit is raised after install", async () => {
+    const maxSkillFileBytes = resolveSkillDiscoveryLimits().maxSkillFileBytes + 1;
+    const dir = await installClawHubZip({
+      "mydir/skills.md": skillFileContent("Parent"),
+      "mydir/child/SKILL.md": skillFileContent("Child").padEnd(maxSkillFileBytes),
+    });
+    const skills = loadWorkspaceSkills(path.dirname(path.dirname(dir)), {
+      workspaceOnly: true,
+      config: { skills: { limits: { maxSkillFileBytes } } },
+    });
+    expect(skills.map((entry) => entry.skill.name)).toEqual(["Child"]);
+  });
+
   it("keeps an updated group when a narrower scan selects a sibling skills root", async () => {
     const { workspaceDir, extractedRoot, install } = await fixture(skillFileContent("Parent"));
     await fs.rename(path.join(extractedRoot, "SKILL.md"), path.join(extractedRoot, "skills.md"));
