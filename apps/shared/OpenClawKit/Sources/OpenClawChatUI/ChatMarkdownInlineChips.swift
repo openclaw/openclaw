@@ -59,9 +59,14 @@ struct ChatInlineCodeSwatch: Hashable, Sendable {
     let color: Color
     let size: CGFloat
 
-    var cornerRadius: CGFloat { self.size * 0.27 }
+    var cornerRadius: CGFloat {
+        self.size * 0.27
+    }
+
     /// Room the sample takes ahead of the value: the sample and the gap after it.
-    var advance: CGFloat { self.size * 1.45 }
+    var advance: CGFloat {
+        self.size * 1.45
+    }
 }
 
 enum ChatInlineCodeSwatchAttribute: AttributedStringKey {
