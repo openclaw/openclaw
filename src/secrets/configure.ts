@@ -27,6 +27,7 @@ import {
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -781,9 +782,11 @@ export async function runSecretsConfigureInteractive(
           ? resolveMergedModelProviderEntry(snapshot.resolved, provider)
           : undefined;
       const model = entry?.providerConfig;
-      const modelPath = `models.providers.${entry?.providerKey}.apiKey`;
+      const modelPath = entry
+        ? formatConcreteConfigPath(["models", "providers", entry.providerKey, "apiKey"])
+        : undefined;
       const modelRef =
-        model && (model.auth === undefined || model.auth === "api-key")
+        modelPath && model && (model.auth === undefined || model.auth === "api-key")
           ? (selectedByPath.get(
               configureCandidateKey({ configFile: "openclaw.json", path: modelPath }),
             )?.ref ?? coerceSecretRef(model.apiKey, stagedConfig.secrets?.defaults))

@@ -96,13 +96,29 @@ it.each([
     pending: true,
     modelKey: "Mistral",
   },
+  {
+    provider: "acme.chat",
+    auth: "api-key",
+    literal: false,
+    offered: true,
+    pending: true,
+    modelKey: "acme.chat",
+    modelPath: 'models.providers["acme.chat"].apiKey',
+  },
   { provider: "other", auth: "api-key", literal: false, offered: false },
   { provider: "mistral", auth: "oauth", literal: false, offered: false },
   { provider: "mistral", auth: "api-key", literal: true, offered: false },
 ])(
   "offers a matching Models reference only for API keys: %o",
-  async ({ provider, auth, literal, offered, pending, modelKey = "mistral" }) => {
-    const modelPath = `models.providers.${modelKey}.apiKey`;
+  async ({
+    provider,
+    auth,
+    literal,
+    offered,
+    pending,
+    modelKey = "mistral",
+    modelPath = `models.providers.${modelKey}.apiKey`,
+  }) => {
     const ref = { source: "env", provider: "default", id: "TEST_MODEL_KEY" };
     const config = {
       models: { providers: { [modelKey]: { auth, apiKey: literal ? "literal" : ref } } },

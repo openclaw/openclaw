@@ -255,6 +255,8 @@ openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --json
 
 `--from` must point to a regular file containing valid UTF-8 no larger than 16 MiB (16,777,216 bytes). The byte limit applies to the complete serialized file, including whitespace.
 
+If an older or hand-written plan specifies an `authProfileProvider` that conflicts with the stored profile's provider, `apply` stops before writing any changes. Provider IDs are case-insensitive. To regenerate the plan, run `openclaw secrets configure --agent <id> --plan-out new-plan.json` and select the intended profile. For a different provider, create a mapping with a new profile ID. Decline the immediate apply prompt and check the new plan with `openclaw secrets apply --from new-plan.json --dry-run` before applying it.
+
 What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
