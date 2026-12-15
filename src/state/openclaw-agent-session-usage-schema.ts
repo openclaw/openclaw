@@ -53,25 +53,26 @@ export function decodeSessionNodeUsageFacts(
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
 }
 
-export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
-  const [sessionId, rows, where] =
-    sessionIds === "history"
-      ? [
-          sql`NULL`,
-          sql`session_nodes`,
-          sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`,
-        ]
-      : [
-          sql`current_session_id`,
-          sql`session_nodes WHERE current_session_id IN ${sqliteStringSet(sessionIds)}`,
-          sql`facts IS NOT NULL`,
-        ];
+export function sessionNodeUsageFactsQuery(sessionIds: readonly string[], includeHistory = false) {
+  const field = (name: (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]) =>
+    `$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf(name)}]`;
+  const sessionId = includeHistory
+    ? sql`json_extract(facts, ${field("sessionId")})`
+    : sql`current_session_id`;
+  const history = includeHistory
+    ? sql`json_type(facts, ${field("usageFamilySessionIds")}) = 'array'`
+    : sql`0`;
+  const ids = sqliteStringSet(sessionIds);
+  const where = includeHistory
+    ? sql`history OR session_id IN ${ids}`
+    : sql`session_id IN ${ids} AND facts IS NOT NULL`;
   return /* kysely-allow-raw: the indexed facts expression is a schema constant. */ sql<{
     session_key: string;
-    session_id: string | null;
+    session_id: string;
     facts: string;
-  }>`SELECT session_key, session_id, facts
-    FROM (SELECT session_key, ${sessionId} AS session_id, ${SESSION_NODE_USAGE_FACTS} AS facts FROM ${rows})
+    history: number;
+  }>`SELECT session_key, ${sessionId} AS session_id, facts, ${history} AS history
+    FROM (SELECT session_key, ${includeHistory ? sql`` : sql`current_session_id,`} ${SESSION_NODE_USAGE_FACTS} AS facts FROM session_nodes)
     WHERE ${where}`;
 }
 

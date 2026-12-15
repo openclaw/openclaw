@@ -137,7 +137,7 @@ it("reads the facts through an index, which older readers accept", () => {
   const kysely = getNodeSqliteKysely(db);
   for (const [query, expected] of [
     [
-      sessionNodeUsageFactsQuery("history"),
+      sessionNodeUsageFactsQuery(["a", "b"], true),
       "SCAN session_nodes USING COVERING INDEX session_nodes_usage_creator",
     ],
     [
