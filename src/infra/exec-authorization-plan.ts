@@ -522,6 +522,15 @@ async function applyDirectoryContext(
         continue;
       }
       if (head === "cd" && candidate.shellBuiltinOnly && group.candidates.length === 1) {
+        if (/^cd[ \t]+\.$/u.test(step.text.trim())) {
+          continue;
+        }
+        if (step.indirectStatus) {
+          // The enclosing expression can select either outcome for each branch.
+          passed = null;
+          failed = null;
+          continue;
+        }
         const destination = await literalCd(step);
         passed = destination !== null && destination === context.cwd ? undefined : destination;
       } else if (

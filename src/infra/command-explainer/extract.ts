@@ -543,6 +543,15 @@ function visitNode(
             ? spanFromNode(nameNode, state.spanBase)
             : (parsed.arguments[0]?.span ?? span),
       };
+      // Only a plain list propagates the command's own exit status directly.
+      // Shell constructs such as negation are outside the child's source span.
+      let parent = node.parent;
+      while (parent?.type === "list") {
+        parent = parent.parent;
+      }
+      if (parent?.type !== "program") {
+        step.indirectStatus = true;
+      }
       if (nameNode) {
         step.argvSpans = [
           step.executableSpan,

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { explainShellCommand } from "./command-explainer/extract.js";
 import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
@@ -92,6 +93,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it.each([
+      ["cd . && git status", "/tmp", true],
+      ["cd / && cd . && git status", "/", true],
       ["cd / && git status", "/", true],
       ["cd / && git status", "/tmp", false],
       ["cd ~/usr && git status", "/usr", false],
@@ -126,6 +129,11 @@ describe.skipIf(process.platform === "win32")(
         expect(result.allowlistSatisfied).toBe(expected);
       },
     );
+
+    it("distinguishes indirect status for directory planning", async () => {
+      const explanation = await explainShellCommand("! true");
+      expect(explanation.topLevelCommands[0]?.indirectStatus).toBe(true);
+    });
 
     it("runs the enforced builtin in the directory used for the grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({

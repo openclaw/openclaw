@@ -26,6 +26,7 @@ export type SourceSpan = {
 };
 
 export type CommandStep = {
+  indirectStatus?: true;
   id?: string;
   parentCommandId?: string;
   context: CommandContext;
