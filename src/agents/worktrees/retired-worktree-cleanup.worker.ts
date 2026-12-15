@@ -74,7 +74,7 @@ async function cleanup(): Promise<void> {
       current.dev !== removalRoot?.dev ||
       current.ino !== removalRoot.ino
     ) {
-      throw new Error("Retired checkout changed before subvolume deletion");
+      throw new Error("Retired checkout filesystem identity mismatch");
     }
     const uid = process.getuid?.();
     if (
