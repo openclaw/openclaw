@@ -50,6 +50,16 @@ export function createCodingToolsGatewayCaller(params: {
     capabilityProfile.policy.requesterPolicySource === "completion-handoff"
       ? options?.trustedInternalHandoff?.settleBatch
       : undefined;
+  // The sandbox projects the workspace onto its own path (see
+  // resolveAttemptWorkspaceSandbox / run-attempt-connection) whenever access is not
+  // "rw" or the workspace is a managed worktree. In that case options.cwd is the
+  // projected path, not the agent workspace, so replaying it as the requester cwd
+  // trips the "cwd override is not supported for sandboxed ... runs" guard on the
+  // settle wake. Omit sessionEventCwd exactly when the sandbox projects.
+  const sandboxProjectsCwd =
+    options?.sandbox?.enabled === true &&
+    (options.sandbox.workspaceAccess !== "rw" ||
+      options.sandbox.workspaceSource === "managed-worktree");
   const identity =
     options && agentId && sessionKey?.trim()
       ? {
@@ -85,10 +95,7 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventDelivery: false as const }
             : {}),
           ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
-          sessionEventCwd:
-            options.sandbox?.enabled && options.sandbox.workspaceSource === "managed-worktree"
-              ? undefined
-              : options.cwd,
+          sessionEventCwd: sandboxProjectsCwd ? undefined : options.cwd,
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
