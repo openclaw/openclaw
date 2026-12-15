@@ -93,7 +93,10 @@ describe("generateConversationLabel", () => {
         agentId: "main",
       }),
     ).resolves.toBe("Garden planning");
-    expect(attemptedModels()).toEqual(["gpt-mini", "utility-backup"]);
+    expect(attemptedRoutes("model", "streamParamsMode")).toEqual([
+      ["gpt-mini", undefined],
+      ["utility-backup", undefined],
+    ]);
   });
 
   it("warns once per model per minute without exposing provider errors or title source", async () => {
@@ -217,8 +220,6 @@ describe("generateConversationLabel", () => {
       model: "claude-haiku",
       authProfileId: "team",
       timeoutMs: 900,
-      answerTokenBudget: 4_096,
-      streamParamsMode: "preferred",
       streamParams: { temperature: 0.2 },
     });
   });
@@ -422,7 +423,10 @@ describe("generateConversationLabelWithFallback", () => {
 
   it("uses the regular candidate directly when no utility model exists", async () => {
     const { utilityModelRef: _utilityModelRef, ...regularOnlyParams } = params;
-    await generateConversationLabelWithFallback(regularOnlyParams);
-    expect(runIsolatedCompletion.mock.calls[0]?.[0]?.model).toBe("gpt-main");
+    await generateConversationLabelWithFallback({
+      ...regularOnlyParams,
+      streamParamsMode: "preferred",
+    });
+    expectCompletion({ model: "gpt-main", streamParamsMode: "preferred" });
   });
 });

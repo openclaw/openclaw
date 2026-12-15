@@ -287,55 +287,18 @@ export async function createCodexInferenceProxy(
             duplex: "half",
           };
           stage = "upstream";
-          const send = (beforeRequest: () => void) =>
-            fetchWithSsrFGuard({
-              url: target.toString(),
-              init,
-              signal: preparedUpload.signal,
-              beforeRequest,
-              requireHttps: true,
-              maxRedirects: 0,
-              capture: false,
-              mode: "trusted_env_proxy",
-              policy: upstreamPolicy,
-              auditContext: "codex-parent-local-inference",
-            });
-          const binding = preparedUpload.boundedModel;
-          if (binding) {
-            const notSent = new Error(FAILURE);
-            try {
-              guarded = await send(() => {
-                if (binding.pending()) {
-                  throw notSent;
-                }
-                assertAuthorized();
-              });
-            } catch (error) {
-              if (error !== notSent) {
-                throw error;
-              }
-              const assertRemaining = () => {
-                preparedUpload.signal.throwIfAborted();
-                if (Date.now() >= deadlineAtMs) {
-                  throw new Error(FAILURE, { cause: error });
-                }
-              };
-              assertRemaining();
-              auth?.assertCurrent();
-              await binding.confirm();
-              const assertRetryCurrent = () => {
-                assertRemaining();
-                assertAuthorized();
-              };
-              assertRetryCurrent();
-              guarded = await send(assertRetryCurrent);
-            }
-            if (binding.pending()) {
-              await binding.confirm();
-            }
-          } else {
-            guarded = await send(assertAuthorized);
-          }
+          guarded = await fetchWithSsrFGuard({
+            url: target.toString(),
+            init,
+            signal: upload.signal,
+            beforeRequest: assertAuthorized,
+            requireHttps: true,
+            maxRedirects: 0,
+            capture: false,
+            mode: "trusted_env_proxy",
+            policy: upstreamPolicy,
+            auditContext: "codex-parent-local-inference",
+          });
           assertAuthorized();
           if (!upload.retry || guarded.response.status !== 401 || attempt === 1) {
             upload.commit?.();
@@ -587,9 +550,6 @@ export async function createCodexInferenceProxy(
                     Date.now() + REQUEST_TIMEOUT_MS,
                     prepared.bytes.length,
                   );
-                  if (prepared.boundedModel?.pending()) {
-                    await prepared.boundedModel.confirm();
-                  }
                   prepared.signal.throwIfAborted();
                   prepared.assertCurrent();
                   if (!releaseUpload) {
@@ -637,9 +597,6 @@ export async function createCodexInferenceProxy(
                       signal,
                       "websocket",
                     );
-                    if (prepared.boundedModel?.pending()) {
-                      await prepared.boundedModel.confirm();
-                    }
                     prepared.assertCurrent();
                     const frame = prepared;
                     const onAbort = () => close();

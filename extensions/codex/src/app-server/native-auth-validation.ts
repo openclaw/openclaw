@@ -27,19 +27,11 @@ export function assertCodexNativeCommandAuthConfig(params: {
   }
 }
 
-export type CodexNativeSubscriptionReceipt = {
-  revision: number;
-  verifiedSocket?: string;
-  client?: CodexAppServerClient;
-  account?: CodexGetAccountResponse;
-};
-
 export async function assertNativeCodexAccountMatchesRoute(
   client: CodexAppServerClient,
   authRequirement: CodexAppServerAuthRequirement | undefined,
   assertCurrent?: () => void,
   withCurrent?: (write: () => void) => Promise<void>,
-  nativeSubscription?: CodexNativeSubscriptionReceipt,
 ): Promise<void> {
   if (!authRequirement || authRequirement === "native-command") {
     return;
@@ -47,11 +39,7 @@ export async function assertNativeCodexAccountMatchesRoute(
   const response = await client.request<CodexGetAccountResponse>(
     "account/read",
     { refreshToken: false },
-    {
-      assertCurrent,
-      withCurrent,
-      ...(nativeSubscription ? { catalogRevisionAtSettlement: nativeSubscription } : {}),
-    },
+    { assertCurrent, withCurrent },
   );
   const accountType = response.account?.type;
   if (authRequirement === "subscription") {
@@ -59,10 +47,6 @@ export async function assertNativeCodexAccountMatchesRoute(
       throw createCodexAppServerAuthError(
         'Codex subscription route requires ChatGPT auth in the native Codex home. Run `codex login` for that home, or use appServer.homeScope="agent" with an OpenClaw OAuth profile, then retry.',
       );
-    }
-    if (nativeSubscription) {
-      nativeSubscription.client = client;
-      nativeSubscription.account = response;
     }
     return;
   }

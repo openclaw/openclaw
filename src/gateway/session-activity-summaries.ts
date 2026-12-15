@@ -450,8 +450,8 @@ export function createSessionActivitySummaries(deps: {
               abortSignal: controller.signal,
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
-              streamParamsMode: "preferred",
               streamParams: { temperature: 0.2 },
+              streamParamsMode: "preferred",
             });
             assertRequestCurrent();
             return result.text;

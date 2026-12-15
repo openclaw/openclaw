@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   AgentHarnessPreflightError,
   resolveDefaultAgentDir,
@@ -63,7 +62,6 @@ import {
   isCodexComputerUseCandidateArtifactsUnavailableError,
   resolveManagedFallbackStartOptions,
 } from "./managed-fallback.js";
-import type { CodexNativeSubscriptionReceipt } from "./native-auth-validation.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import { createCodexResponsesOAuth, isCodexResponsesOAuth } from "./responses-oauth.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
@@ -91,7 +89,6 @@ import {
   type CodexAppServerClientProcessIdentity,
 } from "./spawn-identity.js";
 import { CodexAdoptedThreadActiveError } from "./thread-lifecycle-errors.js";
-import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 export {
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
@@ -114,8 +111,6 @@ type CodexAppServerClientStartupOptions = Omit<
     | "assertCurrentAsync"
   > & {
     lifetime: CodexAppServerStartupLifetime;
-    nativeSubscription?: CodexNativeSubscriptionReceipt;
-    forwardedChatgptIdentity?: codexAuth.CodexForwardedChatgptIdentity;
     authProfileId: string | null | undefined;
     onInitializedClient?: () => void;
     onManagedFallback?: (startOptions: CodexAppServerStartOptions) => boolean;
@@ -592,10 +587,7 @@ function createSharedCodexAppServerClientStartup(
 }
 
 export async function createIsolatedCodexAppServerClient(
-  options?: CodexAppServerClientOptions & {
-    nativeSubscription?: CodexNativeSubscriptionReceipt;
-    forwardedChatgptIdentity?: codexAuth.CodexForwardedChatgptIdentity;
-  },
+  options?: CodexAppServerClientOptions,
 ): Promise<CodexAppServerClient> {
   await options?.assertCurrentAsync?.();
   options?.assertCurrent?.();
@@ -609,8 +601,6 @@ export async function createIsolatedCodexAppServerClient(
     startInitializedCodexAppServerClient({
       ...startContext,
       lifetime,
-      forwardedChatgptIdentity: options?.forwardedChatgptIdentity,
-      nativeSubscription: options?.nativeSubscription,
       authProfileId:
         usesNativeAuth || context.preparedAuth?.kind === "api-key" ? null : context.authProfileId,
       runtimeArtifactMode:
@@ -751,21 +741,6 @@ async function startInitializedCodexAppServerClientOnce(
       }
       throw new Error("Codex app-server runtime artifact does not match verified inference");
     }
-    const configuredNativeSubscription =
-      params.nativeSubscription &&
-      startOptions.commandSource === "config" &&
-      startOptions.transport === "stdio" &&
-      startOptions.homeScope === "user" &&
-      isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]);
-    const verifyLauncher = configuredNativeSubscription
-      ? await waitForStartup(async () =>
-          (await codexStartup.loadRuntimeArtifact()).capturePinnedCodexLauncherForStartup({
-            startOptions,
-            spawnIdentity: resolveCodexAppServerSpawnIdentity(startOptions),
-            signal: abandonSignal,
-          }),
-        )
-      : undefined;
     assertStartupCurrent();
     let starting: Promise<CodexAppServerClient> | undefined;
     let client: CodexAppServerClient;
@@ -870,7 +845,6 @@ async function startInitializedCodexAppServerClientOnce(
         {
           agentDir: params.agentDir,
           authProfileId: params.authProfileId ?? undefined,
-          forwardedChatgptIdentity: params.forwardedChatgptIdentity,
           authMode:
             params.preparedAuth?.kind === "api-key" || isCodexResponsesOAuth(params.preparedAuth)
               ? "prepared-api-key"
@@ -883,32 +857,13 @@ async function startInitializedCodexAppServerClientOnce(
       );
 
       assertStartupCurrent();
-      const ownsInference =
-        startOptions.transport === "stdio" &&
-        nativeCommandAtStart &&
-        !isCodexAppServerProxyLaunch(startOptions.args);
-      const pinnedLauncher =
-        verifyLauncher &&
-        client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
-        (await waitForStartup(() => verifyLauncher(client.getRuntimeIdentity())));
       const authHandoff = await waitForStartup(() =>
         applyCodexAppServerAuthProfile({
           client,
           agentDir: params.agentDir,
           authProfileId: params.authProfileId,
           preparedAuth: params.preparedAuth,
-          forwardedChatgptIdentity: params.forwardedChatgptIdentity,
           authRequirement: params.authRequirement,
-          nativeSubscription:
-            params.nativeSubscription &&
-            client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
-            (ownsInference ||
-              pinnedLauncher ||
-              (startOptions.transport === "unix" &&
-                params.nativeSubscription.verifiedSocket &&
-                startOptions.url === params.nativeSubscription.verifiedSocket))
-              ? params.nativeSubscription
-              : undefined,
           startOptions,
           config: params.config,
           assertCurrent: assertStartupCurrent,
@@ -916,6 +871,10 @@ async function startInitializedCodexAppServerClientOnce(
           ...(params.authProfileStore ? { authProfileStore: params.authProfileStore } : {}),
         }),
       );
+      const ownsInference =
+        startOptions.transport === "stdio" &&
+        nativeCommandAtStart &&
+        !isCodexAppServerProxyLaunch(startOptions.args);
       if (
         isCodexResponsesOAuth(params.preparedAuth) &&
         (!ownsInference || desktopGeneration || desktopCommand)

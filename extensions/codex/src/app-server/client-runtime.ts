@@ -78,14 +78,6 @@ export function recordCodexAppServerAuthHandoff(
   }
 }
 
-export function hasCodexAppServerAccountHandoff(
-  client: CodexAppServerClient,
-  accountId: string,
-): boolean {
-  const runtime = configuredClients.get(client);
-  return Boolean(runtime && !runtime.closed && runtime.authHandoff?.chatgptAccountId === accountId);
-}
-
 export function forgetCodexWorkspaceReferences(
   client: CodexAppServerClient,
   threadId: string,
@@ -121,7 +113,6 @@ export function ensureCodexAppServerClientRuntime(
     existing.context = { ...existing.context, config: context.config };
     return;
   }
-  const { forwardedChatgptIdentity } = context;
   const runtime: ClientRuntime = {
     context,
     onThreadOwnershipChange,
@@ -175,7 +166,6 @@ export function ensureCodexAppServerClientRuntime(
         refreshCodexAppServerAuthTokens({
           agentDir: runtime.context.agentDir,
           authProfileId: runtime.context.authProfileId,
-          forwardedChatgptIdentity,
           ...(authHandoff ? { authHandoff } : {}),
           ...(previousAccountId ? { previousAccountId } : {}),
           ...(runtime.context.authProfileStore

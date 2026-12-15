@@ -387,12 +387,12 @@ function expectTokenLogin(
   }
 }
 
-function chatgptAccessToken(accountId: string, subject?: string, userId?: string): string {
+function chatgptAccessToken(accountId: string, subject?: string): string {
   return [
     Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url"),
     Buffer.from(
       JSON.stringify({
-        "https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_user_id: userId },
+        "https://api.openai.com/auth": { chatgpt_account_id: accountId },
         ...(subject ? { sub: subject } : {}),
       }),
     ).toString("base64url"),
@@ -1041,9 +1041,6 @@ describe("Codex auth bridge", () => {
 
   it("reuses late rotations on the next client callback", async ({ agentDir }) => {
     vi.useFakeTimers();
-    const forwardedChatgptIdentity = { accountId: "account-a", userId: "fixture-member" };
-    const memberAccess = (generation: string) =>
-      chatgptAccessToken("account-a", generation, forwardedChatgptIdentity.userId);
     const lateRefresh = createDeferred<AccountRotation>();
     const refreshStarted = createDeferred<void>();
     oauth.refresh
@@ -1051,10 +1048,7 @@ describe("Codex auth bridge", () => {
         refreshStarted.resolve();
         return lateRefresh.promise;
       })
-      .mockResolvedValueOnce(
-        rotation("duplicate", { access: memberAccess("second"), accountId: "account-a" }),
-      )
-      .mockResolvedValueOnce(rotation("unidentified", { accountId: "account-a" }));
+      .mockResolvedValueOnce(rotation("duplicate", { accountId: "account-a" }));
     const harness = createClientHarness({
       onWrite: (line, send) => {
         const message = JSON.parse(line) as { id?: string | number; method?: string };
@@ -1064,15 +1058,9 @@ describe("Codex auth bridge", () => {
       },
     });
     try {
-      persistProfile(
-        agentDir,
-        oauthProfile("initial", { access: memberAccess("initial"), accountId: "account-a" }),
-      );
+      persistProfile(agentDir, oauthProfile("initial", { accountId: "account-a" }));
       const authProfileStore = loadStore(agentDir);
-      ensureCodexAppServerClientRuntime(harness.client, {
-        ...profile(agentDir, authProfileStore),
-        forwardedChatgptIdentity,
-      });
+      ensureCodexAppServerClientRuntime(harness.client, profile(agentDir, authProfileStore));
       recordCodexAppServerAuthHandoff(
         harness.client,
         await applyAuth({
@@ -1091,14 +1079,13 @@ describe("Codex auth bridge", () => {
 
       lateRefresh.resolve(
         rotation("late", {
-          access: memberAccess("late"),
           expires: Date.now() + 24 * 60 * 60_000,
           accountId: "account-a",
         }),
       );
       await vi.waitFor(() =>
         expect(authProfileStore.profiles["openai:work"]).toMatchObject({
-          access: memberAccess("late"),
+          access: "late-access",
           refresh: "late-refresh",
         }),
       );
@@ -1106,96 +1093,20 @@ describe("Codex auth bridge", () => {
       sendRefresh(harness, "refresh-retry");
       expect(JSON.parse(await harness.waitForWrite(2))).toEqual({
         id: "refresh-retry",
-        result: tokenResult(memberAccess("late"), "account-a"),
+        result: tokenResult("late-access", "account-a"),
       });
       expect(oauth.refresh).toHaveBeenCalledTimes(1);
 
       sendRefresh(harness, "refresh-after-handoff");
       expect(JSON.parse(await harness.waitForWrite(3))).toEqual({
         id: "refresh-after-handoff",
-        result: tokenResult(memberAccess("second"), "account-a"),
+        result: tokenResult("duplicate-access", "account-a"),
       });
       expect(oauth.refresh).toHaveBeenCalledTimes(2);
-
-      sendRefresh(harness, "refresh-missing-member");
-      expect(JSON.parse(await harness.waitForWrite(4))).toMatchObject({
-        id: "refresh-missing-member",
-        error: { message: expect.stringContaining("selected ChatGPT member") },
-      });
-      expect(readProfile(agentDir)).toMatchObject({ access: memberAccess("second") });
     } finally {
       harness.client.close();
       vi.useRealTimers();
     }
-  });
-
-  baseIt.each([false, true])(
-    "validates the member before saving a rotation for persisted=%s",
-    async (persisted) => {
-      const agentDir = agentDirs.make();
-      const forwardedChatgptIdentity = { accountId: "fixture-workspace", userId: "fixture-member" };
-      const { accountId, userId } = forwardedChatgptIdentity;
-      const credential = oauthProfile("fixture", {
-        accountId,
-        access: chatgptAccessToken(accountId, "initial", userId),
-      });
-      const f = authFixture(agentDir, credential, persisted);
-      oauth.refresh.mockResolvedValueOnce(
-        rotation("invalid", {
-          access: chatgptAccessToken(accountId, "invalid", "mismatched-fixture"),
-        }),
-      );
-      await expect(f.refresh({ forwardedChatgptIdentity })).rejects.toThrow(
-        "selected ChatGPT member",
-      );
-      expect(f.store.profiles["openai:work"]).toEqual(credential);
-      if (persisted) {
-        expect(f.read()).toEqual(credential);
-      }
-    },
-  );
-
-  it("checks the persisted member before calling the provider", async ({ agentDir }) => {
-    const forwardedChatgptIdentity = { accountId: "fixture-workspace", userId: "fixture-member" };
-    const { accountId, userId } = forwardedChatgptIdentity;
-    const credential = oauthProfile("fixture", {
-      accountId,
-      access: chatgptAccessToken(accountId, "initial", userId),
-    });
-    const f = authFixture(agentDir, credential, true);
-    const unidentified = oauthProfile("unidentified", { accountId });
-    f.save(unidentified);
-    await expect(
-      f.refresh({
-        forwardedChatgptIdentity,
-        authHandoff: authHandoff(credential.access, accountId),
-      }),
-    ).rejects.toThrow("selected ChatGPT member");
-    expect(oauth.refresh).not.toHaveBeenCalled();
-    expect(f.read()).toEqual(unidentified);
-    expect(f.store.profiles["openai:work"]).toEqual(credential);
-  });
-
-  it("validates formatted access before updating the selected store", async ({ agentDir }) => {
-    const forwardedChatgptIdentity = { accountId: "fixture-workspace", userId: "fixture-member" };
-    const { accountId, userId } = forwardedChatgptIdentity;
-    const credential = oauthProfile("fixture", {
-      accountId,
-      access: chatgptAccessToken(accountId, "initial", userId),
-    });
-    const f = authFixture(agentDir, credential, true);
-    const rotated = { ...credential, access: chatgptAccessToken(accountId, "rotated", userId) };
-    f.save(rotated);
-    providerMocks.format.mockResolvedValueOnce("unidentified-fixture");
-    await expect(
-      f.refresh({
-        forwardedChatgptIdentity,
-        authHandoff: authHandoff(credential.access, accountId),
-      }),
-    ).rejects.toThrow("selected ChatGPT member");
-    expect(oauth.refresh).not.toHaveBeenCalled();
-    expect(f.store.profiles["openai:work"]).toEqual(credential);
-    expect(f.read()).toEqual(rotated);
   });
 
   baseIt.each([false, true])("rejects workspace rotation for persisted=%s", async (persisted) => {

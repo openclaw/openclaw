@@ -24,19 +24,7 @@ function unexpectedSessionBinding(): never {
   throw new Error("Isolated completion must not access session bindings");
 }
 
-async function runAdapterProof(
-  access:
-    | "prepared"
-    | "unrestricted"
-    | "restricted"
-    | "lost binding"
-    | "expired before native"
-    | "expired after native",
-  sampling?: "preferred" | "strict",
-) {
-  const allowed =
-    (access === "prepared" && sampling === undefined) ||
-    (access === "unrestricted" && sampling !== "strict");
+it("preserves the selected account through the real Codex adapter", async () => {
   const root = dirs.make("isolated-adapter-proof-");
   for (const key of ["HOME", "CODEX_HOME", "OPENCLAW_STATE_DIR"]) {
     vi.stubEnv(key, root);
@@ -77,18 +65,9 @@ async function runAdapterProof(
       },
     },
   });
-  const caller = new AbortController();
-  const native = harness.runIsolatedCompletionV2;
-  assert(native, "The real adapter must support bounded inference");
-  const retire = () => caller.abort(new Error("Scoped caller retired"));
   const fixture = await createIsolatedCompletionBoundaryFixture({
     config,
     root,
-    operatorProfileId:
-      access === "unrestricted" || access === "restricted" ? "adapter-operator" : undefined,
-    missingOperatorBinding: access === "lost binding",
-    callerSignal: access.startsWith("expired") ? caller.signal : undefined,
-    operatorModelAllowlist: access === "restricted" ? ["openai/gpt-test"] : undefined,
     catalog: { entries: [platform], routeVariants: [platform, subscription] },
     authStore: {
       version: 1,
@@ -103,27 +82,13 @@ async function runAdapterProof(
         },
       },
     },
-    harness: access.startsWith("expired")
-      ? {
-          ...harness,
-          async runIsolatedCompletionV2(request) {
-            if (access === "expired before native") {
-              retire();
-            }
-            const result = await native(request);
-            if (access === "expired after native") {
-              retire();
-            }
-            return result;
-          },
-        }
-      : harness,
+    harness,
     async resolveModel(call) {
       return call === 1 ? platform : subscription;
     },
   });
   try {
-    const completion = fixture.run({
+    const result = await fixture.run({
       config,
       provider: "openai",
       model: "gpt-test",
@@ -133,27 +98,11 @@ async function runAdapterProof(
       agentDir: root,
       workspaceDir: root,
       timeoutMs: 20000,
-      ...(sampling ? { streamParams: { maxTokens: 300, temperature: 0 } } : {}),
-      ...(sampling === "preferred" ? { streamParamsMode: "preferred" as const } : {}),
       authProfileId: "openai:allowed",
     });
-    if (allowed) {
-      expect((await completion).text).toBe("Completed as synthetic-allowed-account");
-    } else {
-      await expect(completion).rejects.toThrow(
-        access.startsWith("expired")
-          ? "Scoped caller retired"
-          : access === "lost binding"
-            ? "lost its caller binding"
-            : "requires an owned inference relay",
-      );
-    }
+    expect(result.text).toBe("Completed as synthetic-allowed-account");
   } finally {
     await harness.dispose?.();
-  }
-  if (access === "lost binding" || access === "expired before native") {
-    expect(fs.existsSync(log)).toBe(false);
-    return;
   }
   const messages: Array<{ method?: string; params?: unknown }> = fs
     .readFileSync(log, "utf8")
@@ -167,37 +116,7 @@ async function runAdapterProof(
     accessToken: "synthetic-allowed-access",
     chatgptAccountId: "synthetic-allowed-account",
   });
-  const login = messages.findIndex(({ method }) => method === "account/login/start");
-  const account = messages.findIndex(
-    ({ method }, index) => index > login && method === "account/read",
+  expect(messages.findIndex((message) => message.method === "turn/start")).toBeGreaterThan(
+    messages.findIndex((message) => message.method === "account/login/start"),
   );
-  expect(account).toBeGreaterThan(login);
-  const thread = messages.findIndex(({ method }) => method === "thread/start");
-  const turn = messages.findIndex(({ method }) => method === "turn/start");
-  if (allowed || access === "expired after native") {
-    expect(thread).toBeGreaterThan(account);
-    expect(turn).toBeGreaterThan(thread);
-  } else {
-    expect(thread).toBe(-1);
-    expect(turn).toBe(-1);
-  }
-}
-
-it("preserves the selected account through the real Codex adapter without limits or an operator", () =>
-  runAdapterProof("prepared"));
-it("uses native defaults on the operator-admitted preferred route", () =>
-  runAdapterProof("unrestricted", "preferred"));
-it("refuses unrelayed advisory sampling without an admitted operator", () =>
-  runAdapterProof("prepared", "preferred"));
-it("does not omit strict sampling limits for an admitted operator", () =>
-  runAdapterProof("unrestricted", "strict"));
-it("keeps a relay mandatory for a restricted operator even without limits", () =>
-  runAdapterProof("restricted"));
-
-it("does not reinterpret a lost operator binding as a prepared no-limit request", () =>
-  runAdapterProof("lost binding"));
-
-it.each(["expired before native", "expired after native"] as const)(
-  "retains the independent no-limit caller lifetime: %s",
-  (timing) => runAdapterProof(timing),
-);
+});

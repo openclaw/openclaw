@@ -2,11 +2,7 @@ import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import { resolveCodexBoundedTurnIsolation } from "./bounded-turn-isolation.js";
-import {
-  runBoundedCodexAppServerTurn,
-  type CodexBoundedSubscriptionRoute,
-  type CodexBoundedTurnOptions,
-} from "./bounded-turn.js";
+import { runBoundedCodexAppServerTurn, type CodexBoundedTurnOptions } from "./bounded-turn.js";
 import { resolveCodexAppServerHomeScope } from "./config.js";
 import { createAttributedCodexAssistantMessage } from "./event-projector-assistant-message.js";
 import { assertCodexPassiveTurnItems } from "./protocol-validators.js";
@@ -33,12 +29,6 @@ export async function runCodexIsolatedCompletion(
   let profile: string | undefined;
   let baseUrl: string | undefined;
   let authRequirement: "api-key" | "subscription" | undefined;
-  let subscriptionRoute: CodexBoundedSubscriptionRoute | undefined;
-  const noLimits =
-    params.streamParamsMode !== "preferred" &&
-    params.streamParams?.maxTokens === undefined &&
-    params.streamParams?.temperature === undefined;
-  const assertNative = params.assertNativeInferenceAllowedWithoutRelay;
   let modelId = params.modelId;
   let supportedReasoningEfforts: readonly string[] | undefined;
   if (authorization.owner === "host") {
@@ -60,9 +50,7 @@ export async function runCodexIsolatedCompletion(
     preparedAuth = { kind: "api-key", apiKey: auth.apiKey };
     supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
-    const route = authorization.plan.modelRoute;
-    authRequirement = route?.authRequirement;
-    modelId = route?.modelId ?? modelId;
+    authRequirement = authorization.plan.modelRoute?.authRequirement;
     const handoff = await resolveCodexAppServerPreparedAuthHandoff({
       authRequirement,
       authProfileId: authorization.plan.forwardedAuthProfileId,
@@ -74,30 +62,6 @@ export async function runCodexIsolatedCompletion(
         "Prepared Codex subscription route requires a scoped native OAuth or token profile.",
       subscriptionProfileUnusableError: `Prepared Codex auth profile "${authorization.plan.forwardedAuthProfileId}" is unusable.`,
     });
-    if (
-      authorization.plan.forwardedAuthProfileId &&
-      (handoff.preparedAuth?.kind === "profile"
-        ? handoff.preparedAuth.profileId
-        : handoff.authProfileId) !== authorization.plan.forwardedAuthProfileId
-    ) {
-      throw new Error("Codex did not apply the forwarded profile to the current native client.");
-    }
-    if (route?.authRequirement === "subscription" && route.baseUrl) {
-      subscriptionRoute = {
-        subscriptionBaseUrl: route.baseUrl,
-        ...(noLimits ? { preparedNoLimits: true } : {}),
-        forwardedProfileId: authorization.plan.forwardedAuthProfileId,
-        assertNativeInferenceAllowedWithoutRelay:
-          handoff.nativeAuthProfile &&
-          route.provider === "openai" &&
-          route.provider === params.provider &&
-          route.api === "openai-chatgpt-responses" &&
-          route.requestTransportOverrides === "none" &&
-          assertNative
-            ? () => assertNative(noLimits ? "no-limits" : undefined)
-            : undefined,
-      };
-    }
     preparedAuth = handoff.preparedAuth;
     profile = preparedAuth ? undefined : handoff.authProfileId;
     if (homeScope === "agent") {
@@ -116,9 +80,6 @@ export async function runCodexIsolatedCompletion(
     throw new Error(
       "ChatGPT token sharing does not support explicit token or temperature limits; select an API-key model.",
     );
-  }
-  if (subscriptionRoute && hasStreamParams && params.streamParamsMode !== "preferred") {
-    subscriptionRoute.assertNativeInferenceAllowedWithoutRelay = undefined;
   }
   const isolation = resolveCodexBoundedTurnIsolation(options);
   if (authRequirement === "api-key" && !baseUrl) {
@@ -143,7 +104,7 @@ export async function runCodexIsolatedCompletion(
         }
       : {}),
     authRequirement,
-    inferenceRoute: subscriptionRoute ?? "required",
+    requireInferenceRoute: authRequirement === "api-key" || hasStreamParams,
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,

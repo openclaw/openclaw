@@ -1,10 +1,7 @@
 import { onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createSyntheticPluginRuntimeClient } from "../gateway/server-plugin-runtime-client.js";
 import type { Model } from "../llm/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.js";
 import * as runtimePlugin from "./harness/runtime-plugin.js";
@@ -14,16 +11,11 @@ import { runIsolatedCompletion, type IsolatedCompletionResult } from "./isolated
 import * as modelAuth from "./model-auth.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
-import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
 import * as preparedRuntime from "./prepared-model-runtime.js";
 
 export type IsolatedCompletionBoundaryFixtureParams = {
   config: OpenClawConfig;
   root: string;
-  operatorProfileId?: string;
-  operatorModelAllowlist?: string[];
-  missingOperatorBinding?: boolean;
-  callerSignal?: AbortSignal;
   catalog: ModelCatalogSnapshot;
   authStore: AuthProfileStore;
   harness: AgentHarnessImplementation;
@@ -84,40 +76,7 @@ export function createIsolatedCompletionBoundaryFixture(
       spy.mockRestore();
     }
   });
-  const operatorAuthority = params.operatorProfileId
-    ? createTestOperatorAuthority({
-        profileId: params.operatorProfileId,
-        scopes: ["operator.write"],
-        modelPolicy: params.operatorModelAllowlist
-          ? prepareOperatorModelPolicy({
-              cfg: params.config,
-              policy: { allow: params.operatorModelAllowlist },
-              manifestPlugins: [],
-            })
-          : undefined,
-      })
-    : undefined;
   return {
-    run: (request) => {
-      const run = () =>
-        runIsolatedCompletion(operatorAuthority ? { ...request, operatorAuthority } : request);
-      return params.callerSignal
-        ? withPluginRuntimeGatewayRequestScope(
-            { signal: params.callerSignal, isWebchatConnect: () => false },
-            run,
-          )
-        : params.missingOperatorBinding
-          ? withPluginRuntimeGatewayRequestScope(
-              {
-                client: createSyntheticPluginRuntimeClient({
-                  operatorRoleActor: { kind: "operator", profileId: "adapter-operator" },
-                  scopes: ["operator.write"],
-                }),
-                isWebchatConnect: () => false,
-              },
-              run,
-            )
-          : run();
-    },
+    run: (request: Parameters<typeof runIsolatedCompletion>[0]) => runIsolatedCompletion(request),
   };
 }

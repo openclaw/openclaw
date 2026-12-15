@@ -51,7 +51,6 @@ import {
 } from "./isolated-completion-route.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import type { ModelRef } from "./model-ref-shared.js";
-import { requiresOperatorModelExecutionPolicy } from "./operator-access-program.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
@@ -160,14 +159,12 @@ async function runIsolatedCompletionOwned(
     agentHarnessRuntimeOverride: input.agentHarnessRuntimeOverride,
   });
   let closed = false;
-  let assertPreparedCallerCurrent: (() => void) | undefined;
   let modelForAuthorization: ModelRef | undefined = { provider, model: input.model };
   const assertCurrent = () => {
     if (closed) {
       throw new IsolatedCompletionError("runtime-unavailable", "Isolated completion has ended.");
     }
     input.assertCurrent?.();
-    assertPreparedCallerCurrent?.();
     try {
       assertOperatorModelAllowed(input.operatorAuthority, modelForAuthorization);
     } catch (error) {
@@ -592,108 +589,23 @@ async function runIsolatedCompletionOwned(
             assertCurrent();
             const execution = modelAuthority.bind(modelForAuthorization, authorization);
             execution.assertCurrent();
-            const operator = input.operatorAuthority;
-            operator?.signal?.throwIfAborted();
-            let attemptActive = true;
-            const nativeSubscription =
-              modelForAuthorization &&
-              authorization.owner === "harness" &&
-              authorization.plan.modelRoute?.authRequirement === "subscription";
-            const noLimits =
-              request.streamParamsMode !== "preferred" &&
-              request.answerTokenBudget === undefined &&
-              request.streamParams?.temperature === undefined &&
-              request.streamParams?.maxTokens === undefined;
-            let assertPreparedSourceCurrent: (() => void) | undefined;
-            if (
-              !operator &&
-              nativeSubscription &&
-              noLimits &&
-              harness.id === "codex" &&
-              attempt &&
-              authorization.owner === "harness" &&
-              authorization.plan === attempt.plan &&
-              ((attempt.kind === "profile" &&
-                authorization.plan.forwardedAuthProfileId === attempt.profileId &&
-                authorization.authProfileStore.profiles[attempt.profileId]) ||
-                (attempt.kind === "implicit" &&
-                  !request.authProfileId &&
-                  !authorization.plan.forwardedAuthProfileId &&
-                  authorization.plan.harnessAuthProvider === provider))
-            ) {
-              if (!assertPreparedCallerCurrent) {
-                const { captureAmbientGatewayOperatorAuthority } =
-                  await import("../gateway/operator-invocation-authority.js");
-                const source = await captureAmbientGatewayOperatorAuthority({
-                  missingBindingError: () =>
-                    new Error("Native completion lost its caller binding."),
-                });
-                try {
-                  source.assertInvocationCurrent?.();
-                  if (source.authority) {
-                    throw new Error("Native completion must retain its operator binding.");
-                  }
-                  assertPreparedCallerCurrent = source.assertInvocationCurrent;
-                } finally {
-                  source.release?.();
-                }
-              }
-              assertPreparedSourceCurrent = assertPreparedCallerCurrent;
-              execution.assertCurrent();
-            }
-            const assertNativeInferenceAllowedWithoutRelay =
-              nativeSubscription &&
-              (operator
-                ? !requiresOperatorModelExecutionPolicy(operator)
-                : assertPreparedSourceCurrent)
-                ? (intent?: "no-limits") => {
-                    execution.assertCurrent();
-                    operator?.signal?.throwIfAborted();
-                    if (
-                      !attemptActive ||
-                      (intent === "no-limits" && !noLimits) ||
-                      (operator && requiresOperatorModelExecutionPolicy(operator))
-                    ) {
-                      throw new Error("Unrelayed native inference is no longer admitted.");
-                    }
-                    if (!operator) {
-                      if (
-                        intent !== "no-limits" ||
-                        !assertPreparedSourceCurrent ||
-                        !hasAuthCandidate(attempt)
-                      ) {
-                        throw new Error(
-                          "Native completion is not admitted for this sampling request.",
-                        );
-                      }
-                    }
-                  }
-                : undefined;
             const dispatch = () =>
               observeIsolatedCompletionUsage<AgentHarnessIsolatedCompletionResult>(
                 { ...usageOwner, runtimeKind: "harness", assertCurrent: execution.assertCurrent },
-                async (onResult) => {
-                  try {
-                    return await harness.runIsolatedCompletionV2!({
-                      ...commonParams,
-                      ...execution,
-                      ...(assertNativeInferenceAllowedWithoutRelay
-                        ? { assertNativeInferenceAllowedWithoutRelay }
-                        : {}),
-                      onResult,
-                      assertCurrent: execution.assertCurrent,
-                      timeoutMs: remainingTimeoutMs(),
-                      authorization:
-                        authorization.owner === "host"
-                          ? prepareIsolatedHostAuthorization(harness, authorization)
-                          : authorization,
-                      ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
-                      streamParams: resolveIsolatedStreamParams(request, completionModel),
-                    });
-                  } finally {
-                    attemptActive = false;
-                  }
-                },
+                (onResult) =>
+                  harness.runIsolatedCompletionV2!({
+                    ...commonParams,
+                    ...execution,
+                    onResult,
+                    assertCurrent: execution.assertCurrent,
+                    timeoutMs: remainingTimeoutMs(),
+                    authorization:
+                      authorization.owner === "host"
+                        ? prepareIsolatedHostAuthorization(harness, authorization)
+                        : authorization,
+                    ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+                    streamParams: resolveIsolatedStreamParams(request, completionModel),
+                  }),
                 (completion) => completion.assistant,
               );
             const pending = diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch();

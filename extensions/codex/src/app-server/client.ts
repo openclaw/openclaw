@@ -85,7 +85,6 @@ type RequestOptions = {
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
   catalogRows?: number;
-  catalogRevisionAtSettlement?: { revision: number };
   attemptWaiterFinished?: CodexRequestWaiterFinished;
   onIngressRejected?: () => void;
 };
@@ -422,9 +421,6 @@ export class CodexAppServerClient {
         : {}),
       onIngressRejected: options.onIngressRejected,
       onSettled: () => {
-        if (options.catalogRevisionAtSettlement) {
-          options.catalogRevisionAtSettlement.revision = this.modelCatalogRevision;
-        }
         if (this.pending.get(id) === attempt) {
           this.pending.delete(id);
         }

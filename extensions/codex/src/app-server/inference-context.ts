@@ -76,15 +76,8 @@ function retainRequest(prefix: PreparedPrefix, body: JsonObject, wireBytes: numb
   retained.bytes += bytes;
 }
 
-type ModelConfirmation = {
-  model: string;
-  pending: () => boolean;
-  confirm: (signal: AbortSignal) => Promise<void>;
-};
-
 type Registration = {
   generation: string;
-  confirmModel?: ModelConfirmation;
   text: string;
   forkPrefix?: JsonObject;
   denyToolCalls: boolean;
@@ -96,10 +89,6 @@ type Registration = {
 
 export function createCodexInferenceContext(assertClientCurrent: () => void) {
   const roots = new Map<string, Registration>();
-  const findRegistration = (metadata: CodexInferenceMetadata) => {
-    const root = metadata.threadId ? roots.get(metadata.threadId) : undefined;
-    return root && root.generation === metadata.generation ? root : undefined;
-  };
   const prefixes = new Map<string, PreparedPrefix>();
   const waiters = new Set<{ admit: () => void; cancel: (error: unknown) => void }>();
   const drain = () => {
@@ -120,7 +109,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       text: string;
       signal: AbortSignal;
       assertCurrent: () => void;
-      confirmModel?: ModelConfirmation;
       retainPrefix?: boolean;
       forkPrefix?: JsonObject;
       denyToolCalls?: boolean;
@@ -148,7 +136,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
         const controller = new AbortController();
         const registration: Registration = {
           generation: randomUUID(),
-          confirmModel: params.confirmModel,
           text: params.text,
           forkPrefix: params.forkPrefix,
           denyToolCalls: params.denyToolCalls === true,
@@ -249,18 +236,6 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       prefixes.delete(threadId);
       roots.get(threadId)?.release();
     },
-    captureBoundedModel(metadata: CodexInferenceMetadata, model: unknown, signal: AbortSignal) {
-      const root = findRegistration(metadata);
-      if (root?.confirmModel && root.confirmModel.model === model) {
-        const binding = root.confirmModel;
-        const lifetime = AbortSignal.any([signal, root.controller.signal]);
-        return {
-          pending: binding.pending,
-          confirm: () => binding.confirm(lifetime),
-        };
-      }
-      return undefined;
-    },
     prepare(body: JsonObject, preparedMetadata?: CodexInferenceMetadata, requireAdmission = false) {
       assertOpen();
       const metadata = preparedMetadata ?? readCodexInferenceMetadata(body);
@@ -275,16 +250,17 @@ export function createCodexInferenceContext(assertClientCurrent: () => void) {
       ) {
         throw new Error("Codex inference request has an unsupported native purpose");
       }
+      const registration = metadata.threadId ? roots.get(metadata.threadId) : undefined;
+      const generation = metadata.generation;
       if (
         !requireAdmission &&
         kind === "prewarm" &&
         body.generate === false &&
-        metadata.generation == null
+        generation == null
       ) {
         return { body, assertCurrent: assertOpen, signal: undefined };
       }
-      const registration = findRegistration(metadata);
-      if (!registration) {
+      if (!registration || generation !== registration.generation) {
         throw new Error("Codex inference has no current admitted parent generation");
       }
       registration.assertCurrent();

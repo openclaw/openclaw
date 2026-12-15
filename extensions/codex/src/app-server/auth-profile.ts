@@ -11,7 +11,6 @@ import {
   createCodexAuthProfileSelection,
   type CodexAppServerAuthProfileLookup,
 } from "./auth-profile-selection.js";
-import type { CodexForwardedChatgptIdentity } from "./auth-types.js";
 export {
   CODEX_APP_SERVER_AUTH_PROVIDER,
   type CodexAppServerAuthProfileLookup,
@@ -45,7 +44,6 @@ export const {
 
 export type CodexAppServerAuthRuntimeContext = CodexAppServerAuthProfileLookup & {
   authMode?: "prepared-api-key" | "profile";
-  readonly forwardedChatgptIdentity?: CodexForwardedChatgptIdentity;
   onAuthRefreshFailure?: () => void;
 };
 

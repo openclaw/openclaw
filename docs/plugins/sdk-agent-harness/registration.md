@@ -161,24 +161,7 @@ preserve the exact route, deadline, sampling options, and empty tool surface.
 Callers can mark internal sampling defaults with `streamParamsMode: "preferred"`.
 On the Codex ChatGPT token-sharing route, this lets Codex omit unsupported token
 and temperature limits. Without that opt-in, Codex rejects explicit limits on
-that route before inference. Native Codex subscription calls apply preferences
-through an owned inference relay. To omit requested preferences on the standard
-native route, the host must admit an unrestricted operator for that attempt.
-A missing grant does not authorize advisory defaults.
-
-A no-limit native call is different: no token budget, temperature, or preference
-was requested. A host-prepared Codex subscription attempt can use its selected
-native account without an additional operator grant. The prepared model and
-credential plan, caller binding, and attempt must still be current. A restricted
-operator still requires the relay. A missing expected caller binding is not an
-authorization, and a profile ID alone is not an admission.
-
-Use the host's `assertNativeInferenceAllowedWithoutRelay` before native thread
-and turn writes, including retries. Only the no-limit path supplies `"no-limits"`;
-it cannot be used to discard a requested setting. A forwarded profile must have
-been applied to that same native client. Unknown routes, explicit numeric limits,
-and API-key auth still require the owned relay. Relay errors never become direct
-inference.
+that route before inference. Codex API-key calls keep their sampling limits.
 The mode does not change the selected route or credential.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves

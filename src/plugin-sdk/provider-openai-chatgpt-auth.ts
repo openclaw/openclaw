@@ -8,7 +8,6 @@ const OPENAI_CODEX_PROFILE_CLAIM = "https://api.openai.com/profile";
 
 export type OpenAICodexAuthIdentity = {
   accountId?: string;
-  userId?: string;
   chatgptPlanType?: string;
   email?: string;
   profileName?: string;
@@ -37,20 +36,13 @@ export function resolveOpenAICodexAuthIdentity(params: {
   const email = normalizeOptionalString(profile.email) ?? normalizeOptionalString(params.email);
   const accountId = params.accountId ?? normalizeOptionalString(auth.chatgpt_account_id);
   const chatgptPlanType = normalizeOptionalString(auth.chatgpt_plan_type);
-  const member = auth.chatgpt_user_id ?? auth.user_id;
-  const userId =
-    typeof member === "string" &&
-    member.trim() === member &&
-    (auth.user_id == null || auth.user_id === member)
-      ? member
-      : undefined;
-  const identity = {
-    ...(accountId ? { accountId } : {}),
-    ...(userId ? { userId } : {}),
-    ...(chatgptPlanType ? { chatgptPlanType } : {}),
-  };
   if (email) {
-    return { ...identity, email, profileName: email };
+    return {
+      ...(accountId ? { accountId } : {}),
+      ...(chatgptPlanType ? { chatgptPlanType } : {}),
+      email,
+      profileName: email,
+    };
   }
 
   const issuer = normalizeOptionalString(payload?.iss);
@@ -61,7 +53,8 @@ export function resolveOpenAICodexAuthIdentity(params: {
     normalizeOptionalString(auth.user_id) ??
     (issuer && subject ? `${issuer}|${subject}` : subject);
   return {
-    ...identity,
+    ...(accountId ? { accountId } : {}),
+    ...(chatgptPlanType ? { chatgptPlanType } : {}),
     ...(stableSubject
       ? { profileName: `id-${Buffer.from(stableSubject).toString("base64url")}` }
       : {}),
