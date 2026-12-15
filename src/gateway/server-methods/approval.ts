@@ -21,6 +21,8 @@ import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import { revealParticipationApprovalDetail } from "../exec-approval-participation-detail.js";
+import { canResolveParticipationExecApproval } from "../exec-approval-participation.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
 import {
   listTerminalOperatorApprovals,
@@ -274,11 +276,16 @@ export function createApprovalHandlers(
       const controlUiBasePath = normalizeControlUiBasePath(
         context.getRuntimeConfig()?.gateway?.controlUi?.basePath,
       );
-      const approval = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
-      if (!approval) {
+      const snapshot = record ? buildApprovalSnapshot(record, controlUiBasePath) : null;
+      if (!snapshot) {
         respondApprovalNotFound(respond);
         return;
       }
+      const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
+      const approval =
+        canResolveParticipationExecApproval(live, client) === true
+          ? revealParticipationApprovalDetail(snapshot, live)
+          : snapshot;
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
         approval.status === "pending" &&

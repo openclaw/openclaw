@@ -183,6 +183,41 @@ describe("unified approval handlers", () => {
     await cleanupApprovalHandlerFixtures();
   });
 
+  it("keeps a participant access call's arguments from non-creator reviewers", async () => {
+    const { managers, request } = createFixture();
+    const record = managers.plugin.create(
+      {
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: '{"path":"PARTICIPANT_SECRET.txt"}',
+        severity: "warning",
+        pluginId: null,
+        toolName: "write",
+        agentId: "main",
+        sessionKey: "agent:main:child",
+      },
+      600_000,
+      "plugin:participant-access",
+    );
+    record.participation = {
+      creatorProfileId: "creator",
+      creatorOnly: true,
+      participantProfileId: "participant",
+      sessionKey: "agent:main:child",
+    };
+    record.approvalReviewerDeviceIds = ["reviewer"];
+    await managers.plugin.register(record, 600_000);
+    await managers.plugin.expire(record.id);
+    const redacted = { detail: "Only the session creator can see the arguments of this call." };
+    const read = await request("approval.get", { id: record.id });
+    expect(read.result).toMatchObject({ approval: { presentation: redacted } });
+    const history = await request("approval.history", {});
+    expect(history.result).toMatchObject({
+      items: [{ id: record.id, presentation: redacted }],
+    });
+    expect(JSON.stringify([read.result, history.result])).not.toContain("PARTICIPANT_SECRET");
+  });
+
   it("returns mapped terminal history with attribution and a next cursor", async () => {
     const { managers, request } = createFixture();
     const first = await registerExec(managers.exec, { id: "history:first" });

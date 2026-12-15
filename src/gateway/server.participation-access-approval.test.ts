@@ -103,10 +103,11 @@ it("holds a participant's call outside their access for the session creator", as
       let script: ((response: ServerResponse) => void)[] = [];
       providerReplies.reply = (body, response) => {
         const input = (JSON.parse(body) as { input: { type?: string; output?: string }[] }).input;
-        const output = input.findLast((item) => item.type === "function_call_output")?.output;
-        if (output && !outputs.includes(output)) {
-          outputs.push(output);
-          outputsSeen.push(output);
+        for (const { type, output } of input) {
+          if (type === "function_call_output" && output && !outputs.includes(output)) {
+            outputs.push(output);
+            outputsSeen.push(output);
+          }
         }
         const next = body.includes("Generate a concise session title") ? undefined : script.shift();
         if (next) {
@@ -158,6 +159,12 @@ it("holds a participant's call outside their access for the session creator", as
         }
       }
       await expect(fs.access(fileA)).rejects.toThrow();
+      const pending = await sender.request<{ approval: { presentation: { detail?: string } } }>(
+        "approval.get",
+        { id: allowCard.id },
+        { signal },
+      );
+      expect(pending.approval.presentation.detail).toBe(detail);
       await sender.request(
         "plugin.approval.resolve",
         { id: allowCard.id, decision: "allow-once" },

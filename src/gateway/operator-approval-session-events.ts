@@ -16,6 +16,7 @@ import type {
   ExecApprovalManager,
   OperatorApprovalLifecycleEvent,
 } from "./exec-approval-manager.js";
+import { revealParticipationApprovalDetail } from "./exec-approval-participation-detail.js";
 import {
   canObserveParticipationExecApproval,
   canResolveParticipationExecApproval,
@@ -243,11 +244,18 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       trackParticipationApproval(event.record, pending && boundRecord?.participation !== undefined);
     }
     const turnActor = participationApprovalTurnActor(boundRecord);
-    const approval = snapshot && {
-      ...snapshot,
-      ...(turnActor ? { turnActor } : {}),
-      ...(snapshot.status === "pending" && boundRecord?.participation ? { canDecide: true } : {}),
-    };
+    const approval =
+      snapshot &&
+      revealParticipationApprovalDetail(
+        {
+          ...snapshot,
+          ...(turnActor ? { turnActor } : {}),
+          ...(snapshot.status === "pending" && boundRecord?.participation
+            ? { canDecide: true }
+            : {}),
+        },
+        boundRecord,
+      );
     if (!approval || event.record.audienceSessionKeys.length === 0) {
       return;
     }
@@ -473,13 +481,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
               ? params.getLiveManager?.(approval.presentation.kind)?.getLiveSnapshot(approval.id)
               : undefined;
             const turnActor = participationApprovalTurnActor(record);
+            const canDecide = canResolveParticipationExecApproval(record, client) === true;
             return Object.assign(
               {},
-              approval,
+              canDecide ? revealParticipationApprovalDetail(approval, record) : approval,
               turnActor ? { turnActor } : {},
-              record?.participation
-                ? { canDecide: canResolveParticipationExecApproval(record, client) === true }
-                : {},
+              record?.participation ? { canDecide } : {},
             );
           });
         const participants = prepared.records.flatMap((record) => {
