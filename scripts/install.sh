@@ -4228,12 +4228,13 @@ async function runtime() {
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
     ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
-  const release = /\/git-install\/releases\/[^/]+\/openclaw$/;
+  const release = /\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/;
   if (method === "git" && state === "running" &&
       (release.test(root) || service.command?.programArguments?.some(arg => arg.endsWith("/openclaw-launcher.mjs")))) {
     const path = require("node:path");
     try {
-      if (!release.test(root) || release.test(installRoot) || config?.mismatch) return "blocked-release";
+      if (!release.test(root) || root.endsWith("/lib/node_modules/openclaw") ||
+          release.test(installRoot) || config?.mismatch) return "blocked-release";
       const prefix = path.resolve(root, "../../..");
       const trial = JSON.parse(fs.readFileSync(path.join(prefix, "releases", ".trial"), "utf8"));
       if (trial.phase !== "committed" || fs.realpathSync(path.resolve(prefix, trial.target)) !== root ||
@@ -4245,7 +4246,7 @@ async function runtime() {
     } catch { return "blocked-release"; }
   }
   if (root === installRoot) return state;
-  if (method !== "git" || state === "running" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
+  if (method !== "git" || state === "running" || !release.test(root)) return "unknown";
   if (commonDir(root) !== commonDir(installRoot)) return "unknown";
   return state === "stopped" && service.command ? "stopped " + root : "unverified";
 }

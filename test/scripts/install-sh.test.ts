@@ -3381,7 +3381,7 @@ if (command === "update" && flag === "--sha") {
   require("node:child_process").execFileSync("git", ["-C", root, "update-ref", "refs/remotes/origin/release-fix", "HEAD"]);
   fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
 } else {
-  const service = {loaded:true, runtime:{status:process.env.fixtureRuntime || "running"}, layout:{packageRootReal:root},
+  const service = {loaded:true, runtime:{status:process.env.fixtureRuntime || "running"}, layout:{packageRootReal:process.env.legacyRoot || root},
     command:{sourcePath:"saved.plist",programArguments:["openclaw-gateway", process.env.serviceEntry || process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
   fs.writeFileSync(root + "/saved.json", JSON.stringify(service.command));
   console.log(JSON.stringify({service, rpc:{ok:true,server:{buildId:process.env.serving || "selected"}}}));
@@ -3428,6 +3428,11 @@ JS
         checkout_git_openclaw_ref() { echo "Unexpected checkout of sibling"; exit 92; }
         install_openclaw_from_git "$HOME/sibling"
       ) && exit 1
+      (
+        checkout_git_openclaw_ref() { echo "Unexpected checkout of nested release"; exit 92; }
+        legacyRoot="$prefix/releases/old/lib/node_modules/openclaw" install_openclaw_from_git "$repo"
+      ) && exit 1
+      test -s "$repo/.openclaw-launcher"
       OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
       test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
@@ -3582,8 +3587,7 @@ PROBE
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
-    const result = runInstallShell(`
+  const stoppedGitSetup = `
       source "${SCRIPT_PATH}"
       project="$PWD"
       cd -P "$HOME"
@@ -3694,6 +3698,31 @@ CLI
           ln -sfn "$release" "$GIT_DIR"
         fi
       }
+    `;
+  const legacyGitCheckout = `
+      node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
+      git -C linked rm -q src/update/git-reinstall.ts src/update/launcher.ts
+      echo 'export { writeLauncher } from "../../launcher-writer.ts";' > linked/src/update/launcher.ts
+      ln -s "$project/src/update/launcher.ts" linked/launcher-writer.ts
+      git -C linked add launcher-writer.ts
+      git -C linked add src/update/launcher.ts
+      echo 'import "./dist/entry.js";' > linked/openclaw.mjs
+      git -C linked add openclaw.mjs
+      git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
+      OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
+    `;
+  const savedGitProfile = `
+      node -e 'const fs=require("node:fs"), status=require("./status.json"), env=require("./service-env.json");
+        status.service.command.programArguments.splice(2, 0, "--profile", "repair");
+        env.OPENCLAW_PROFILE="repair";
+        delete env.OPENCLAW_CONFIG_PATH;
+        fs.writeFileSync("status.json", JSON.stringify(status));
+        fs.writeFileSync("service-env.json", JSON.stringify(env));'
+    `;
+
+  it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
+    const result = runInstallShell(`
+      ${stoppedGitSetup}
       cp "$wrapper" original-wrapper
       echo "$prefix/openclaw-launcher.mjs" > source/.git/openclaw-launcher
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
@@ -3744,16 +3773,7 @@ CLI
       cmp original-wrapper "$wrapper"
       mv correct-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
-      node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
-      git -C linked rm -q src/update/git-reinstall.ts src/update/launcher.ts
-      echo 'export { writeLauncher } from "../../launcher-writer.ts";' > linked/src/update/launcher.ts
-      ln -s "$project/src/update/launcher.ts" linked/launcher-writer.ts
-      git -C linked add launcher-writer.ts
-      git -C linked add src/update/launcher.ts
-      echo 'import "./dist/entry.js";' > linked/openclaw.mjs
-      git -C linked add openclaw.mjs
-      git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
-      OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
+      ${legacyGitCheckout}
       rm "$wrapper"
       mkdir -p "$release/dist"
       cp linked/dist/entry.js "$release/dist/entry.js"
@@ -3813,12 +3833,7 @@ CLI
       test ! -e wrong-state
       test "$(ls -A "$HOME/.openclaw")" = openclaw.json
       grep -Fxq 'only the installer shell uses this config' "$HOME/.openclaw/openclaw.json"
-      node -e 'const fs=require("node:fs"), status=require("./status.json"), env=require("./service-env.json");
-        status.service.command.programArguments.splice(2, 0, "--profile", "repair");
-        env.OPENCLAW_PROFILE="repair";
-        delete env.OPENCLAW_CONFIG_PATH;
-        fs.writeFileSync("status.json", JSON.stringify(status));
-        fs.writeFileSync("service-env.json", JSON.stringify(env));'
+      ${savedGitProfile}
       rm linked/user-edit
       ln -sfn "$PWD/linked" "$GIT_DIR"
       EXPECT_PROFILE=1 OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)" main > profile.log || { cat profile.log; exit 1; }
@@ -3858,6 +3873,26 @@ CLI
       grep -Fxq "$release/dist/entry.js update" runtime-calls || { cat fallback.log; exit 1; }
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       grep -Fq "Skipping gateway health check" fallback.log
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("accepted absent launcher");
+    expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
+    expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
+    expect(result.stdout).not.toContain("lost service allowed publication");
+  });
+
+  it("validates stopped Gateway launchers, pending builds and legacy releases", () => {
+    const result = runInstallShell(`
+      ${stoppedGitSetup}
+      ${legacyGitCheckout}
+      ${savedGitProfile}
+      rm "$release/src/update/git-reinstall.ts"
+      mkdir -p "$release/dist"
+      touch "$release/dist/index.js"
+      ln -s "$release" "$prefix/openclaw"
+      cp resident.mjs "$prefix/openclaw-launcher.mjs"
+      echo "$prefix/openclaw-launcher.mjs" > linked/.openclaw-launcher
+      printf '{"commit":"%s","buildId":"requested-build"}' "$OPENCLAW_VERSION" > "$prefix/releases/prepared/openclaw/dist/build-info.json"
       printf '{"commit":"%s","buildId":"selected-build"}' "$(git -C linked rev-parse HEAD)" > "$release/dist/build-info.json"
       cat > "$release/dist/entry.js" <<'CLI'
 import fs from "node:fs";
@@ -3987,6 +4022,7 @@ WRITER
       test ! -e maintenance
       cp relative-status.json status.json
       cp "$prefix/releases/.trial" before-removal
+      rm linked/.openclaw-launcher
       mv linked/dist source/dist
       git -C source worktree remove "$PWD/linked"
       rm -f prepared
@@ -3998,13 +4034,9 @@ WRITER
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toMatch(/refused checkout writer|misread nested target/);
     expect(result.stdout).not.toMatch(/refused nested selected|refused nested pending/);
-    expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
-    expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
-    expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
     expect(result.stdout).not.toMatch(/accepted nested-only release|accepted missing entry/);
     expect(result.stdout).not.toContain("accepted incompatible pending trial");
-    expect(result.stdout).not.toContain("lost service allowed publication");
   });
 
   it("prints a runnable status command when the missing wrapper cannot be rebuilt", () => {
