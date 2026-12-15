@@ -370,17 +370,20 @@ function buildFailureAlertPayload(params: {
         oauthReason: oauthRefreshFailure?.reason,
       })
     : undefined;
-  const signInHint = signInFailure
-    ? [
-        providerLoginRecovery?.hint ??
-          (params.route.mode === "webhook"
-            ? AUTH_INVALID_TOKEN_USER_TEXT
-            : "Check the provider account under Models in the OpenClaw app."),
-        ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
-          ? ["OpenClaw will check again on a later scheduled run."]
-          : []),
-      ].join("\n")
-    : undefined;
+  // Permanent auth errors can also mean the automation lost its Gateway access.
+  const signInHint =
+    signInFailure &&
+    (errorReason === "auth" || providerLoginRecovery || params.route.mode === "webhook")
+      ? [
+          providerLoginRecovery?.hint ??
+            (params.route.mode === "webhook"
+              ? AUTH_INVALID_TOKEN_USER_TEXT
+              : "Check the provider account under Models in the OpenClaw app."),
+          ...(isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
+            ? ["OpenClaw will check again on a later scheduled run."]
+            : []),
+        ].join("\n")
+      : undefined;
   const payload: ReplyPayload = {
     text: signInHint ? `${text}\n${signInHint}` : text,
     ...(providerLoginRecovery ? { presentation: providerLoginRecovery.presentation } : {}),
@@ -527,13 +530,19 @@ function maybeEmitFailureAlert(
         kind: "auto-disabled",
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
-        text: [
-          `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
-          terminal
-            ? "This one-time run has ended; sign in, then run it again."
-            : "It stays scheduled and runs again by itself once an account is signed in.",
-          AUTH_INVALID_TOKEN_USER_TEXT,
-        ].join("\n"),
+        text: (params.errorReason === "auth_permanent"
+          ? [
+              `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
+              ...cronFailureDetailLines(params.errorReason),
+            ]
+          : [
+              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              terminal
+                ? "This one-time run has ended; sign in, then run it again."
+                : "It stays scheduled and runs again by itself once an account is signed in.",
+              AUTH_INVALID_TOKEN_USER_TEXT,
+            ]
+        ).join("\n"),
       });
     }
     return;

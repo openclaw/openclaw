@@ -8,7 +8,10 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
   readonly [cause: string, ...guidance: string[]] | undefined
 > = {
   auth: ["OpenClaw couldn’t sign in to the model provider."],
-  auth_permanent: ["The model provider isn’t accepting the saved sign-in."],
+  auth_permanent: [
+    "OpenClaw didn’t have the access this automation needed.",
+    GENERIC_FAILURE_DETAIL,
+  ],
   format: ["OpenClaw couldn’t get a usable reply."],
   rate_limit: ["The model provider’s rate limit blocked the model request."],
   overloaded: ["The model provider was too busy to handle the request."],
@@ -31,8 +34,11 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     "OpenClaw couldn’t find the model this automation uses.",
     "In Automations, check this automation’s model and choose an available one.",
   ],
-  session_expired: ["The model provider’s session is no longer available."],
-  empty_response: ["The model returned no content."],
+  session_expired: [
+    "OpenClaw couldn’t continue the session this automation uses.",
+    GENERIC_FAILURE_DETAIL,
+  ],
+  empty_response: ["OpenClaw didn’t get a reply from this run.", GENERIC_FAILURE_DETAIL],
   no_error_details: ["The model request failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
   unclassified: undefined,
   unknown: undefined,

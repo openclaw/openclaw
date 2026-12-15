@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AUTH_INVALID_TOKEN_USER_TEXT } from "../agents/failover/user-copy.js";
 import {
   alertCallArg,
   createTelegramDelivery,
@@ -97,6 +98,94 @@ describe("CronService failure alerts", () => {
         expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("model_not_found");
       }),
   );
+
+  it.each([
+    [
+      "auth_permanent",
+      "Automation owner access was revoked.",
+      "OpenClaw didn’t have the access this automation needed.",
+    ],
+    [
+      "session_expired",
+      "CLI backend cannot resume from the stored checkpoint.",
+      "OpenClaw couldn’t continue the session this automation uses.",
+    ],
+    [
+      "empty_response",
+      "CLI backend returned an empty response.",
+      "OpenClaw didn’t get a reply from this run.",
+    ],
+  ] as const)("does not assume a provider cause for %s", (reason, error, explanation) =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Scheduled report", {
+        delivery: { mode: "none" },
+        failureAlert: telegramRoute,
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error,
+        executionStarted: true,
+        errorClassification: { kind: "reason", reason },
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBe(reason);
+      expect(alertCallArg(sendCronFailureAlert).payload).toEqual({
+        text: [
+          'Automation "Scheduled report" failed',
+          explanation,
+          "Check automation history for details.",
+        ].join("\n"),
+      });
+    }),
+  );
+
+  it("does not suggest signing in or rerunning an unrouted one-shot with revoked access", () =>
+    withAlerts(
+      async ({ cron, addJob, runJob, enqueueSessionEvent }) => {
+        const job = await addJob("One-time report", {
+          schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        });
+        await runJob(job, 0, {
+          status: "error",
+          error: "Automation owner access was revoked.",
+          executionStarted: true,
+          errorClassification: { kind: "reason", reason: "auth_permanent" },
+        });
+        expect(cron.getJob(job.id)?.enabled).toBe(false);
+        expect(cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+        expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+          [
+            '⚠️ Automation "One-time report" failed.',
+            "OpenClaw didn’t have the access this automation needed.",
+            "Check automation history for details.",
+          ].join("\n"),
+          expect.objectContaining({ skipRepairAfterPost: true }),
+        );
+      },
+      { failureAlert: undefined },
+    ));
+
+  it("keeps permanent-auth webhook diagnostics unchanged", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Webhook report", {
+        failureAlert: { mode: "webhook", to: "https://example.invalid/alerts" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: "Automation owner access was revoked.",
+        errorClassification: { kind: "reason", reason: "auth_permanent" },
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "Webhook report" failed',
+          "Cause: auth_permanent",
+          "Last error: Automation owner access was revoked.",
+          AUTH_INVALID_TOKEN_USER_TEXT,
+          "OpenClaw will check again on a later scheduled run.",
+        ].join("\n"),
+      );
+    }));
 
   it.each([
     [
@@ -694,7 +783,7 @@ describe("CronService failure alerts", () => {
           await cron.run(job.id, "force");
 
           const alert = alertCallArg(sendCronFailureAlert);
-          expect(alert.text).toContain("The model provider isn’t accepting the saved sign-in.");
+          expect(alert.text).toContain("OpenClaw didn’t have the access this automation needed.");
           expect(alert.text).toContain("Send /login openai");
           if (oneShot) {
             expect(cron.getJob(job.id)?.enabled).toBe(false);
