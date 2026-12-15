@@ -190,6 +190,30 @@ it("keeps scribe progress in the private store's database, not the vault", async
   ).rejects.toThrow(/private store/);
 });
 
+it("replays one claim call and gives an independent save its own receipt", async () => {
+  const { attach, call, context, tool } = await registered();
+  const input = {
+    ...sourcedEvent,
+    expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
+    title: "Opening",
+    body: "The workshop opened.",
+    attribution: "Minutes",
+    evidence: [await attach("The workshop opened.", "Minutes")],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_create_claim", { ...input, ...extra }, callId)).value;
+  await expect(save("invalid", { requestId: "invalid" })).rejects.toMatchObject({
+    code: "INVALID_INPUT",
+  });
+  const first = await save("first");
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered")).toEqual(first);
+  context.toolBindings = {};
+  await expect(save("first", { body: "Changed." })).rejects.toThrow(/different payload/);
+  expect((await save("retry", { requestId: first.requestId })).id).toBe(first.id);
+  expect((await save("new")).id).not.toBe(first.id);
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
