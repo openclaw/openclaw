@@ -164,6 +164,29 @@ struct OpenClawIDSessionRenewalTests {
         #expect(storage.load() == replacement)
     }
 
+    @Test func `a sign out queued behind renewal keeps a sign in saved while it waited`() async throws {
+        let (renewal, storage, http) = Self.fixture(saved: Self.session(expiresIn: 1800))
+        await http.hold(true)
+        let renewing = Task { await renewal.session() }
+        for _ in 0..<500 {
+            if await http.waiting { break }
+            await Task.yield()
+        }
+        #expect(await http.waiting)
+        let signingOut = Task { await renewal.signOut() }
+        for _ in 0..<200 {
+            await Task.yield()
+        }
+        let next = Self.session(expiresIn: 12 * 3600).with(refreshToken: "rt_next")
+        renewal.replace(with: next)
+        await http.hold(false)
+        _ = await renewing.value
+        await signingOut.value
+        #expect(storage.load() == next)
+        let revoked = await http.requests.filter { $0.path.hasSuffix("/oauth2/revoke") }.map { $0.form["token"] }
+        #expect(!revoked.contains("rt_next"))
+    }
+
     // MARK: Fixtures
 
     private static func fixture(saved: OpenClawIDDiscoverySession?)
@@ -237,6 +260,12 @@ struct OpenClawIDSessionRenewalTests {
         private var discoveryDown = false
         private var tokenHook: (@Sendable () -> Void)?
         private var revokeHook: (@Sendable () -> Void)?
+        private var holding = false
+        private(set) var waiting = false
+
+        func hold(_ on: Bool) {
+            self.holding = on
+        }
 
         func reply(token: OpenClawIDNodeEnrollmentHTTPResponse?) {
             self.token = token
@@ -275,6 +304,10 @@ struct OpenClawIDSessionRenewalTests {
                  "token_endpoint":"https://id.example.test/api/auth/oauth2/token"}
                 """.utf8))
             case "/api/auth/oauth2/token":
+                while self.holding {
+                    self.waiting = true
+                    try await Task.sleep(for: .milliseconds(2))
+                }
                 for _ in 0..<20 {
                     await Task.yield()
                 }

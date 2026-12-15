@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Where an app keeps its Discovery session and the issuer refresh token that renews it.
 public protocol OpenClawIDSessionStorage: Sendable {
@@ -73,6 +74,9 @@ public actor OpenClawIDSessionRenewal {
     private let now: @Sendable () -> Int64
     private var running: Task<OpenClawIDDiscoverySession?, Never>?
     private var held: HeldIDToken?
+    /// Counts sign-ins saved through `replace(with:)`. Held while storage is checked and written,
+    /// so a sign-in is never overwritten by a renewal or sign-out that read the storage before it.
+    private let signIns = Mutex<UInt64>(0)
 
     public init(
         storage: any OpenClawIDSessionStorage,
@@ -102,21 +106,31 @@ public actor OpenClawIDSessionRenewal {
     /// Saves a newly signed-in session. A refresh token it replaces is revoked at the issuer in
     /// the background; saving never waits for the issuer.
     public nonisolated func replace(with session: OpenClawIDDiscoverySession?) {
-        let replaced = self.storage.load()?.refreshToken
-        self.storage.save(session)
+        let replaced = self.signIns.withLock { count in
+            let replaced = self.storage.load()?.refreshToken
+            self.storage.save(session)
+            count &+= 1
+            return replaced
+        }
         guard let replaced, replaced != session?.refreshToken else { return }
         let issuer = self.issuer
         Task.detached { try? await issuer.revoke(replaced) }
     }
 
     /// Revokes the refresh token at the issuer, then deletes the session and the token. Deletion
-    /// does not depend on the issuer answering; a sign-in saved meanwhile is kept.
+    /// does not depend on the issuer answering. A sign-in saved after sign-out was asked for is
+    /// kept and not revoked.
     public func signOut() async {
+        let requested = self.signIns.withLock { $0 }
         _ = await self.exclusive { renewal in
             renewal.held = nil
-            guard let saved = renewal.storage.load() else { return nil }
+            guard let saved = renewal.signIns.withLock({ $0 == requested ? renewal.storage.load() : nil }) else {
+                return nil
+            }
             if let token = saved.refreshToken { try? await renewal.issuer.revoke(token) }
-            if renewal.storage.load() == saved { renewal.storage.save(nil) }
+            renewal.signIns.withLock { count in
+                if count == requested { renewal.storage.save(nil) }
+            }
             return nil
         }
     }
@@ -142,7 +156,7 @@ public actor OpenClawIDSessionRenewal {
         let usable = self.usable(saved, refused: refused)
         if usable != nil, saved.expiresAt > self.now() + Self.lead { return saved }
         guard let spent = saved.refreshToken else {
-            if saved.token == refused { self.storage.save(nil) }
+            if saved.token == refused { self.commit(nil, ifToken: saved.token) }
             return usable
         }
         let idToken: String
@@ -156,18 +170,16 @@ public actor OpenClawIDSessionRenewal {
             do {
                 tokens = try await self.issuer.refresh(spent)
             } catch OpenClawIDIssuerError.invalidGrant {
-                guard self.storage.load()?.refreshToken == spent else { return self.current(refused: refused) }
-                self.storage.save(nil)
+                guard self.commit(nil, ifRefreshToken: spent) else { return self.current(refused: refused) }
                 return nil
             } catch {
                 return usable
             }
-            // A sign-in that saved another session while the issuer answered wins.
-            guard let current = self.storage.load(), current.refreshToken == spent else {
-                return self.current(refused: refused)
-            }
             (idToken, rotated) = (tokens.idToken, tokens.refreshToken ?? spent)
-            self.storage.save(current.with(refreshToken: rotated))
+            // A sign-in that saved another session while the issuer answered wins.
+            guard let current = self.storage.load(),
+                  self.commit(current.with(refreshToken: rotated), ifRefreshToken: spent)
+            else { return self.current(refused: refused) }
             self.held = Self.expiry(of: idToken).map { .init(token: idToken, expiresAt: $0, refreshToken: rotated) }
         }
         let renewed: OpenClawIDDiscoverySession
@@ -177,9 +189,25 @@ public actor OpenClawIDSessionRenewal {
             return usable
         }
         self.held = nil
-        guard self.storage.load()?.refreshToken == rotated else { return self.current(refused: refused) }
-        self.storage.save(renewed)
+        guard self.commit(renewed, ifRefreshToken: rotated) else { return self.current(refused: refused) }
         return renewed
+    }
+
+    /// Saves `session` only while the stored refresh token is still `refreshToken`.
+    @discardableResult
+    private func commit(_ session: OpenClawIDDiscoverySession?, ifRefreshToken refreshToken: String) -> Bool {
+        self.signIns.withLock { _ in
+            guard self.storage.load()?.refreshToken == refreshToken else { return false }
+            self.storage.save(session)
+            return true
+        }
+    }
+
+    /// Saves `session` only while the stored session is still the one with `token`.
+    private func commit(_ session: OpenClawIDDiscoverySession?, ifToken token: String) {
+        self.signIns.withLock { _ in
+            if self.storage.load()?.token == token { self.storage.save(session) }
+        }
     }
 
     private func usable(_ session: OpenClawIDDiscoverySession, refused: String?) -> OpenClawIDDiscoverySession? {
