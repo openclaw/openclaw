@@ -7,6 +7,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { isEmbeddedMode, setEmbeddedMode } from "../../infra/embedded-mode.js";
 import {
@@ -199,6 +200,55 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     sessionBindingMocks.resolveByConversation.mockReset().mockReturnValue(null);
   });
 
+  it.for([
+    { body: "/compact keep x", native: true, finals: ["⚙️ The agent finished /compact."] },
+    { body: "/myskill do x", native: true, finals: [] },
+    { body: "/compact", native: false, finals: ["⚙️ The agent finished /compact."] },
+  ] as const)(
+    "gives a command its turn and a visible result in a tool-only bound chat: $body, native $native",
+    async ({ body, native, finals }, { signal }) => {
+      mockAcpSession(acpKey);
+      const harness = createGatedRuntime();
+      acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime: harness.runtime });
+      const ctx = buildTestCtx({
+        Provider: "discord",
+        Surface: "discord",
+        OriginatingChannel: "discord",
+        AccountId: "default",
+        To: "C1",
+        SenderId: "U1",
+        SessionKey: acpKey,
+        ...(native && {
+          CommandTargetSessionKey: acpKey,
+          CommandSource: "native" as const,
+          CommandTurn: { kind: "native", source: "native", authorized: true, body } as const,
+        }),
+        CommandAuthorized: true,
+        Body: body,
+        RawBody: body,
+        CommandBody: body,
+        BodyForAgent: body,
+        MessageSid: "m-native",
+      });
+      const source = await prepareReplySourceInput(ctx, cfg, {
+        sourceReplyDeliveryMode: "message_tool_only",
+      });
+      const dispatcher = createDispatcher();
+      const work = dispatchReplyFromConfig({
+        ctx,
+        cfg,
+        dispatcher,
+        replyOptions: source.options,
+      });
+      await withinTest(harness.entered(body, work), signal);
+      harness.release(body);
+      await withinTest(work, signal);
+      expect(harness.started).toEqual([body]);
+      const sent = vi.mocked(dispatcher.sendFinalReply).mock.calls.map(([payload]) => payload.text);
+      expect(sent).toEqual(finals);
+    },
+  );
+
   it.for(["accepted", "persistence-failed", "closed"] as const)(
     "settles a bound channel answer without replay: %s",
     async (outcome, { signal }) => {
@@ -256,12 +306,26 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       });
       acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
       const answerSettled = vi.fn();
+      const commandSource = () => ({
+        deferred: createDeferred(),
+        onAdopted: vi.fn(async () => {}),
+        stop: new AbortController(),
+      });
+      const commands = [
+        { body: "/compact first", native: true, ...commandSource() },
+        { body: "/compact second", native: false, ...commandSource() },
+        { body: "/myskill do x", native: true, ...commandSource() },
+        { body: "/compact last", native: false, ...commandSource() },
+      ];
+      const stopped = { body: "/compact stopped", native: false, ...commandSource() };
+      const restarted = { body: "/compact restarted", native: false, ...commandSource() };
       const errors: string[] = [];
       const dispatches: Promise<unknown>[] = [];
       const send = (
         body: string,
         recorder?: ReturnType<typeof createUserTurnTranscriptRecorder>,
         channel = "C1",
+        command?: (typeof commands)[number],
       ) => {
         const ctx = buildTestCtx({
           Provider: "discord",
@@ -271,17 +335,30 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
           From: channel,
           To: channel,
           SenderId: "U1",
-          SessionKey: `agent:main:discord:channel:${channel}`,
+          SessionKey: command ? acpKey : `agent:main:discord:channel:${channel}`,
           Body: body,
           RawBody: body,
           CommandBody: body,
           BodyForAgent: body,
           MessageSid: `m-${body}`,
+          CommandAuthorized: true,
+          ...(command?.native && {
+            CommandTargetSessionKey: acpKey,
+            CommandSource: "native" as const,
+            CommandTurn: { kind: "native", source: "native", authorized: true, body } as const,
+          }),
         });
         const dispatch = dispatchInboundMessageWithRoutedChannelDispatcher({
           ctx,
           cfg,
-          replyOptions: { userTurnTranscriptRecorder: recorder },
+          replyOptions: {
+            userTurnTranscriptRecorder: recorder,
+            turnAdoptionLifecycle: command && {
+              onAdopted: command.onAdopted,
+              onDeferred: () => command.deferred.resolve(),
+            },
+            abortSignal: command?.stop.signal,
+          },
           dispatcherOptions: {
             deliver: async (payload) => {
               if (payload.isError && payload.text) {
@@ -352,6 +429,17 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       }
       const otherChannel = send("2", undefined, "C2");
       await vi.waitFor(() => expect(replyDispatchEntries).toEqual([acpKey, acpKey]));
+      const waiting: Promise<unknown>[] = [];
+      for (const command of [...commands, stopped, restarted]) {
+        waiting.push(send(command.body, undefined, "C1", command));
+        await withinTest(command.deferred.promise, signal);
+        expect(command.onAdopted).not.toHaveBeenCalled();
+      }
+      stopped.stop.abort();
+      restarted.stop.abort(createAgentRunRestartAbortError());
+      await withinTest(Promise.allSettled(waiting.splice(-2)), signal);
+      expect(stopped.onAdopted).toHaveBeenCalledOnce();
+      expect(restarted.onAdopted).not.toHaveBeenCalled();
       const answer = send("1");
       expect(await withinTest(response.promise, signal)).toEqual({
         action: "accept",
@@ -360,9 +448,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       await withinTest(answer, signal);
       expect(answerSettled).toHaveBeenCalledOnce();
       release.resolve();
-      await withinTest(Promise.all([first, otherChannel]), signal);
+      await withinTest(Promise.all([first, otherChannel, ...waiting]), signal);
       await withinTest(send("next"), signal);
-      expect(started).toEqual(["ask", "2", "next"]);
+      expect(commands.map(({ onAdopted }) => onAdopted.mock.calls.length)).toEqual([1, 1, 1, 1]);
+      expect(started).toEqual(["ask", "2", ...commands.map(({ body }) => body), "next"]);
     },
   );
 

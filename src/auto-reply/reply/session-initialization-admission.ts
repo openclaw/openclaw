@@ -124,7 +124,7 @@ export async function resolveInitSessionStateAttemptContext(
     !isPluginOwnedSessionBindingRecord(conversationBinding) &&
     !(
       isAcpSessionKey(conversationBinding.targetSessionKey) &&
-      shouldBypassAcpDispatchForCommand(ctx, cfg)
+      (await shouldBypassAcpDispatchForCommand(ctx, cfg))
     )
       ? readConversationBindingRouteFacts(ctx)?.kind === "agent"
         ? ctx.SessionKey

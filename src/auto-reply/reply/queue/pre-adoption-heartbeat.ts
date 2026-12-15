@@ -16,7 +16,7 @@ export function updateFollowupRetryHeartbeatsWithCustody(
 }
 
 export function startFollowupRunPreAdoptionHeartbeatWithCustody(
-  run: FollowupRun,
+  run: Pick<FollowupRun, "turnAdoptionLifecycle">,
   resolveCustody: () => SessionControllerSourceCustody,
   abortSignal?: AbortSignal,
 ): (() => void) | undefined {

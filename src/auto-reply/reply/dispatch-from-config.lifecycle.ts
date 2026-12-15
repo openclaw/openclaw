@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   combineAgentRunTerminalOutcomes,
@@ -36,6 +37,7 @@ import {
 } from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
+import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import {
   createAbortAwareDispatcher,
   DispatchReplyOperationAbortedError,
@@ -54,6 +56,7 @@ import type {
 import { restoreArchivedDispatchSession } from "./dispatch-session-archive.js";
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
 import { isExplicitSteerCommandTurn } from "./explicit-steer-routing.js";
+import { startFollowupRunPreAdoptionHeartbeatWithCustody } from "./queue/pre-adoption-heartbeat.js";
 import type { ReplyDispatchDeliveryOutcome } from "./reply-dispatch-outcome.types.js";
 import { waitForReplyDispatcherIdle } from "./reply-dispatcher.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -207,6 +210,7 @@ export function createDispatchReplyOperationCoordinator(
   const ensureDispatchReplyOperation = async (
     phase: "pre_dispatch" | "command_resolution" | "dispatch",
     hasPluginOwnedBinding = false,
+    forwardsToAcp = false,
   ): Promise<DispatchReplyOperationAcquisition> => {
     const input = readReplySourceInput(params.replyOptions);
     const assertRequestCurrent = () => {
@@ -220,7 +224,7 @@ export function createDispatchReplyOperationCoordinator(
       provider: params.ctx.Provider ?? params.ctx.Surface,
     });
     if (
-      isNativeCommandTurn(commandTurn) ||
+      (isNativeCommandTurn(commandTurn) && !forwardsToAcp) ||
       activeRunSafe ||
       (resolveCommandTurnTargetSessionKey(params.ctx) &&
         resolveCommandTurnTargetSessionKey(params.ctx) !== params.dispatchOperationSessionKey)
@@ -340,6 +344,7 @@ export function createDispatchReplyOperationCoordinator(
       return { status: "ready" };
     }
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
+    let deferredSource: TurnAdoptionLifecycle | undefined;
     if (input && phase === "dispatch" && allowQueuePreparation) {
       while (!mailboxClaim) {
         if (input.abortSignal.aborted || input.retirementRequested) {
@@ -390,19 +395,38 @@ export function createDispatchReplyOperationCoordinator(
           assertCurrent: assertRequestCurrent,
         });
         const selected = claimSessionControllerTask(input, () => {}, replyTurnKind);
+        deferredSource = forwardsToAcp ? params.replyOptions?.turnAdoptionLifecycle : undefined;
+        deferredSource?.onDeferred?.();
+        const stopHeartbeat = startFollowupRunPreAdoptionHeartbeatWithCustody(
+          { turnAdoptionLifecycle: deferredSource },
+          () => ({}),
+          input.abortSignal,
+        );
         try {
           using _ = observeDiagnosticsTimelinePhases("reply.admission.mailbox_wait");
           mailboxClaim = await selected;
         } catch (error) {
           if (input.abortSignal.aborted) {
+            if (
+              deferredSource &&
+              !deferredSource.abortSignal?.aborted &&
+              !isAgentRunRestartAbortReason(input.abortSignal.reason)
+            ) {
+              await params.turnAdoption?.adopt();
+            }
             return { status: "aborted" };
           }
           throw error;
+        } finally {
+          stopHeartbeat?.();
         }
       }
     }
     let admission: Awaited<ReturnType<typeof admitReplyTurn>>;
     try {
+      if (deferredSource) {
+        await params.turnAdoption?.adopt();
+      }
       admission = await admitReplyTurn({
         mailboxClaim,
         operatorAuthority: params.replyOptions?.operatorAuthority,
@@ -450,7 +474,7 @@ export function createDispatchReplyOperationCoordinator(
           return { status: "aborted" };
         }
         admittedDatabaseIncarnation ??= deferred.databaseIncarnation;
-        return await ensureDispatchReplyOperation(phase, hasPluginOwnedBinding);
+        return await ensureDispatchReplyOperation(phase, hasPluginOwnedBinding, forwardsToAcp);
       }
       if (mailboxClaim) {
         releaseSessionControllerClaim(mailboxClaim);

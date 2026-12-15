@@ -503,6 +503,7 @@ export async function gatherDispatchRequest(
     resolveOperationExpectedSessionId,
     routeThreadId,
     sessionWorkerPlacementContext: normalizedParams.sessionWorkerPlacementContext,
+    turnAdoption,
   });
   const { getPreDispatchAbortSignal } = replyOperationCoordinator;
   const assertProgressCurrent = () => {

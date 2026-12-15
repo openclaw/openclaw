@@ -81,6 +81,7 @@ export type DispatchReplyOperationCoordinatorParams = {
   sessionWorkerPlacementContext?: SessionWorkerPlacementContext;
   resolveOperationExpectedSessionId: () => string | undefined;
   routeThreadId?: string | number;
+  turnAdoption?: { adopt: () => Promise<void> };
 };
 
 export type DispatchReplyFromConfig = (

@@ -633,6 +633,38 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
+  it("hands the agent a bare /compact despite an open question or recent images", async () => {
+    const imagePath = "/tmp/openclaw-acp-compact-history.png";
+    acpAttachmentBuffers.set(imagePath, ACP_PNG_IMAGE_BYTES);
+    const gatewayCall = vi.fn(async () => ({}));
+    const registration = registerPendingAgentQuestion({
+      questionId: "compact-acp-question",
+      sessionKey,
+      questions: [
+        { id: "answer", header: "Answer", question: "Continue?", options: [], isOther: true },
+      ],
+      gatewayCall,
+    });
+    registration.attachRegistration(Promise.resolve());
+    try {
+      await runDispatch({
+        bodyForAgent: "@openclaw /compact keep x",
+        ctxOverrides: {
+          CommandBody: "/compact keep x",
+          CommandAuthorized: true,
+          Timestamp: 1_700_000_000_000,
+          InboundHistory: [imageHistory([{ path: imagePath, kind: "image" }])],
+        },
+      });
+      expect(gatewayCall).not.toHaveBeenCalled();
+      expect(managerMocks.runTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "/compact keep x", attachments: undefined }),
+      );
+    } finally {
+      registration.dispose();
+    }
+  });
+
   it("keeps same-provider tool-only ACP final replies private when an origin route exists", async () => {
     mockVisibleTextTurn("hidden final");
     const onReplyStart = vi.fn();
@@ -976,6 +1008,30 @@ describe("tryDispatchAcpReplyCore", () => {
       terminalOutcome: expect.objectContaining({ reason: "failed", status: "error" }),
     });
   });
+
+  it.each([
+    { body: "/compact keep the API notes", reply: "", finals: ["⚙️ The agent finished /compact."] },
+    { body: "/compact", reply: "Compacted.", finals: ["Compacted."] },
+    { body: "run the tests", reply: "", finals: [] },
+    { body: "/compact", reply: "", authorized: false, finals: [] },
+  ])(
+    "adds a finished notice only to a silent, authorized /compact ($body, $authorized)",
+    async ({ body, reply, authorized = true, finals }) => {
+      if (reply) {
+        mockVisibleTextTurn(reply);
+      } else {
+        mockToolLifecycleTurn("compact-1");
+      }
+      const { dispatcher } = createDispatcher();
+      await runDispatch({
+        bodyForAgent: body,
+        dispatcher,
+        ctxOverrides: { CommandBody: body, CommandAuthorized: authorized },
+      });
+      const sent = vi.mocked(dispatcher.sendFinalReply).mock.calls.map(([payload]) => payload.text);
+      expect(sent).toEqual(finals);
+    },
+  );
 
   it("passes the ACP agent directory without declaring host-path access", async () => {
     const agentDir = "/tmp/acp-agent";

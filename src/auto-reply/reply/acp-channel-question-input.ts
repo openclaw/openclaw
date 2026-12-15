@@ -10,7 +10,10 @@ import { recordAcceptedSessionParticipantInput } from "../../sessions/session-pa
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
-import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
+import {
+  isAcpForwardedCommand,
+  shouldBypassAcpDispatchForCommand,
+} from "./dispatch-acp-command-bypass.js";
 import type { PrepareDispatchOperationReadyState } from "./dispatch-from-config.prepare-operation.js";
 import { hasInboundMedia } from "./inbound-media.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -35,7 +38,8 @@ export async function tryAnswerBoundAcpQuestion(
     replyOptions?.images?.length ||
     hasInboundMedia(ctx) ||
     isNativeCommandTurn(resolveCommandTurnContext(ctx)) ||
-    shouldBypassAcpDispatchForCommand(ctx, cfg) ||
+    (await isAcpForwardedCommand(ctx, cfg)) ||
+    (await shouldBypassAcpDispatchForCommand(ctx, cfg)) ||
     resolveAcpDispatchPolicyError(cfg)
   ) {
     return undefined;

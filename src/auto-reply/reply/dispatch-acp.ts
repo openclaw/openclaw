@@ -43,6 +43,7 @@ import { logVerbose } from "../../globals.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
+import { prefixSystemMessage } from "../../infra/system-message.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
 import {
@@ -75,6 +76,7 @@ import {
   resolveInlineAgentImageAttachments,
 } from "./agent-turn-attachments.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
+import { isAcpForwardedCommand } from "./dispatch-acp-command-bypass.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import type {
   AcpDispatchAttemptParams,
@@ -223,6 +225,7 @@ export async function tryDispatchAcpReplyCore(
     suppressBlockUserDelivery: shouldDeferVisibleTextForTts,
   });
   const pendingAnswerText = params.ctx.agentText.trim();
+  const forwardedCommand = await isAcpForwardedCommand(params.ctx, params.cfg);
   const persistInput = inputRecorder
     ? async () => {
         await input.withCurrent(() => {});
@@ -235,6 +238,7 @@ export async function tryDispatchAcpReplyCore(
     : undefined;
   try {
     if (
+      !forwardedCommand &&
       pendingAnswerText &&
       !params.images?.length &&
       !params.extractedFileImages?.length &&
@@ -511,6 +515,7 @@ export async function tryDispatchAcpReplyCore(
     const resolvedTurnAttachments = await resolveAgentTurnAttachments({
       ctx: params.ctx,
       cfg: params.cfg,
+      includeRecentHistoryImages: !forwardedCommand,
     });
     let extractedFileImages = params.extractedFileImages ?? [];
     if (hasInboundMediaForUnderstanding(params.ctx) && !params.ctx.MediaUnderstanding?.length) {
@@ -534,7 +539,7 @@ export async function tryDispatchAcpReplyCore(
       }
     }
 
-    const promptText = params.ctx.agentText.trim();
+    const promptText = (forwardedCommand ? params.ctx.commandText : params.ctx.agentText).trim();
     const describedImageIndexes = collectDescribedImageAttachmentIndexes(params.ctx);
     const recentHistoryStart =
       resolvedTurnAttachments.attachments.length -
@@ -750,6 +755,13 @@ export async function tryDispatchAcpReplyCore(
           shouldEmitResolvedIdentityNotice,
           abortSignal: params.abortSignal,
         })) || queuedFinal;
+      if (forwardedCommand && !delivery.getAccumulatedTranscriptText().trim()) {
+        queuedFinal =
+          (await delivery.deliver("final", {
+            text: prefixSystemMessage("The agent finished /compact."),
+            isStatusNotice: true,
+          })) || queuedFinal;
+      }
     }
     if (auditResultStatus === "cancelled" || params.abortSignal?.aborted) {
       return await finishAbortedAttempt();
