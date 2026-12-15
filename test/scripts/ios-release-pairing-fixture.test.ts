@@ -54,24 +54,25 @@ it("redirects only the generated test reference, retaining source bytes and unre
   const connect = driver.indexOf(
     'app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))',
   );
-  const unique = driver.indexOf("guard controls.count == 1");
-  const enabled = driver.indexOf(String.raw`guard connect.wait(for: \.isEnabled`);
-  const reveal = driver.indexOf("for _ in 0..<3 where !connect.isHittable");
-  const recheck = driver.indexOf(
-    "guard stagedReview.exists, controls.count == 1, connect.isEnabled",
-  );
-  const ready = driver.indexOf(
-    String.raw`connect.wait(for: \.isHittable, toEqual: true, timeout: 5)`,
-  );
+  const reveal = driver.indexOf("for _ in 0..<3 where !stagedReview.isHittable");
+  const enabled = driver.indexOf(String.raw`stagedReview.wait(for: \.isEnabled`);
+  const filter = driver.indexOf("controls.allElementsBoundByIndex.filter");
+  const unique = driver.indexOf("guard adjacent.count == 1, let connect = adjacent.first");
+  const recheck = driver.indexOf("stagedReview.frame == reviewFrame");
   expect(review).toBeGreaterThanOrEqual(0);
   expect(dismiss).toBeGreaterThan(review);
   expect(connect).toBeGreaterThan(dismiss);
-  expect(unique).toBeGreaterThan(connect);
-  expect(enabled).toBeGreaterThan(unique);
-  expect(reveal).toBeGreaterThan(enabled);
-  expect(recheck).toBeGreaterThan(reveal);
-  expect(ready).toBeGreaterThan(recheck);
-  expect(driver.indexOf("connect.tap()")).toBeGreaterThan(ready);
+  expect(reveal).toBeGreaterThan(connect);
+  expect(enabled).toBeGreaterThan(reveal);
+  expect(filter).toBeGreaterThan(enabled);
+  expect(driver).not.toContain("controls.firstMatch");
+  expect(driver).toContain("guard button.isEnabled, button.isHittable");
+  expect(driver).toContain("let gap = reviewFrame.minY - row.maxY");
+  expect(driver).toContain("row.maxX > reviewFrame.minX && row.minX < reviewFrame.maxX");
+  expect(driver).toContain("gap >= -2 && gap < max(row.height, reviewFrame.height)");
+  expect(unique).toBeGreaterThan(filter);
+  expect(recheck).toBeGreaterThan(unique);
+  expect(driver.indexOf("connect.tap()")).toBeGreaterThan(recheck);
   expect(driver).toContain("app.swipeDown()");
   expect(driver).toContain("app.swipeUp()");
   expect(driver).toContain(

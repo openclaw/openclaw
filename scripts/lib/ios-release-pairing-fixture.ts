@@ -33,30 +33,36 @@ export async function installStablePairingFixture(clientRoot: string) {
             return app
         }
         let controls = app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
-        let connect = controls.firstMatch
-        guard connect.waitForExistence(timeout: 5) else {
-            XCTFail("Staged Connect label missing")
-            return app
-        }
-        guard controls.count == 1 else {
-            XCTFail("Staged Connect label ambiguous")
-            return app
-        }
-        guard connect.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
-            XCTFail("Staged Connect remained disabled")
-            return app
-        }
-        // The form can retain the manual entry scroll position across the transition.
-        for _ in 0..<3 where !connect.isHittable {
-            if connect.frame.midY < app.frame.midY {
+        // The frozen Form puts Connect immediately above Use Manual Setup. Other
+        // navigation layers can expose the same label, so never tap the first global match.
+        for _ in 0..<3 where !stagedReview.isHittable {
+            if stagedReview.frame.midY < app.frame.midY {
                 app.swipeDown()
             } else {
                 app.swipeUp()
             }
         }
-        guard stagedReview.exists, controls.count == 1, connect.isEnabled,
-              connect.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
-            XCTFail("Staged Connect not hittable after revealing the review row")
+        guard stagedReview.wait(for: \.isHittable, toEqual: true, timeout: 5),
+              stagedReview.wait(for: \.isEnabled, toEqual: true, timeout: 5) else {
+            XCTFail("Staged review row not actionable")
+            return app
+        }
+        let reviewFrame = stagedReview.frame
+        let adjacent = controls.allElementsBoundByIndex.filter { button in
+            guard button.isEnabled, button.isHittable else { return false }
+            let row = button.frame
+            let gap = reviewFrame.minY - row.maxY
+            return !row.isEmpty && row.midY < reviewFrame.midY &&
+                row.maxX > reviewFrame.minX && row.minX < reviewFrame.maxX &&
+                gap >= -2 && gap < max(row.height, reviewFrame.height)
+        }
+        guard adjacent.count == 1, let connect = adjacent.first else {
+            XCTFail("Expected one actionable Connect directly above the staged review row")
+            return app
+        }
+        guard stagedReview.isHittable, stagedReview.frame == reviewFrame,
+              connect.label == "Connect", connect.isEnabled, connect.isHittable else {
+            XCTFail("Staged controls changed before confirmation")
             return app
         }
         connect.tap()
