@@ -173,6 +173,7 @@ it("drops only the exact-ID grant when directory dispatch is refused", async () 
     prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
   const initial = (await prepared.prepareToolPrompt!(tools))(prepared.systemPromptText);
   expect(snapshot()).toContain("openclaw:core:skill_library");
+  expect(initial).not.toContain("openclaw:core:skill_library");
   (await prepared.prepareToolPrompt!(tools.filter((tool) => tool.name !== "dispatch_action")))(
     initial,
   );

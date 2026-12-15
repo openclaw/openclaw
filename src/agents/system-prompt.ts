@@ -28,6 +28,7 @@ import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { listDeliverableMessageChannels } from "../utils/message-channel.js";
 import type { BootstrapMode } from "./bootstrap-mode.js";
 import { buildBootstrapSystemPromptSection } from "./bootstrap-prompt.js";
+import { isRunGrantedCoreToolId } from "./core-tool-facts.js";
 import { buildSubagentPromptGuidance } from "./delegation-guidance.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
 import type {
@@ -476,10 +477,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
     tool_workflow: () => [
       params.exactDispatchIds &&
-        [...params.exactDispatchIds].map(
-          ([name, id]) =>
-            `For OpenClaw ${JSON.stringify(name)} calls, use \`dispatch_action\` with \`id\` ${JSON.stringify(id)} and the operation parameters in \`args\`; never use the bare name.`,
-        ),
+        [...params.exactDispatchIds]
+          .filter(([name]) => !isRunGrantedCoreToolId(name))
+          .map(
+            ([name, id]) =>
+              `For OpenClaw ${JSON.stringify(name)} calls, use \`dispatch_action\` with \`id\` ${JSON.stringify(id)} and the operation parameters in \`args\`; never use the bare name.`,
+          ),
       renderOpenClawToolWorkflowHints && [
         !visibleTools.has("exec") &&
           waitHints.length > 0 &&
