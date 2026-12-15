@@ -148,7 +148,8 @@ jobs:
       - name: Require a current-attempt Boat runner
         if: needs.provision.outputs.attempt != format('{0}', github.run_attempt)
         run: |
-          echo "::error::The previous attempt's Boat runner has been removed. Re-run this watcher's Provision Boat watcher job to allocate a new runner and rerun its dependent jobs."
+          echo "::error::Before allocating another attempt, finish this watcher's Remove Boat watcher job. If cleanup failed, rerun it first and confirm success; otherwise reconcile the previous VM and runner before provisioning."
+          echo "::error::The previous attempt's Boat runner has been removed or is awaiting cleanup. Re-run this watcher's Provision Boat watcher job only after cleanup succeeds; its dependent jobs then rerun."
           exit 1
 
       - name: Checkout release state tooling

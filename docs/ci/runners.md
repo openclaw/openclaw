@@ -445,9 +445,13 @@ verifier.
 
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
-Re-run that watcher's **Provision Boat watcher** job to allocate a new runner
-and rerun Watch and cleanup as dependent jobs, preserving the execution plan.
-Retrying cleanup alone uses the attempt recorded by the original provision job.
+Before allocating another attempt, confirm **Remove Boat watcher** succeeded.
+If cleanup failed, rerun that job first; it uses the original allocation attempt
+and receipts. If it still cannot finish, reconcile that VM and runner before
+replacing the provisioning outputs. Then re-run **Provision Boat watcher** to
+allocate a new runner and rerun Watch and cleanup as dependent jobs, preserving
+the execution plan. This recovery sequence is manual; rerunning provisioning
+does not automatically reconcile an earlier failed cleanup.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
