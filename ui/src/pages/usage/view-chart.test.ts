@@ -1,51 +1,39 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import * as metrics from "./metrics.ts";
 import { buildProviderSeries, type ProviderSeries } from "./provider-series.ts";
 import type { CostDailyEntry, UsageProps } from "./types.ts";
 import { dailyEntry } from "./usage-chart.test-support.ts";
 import { DailyChartCompact } from "./view-chart.tsx";
-import { mountView, usageState } from "./view-render.test-support.ts";
+import { mountView, texts, usageState } from "./view-render.test-support.ts";
 import { renderUsage } from "./view.tsx";
-
-afterEach(() => document.body.replaceChildren());
 
 function renderDailyChart(
   daily: CostDailyEntry[],
   chartMode: "tokens" | "cost" = "cost",
   dailyChartMode: UsageProps["display"]["dailyChartMode"] = "total",
-  providerSeries: ProviderSeries[] = [],
+  providerSeries: () => ProviderSeries[] = () => [],
 ) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const onSelectDay = vi.fn<(day: string, shiftKey: boolean, orderedDays: string[]) => void>();
-  mountSolid(
-    () =>
-      DailyChartCompact({
-        dailyEntries: daily,
-        selectedDays: [],
-        chartMode,
-        dailyChartMode,
-        providerSeries,
-        onSelectDay,
-        range: {
-          startDate: daily[0]?.date ?? "2026-05-01",
-          endDate: daily.at(-1)?.date ?? "2026-05-01",
-          complete: true,
-        },
-      }),
-    { container },
+  const { container } = mountView(() =>
+    DailyChartCompact({
+      dailyEntries: daily,
+      selectedDays: [],
+      chartMode,
+      dailyChartMode,
+      get providerSeries() {
+        return providerSeries();
+      },
+      onSelectDay: () => {},
+      range: { startDate: daily[0]!.date, endDate: daily.at(-1)!.date, complete: true },
+    }),
   );
-  flush();
   return {
     container,
-    onSelectDay,
     bars: Array.from(container.querySelectorAll<HTMLElement>(".daily-bar-wrapper")),
   };
 }
@@ -63,7 +51,7 @@ describe("DailyChartCompact", () => {
     const [count, setCount] = createSignal(180);
     const [offset, setOffset] = createSignal(0);
     const [tokens, setTokens] = createSignal(100);
-    const { container } = mountSolid(() =>
+    const { container } = mountView(() =>
       DailyChartCompact({
         get dailyEntries() {
           return dates
@@ -86,7 +74,6 @@ describe("DailyChartCompact", () => {
     );
     const bars = () => [...container.querySelectorAll(".daily-bar-wrapper")];
     const labels = () => [...container.querySelectorAll(".daily-bar-label")];
-    flush();
     expect(bars()).toHaveLength(180);
     expect(bars().every((bar) => bar.getAttribute("aria-label")?.includes("100"))).toBe(true);
     expect(labels().filter((label) => label.textContent)).toHaveLength(7);
@@ -182,12 +169,7 @@ describe("DailyChartCompact", () => {
       ...(stacked ? { inputCost: 0.000004, outputCost: 0.000006 } : {}),
     }));
     const { container, bars } = renderDailyChart(daily, "cost", stacked ? "by-type" : "total");
-    expect(
-      Array.from(container.querySelectorAll(".daily-chart-scale span")).map((entry) =>
-        entry.textContent?.trim(),
-      ),
-    ).toEqual(labels);
-    // The tallest day reaches the rounded scale maximum, never past it.
+    expect(texts(container, ".daily-chart-scale span")).toEqual(labels);
     const heights = bars.map((bar) =>
       Number.parseFloat(bar.querySelector<HTMLElement>(".daily-bar")?.style.height ?? ""),
     );
@@ -196,10 +178,10 @@ describe("DailyChartCompact", () => {
     if (stacked) {
       bars[0]!.focus();
       flush();
-      const tip = [...container.querySelectorAll(".daily-chart-tip span")].map(
-        (entry) => entry.textContent,
-      );
-      expect(tip).toEqual(["Output$0.000006", "Input$0.000004"]);
+      expect(texts(container, ".daily-chart-tip span", false)).toEqual([
+        "Output$0.000006",
+        "Input$0.000004",
+      ]);
     }
   });
 
@@ -210,7 +192,7 @@ describe("DailyChartCompact", () => {
       { date: "2026-05-01", provider: "anthropic", model: "b", tokens: 100, cost: 0, count: 1 },
       { date: "2026-05-02", provider: "anthropic", model: "b", tokens: 100, cost: 0, count: 1 },
     ]);
-    const { container, bars } = renderDailyChart(daily, "tokens", "by-provider", series);
+    const { container, bars } = renderDailyChart(daily, "tokens", "by-provider", () => series);
 
     const segments = (bar: HTMLElement) =>
       [...bar.querySelectorAll<HTMLElement>(".cost-segment")].map((segment) => ({
@@ -221,18 +203,11 @@ describe("DailyChartCompact", () => {
       { grow: "300", background: "var(--chart-series-1)" },
       { grow: "100", background: "var(--chart-series-2)" },
     ]);
-    // A provider with no usage that day adds no empty segment.
     expect(segments(bars[1]!)).toEqual([{ grow: "100", background: "var(--chart-series-2)" }]);
     bars[0]!.focus();
     flush();
-    expect(
-      [...container.querySelectorAll(".daily-chart-tip span")].map((entry) => entry.textContent),
-    ).toEqual(["OpenAI300", "Anthropic100"]);
-    expect(
-      [...container.querySelectorAll(".daily-chart-legend li")].map((item) =>
-        item.textContent?.trim(),
-      ),
-    ).toEqual(["OpenAI60%", "Anthropic40%"]);
+    expect(texts(container, ".daily-chart-tip span", false)).toEqual(["OpenAI300", "Anthropic100"]);
+    expect(texts(container, ".daily-chart-legend li")).toEqual(["OpenAI60%", "Anthropic40%"]);
   });
 
   it("retains provider segments and updates their values, colors and order across reports", () => {
@@ -249,20 +224,12 @@ describe("DailyChartCompact", () => {
         })),
       );
     const [series, setSeries] = createSignal(providers([300, 100]));
-    const { container } = mountSolid(() =>
-      DailyChartCompact({
-        dailyEntries: [dailyEntry(date, 400)],
-        selectedDays: [],
-        chartMode: "tokens",
-        dailyChartMode: "by-provider",
-        get providerSeries() {
-          return series();
-        },
-        onSelectDay: () => {},
-        range: { startDate: date, endDate: date, complete: true },
-      }),
+    const { container } = renderDailyChart(
+      [dailyEntry(date, 400)],
+      "tokens",
+      "by-provider",
+      series,
     );
-    flush();
     const segments = () => [...container.querySelectorAll<HTMLElement>(".daily-bar .cost-segment")];
     const [first, second] = segments();
     expect(first?.style.flexGrow).toBe("300");
@@ -285,25 +252,20 @@ describe("DailyChartCompact", () => {
       { date: "2026-05-01", provider: "openai", model: "a", tokens: 100, cost: 0, count: 1 },
     ]);
     const daily = [dailyEntry("2026-05-01", 400), dailyEntry("2026-05-02", 200)];
-    const { container, bars } = renderDailyChart(daily, "tokens", "by-provider", series);
+    const { container, bars } = renderDailyChart(daily, "tokens", "by-provider", () => series);
     expect(bars.map((bar) => bar.querySelector<HTMLElement>(".daily-bar")?.style.height)).toEqual([
       "80%",
       "40%",
     ]);
-    expect(
-      [...container.querySelectorAll(".daily-chart-legend li")].map((item) =>
-        item.textContent?.trim(),
-      ),
-    ).toEqual(["Other83%", "OpenAI17%"]);
+    expect(texts(container, ".daily-chart-legend li")).toEqual(["Other83%", "OpenAI17%"]);
+    expect(bars[1]?.querySelector<HTMLElement>(".cost-segment")?.style.background).toBe(
+      "var(--muted-strong)",
+    );
   });
 
   it("renders a range without cost as zero", () => {
     const { container } = renderDailyChart([dailyEntry("2026-05-01", 10)], "cost");
-    expect(
-      Array.from(container.querySelectorAll(".daily-chart-scale span")).map(
-        (entry) => entry.textContent,
-      ),
-    ).toEqual(["$0.00", "$0.00", "$0.00"]);
+    expect(texts(container, ".daily-chart-scale span", false)).toEqual(["$0.00", "$0.00", "$0.00"]);
   });
 
   it("shows no legend for the single total series", () => {
@@ -324,14 +286,12 @@ describe("DailyChartCompact", () => {
       preset.click();
       flush();
       expect(onDatesChange.mock.calls.map(([patch]) => patch)).toEqual([
-        { startDate: "2026-05-08" },
-        { endDate: "2026-05-14" },
+        { startDate: "2026-05-08", endDate: "2026-05-14" },
       ]);
       expect([...container.querySelectorAll(".usage-presets button")]).toContain(preset);
       expect(document.activeElement).toBe(preset);
       expect(preset.getAttribute("aria-pressed")).toBe("true");
     } finally {
-      container.remove();
       vi.useRealTimers();
     }
   });

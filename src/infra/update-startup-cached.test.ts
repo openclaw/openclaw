@@ -168,7 +168,6 @@ it("re-reads a refreshed telemetry cache on the hourly stable schedule", async (
     await clock.advanceBy(0);
     expect(getUpdateAvailable()).toBeNull();
 
-    // Gateway maintenance or a CLI run refreshes the shared telemetry cache.
     checkTelemetryUpdateMock.mockResolvedValue({ version: "2.0.0" });
     await clock.advanceBy(60 * 60 * 1000);
 

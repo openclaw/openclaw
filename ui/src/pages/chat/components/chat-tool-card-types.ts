@@ -5,9 +5,12 @@ import type { ToolRenderOptions } from "./chat-tool-render-model.ts";
 
 export type ToolCardOptions = ToolRenderOptions & {
   expanded: boolean;
+  hideSummary?: boolean;
+  interrupted?: boolean;
   onToggleExpanded: (id: string) => void;
   showApprovalReviews?: boolean;
   activityCards?: readonly ToolCard[];
+  executionCards?: readonly ToolCard[];
 };
 export type ToolCardProps = {
   card: ToolCard;
@@ -18,6 +21,7 @@ export type ToolCardProps = {
 
 export type ToolCardContentProps = {
   card: ToolCard;
+  commandInRow?: boolean;
   output?: ToolCardOutput;
   options: ToolRenderOptions;
 };

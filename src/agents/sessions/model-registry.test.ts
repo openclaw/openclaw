@@ -7,10 +7,11 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { getApiProvider } from "@openclaw/ai/internal/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../model-auth-markers.js";
 import {
   loadPersistedPluginModelCatalogsReadOnly,
@@ -18,6 +19,7 @@ import {
   replacePersistedPluginModelCatalogs,
 } from "../plugin-model-catalog.js";
 import { applyPreparedRuntimeAuthToModel } from "../provider-request-config.js";
+import { getAuthStorageOAuthProviderRegistry } from "./auth-storage-oauth-registry.js";
 import { AuthStorage } from "./auth-storage.js";
 import { getModelRegistryRuntime } from "./model-registry-runtime.js";
 import { ModelRegistry, type ProviderConfigInput } from "./model-registry.js";
@@ -130,6 +132,23 @@ describe("ModelRegistry", () => {
     };
   }
 
+  it("preserves the released display-name method and instance-specific precedence", () => {
+    const auth = AuthStorage.inMemory();
+    const registry = capturedRegistry({}, auth);
+    const other = capturedRegistry({});
+    const oauth = oauthProviderConfig("OAuth account", "fixture").oauth!;
+    getAuthStorageOAuthProviderRegistry(auth).register({ id: "standalone", ...oauth });
+    registry.registerProvider("openai", { oauth, name: "Registered account" });
+    registry.registerProvider("oauth-only", { oauth });
+
+    expect(registry.getProviderDisplayName("openai")).toBe("Registered account");
+    expect(registry.getProviderDisplayName("oauth-only")).toBe("OAuth account");
+    expect(registry.getProviderDisplayName("standalone")).toBe("OAuth account");
+    expect(other.getProviderDisplayName("oauth-only")).toBe("oauth-only");
+    expect(other.getProviderDisplayName("comfy")).toBe("ComfyUI");
+    expect(other.getProviderDisplayName("unknown-provider")).toBe("unknown-provider");
+  });
+
   it("names the async unregister replacement once and keeps async unregister silent", async () => {
     const modelsPath = writeRoot();
     const registry = await ModelRegistry.createAsync(AuthStorage.inMemory(), modelsPath);
@@ -176,42 +195,111 @@ describe("ModelRegistry", () => {
     });
   });
 
-  it("forks a catalog with request-isolated auth and provider mutations", async () => {
-    const template = createRegistry(exampleCatalog("test-token-placeholder"));
-    template.registerProvider("template-only", oauthProviderConfig("Template only", "template"));
-    const firstAuth = AuthStorage.inMemory();
-    const secondAuth = AuthStorage.inMemory();
-    const first = template.fork(firstAuth);
-    const second = template.fork(secondAuth);
+  const effortTiers = (model: { compat?: unknown } | undefined) =>
+    (model?.compat as { supportedReasoningEfforts?: readonly string[] } | undefined)
+      ?.supportedReasoningEfforts;
 
-    await expect(first.getApiKeyForProvider("custom")).resolves.toBe("test-token-placeholder");
-    await expect(
-      first.getApiKeyAndHeaders(first.find("custom", "example-model")!),
-    ).resolves.toEqual(authResult("test-token-placeholder"));
-    firstAuth.setRuntimeApiKey("custom", "first-runtime-key");
-    secondAuth.setRuntimeApiKey("custom", "second-runtime-key");
-    first.registerProvider("first-only", oauthProviderConfig("First only", "first"));
+  it("loads stored catalogs without effort provenance and keeps discovered provenance", () => {
+    const stored = createRegistry(
+      writeRoot({
+        openrouter: providerConfig([
+          {
+            id: "acme/stored-model",
+            name: "Stored Model",
+            reasoning: true,
+            thinkingLevelMap: { off: null, high: "high" },
+            compat: { supportedReasoningEfforts: ["high", "low"] },
+          },
+        ]),
+      }),
+    );
+    const storedModel = stored.find("openrouter", "acme/stored-model");
 
-    await expect(first.getApiKeyForProvider("custom")).resolves.toBe("first-runtime-key");
-    await expect(second.getApiKeyForProvider("custom")).resolves.toBe("second-runtime-key");
-    expect(oauthIds(secondAuth)).not.toContain("first-only");
-    expect(oauthIds(template.authStorage)).not.toContain("first-only");
+    expect(storedModel).toBeDefined();
+    expect(storedModel?.thinkingLevelMap).toEqual({ off: null, high: "high" });
+    expect(effortTiers(storedModel)).toEqual(["high", "low"]);
+    expect(storedModel?.catalogReasoningEfforts).toBeUndefined();
 
-    const firstModel = first.find("custom", "example-model");
-    const secondModel = second.find("custom", "example-model");
-    firstModel!.input.push("image");
-    firstModel!.cost.input = 42;
-    for (const model of [secondModel, template.find("custom", "example-model")]) {
-      expect(model).toMatchObject({ input: ["text"], cost: { input: 0 } });
-    }
+    const discovered = ModelRegistry.inMemory(AuthStorage.inMemory());
+    discovered.registerProvider("openrouter", {
+      baseUrl: "https://openrouter.ai/api/v1",
+      api: "openai-completions",
+      models: [
+        {
+          id: "acme/effort-model",
+          name: "Effort Model",
+          reasoning: true,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
+          thinkingLevelMap: { off: null },
+          catalogReasoningEfforts: true,
+        },
+      ],
+    } as unknown as ProviderConfigInput);
+    const published = discovered.find("openrouter", "acme/effort-model");
 
-    first.unregisterProvider("first-only");
-    expect(first.find("custom", "example-model")).toBeDefined();
-    expect(oauthIds(firstAuth)).toContain("template-only");
-    first.unregisterProvider("template-only");
-    expect(oauthIds(firstAuth)).not.toContain("template-only");
-    expect(oauthIds(secondAuth)).toContain("template-only");
+    expect(published?.catalogReasoningEfforts).toBe(true);
+    expect(effortTiers(published)).toEqual(["xhigh", "high", "medium", "low"]);
   });
+
+  it.each([false, true])(
+    "forks request-isolated auth and models (selected row: %s)",
+    async (narrow) => {
+      const template = createRegistry(
+        writeRoot({
+          custom: providerConfig([{ id: "example-model" }, { id: "sibling-model" }], {
+            api: "openai-responses",
+            apiKey: "test-token-placeholder",
+          }),
+        }),
+      );
+      template.registerProvider("template-only", oauthProviderConfig("Template only", "template"));
+      const firstAuth = AuthStorage.inMemory();
+      const secondAuth = AuthStorage.inMemory();
+      const selected = narrow ? { provider: "custom", modelId: "example-model" } : undefined;
+      const clone = vi.spyOn(globalThis, "structuredClone");
+      const first = template.fork(firstAuth, undefined, selected);
+      const second = template.fork(secondAuth, undefined, selected);
+      expect(
+        clone.mock.calls.flatMap(([value]) => (Array.isArray(value) ? [value.length] : [])),
+      ).toEqual([narrow ? 1 : 2, narrow ? 1 : 2]);
+      clone.mockRestore();
+
+      await expect(first.getApiKeyForProvider("custom")).resolves.toBe("test-token-placeholder");
+      await expect(
+        first.getApiKeyAndHeaders(first.find("custom", "example-model")!),
+      ).resolves.toEqual(authResult("test-token-placeholder"));
+      firstAuth.setRuntimeApiKey("custom", "first-runtime-key");
+      secondAuth.setRuntimeApiKey("custom", "second-runtime-key");
+      first.registerProvider("first-only", oauthProviderConfig("First only", "first"));
+
+      await expect(first.getApiKeyForProvider("custom")).resolves.toBe("first-runtime-key");
+      await expect(second.getApiKeyForProvider("custom")).resolves.toBe("second-runtime-key");
+      expect(oauthIds(secondAuth)).not.toContain("first-only");
+      expect(oauthIds(template.authStorage)).not.toContain("first-only");
+
+      const firstModel = first.find("custom", "example-model");
+      const secondModel = second.find("custom", "example-model");
+      firstModel!.input.push("image");
+      firstModel!.cost.input = 42;
+      for (const model of [secondModel, template.find("custom", "example-model")]) {
+        expect(model).toMatchObject({ input: ["text"], cost: { input: 0 } });
+      }
+      expect(first.find("custom", "sibling-model")?.id).toBe("sibling-model");
+      expect(first.getAll()).toHaveLength(2);
+      expect(first.find("custom", "example-model")).toBe(firstModel);
+      expect(firstModel?.cost.input).toBe(42);
+
+      first.unregisterProvider("first-only");
+      expect(first.find("custom", "example-model")).toBeDefined();
+      expect(oauthIds(firstAuth)).toContain("template-only");
+      first.unregisterProvider("template-only");
+      expect(oauthIds(firstAuth)).not.toContain("template-only");
+      expect(oauthIds(secondAuth)).toContain("template-only");
+    },
+  );
 
   it("skips native presence while resolving configured HTTP credentials", async () => {
     const auth = AuthStorage.inMemory({
@@ -318,9 +406,18 @@ describe("ModelRegistry", () => {
     }
   });
 
-  it("loads only lifecycle-captured generated catalogs when the root catalog is absent", () => {
+  it("loads only lifecycle-captured generated catalogs when the root catalog is absent", async () => {
     const modelsPath = writeRoot();
     rmSync(modelsPath);
+    {
+      using filesystem = observeMainThreadFs();
+      const absent = await ModelRegistry.createAsync(AuthStorage.inMemory(), modelsPath, {
+        pluginMetadataSnapshot: ownerSnapshot("zai"),
+        staticProviderConfigs: {},
+      });
+      expect(absent.getAll()).toEqual([]);
+      expect(filesystem.calls()).toEqual({});
+    }
     const pluginMetadataSnapshot = ownerSnapshot("zai", "other");
     const registry = createRegistry(modelsPath, {
       modelsJsonContents: null,
@@ -467,6 +564,43 @@ describe("ModelRegistry", () => {
     } finally {
       observation.restore();
     }
+  });
+
+  it("loads and refreshes disk catalogs without synchronous source reads", async () => {
+    const authored = (id: string) => ({
+      providers: { custom: providerConfig([{ id }, { id: "second" }]) },
+    });
+    const modelsPath = writeModelsJson(authored("first"));
+    const legacyDir = join(dirname(modelsPath), "plugins");
+    const legacyPath = join(legacyDir, "zai", PLUGIN_MODEL_CATALOG_FILE);
+    mkdirSync(dirname(legacyPath), { recursive: true });
+    writeFileSync(legacyPath, JSON.stringify(catalog({ zai })));
+
+    const read = () =>
+      observeMainThreadFs(
+        (pathname) =>
+          typeof pathname === "string" &&
+          (pathname === modelsPath ||
+            pathname === legacyDir ||
+            pathname.startsWith(`${legacyDir}${sep}`)),
+      );
+    const auth = AuthStorage.inMemory();
+    const options = { pluginMetadataSnapshot: ownerSnapshot("zai") };
+    let registry: ModelRegistry;
+    {
+      using filesystem = read();
+      registry = await ModelRegistry.createAsync(auth, modelsPath, options);
+      expect(registry.getAll().map((model) => model.id)).toEqual(["first", "second"]);
+      expect(registry.getError()).toContain(`Legacy generated provider catalog: ${legacyPath}`);
+      expect.soft(filesystem.calls()).toEqual({});
+    }
+    writeFileSync(modelsPath, JSON.stringify(authored("updated")));
+    rmSync(legacyPath);
+    using filesystem = read();
+    await registry.refreshAsync();
+    expect(registry.getAll().map((model) => model.id)).toEqual(["updated", "second"]);
+    expect(registry.getError()).toBeUndefined();
+    expect(filesystem.calls()).toEqual({});
   });
 
   it("leaves released provider catalogs for Doctor", async () => {
@@ -901,7 +1035,6 @@ describe("ModelRegistry no-auth", () => {
     };
     const auth = await registry.getApiKeyAndHeaders(requestModel);
     expect(getApiKey).not.toHaveBeenCalled();
-    // sdk.no-auth.test.ts owns the OpenAI wire proof after caller-header merging.
     expect(auth).toEqual(
       authResult(CUSTOM_LOCAL_AUTH_MARKER, {
         Authorization: null,

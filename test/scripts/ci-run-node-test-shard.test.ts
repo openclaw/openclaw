@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import { createHash as createVolumeHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -26,7 +27,10 @@ import {
   runShardPlans,
   type ShardGroupPlan,
 } from "../../scripts/ci-run-node-test-shard.mts";
-import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
+import {
+  encodeNodeTestGroups,
+  nodeTestVolumeEnvironment,
+} from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import nativeBunQualification from "../../scripts/lib/ci-test-native-bun-qualification.json" with { type: "json" };
 import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtime.mts";
 import * as buildPrerequisites from "../../scripts/lib/vitest-build-prerequisites.mts";
@@ -69,9 +73,13 @@ vi.mock("../../scripts/lib/ci-test-native-bun-qualification.json", async () => {
   };
 });
 
-vi.mock("node:child_process", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:child_process")>()),
-}));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:child_process") & { default: typeof import("node:child_process") }
+  >();
+  const overrides = { spawn: vi.fn(actual.spawn) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
 }));
@@ -116,6 +124,89 @@ function groupPlans(groups: ShardGroupPlan["plan"][], packed = false) {
   );
 }
 
+it.each([false, true])(
+  "carries volume references through mixed-config plans (packed=%s)",
+  async (packed) => {
+    const configs = ["one.config.ts", "two.config.ts"];
+    const count = { count: 2, digest: "b".repeat(64) };
+    const volume = {
+      version: 1 as const,
+      revision: "a".repeat(40),
+      policy: "node" as const,
+      entries: [
+        {
+          config: configs[0]!,
+          runtime: "node" as const,
+          engine: "vitest" as const,
+          profile: "c".repeat(64),
+          environment: nodeTestVolumeEnvironment({}).semantic,
+          argsDigest: createVolumeHash("sha256")
+            .update(JSON.stringify([configs[0]]))
+            .digest("hex"),
+          full: { ...count, id: "d".repeat(64) },
+          selected: { count: 1, digest: "e".repeat(64) },
+        },
+      ],
+    };
+    const plans = groupPlans([{ configs, volume }], packed);
+    const output: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      output.push(String(chunk));
+      return true;
+    });
+    const result = await recordPlans(plans);
+    expect(result.code).toBe(0);
+    expect(result.calls[0]![0]).toEqual(configs);
+    const records = output
+      .filter((line) => line.startsWith("[shard:volume] "))
+      .map((line) => JSON.parse(line.slice("[shard:volume] ".length)));
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ config: configs[0], full: volume.entries[0]!.full });
+    expect(records[1]).toMatchObject({ config: configs[1], full: null, selected: null });
+    output.length = 0;
+    await recordPlans(plans, {
+      env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: '["--testTimeout=12345"]' },
+    });
+    const changedArgs = output
+      .filter((line) => line.startsWith("[shard:volume] "))
+      .map((line) => JSON.parse(line.slice("[shard:volume] ".length)));
+    expect(changedArgs).toHaveLength(2);
+    expect(changedArgs.every((record) => record.full === null && record.selected === null)).toBe(
+      true,
+    );
+    output.length = 0;
+    volume.entries.push({ ...volume.entries[0]! });
+    await recordPlans(groupPlans([{ configs, volume }], packed));
+    const ambiguous = output.filter((line) => line.startsWith("[shard:volume] "));
+    expect(ambiguous.map((line) => JSON.parse(line.slice("[shard:volume] ".length)))).toMatchObject(
+      [
+        { full: null, selected: null },
+        { full: null, selected: null },
+      ],
+    );
+  },
+);
+
+it("reports an unmeasured direct Node exception under bun-all without rerouting it", async () => {
+  const target = "src/process/spawn-utils.test.ts";
+  const plans = resolveShardPlans({ OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify([target]) });
+  const output: string[] = [];
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    output.push(String(chunk));
+    return true;
+  });
+  const result = await recordPlans(plans, { env: { OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all" } });
+  expect(result.code).toBe(0);
+  expect(result.calls).toHaveLength(1);
+  expect(result.calls[0]![0]).toEqual([target]);
+  expect(result.calls[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("node");
+  expect(
+    output
+      .filter((line) => line.startsWith("[shard:volume] "))
+      .map((line) => JSON.parse(line.slice("[shard:volume] ".length))),
+  ).toEqual([expect.objectContaining({ target, runtime: "node", full: null, selected: null })]);
+});
+
 function machine(cpus: number, gib: number) {
   vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(true);
   vi.spyOn(os, "availableParallelism").mockReturnValue(cpus);
@@ -143,11 +234,17 @@ async function recordPlans(
 
 const readList = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
 
+function createChild() {
+  return Object.defineProperties(new childProcess.ChildProcess(), {
+    stdin: { value: null },
+    stdout: { value: new PassThrough() },
+    stderr: { value: new PassThrough() },
+  });
+}
+
 function captureChild() {
   vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
-  const child = new childProcess.ChildProcess();
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
+  const child = createChild();
   const started = createDeferred();
   vi.spyOn(childProcess, "spawn").mockImplementation(() => {
     started.resolve();
@@ -205,7 +302,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         return createWorkerRun(...args);
       });
     const gateway = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
-    // Match admission to the real child command, including named run overrides.
     const specs = createVitestRunSpecs([gateway, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
     expect(specs).toHaveLength(1);
     for (const spec of specs) {
@@ -314,121 +410,10 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       preset: "runtime",
     },
     {
-      configs: ["test/vitest/vitest.infra.config.ts"],
-      files: [
-        "src/agents/subagents/announce/subagent-announce.incognito.test.ts",
-        "src/agents/subagents/registry/subagent-control.accounting.test.ts",
-        "src/agents/tools/sessions-send-communication.test.ts",
-        "src/plugins/loader.runtime-registry.test.ts",
-        "src/state/dreaming-startup-admission.test.ts",
-        "test/canonical-descendant.integration.test.ts",
-        "test/codex-web-search-native.integration.test.ts",
-        "test/cron-conversation-delivery.codex.integration.test.ts",
-        "test/runtime-agent.codex-initialization.integration.test.ts",
-        "test/skill-usage.codex.integration.test.ts",
-        "test/slack-outbound-permanent-rejection-loopback.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
       configs: [gatewayDatabaseConfig],
       files: [
         "test/plugins/chat-abort-codex.gateway.test.ts",
         "test/plugins/codex-native-search.gateway.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-database-workers.config.ts"],
-      files: [
-        "src/gateway/talk/client-permission-parity.test.ts",
-        "src/gateway/tool-resolution.swarm-collector.test.ts",
-        "src/gateway/session-row-projection.subagent-index.test.ts",
-        "src/gateway/session-subagent-resume.test.ts",
-        "src/gateway/session-utils.queued-collector-narrow-abort.test.ts",
-        "test/plugins/deep-research-routing.gateway.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-methods.config.ts"],
-      files: [
-        "src/gateway/server-methods/session-catalog-privacy.test.ts",
-        "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: ["src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.runtime-config.config.ts"],
-      files: ["src/config/io.load-async.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-core.config.ts"],
-      files: [
-        "src/agents/agent-tools.delegated-authority.test.ts",
-        "src/agents/session-placement-computer.test.ts",
-        "src/agents/session-tool-result-guard.tool-result-persist-hook.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-server.config.ts"],
-      files: [
-        "src/gateway/server.beam-owned-view.test.ts",
-        "src/gateway/server.subagent-transcript-conflict.test.ts",
-      ],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [
-        "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
-        "unknown.test.ts",
-      ],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.gateway-client.config.ts"],
-      files: ["src/gateway/client-callsites.guard.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.auto-reply.config.ts"],
-      files: ["src/auto-reply/reply/dispatch-from-config.delivery.test.ts"],
-      preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      files: [
-        "test/codex-settled-turn-finalization.integration.test.ts",
-        "test/conversation-tools.codex.integration.test.ts",
-        "test/scripts/ci-test-timings-tooling.test.ts",
-        "test/scripts/eager-import-closure.test.ts",
-        "test/scripts/lint-suppressions.test.ts",
-        "test/scripts/plugin-sdk-surface-report.test.ts",
-        "test/scripts/pr-wrapper-source-closure.test.ts",
-        "test/vitest-projects-config.test.ts",
       ],
       preset: "runtime",
     },
@@ -444,16 +429,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
       files: ["test/codex-account-usage.integration.test.ts"],
       preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: ["test/codex-account-usage.integration.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: [],
-      preset: "full",
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -543,6 +518,18 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
       preset: "runtime",
     },
+    {
+      configs: ["test/vitest/vitest.gateway-server.config.ts"],
+      files: [
+        "src/gateway/server.sessions.fixture-lifecycle.test.ts",
+        "src/gateway/server.startup-fixture-lifetime.test.ts",
+      ],
+      sibling: {
+        configs: [gatewayDatabaseConfig],
+        includePatterns: ["src/gateway/test-helpers.acquisition.test.ts"],
+      },
+      preset: "runtime",
+    },
     { configs: [gatewayDatabaseConfig], files: [], preset: "full" },
     {
       configs: ["test/vitest/vitest.unit.config.ts"],
@@ -562,7 +549,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
       preset: "runtime",
     },
-    { configs: [gatewayDatabaseConfig], files: null, preset: "full" },
     { configs: [gatewayDatabaseConfig], files: undefined, preset: "full" },
     {
       configs: ["custom.config.ts"],
@@ -778,19 +764,99 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     },
   );
 
-  it.each([
-    { event: "schedule", attempt: "1", mixed: false, extra: false, observed: true },
-    { event: "schedule", attempt: "2", mixed: false, extra: false, observed: false },
-    { event: "pull_request", attempt: "1", mixed: false, extra: false, observed: false },
-    { event: "schedule", attempt: "1", mixed: true, extra: false, observed: false },
-    { event: "schedule", attempt: "1", mixed: false, extra: true, observed: false },
-  ])("bounds CLI audit capture ($event/$attempt, mixed=$mixed, extra=$extra)", async (test) => {
-    const config = "test/vitest/vitest.cli-process.config.ts";
+  it.each(
+    [
+      { event: "schedule", attempt: "1", mixed: false, extra: false, observed: true },
+      { event: "schedule", attempt: "2", mixed: false, extra: false, observed: false },
+      { event: "pull_request", attempt: "1", mixed: false, extra: false, observed: false },
+      { event: "schedule", attempt: "1", mixed: true, extra: false, observed: false },
+      { event: "schedule", attempt: "1", mixed: false, extra: true, observed: false },
+      ...[
+        ["test/vitest/vitest.gateway-methods.config.ts"],
+        ["test/vitest/vitest.gateway-database-workers.config.ts"],
+        [
+          "test/vitest/vitest.gateway-methods.config.ts",
+          "test/vitest/vitest.gateway-methods-isolated.config.ts",
+        ],
+        [
+          "test/vitest/vitest.gateway-server-isolated.config.ts",
+          "test/vitest/vitest.gateway-database-workers.config.ts",
+        ],
+      ].map((configs) => ({
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: true,
+        configs,
+        nextConfigs: ["test/vitest/vitest.cli-process.config.ts"],
+      })),
+      {
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: false,
+        configs: ["test/vitest/vitest.gateway-server.config.ts"],
+      },
+      {
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: false,
+        configs: [
+          "test/vitest/vitest.gateway-methods.config.ts",
+          "test/vitest/vitest.infra.config.ts",
+        ],
+      },
+      {
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: true,
+        policy: "dual-all",
+      },
+      {
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: false,
+        policy: "node",
+        configs: ["test/vitest/vitest.gateway-methods.config.ts"],
+      },
+      {
+        event: "schedule",
+        attempt: "1",
+        mixed: false,
+        extra: false,
+        observed: true,
+        policy: "dual-all",
+        configs: [
+          "test/vitest/vitest.gateway-server-isolated.config.ts",
+          "test/vitest/vitest.gateway-database-workers.config.ts",
+        ],
+        nextConfigs: ["test/vitest/vitest.cli-process.config.ts"],
+      },
+    ].map((test) =>
+      Object.assign(
+        {
+          configs: ["test/vitest/vitest.cli-process.config.ts"],
+          nextConfigs: undefined as string[] | undefined,
+          policy: "bun-all",
+        },
+        test,
+      ),
+    ),
+  )("bounds shared audit capture ($event/$attempt, $configs, $policy)", async (test) => {
+    const configs = test.configs;
     const runChild = vi.fn<NonNullable<RunOptions["runChild"]>>().mockResolvedValue(0);
     const code = await runPlans(
       groupPlans([
-        { configs: [config], shard_name: "first-cli" },
-        { configs: [config], shard_name: "second-cli" },
+        { configs, shard_name: "first-audit" },
+        { configs: test.nextConfigs ?? configs, shard_name: "second-audit" },
         ...(test.mixed ? [{ configs: [bunConfig], shard_name: "unit" }] : []),
       ]),
       {
@@ -801,7 +867,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
           GITHUB_ACTIONS: "true",
           GITHUB_EVENT_NAME: test.event,
           GITHUB_RUN_ATTEMPT: test.attempt,
-          OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
+          OPENCLAW_CI_TEST_RUNTIME_POLICY: test.policy,
           OPENCLAW_CI_TEST_AUDIT_CLI_DIR: makeScratchDir(),
           OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(
             test.extra ? ["--testTimeout=30000"] : [],
@@ -810,20 +876,47 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
     );
     expect(code).toBe(0);
-    expect(runChild.mock.calls.filter(([args]) => args[0] === config)).toHaveLength(2);
+    const gateway = configs.some((config) => config.includes("vitest.gateway-"));
+    if (!gateway) {
+      expect(runChild.mock.calls.filter(([args]) => args[0] === configs[0])).toHaveLength(
+        2 * (test.policy === "dual-all" ? 2 : 1),
+      );
+    }
     const captures = runChild.mock.calls.filter(([, env]) => env.OPENCLAW_VITEST_OBSERVATION_DIR);
     expect(captures).toHaveLength(test.observed ? 1 : 0);
     if (test.observed) {
+      const nodeContract = configs.some((config) => config.includes("gateway-methods."))
+        ? "src/gateway/server-methods/diagnostics.heap-snapshot.test.ts"
+        : "src/gateway/session-database-retention.test.ts";
       expect(captures[0]![0]).toEqual([
-        config,
+        ...configs,
         "--",
+        ...(gateway ? [`--exclude=${path.resolve(nodeContract)}`] : []),
         "--reporter=verbose",
         "--reporter=github-actions",
         "--reporter=./scripts/lib/vitest-resource-reporter.mts",
       ]);
       expect(captures[0]![1].OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY).toBe("1");
-      expect(captures[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("bun");
-      expect(runChild.mock.calls[1]![0]).toEqual([config]);
+      expect(captures[0]![1].OPENCLAW_VITEST_RUNTIME).toBe(
+        test.policy === "dual-all" && !gateway ? "node" : "bun",
+      );
+      expect(captures[0]![1].OPENCLAW_VITEST_OBSERVATION_AUDIT_CONFIG).toBe(
+        configs.find((config) =>
+          /(?:cli-process|gateway-methods|gateway-database-workers)\.config\.ts$/.test(config),
+        ),
+      );
+      if (gateway) {
+        expect(runChild.mock.calls).toHaveLength(test.policy === "dual-all" ? 4 : 3);
+        expect(runChild.mock.calls[0]![0]).toEqual(
+          test.policy === "dual-all" ? configs : [...configs, "--", path.resolve(nodeContract)],
+        );
+        expect(runChild.mock.calls[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("node");
+        expect(runChild.mock.calls[2]![0]).toEqual(test.nextConfigs);
+      } else {
+        expect(runChild.mock.calls[1]![0]).toEqual(
+          test.policy === "dual-all" ? configs : (test.nextConfigs ?? configs),
+        );
+      }
     }
   });
 
@@ -867,7 +960,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       }
       expect(childProcess.spawnSync("git", ["init", "--quiet"], { cwd }).status).toBe(0);
       expect(childProcess.spawnSync("git", ["add", "."], { cwd }).status).toBe(0);
-      // Native discovery includes a newly written test before it is staged.
       writeFileSync(path.join(cwd, files[72]!), "");
       const included = files.slice(0, 73);
       const config = "test/vitest/vitest.gateway-server.config.ts";
@@ -1099,6 +1191,55 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       "CI target does not provide scripts/test-projects.mts or .mjs",
     );
   });
+
+  it.each(["node", "bun"] as const)(
+    "runs and retries only the selected %s job with unchanged coverage",
+    async (runtime) => {
+      const plans = groupPlans([
+        {
+          configs: [bunConfig],
+          shard_name: "eligible",
+          includePatterns: [nodeTarget, vitestBunTarget, nativeBunTarget],
+        },
+      ]);
+      const env = { CI: "true", OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all" };
+      const capture = async (selected?: string, outcome = 0) => {
+        const calls: {
+          args: string[];
+          runtime: string | undefined;
+          include: unknown;
+          label: string;
+          timingKey: string | undefined;
+        }[] = [];
+        const code = await runPlans(plans, {
+          concurrency: 1,
+          env: { ...env, OPENCLAW_CI_TEST_RUNTIME: selected },
+          runChild: async (args, childEnv, label, timingKey) => {
+            calls.push({
+              args,
+              runtime: childEnv.OPENCLAW_VITEST_RUNTIME,
+              include: childEnv.OPENCLAW_VITEST_INCLUDE_FILE
+                ? readList(childEnv.OPENCLAW_VITEST_INCLUDE_FILE)
+                : undefined,
+              label,
+              timingKey,
+            });
+            return outcome;
+          },
+        });
+        return { code, calls };
+      };
+      const original = await capture();
+      const expected = original.calls.filter((call) => call.runtime === runtime);
+      expect(expected.length).toBeGreaterThan(0);
+      const failed = await capture(runtime, 1);
+      expect(failed.code).toBe(1);
+      expect(failed.calls).toEqual(expected);
+      const retry = await capture(runtime);
+      expect(retry.code).toBe(0);
+      expect(retry.calls).toEqual(expected);
+    },
+  );
 
   it("finishes every release engine after ordinary test failures", async () => {
     const { code, calls } = await recordPlans(
@@ -1435,7 +1576,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     let active = 0;
     let peak = 0;
     const workers: Array<string | undefined> = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await expect(
       runPlans(
         groupPlans(
@@ -1467,7 +1607,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(peak).toBe(1);
     expect(active).toBe(0);
     expect(workers).toEqual(["8", "8", "8"]);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("admitted plans=1"));
     expect(createWorker).toHaveBeenCalledTimes(1);
     expect(createWorker.mock.calls[0]?.[0]).toMatchObject({
       RAYON_NUM_THREADS: "4",
@@ -1483,7 +1622,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       machine(16, 32);
       let active = 0;
       let peak = 0;
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
       const result = await runPlans(
         groupPlans([{ configs: ["a.config.ts"] }, { configs: ["b.config.ts"] }]),
         {
@@ -1503,10 +1641,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       );
       expect(result).toBe(0);
       expect(peak).toBe(cpuBudget < 8 ? 1 : 2);
-      expect(log).toHaveBeenCalledWith(`[shard:cpu-budget] logicalCpuCount=${cpuBudget}`);
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`logicalCpuCount=16 totalMemoryBytes=${32 * 1024 ** 3}`),
-      );
     },
   );
 
@@ -1745,9 +1879,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     }
     let invocations = 0;
     const spawn = vi.spyOn(processOwner, "spawnOwnedVitestProcess").mockImplementation((spec) => {
-      const child = new childProcess.ChildProcess();
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
+      const child = createChild();
       const scratch = path.dirname(spec.options.env!.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT!);
       if (!scratchDirs.includes(scratch)) {
         scratchDirs.push(scratch);

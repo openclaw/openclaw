@@ -71,8 +71,9 @@ import {
 } from "./send.js";
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
-import { normalizeTelegramOutboundTarget, parseTelegramTarget } from "./targets.js";
+import { normalizeTelegramOutboundTarget } from "./targets.js";
 import { resolveTelegramToken } from "./token.js";
+import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-name-cache.js";
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
@@ -105,19 +106,6 @@ function normalizeTelegramActionName(action: string): TelegramActionName {
   return normalized;
 }
 
-function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
-  const parsed = parseTelegramTarget(to);
-  const directTopicId = parsed.directMessagesTopicId;
-  if (directTopicId != null) {
-    return `${parsed.chatId}:direct-topic:${directTopicId}`;
-  }
-  const topicId = messageThreadId ?? parsed.messageThreadId;
-  if (topicId == null) {
-    return to;
-  }
-  return `${parsed.chatId}:topic:${topicId}`;
-}
-
 export async function handleTelegramAction(
   params: Record<string, unknown>,
   cfg: OpenClawConfig,
@@ -125,6 +113,7 @@ export async function handleTelegramAction(
     mediaAccess?: ChannelMessageActionContext["mediaAccess"];
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
+    agentId?: string;
     sessionKey?: string | null;
     inboundEventKind?: string;
     gatewayClientScopes?: readonly string[];
@@ -229,9 +218,6 @@ export async function handleTelegramAction(
   }
 
   if (action === "react") {
-    // All react failures return soft results (jsonResult with ok:false) instead
-    // of throwing, because hard tool errors can trigger model re-generation
-    // loops and duplicate content.
     const rejectReaction = (reason: string, hint: string) =>
       jsonResult({ ok: false, reason, hint });
     const missingMessageId = () =>
@@ -285,7 +271,6 @@ export async function handleTelegramAction(
         return "";
       }
       const allowed = reactions ?? TELEGRAM_DEFAULT_REACTIONS;
-      // Preserve portable alternatives when Telegram returns custom reactions first.
       const emojis = allowed
         .filter((reaction) => reaction.type === "emoji")
         .slice(0, TELEGRAM_REACTION_HINT_LIMIT)
@@ -450,6 +435,7 @@ export async function handleTelegramAction(
         : undefined);
     const outboundSession = buildOutboundSessionContext({
       cfg,
+      agentId: options?.agentId,
       sessionKey: options?.sessionKey,
       requesterAccountId: accountId,
     });
@@ -488,7 +474,6 @@ export async function handleTelegramAction(
       if (mayHaveReachedRecipient) {
         throw new Error("Telegram sendMessage was suppressed before delivery.");
       }
-      // Hook diagnostics remain private; only the durable owner's bounded reason crosses here.
       return jsonResult({ status: "suppressed", reason: durableResult.reason });
     }
     const result = durableResult.results.at(-1);
@@ -594,7 +579,6 @@ export async function handleTelegramAction(
     let content =
       readStringParam(params, "content", { allowEmpty: false }) ??
       readStringParam(params, "message", { allowEmpty: false });
-    // Telegram treats an explicit empty caption as a request to remove it.
     let caption = readStringParam(params, "caption", { allowEmpty: true });
     let progressPreview: TelegramDraftPreview | undefined;
     if (options?.progressSnapshot) {
@@ -604,8 +588,6 @@ export async function handleTelegramAction(
       });
       content = progressPreview.text;
     }
-    // A keyboard of only unsupported disabled controls becomes an empty keyboard, so
-    // the edit still retires the previous buttons instead of failing.
     const buttons =
       resolveButtons(chatId ?? "") ??
       (droppedControls.length > 0 &&
@@ -640,7 +622,6 @@ export async function handleTelegramAction(
       : await editMessageTelegram(
           authorizedChatId,
           messageId,
-          // Draft previews use <br>; the edit sanitizer requires Bot API newlines.
           progressPreview?.parseMode === "HTML"
             ? progressPreview.text.replaceAll("<br>", "\n")
             : (progressPreview?.text ?? caption ?? content ?? ""),
@@ -780,4 +761,3 @@ export async function handleTelegramAction(
 
   throw new Error(`Unsupported Telegram action: ${String(action)}`);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

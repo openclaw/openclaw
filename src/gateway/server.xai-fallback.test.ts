@@ -10,10 +10,12 @@ import {
 } from "../../test/helpers/gateway/chat-display-replay.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
+import { clearConfigCache, clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import * as backoff from "../infra/backoff.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -83,6 +85,10 @@ const responseMessage = (id: string, text: string) => ({
   content: [{ type: "output_text", text, annotations: [] }],
 });
 
+function isAssistantReply(message: Record<string, unknown>): boolean {
+  return message.role === "assistant" && !readModelFallbackNotice(message);
+}
+
 function messageText(message: unknown): string {
   if (!isRecord(message) || !Array.isArray(message.content)) {
     return "";
@@ -102,7 +108,6 @@ it(
     timeout: 180_000,
   },
   async ({ signal }) => {
-    // Retry timing is covered by the retry owner; keep Gateway I/O timers real.
     vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (_, sig) => sig?.throwIfAborted());
     const root = tempDirs.make("openclaw-xai-fallback-");
     const state = path.join(root, "state");
@@ -268,7 +273,6 @@ it(
                 baseUrl,
                 apiKey: "test",
                 api: "openai-responses",
-                // The fixture's full prompt/tool surface estimates 18k tokens.
                 models: [buildOpenAiResponsesTestModel(primaryModel, 128_000, 256)],
               },
               openai: {
@@ -303,7 +307,7 @@ it(
             isRecord(event.payload) &&
             typeof event.payload.sessionKey === "string" &&
             isRecord(event.payload.message) &&
-            event.payload.message.role === "assistant"
+            isAssistantReply(event.payload.message)
           ) {
             lastPublishedMessages.set(event.payload.sessionKey, event.payload.message);
           }
@@ -322,6 +326,15 @@ it(
       );
       expect(installed?.pluginId).toBe("xai");
       expect(typeof installed?.provider.classifyFailoverReason).toBe("function");
+      const cfg = loadConfig();
+      for (const agentId of scenarios) {
+        const owner = await loadPreparedModelRuntimeSnapshot({
+          config: cfg,
+          agentId,
+          agentDir: path.join(state, "agents", agentId, "agent"),
+        });
+        await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
+      }
       for (const selected of scenarios) {
         scenario = selected;
         const check = (actual: unknown) => expect.soft(actual, scenario);
@@ -345,7 +358,6 @@ it(
           }
         };
         terminalEvents.set(started.runId, receiveTerminal);
-        // The expected terminal may arrive before chat.send acknowledges its run ID.
         for (const event of events) {
           if (event.runId === started.runId) {
             receiveTerminal(event);
@@ -364,13 +376,12 @@ it(
           { timeoutMs: 65_000 },
         );
         expect(completed.status, scenario).not.toBe("timeout");
-        // Status-notice finals do not settle the transcript-gated successful reply.
         await withinTest(terminalReceived.promise, signal);
         terminalEvents.delete(started.runId);
         const history = await gateway.client.request<{
           messages: Array<{ role: string; content: unknown; stopReason?: string }>;
         }>("chat.history", { sessionKey, limit: 20 });
-        const assistant = history.messages.findLast((message) => message.role === "assistant");
+        const assistant = history.messages.findLast(isAssistantReply);
         const runEvents = events.filter((event) => event.runId === started.runId);
         check(requests[0]).toBe(primaryModel);
         check(requests.filter((requested) => requested === primaryModel)).toHaveLength(

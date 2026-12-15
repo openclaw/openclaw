@@ -32,7 +32,6 @@ function globTestFiles(
   patterns: string | string[],
   options: { cwd?: string; exclude?: string[] } = {},
 ): string[] {
-  // Use the same discovery engine and options as Vitest, including for scoped owners.
   return nativeGlobSync(patterns, {
     cwd: options.cwd,
     ignore: options.exclude,
@@ -129,7 +128,6 @@ describe("ui package vitest config", () => {
       };
       expect(report.discovered.length).toBeGreaterThan(1000);
       expect(report.discovered).toContain("ui/src/solid-smoke/solid-smoke.test.tsx");
-      // Package isolated/timing/Chromium projects retain their separate owners.
       expect(report.rootNodeFiles).toEqual(report.packageNodeFiles);
       expect(report.rootNodeFiles).toContain(
         "ui/src/pages/chat/talk/shared.browser-import.test.ts",
@@ -161,8 +159,6 @@ describe("ui package vitest config", () => {
         longestRun = Math.max(longestRun, consecutive);
         previousEnvironment = environment;
       }
-      // This balanced inventory must not collapse into one long run. This is
-      // not a general worker-lifetime or memory bound for arbitrary inventories.
       expect(longestRun).toBeLessThanOrEqual(128);
       for (const preserved of [...report.scheduling.cached, ...report.scheduling.preserved]) {
         expect(preserved.actual).toEqual(preserved.native);
@@ -246,7 +242,6 @@ it("disposes its effects and owned DOM before the next test", () => {
 });
 `,
       );
-      // The native runner keeps helpers cached; the repository's file cleanup would mask this bug.
       const configPath = path.join(root, "vitest.config.mjs");
       writeFileSync(
         configPath,
@@ -323,24 +318,25 @@ export default {
         const [standalone, embedded, topLevel, testOption] = reports;
         const uiRoot = path.join(process.cwd(), "ui");
         const browserProject = (projectRoot: string) =>
-          (browser === "chromium" ? [browser, "chromium-mock-registry"] : [browser]).map(
-            (name) => ({
-              name,
-              isolate: name === "chromium-mock-registry",
-              root: projectRoot,
-              viteRoot: projectRoot,
-              setupFiles: [path.join(projectRoot, "src/test-helpers/dom.setup.ts")],
-            }),
-          );
+          [browser, `${browser}-mock-registry`].map((name) => ({
+            name,
+            isolate: name === `${browser}-mock-registry`,
+            root: projectRoot,
+            viteRoot: projectRoot,
+            setupFiles: [path.join(projectRoot, "src/test-helpers/dom.setup.ts")],
+          }));
         expect(standalone?.projects).toEqual(browserProject(uiRoot));
         expect(new Set(standalone?.files).size).toBe(standalone?.files.length);
-        if (browser === "chromium") {
-          for (const file of [
-            "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",
+        expect(standalone?.files).toContain(
+          path.join(
+            uiRoot,
             "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
-          ]) {
-            expect(standalone?.files).toContain(path.join(uiRoot, file));
-          }
+          ),
+        );
+        if (browser === "chromium") {
+          expect(standalone?.files).toContain(
+            path.join(uiRoot, "src/pages/chat/chat-pane-frame-updates.browser.test.tsx"),
+          );
         }
         expect(standalone?.files).toContain(
           path.join(
@@ -397,7 +393,6 @@ export default {
     writeJson(runtimeIncludeFile, ["ui/src/pages/chat/chat-pane-retained-presentation.test.ts"]);
     vi.stubEnv("OPENCLAW_VITEST_INCLUDE_FILE", includeFile);
     vi.stubEnv("OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE", runtimeIncludeFile);
-    // Chromium selection (which spawns the browser) must stay lazy and run once per process.
     const resolveChromium = vi.fn((_defaultExecutablePath: string) => includeFile);
     vi.doMock("../ui/src/test-helpers/playwright-chromium.ts", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../ui/src/test-helpers/playwright-chromium.ts")>()),

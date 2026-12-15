@@ -17,12 +17,9 @@ import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work
 import type { SkillSnapshot } from "../../skills/types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { OPENCLAW_AGENT_RUNTIME_ID, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
-import {
-  applyAgentAutoCompactionGuard,
-  resolveEffectiveCompactionMode,
-} from "../agent-settings.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import { clearCliSessionInStore } from "../cli-session-store.js";
+import { exceedsContextWindow } from "../context-pressure.js";
 import {
   isBenignCompactionSkipReason,
   isBenignCompactionSkipResult,
@@ -38,6 +35,7 @@ import {
   type AcceptedCompactionSuccessor,
 } from "../embedded-agent-runner/compaction-successor.js";
 import { runContextEngineMaintenance } from "../embedded-agent-runner/context-engine-maintenance.js";
+import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { shouldPreemptivelyCompactBeforePrompt } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { resolveLiveToolResultMaxChars } from "../embedded-agent-runner/tool-result-truncation.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
@@ -57,10 +55,8 @@ type CliCompactionContext = {
   workspaceDir: string;
   cwd?: string;
   agentDir: string;
-  /** Selected model provider (for example "anthropic"). */
   provider: string;
   model: string;
-  /** CLI backend that ran the turn (for example "claude-cli"); owns native compaction policy. */
   cliBackendId?: string;
   skillsSnapshot?: SkillSnapshot;
   messageChannel?: string;
@@ -148,7 +144,6 @@ function isNativeHarnessCompactionSession(
   );
 }
 
-/** Runs pre-turn compaction for a CLI session and returns the updated session entry. */
 export async function runCliTurnCompactionLifecycle(
   input: CliCompactionContext & {
     sessionId: string;
@@ -179,7 +174,7 @@ export async function runCliTurnCompactionLifecycle(
         : (input.abortSignal ?? sourceSignal);
     const params = { ...input, abortSignal };
     const assertActive = composeSessionSourceAssertion(
-      [assertSourceActive, operatorAuthority?.assertCurrent, host.assertActive],
+      [assertSourceActive, host.assertActive],
       (assertSources) => {
         params.abortSignal?.throwIfAborted();
         assertSources();
@@ -249,6 +244,13 @@ export async function runCliTurnCompactionLifecycle(
       preemptiveCompaction.estimatedPromptTokens,
       floorPositiveFiniteNumber(resolveFreshSessionTotalTokens(params.sessionEntry)) ?? 0,
     );
+    const settleFailedMaintenance = (message: string) => {
+      assertActive();
+      if (exceedsContextWindow(currentTokenCount, contextTokenBudget)) {
+        throw new Error(message);
+      }
+      log.warn(`${message}; continuing because the next prompt fits the context window`);
+    };
     if (
       !preemptiveCompaction.shouldCompact &&
       currentTokenCount <= preemptiveCompaction.promptBudgetBeforeReserve
@@ -298,11 +300,6 @@ export async function runCliTurnCompactionLifecycle(
           initialize: ensureContextEnginesInitialized,
         });
         resolvedContextEngine = contextEngine;
-        applyAgentAutoCompactionGuard({
-          settingsManager,
-          contextEngineInfo: contextEngine.info,
-          compactionMode: resolveEffectiveCompactionMode(params.cfg),
-        });
         if (nativeSessionEntry) {
           const nativeEntry = nativeSessionEntry;
           const tokenBudget = contextTokenBudget;
@@ -386,7 +383,6 @@ export async function runCliTurnCompactionLifecycle(
 
             if (!nativeResult?.ok || !nativeResult.compacted) {
               const reason = nativeResult?.reason;
-              // Native automatic compaction must not fall back to a host model request.
               if (
                 (nativeResult && isBenignCompactionSkipResult(nativeResult)) ||
                 (nativeResult?.ok === true &&
@@ -404,8 +400,6 @@ export async function runCliTurnCompactionLifecycle(
                 ((nativeResult?.ok === false &&
                   nativeResult.failure?.reason === "unsupported_harness_compaction") ||
                   recoverableBindingFailure);
-              // Native harness binding failures can be repaired by clearing the stored CLI
-              // session binding and falling back to the context engine for this turn.
               log.warn(
                 `CLI native harness compaction did not reduce context for ${params.provider}/${params.model}: ${reason}`,
               );
@@ -425,7 +419,7 @@ export async function runCliTurnCompactionLifecycle(
           if (nativeOutcome.compacted) {
             compactionKind = "native-harness";
           } else if (!nativeOutcome.fallbackToContextEngine && nativeOutcome.failureReason) {
-            throw new Error(
+            settleFailedMaintenance(
               `CLI native harness compaction failed for ${params.provider}/${params.model}: ${nativeOutcome.failureReason}`,
             );
           }
@@ -448,6 +442,7 @@ export async function runCliTurnCompactionLifecycle(
               currentTokenCount,
               trigger: "cli_budget",
             });
+            attachCompactionAccountingRecorder(runtimeContext, { operatorAuthority });
             const runtimeSettings = buildContextEngineRuntimeSettings({
               contextEngineHost: buildGenericCliContextEngineHostSupport({
                 backendId: params.provider,
@@ -478,6 +473,7 @@ export async function runCliTurnCompactionLifecycle(
                   tokenBudget,
                   currentTokenCount,
                   force: true,
+                  reason: "budget",
                   compactionTarget: "budget",
                   runtimeContext,
                   runtimeSettings,
@@ -575,7 +571,7 @@ export async function runCliTurnCompactionLifecycle(
           contextCompactionOutcome = contextOutcome;
           compactionKind = contextOutcome.compacted ? "context-engine" : undefined;
           if (!compactionKind && contextOutcome.failureReason) {
-            throw new Error(
+            settleFailedMaintenance(
               `CLI transcript compaction failed for ${params.provider}/${params.model}: ${contextOutcome.failureReason}`,
             );
           }
@@ -629,8 +625,6 @@ export async function runCliTurnCompactionLifecycle(
       }
     };
     if (work.hasPendingWork) {
-      // A timeout can return before raw compaction settles. Its owner retains
-      // the engine until that work finishes without extending the watchdog.
       void trackCleanup(cleanup).catch((error: unknown) => {
         log.warn(`CLI compaction engine cleanup failed: ${String(error)}`);
       });

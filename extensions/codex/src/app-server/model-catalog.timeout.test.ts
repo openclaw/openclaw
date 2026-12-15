@@ -41,7 +41,6 @@ describe("Codex catalog refresh deadline", () => {
     transport.request.mockReset().mockImplementation(async (method: string) => {
       if (method === "model/list") {
         modelRequestStarted.resolve();
-        // Native refresh fallback takes five seconds, plus response transit.
         await new Promise((resolve) => {
           setTimeout(resolve, 5_100);
         });

@@ -144,8 +144,6 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      // These completed observations do not own the handler or later response callbacks.
-      // Preserve the explicit upstream parent; an absent parent must not borrow the export callback scope.
       const span = runtime.spanWithDuration(
         `openclaw.gateway.rpc.${evt.phase}`,
         {
@@ -370,7 +368,6 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (evt.errorCategory) {
         spanAttrs["openclaw.errorCategory"] = normalizeDiagnosticValue(evt.errorCategory, "other");
       }
-      // Redacted message goes on the span only, never the low-cardinality metric attrs.
       const redactedError = normalizeOtelErrorMessage(privateData.errorMessage);
       if (redactedError) {
         spanAttrs["openclaw.error"] = redactedError;

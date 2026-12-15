@@ -165,15 +165,10 @@ export function validatePreparedNpmArtifactDescriptor(value, expected) {
   );
 }
 
-// P consumes Q's bytes as data. Neither a caller-supplied Q SHA nor a matching
-// artifact name grants authority: the original successful FRV attempt owns it.
 export async function authenticatePreparedNpmArtifact(params) {
   return authenticatePreparedNpmArtifactEvidence(params, true);
 }
 
-// Only the CLI owns the deferred boundary: every successful load, consume or
-// authorize below revalidates after its last acquisition and before its output.
-// Public callers retain the return-time authority check.
 async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnReturn) {
   const { repository, sourceSha, workflowSha, artifact } = params;
   if (!params.fullReleaseValidationRunId && !params.fullReleaseValidationRunAttempt) {
@@ -196,8 +191,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
   const client =
     params.evidenceClient ??
     createReleaseEvidenceClient(repository, { immutableReads: params.immutableReads });
-  // Only the private CLI path may consume the carrier-authenticated projection.
-  // Exported helpers must not accept a caller-forged transport property as proof.
   const prepared = !revalidateOnReturn && params.immutableReads?.authenticatedPreparedEvidence;
   if (prepared) {
     const descriptor = validatePreparedNpmArtifactDescriptor(prepared.artifact, {
@@ -222,8 +215,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
   const runAttempt = Number(params.fullReleaseValidationRunAttempt);
   const { manifest } = await client.loadManifest(runId, runAttempt);
   const selected = manifest.sourceAdmission?.publicationSelection;
-  // Derive the operation only after the validator authenticates the whole
-  // admission. Its owner decides whether this is a covered plugin-only subset.
   let operation;
   const publicationOperation = () => {
     requireValue(
@@ -251,6 +242,8 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     {
       run: await client.getRunAttempt(runId, runAttempt),
       manifest,
+      fastTrackRequest: params.fastTrackRequest,
+      fastTrackPublication: params.fastTrackPublication,
       expectedRepository: repository,
       expectedRunId: runId,
       expectedRunAttempt: runAttempt,
@@ -263,15 +256,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
         : { expectedPublicationSelection: params.publicationSelection }),
       verifierSourceSha: workflowSha,
       verifierSourceContent: readFileSync(new URL("./release-ci-summary.mjs", import.meta.url)),
-      isTrustedMainAncestor:
-        params.isTrustedMainAncestor ??
-        ((sha) => {
-          const comparison = client.compareCommits(sha, "main");
-          return (
-            ["ahead", "identical"].includes(comparison.status) &&
-            comparison.merge_base_commit?.sha === sha
-          );
-        }),
     },
     client,
   );
@@ -281,11 +265,11 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     current.manifest.workflowSha;
   if (producerSha !== workflowSha) {
     requireValue(
-      producerSha === sourceSha &&
-        current.workflowRefProof ===
-          (current.manifest.receiptRecovery
-            ? "receipt-backed-recovery-v1"
-            : "candidate-owned-admission-v1") &&
+      authenticated.qualification.candidateSha === sourceSha &&
+        authenticated.qualification.qualificationSha ===
+          (current.manifest.publicationArtifactSource
+            ? current.manifest.workflowSha
+            : producerSha) &&
         typeof authenticated.revalidateAuthority === "function",
       "Prepared npm Q != P adoption requires live candidate-owned qualification.",
     );
@@ -317,7 +301,6 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
       "Prepared npm publisher policy differs from immutable source",
     );
   }
-  // Replay validation is asynchronous; live qualification authority is synchronous.
   /** @type {(() => void | Promise<void>) | undefined} */
   const revalidateAuthority = params.immutableReads
     ? async () => {
@@ -516,9 +499,6 @@ export function createPreparedNpmRelease(params) {
   );
 }
 
-// First/last existing metadata responses, not extra quota probes. gh-backed
-// evidence/authority reads are outside this boundary; these partial counts
-// cannot establish a dispatch budget.
 export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
   let before;
   let after;
@@ -526,7 +506,6 @@ export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
   const observe = (phase) => async (url, options) => {
     const response = await fetchImpl(url, options);
     const endpoint = new URL(url);
-    // ZIP fetches follow storage redirects, whose headers are not GitHub quota.
     if (endpoint.hostname !== "api.github.com" || endpoint.pathname.endsWith("/zip")) {
       return response;
     }
@@ -570,8 +549,6 @@ export function createPreparedNpmCapacityObserver(fetchImpl = fetch) {
 }
 
 export async function downloadPreparedNpmRelease(params) {
-  // Load verifies the full source roster; package consumers authenticate this
-  // same sealed manifest and check their source package without a full checkout.
   const producer = normalizeProducer(params.artifact);
   requireValue(
     producer.repository === params.repository &&
@@ -586,8 +563,6 @@ export async function downloadPreparedNpmRelease(params) {
     archivePath: params.archivePath,
     maxArchiveBytes: MAX_MANIFEST_BYTES,
   };
-  // Authenticated FRV consumers reuse only archive bytes; metadata and final
-  // qualification authority stay live in every command.
   const downloaded = params.evidenceClient
     ? await params.evidenceClient.downloadArtifactArchive({
         ...download,
@@ -671,10 +646,9 @@ export async function consumePreparedNpmPackage(params) {
   });
 }
 
-// Prune only after verifying the original qualified package, registry bytes, and
-// selectors. Explicit parent-approved deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
+  const awaitingVisibility = [];
   const deferrals = params.corePluginDeferrals ?? [];
   requireValue(
     deferrals.every((deferred) =>
@@ -687,6 +661,20 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     ),
     "Core deferral is outside the original qualified roster.",
   );
+  let childReadback;
+  if (params.requirePublished && params.childPublication) {
+    const { createPluginNpmPublicationReadback } =
+      await import("./plugin-npm-publication-readback.mjs");
+    childReadback = await createPluginNpmPublicationReadback({
+      ...params.childPublication,
+      repository: params.repository,
+      sourceSha: params.sourceSha,
+      sourceRoot: params.sourceRoot,
+      cacheDir: join(params.cacheDir, "child-readback"),
+      token: params.token,
+      fetchImpl: params.fetchImpl,
+    });
+  }
   for (const entry of params.packages) {
     const qualified = await consumePreparedNpmPackage({
       ...params,
@@ -694,6 +682,17 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       sourcePackageJson: join(params.sourceRoot, entry.packageDir, "package.json"),
       outputDir: join(params.outputDir, entry.extensionId),
     });
+    const checkpoint =
+      entry.route === "npm-oidc"
+        ? await childReadback?.readDeferredAuth(entry.packageName, entry.version, entry.publishTag)
+        : undefined;
+    const deferred =
+      checkpoint !== undefined ||
+      deferrals.some((deferral) => deferral.packageName === entry.packageName);
+    if (params.requirePublished && !deferred) {
+      awaitingVisibility.push({ entry, tarballPath: qualified.tarballPath });
+      continue;
+    }
     const { alreadyPublished } = await verifyPreparedNpmRegistry({
       packageName: entry.packageName,
       version: entry.version,
@@ -703,20 +702,75 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       allowMissing: true,
       fetchImpl: params.fetchImpl,
     });
-    requireValue(
-      alreadyPublished ||
-        !params.requirePublished ||
-        deferrals.some((deferred) => deferred.packageName === entry.packageName),
-      `${entry.packageName}@${entry.version}: final core publication requires the complete original plugin roster.`,
-    );
-    if (
-      !alreadyPublished &&
-      !deferrals.some((deferred) => deferred.packageName === entry.packageName)
-    ) {
+    if (!alreadyPublished && !deferred) {
       pending.push(entry);
+    } else if (!alreadyPublished && checkpoint) {
+      params.authDeferred?.push(entry.packageName);
+      console.log(
+        `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
+      );
     }
   }
+  if (awaitingVisibility.length > 0) {
+    await awaitCoreStartVisibility(awaitingVisibility, params);
+  }
   return pending;
+}
+
+export async function awaitCoreStartVisibility(packages, params) {
+  const minimumVisible = Math.ceil((packages.length * 9) / 10);
+  const deadlineMs = npmRegistryReadbackDeadline();
+  let waiting = packages;
+  for (;;) {
+    const visible = new Set();
+    let next = 0;
+    const probe = async () => {
+      while (next < waiting.length) {
+        const item = waiting[next++];
+        const { alreadyPublished } = await verifyPreparedNpmRegistry({
+          packageName: item.entry.packageName,
+          version: item.entry.version,
+          publishTags: [item.entry.publishTag],
+          route: item.entry.route,
+          tarballPath: item.tarballPath,
+          pollOnce: true,
+          fetchImpl: params.fetchImpl,
+        }).catch((/** @type {unknown} */ error) => {
+          if (error instanceof NpmRegistryUnavailableError) {
+            return { alreadyPublished: false };
+          }
+          throw error;
+        });
+        if (alreadyPublished) {
+          visible.add(item);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, waiting.length) }, probe));
+    waiting = waiting.filter((item) => !visible.has(item));
+    const names = waiting.map(({ entry }) => `${entry.packageName}@${entry.version}`);
+    if (packages.length - waiting.length >= minimumVisible) {
+      if (waiting.length > 0) {
+        const message = `Starting core with ${packages.length - waiting.length}/${packages.length} accepted plugin publications readable; still propagating: ${names.join(", ")}. Release completion verifies every package. Do not republish.`;
+        console.warn(`::warning::${message}`);
+        if (process.env.GITHUB_STEP_SUMMARY) {
+          writeFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${message}\n`, { flag: "a" });
+        }
+      }
+      return;
+    }
+    const status = `${packages.length - waiting.length}/${packages.length} readable, core start needs ${minimumVisible}; pending ${names.join(", ")}`;
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new NpmRegistryUnavailableError(
+        `Plugin npm child completed; final roster readback: ${status}. Retry readback, not publication.`,
+      );
+    }
+    console.error(`Waiting for plugin npm readback: ${status}`);
+    await new Promise((resolveDelay) => {
+      setTimeout(resolveDelay, Math.min(10_000, remainingMs));
+    });
+  }
 }
 
 export async function verifyPreparedNpmRegistry(params) {
@@ -731,8 +785,6 @@ export async function verifyPreparedNpmRegistry(params) {
   return { alreadyPublished: distTags !== null };
 }
 
-// A version this run never published may already be superseded: a later
-// release owns the primary selector, so no tag is verified or repaired for it.
 export async function verifyPublishedNpmRegistry(params) {
   const { distTags } = await verifyNpmRegistryPublication({
     ...params,
@@ -769,8 +821,12 @@ async function verifyNpmRegistryPublication(params, tarball) {
     PACKAGE.test(params.packageName) && ROUTES.has(params.route),
     "Invalid prepared npm publication request.",
   );
-  const deadlineMs = params.allowMissing === true ? undefined : npmRegistryReadbackDeadline();
-  const pendingMessage = `${params.packageName}@${params.version}: exact version is not visible yet; verification pending. Retry readback, not publication.`;
+  const deadlineMs =
+    params.allowMissing === true || params.pollOnce === true
+      ? undefined
+      : npmRegistryReadbackDeadline();
+  const packageUrl = `https://registry.npmjs.org/${encodeURIComponent(params.packageName)}`;
+  const pendingMessage = `${params.packageName}@${params.version}: exact version is not visible at ${packageUrl}; verification pending. Retry readback, not publication.`;
   let registry;
   let version;
   for (;;) {
@@ -779,7 +835,7 @@ async function verifyNpmRegistryPublication(params, tarball) {
     }
     registry = await fetchNpmRegistryPackumentWithRetry({
       packageName: params.packageName,
-      packageUrl: `https://registry.npmjs.org/${encodeURIComponent(params.packageName)}`,
+      packageUrl,
       fetchImpl: params.fetchImpl,
       deadlineMs,
     });
@@ -802,6 +858,9 @@ async function verifyNpmRegistryPublication(params, tarball) {
     version = registry.packument?.versions?.[params.version];
     if (version) {
       break;
+    }
+    if (params.pollOnce === true) {
+      return { distTags: null };
     }
     if (params.allowMissing === true) {
       requireValue(
@@ -874,13 +933,12 @@ function outputValues(file, values) {
   );
 }
 
-// Each package can run consume and authorize independently. These are enforced
-// transport ceilings, including retries, not the happy-path fixture counts.
 const PACKAGE_COMMAND_REQUEST_LIMIT = 256;
+const CARRIER_COMMAND_REQUEST_LIMIT = 54;
 const PREVIEW_REQUEST_LIMIT = 1024;
 const PUBLICATION_REQUEST_HEADROOM = 1024;
 
-async function requireFanoutCapacity(packages, params) {
+async function requireFanoutCapacity(packages, params, commandLimit) {
   if (packages === 0) {
     return;
   }
@@ -902,7 +960,7 @@ async function requireFanoutCapacity(packages, params) {
       reset * 1000 > Date.now(),
     "GitHub publication request budget received invalid or stale quota.",
   );
-  const perPackage = 2 * PACKAGE_COMMAND_REQUEST_LIMIT;
+  const perPackage = 2 * commandLimit;
   const required = packages * perPackage + PUBLICATION_REQUEST_HEADROOM;
   const maximum = Math.max(0, Math.floor((remaining - PUBLICATION_REQUEST_HEADROOM) / perPackage));
   console.error(
@@ -919,7 +977,7 @@ async function requireFanoutCapacity(packages, params) {
   );
   requireValue(
     required <= remaining,
-    `GitHub publication request budget requires ${required} requests for ${packages} packages; ${remaining} remain. Select at most ${maximum} packages or resume after ${new Date(reset * 1000).toISOString()} with fresh parent authorization.`,
+    `GitHub publication request budget requires ${required} requests for ${packages} packages; ${remaining} remain. Select at most ${maximum} packages or resume after ${new Date(reset * 1000).toISOString()} with fresh publication authorization.`,
   );
 }
 
@@ -928,7 +986,11 @@ export async function main(argv) {
     return runPreparedNpmCommand(argv);
   }
   return withGithubRequestBudget(
-    argv[0] === "load" ? PREVIEW_REQUEST_LIMIT : PACKAGE_COMMAND_REQUEST_LIMIT,
+    argv[0] === "load"
+      ? PREVIEW_REQUEST_LIMIT
+      : process.env.PREPARED_NPM_EVIDENCE_ID
+        ? CARRIER_COMMAND_REQUEST_LIMIT
+        : PACKAGE_COMMAND_REQUEST_LIMIT,
     async (budget) => {
       try {
         return await runPreparedNpmCommand(argv);
@@ -987,10 +1049,13 @@ async function runPreparedNpmCommand(argv) {
       fullReleaseValidationRunId: process.env.PREPARED_NPM_FRV_RUN_ID,
       fullReleaseValidationRunAttempt: process.env.PREPARED_NPM_FRV_RUN_ATTEMPT,
     };
-    if (options["--evidence-output"] || process.env.PREPARED_NPM_EVIDENCE_ID) {
+    const evidenceOutput =
+      options["--evidence-output"] &&
+      (adoptionParams.fullReleaseValidationRunId || adoptionParams.fullReleaseValidationRunAttempt);
+    if (evidenceOutput || process.env.PREPARED_NPM_EVIDENCE_ID) {
       const binding = npmEvidenceBinding(adoptionParams);
       const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
-      adoptionParams.immutableReads = options["--evidence-output"]
+      adoptionParams.immutableReads = evidenceOutput
         ? createReleaseEvidenceReplay(binding, undefined, { shareAcquisitionReads: true })
         : await loadNpmEvidenceReplay({
             binding,
@@ -1002,14 +1067,12 @@ async function runPreparedNpmCommand(argv) {
             shareAcquisitionReads: true,
           });
     } else if (command === "authorize" || command === "consume") {
-      // Parent dispatch and direct recovery lack a carrier. Share raw reads only
-      // within this command; the final sweep still refreshes live authority.
       adoptionParams.immutableReads = createReleaseEvidenceReplay({}, undefined, {
         shareAcquisitionReads: true,
       });
     }
     adoption = await authenticatePreparedNpmArtifactEvidence(adoptionParams, false);
-    if (options["--evidence-output"]) {
+    if (evidenceOutput) {
       requireValue(command === "load", "Only trusted preview load can write an evidence handoff");
       writeEvidenceOutput = () => {
         const {
@@ -1035,8 +1098,6 @@ async function runPreparedNpmCommand(argv) {
         ...common,
         selectionMode: adoption.publicationSelection?.pluginPublishScope ?? common.selectionMode,
         plugins: adoption.publicationSelection?.plugins.join(",") ?? common.plugins,
-        // Preview checks the complete frozen source. Sparse publisher jobs instead
-        // authenticate that sealed manifest and verify their exact source package.
         sourceRoot: options["--source-root"] ?? (command === "load" ? process.cwd() : undefined),
         artifact: adoption.artifact,
         evidenceClient: adoption.evidenceClient,
@@ -1098,7 +1159,6 @@ async function runPreparedNpmCommand(argv) {
     const parentRunId =
       process.env.PREPARED_NPM_PARENT_RUN_ID ||
       (options["--core-deferral-parent"] === "true" ? process.env.GITHUB_RUN_ID : "");
-    // Only beta roster selection can apply deferrals; plain evidence loads cannot.
     if (
       parentRunId &&
       adoption.publicationSelection?.npmDistTag === "beta" &&
@@ -1120,6 +1180,8 @@ async function runPreparedNpmCommand(argv) {
       });
       corePluginDeferrals = receipt.corePluginDeferrals ?? [];
     }
+    /** @type {string[]} */
+    const authDeferred = [];
     const matrix =
       prunePublished || requirePublished
         ? await selectUnpublishedPreparedNpmPackages({
@@ -1131,9 +1193,27 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            authDeferred,
+            childPublication:
+              requirePublished &&
+              options["--core-deferral-parent"] === "true" &&
+              common.npmDistTag === "default"
+                ? {
+                    runId: Number(options["--plugin-npm-child-run"]),
+                    workflowSha: process.env.GITHUB_WORKFLOW_SHA ?? process.env.GITHUB_SHA,
+                    workflowRef: process.env.GITHUB_REF_NAME,
+                    parentRunId: Number(process.env.GITHUB_RUN_ID),
+                    parentRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                    npmDistTag: adoption.publicationSelection.npmDistTag,
+                  }
+                : undefined,
           })
         : selectedPackages;
-    await requireFanoutCapacity(matrix.length, common);
+    await requireFanoutCapacity(
+      matrix.length,
+      common,
+      writeEvidenceOutput ? CARRIER_COMMAND_REQUEST_LIMIT : PACKAGE_COMMAND_REQUEST_LIMIT,
+    );
     await adoption.revalidateAuthority?.();
     capacity?.report(selectedPackages.length);
     writeEvidenceOutput?.();
@@ -1146,6 +1226,8 @@ async function runPreparedNpmCommand(argv) {
       matrix: JSON.stringify(matrix),
       all_matrix: JSON.stringify(selectedPackages),
       core_deferrals: JSON.stringify(corePluginDeferrals),
+      ...(authDeferred.length > 0 ? { auth_deferred_plugins: JSON.stringify(authDeferred) } : {}),
+      evidence_attempt: writeEvidenceOutput ? process.env.GITHUB_RUN_ATTEMPT : "",
     });
   } else if (command === "consume") {
     const entry = JSON.parse(options["--package"]);
@@ -1178,8 +1260,6 @@ async function runPreparedNpmCommand(argv) {
         allowMissing: options["--allow-missing"] === "true",
       });
     } catch (error) {
-      // Only an accepted publish with a parent verifier may defer unavailable
-      // reads. Conflicting bytes/identity and unsafe selectors remain hard failures.
       if (
         options["--defer-visibility"] !== "true" ||
         options["--allow-missing"] !== "false" ||
@@ -1209,7 +1289,6 @@ async function runPreparedNpmCommand(argv) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  // Let this module finish evaluating before a lazy import cycles back to it.
   void main(process.argv.slice(2)).catch((/** @type {unknown} */ error) => {
     console.error(error instanceof Error ? error.message : String(error));
     console.error("[plugin-npm-prepared-release] FAILED (exit 1)");

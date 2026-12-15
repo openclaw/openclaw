@@ -54,7 +54,6 @@ export function registerControlUiMobileBootstrapSuite(): void {
   beforeEach(async () => {
     testState.gatewayAuth = { mode: "token", token: "secret" };
     process.env.OPENCLAW_GATEWAY_TOKEN = "secret";
-    // Preserve fresh pairing state while the real Gateway and its workers stay prepared.
     const pairing = await listFixtureDevicePairing();
     for (const pending of pairing.pending) {
       await rejectDevicePairing(pending.requestId);
@@ -207,7 +206,6 @@ export function registerControlUiMobileBootstrapSuite(): void {
     expect(paired?.tokens?.operator).toBeUndefined();
     expect((await listDevicePairing()).pending).toEqual([]);
 
-    // The consumed setup credential cannot enroll another identity.
     const intruder = await createOperatorIdentityFixture("openclaw-share-replay-");
     const replayed = await connectNode({
       bootstrapToken: bootstrap.bootstrapToken,
@@ -240,7 +238,6 @@ export function registerControlUiMobileBootstrapSuite(): void {
     });
     expect((await getPairedDevice(identity.deviceId))?.tokens).toEqual(revoked?.tokens);
 
-    // Even a fresh owner-minted node setup cannot silently restore a revoked identity.
     const { bootstrap: retry } = await issueNodeSetup();
     const reenrolled = await connectNode({ bootstrapToken: retry.bootstrapToken });
     expect(reenrolled.ok).toBe(false);

@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionReceiptV1 } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
+import { resolveSettledTurnFinalizationRequest } from "../../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "../../agents/embedded-agent-runner/run/terminal-outcome.js";
-import { resolveSettledTurnFinalizationRequest } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -130,7 +130,6 @@ describe("plugin embedded-agent runtime admission", () => {
         return { payloads: [{ text: "deferred reply" }] };
       }),
     );
-    // The continuation inherits both owners before either is retired.
     const run = parent.run(() =>
       work.run(() =>
         withPluginRuntimePluginScope({ pluginId: "memory-plugin" }, async () => {
@@ -283,7 +282,6 @@ describe("plugin embedded-agent runtime admission", () => {
     expect(() => assertMemoryAudienceSession(childAudience, "agent:researcher:parent")).toThrow(
       "different session",
     );
-    // The run releases its delegated grant when it ends.
     expect(() => assertMemoryAudienceCurrent(childAudience)).toThrow("released by its owner");
     expect(() => assertMemoryAudienceCurrent(audience)).not.toThrow();
   });

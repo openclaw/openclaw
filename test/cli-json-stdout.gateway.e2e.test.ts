@@ -1,12 +1,15 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { acquireTestPortBlock } from "../src/test-utils/port-claims.js";
 import {
   withCliHome,
   isolatedEnv,
   expectCleanOutput,
   expectCliError,
   expectMissing,
+  expectOnlyLoggingState,
   runIsolatedCli,
   cliCase,
 } from "./cli-json-stdout-contract.test-support.js";
@@ -27,6 +30,27 @@ function queryCases(
     Object.assign({ name: `${name} ${mode}`, args: [...args, ...flags], message }, options, extra),
   );
 }
+
+it("points blocked startup at a diagnostic that can read malformed config", async () => {
+  await withCliHome(async (home) => {
+    const env = isolatedEnv(home);
+    await fs.writeFile(env.OPENCLAW_CONFIG_PATH, '{gateway: {mode: "local"}');
+    const run = (args: string[]) => runBuiltCli(home, args, env, { inheritEnvironment: false });
+    await using resources = new AsyncDisposableStack();
+    const portClaim = await acquireTestPortBlock({ offsets: [0] });
+    resources.defer(portClaim.release);
+    const startup = run(["gateway", "run", "--port", String(portClaim.port)]);
+    expect(startup.status, startup.stderr).toBe(78);
+    expect(startup.stderr).toContain("Inspect: openclaw config validate");
+    expect(startup.stderr).not.toMatch(/status.*still run/i);
+    const diagnostic = run(["config", "validate", "--json"]);
+    expect(diagnostic.status, diagnostic.stderr).toBe(1);
+    expect(JSON.parse(diagnostic.stdout)).toMatchObject({
+      valid: false,
+      issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
+    });
+  });
+});
 
 const invalidDuration = "Invalid --last-connected: Invalid duration";
 const missingInvocation = "--node and --command required";
@@ -82,7 +106,6 @@ it.each([
       },
     });
 
-    // Concurrent Sparkplug can deadlock process.exit, so the child times out with status null.
     expect(result.stderr).not.toContain(concurrentSparkplug);
     expect(result.status, result.stderr).toBe(1);
     expectCleanOutput(result.stdout, result.stderr);
@@ -121,7 +144,8 @@ it.each([
     if ("tty" in testCase) {
       expect(result.stderr).toContain("\u001B[?25h");
     }
-    await expectMissing(path.join(tempHome, "isolated-state"), configPath);
+    await expectOnlyLoggingState(path.join(tempHome, "isolated-state"));
+    await expectMissing(configPath);
   });
 });
 
@@ -186,7 +210,6 @@ it.each([
       tempHome,
       testCase.args,
       {
-        // Startup probes SQLite in a worker; filesystem writes remain denied in the CLI.
         NODE_OPTIONS: "--permission --allow-fs-read=* --allow-worker",
         NODE_DISABLE_COMPILE_CACHE: "1",
         OPENCLAW_NO_RESPAWN: "1",
@@ -199,13 +222,12 @@ it.each([
     expect(result.status, result.stderr).toBe(1);
     if ("human" in testCase && testCase.human) {
       expect(result.stdout).toBe("");
-      expect(result.stderr).toContain(`nodes ${testCase.args[1]} failed:`);
-      expect(result.stderr).toContain(testCase.message);
     } else {
       expectCliError(result.stdout, expect.stringContaining(testCase.message));
-      expect(result.stderr).toContain("[openclaw] The CLI command failed.");
-      expect(result.stderr).not.toContain(testCase.message);
+      expect(result.stderr).not.toContain("[openclaw] The CLI command failed.");
     }
+    expect(result.stderr).toContain(testCase.message);
+    expect(result.stderr).toContain(`nodes ${testCase.args[1]} failed:`);
     expect(result.stderr).not.toContain("AUTOQA_NETWORK_FORBIDDEN");
   });
 });

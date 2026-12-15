@@ -3,12 +3,6 @@ import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./ty
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 
-/**
- * Operator-facing recovery guidance keyed by the stuck-session recovery
- * classification (e.g. `blocked_tool_call`). Precise values come from diagnostics;
- * `semantic_stall` and `execution_deadline` are the watchdog decision fallbacks when
- * no classification was supplied. Unknown classifications use the generic fallback.
- */
 const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
   blocked_tool_call: [
     "The agent was blocked waiting on a tool call that made no progress.",
@@ -16,11 +10,11 @@ const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
   ],
   stalled_agent_run: [
     "The agent run made no recoverable progress.",
-    "Review the run transcript for a loop or ambiguous instruction, then rerun with a narrower task if needed.",
+    "Review the chat for this run for a loop or ambiguous instruction, then rerun with a narrower task if needed.",
   ],
   semantic_stall: [
     "The agent made no semantic progress before the stall deadline.",
-    "Review the run transcript and simplify the task, then rerun.",
+    "Review the chat for this run and simplify the task, then rerun.",
   ],
   execution_deadline: [
     "The run exceeded its execution deadline.",
@@ -44,7 +38,6 @@ const SCRIPT_FAILURE_COPY = {
   tool_budget_exceeded: "exceeded its tool budget",
 } satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
-/** Renders only classified reasons or closed producer-authored failure facts. */
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
@@ -74,6 +67,18 @@ export function cronFailureDetailLines(
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
+  }
+  if (failureNotificationDetail.kind === "human-owner-unavailable") {
+    return failureNotificationDetail.catalogUnavailable
+      ? [
+          "The Gateway could not check the automation's owner. Wait until the Gateway is ready and try again.",
+        ]
+      : ["Ask an administrator to review the owner on the Automations page."];
+  }
+  if (failureNotificationDetail.kind === "invalid-target") {
+    return [
+      "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",
+    ];
   }
   if (failureNotificationDetail.kind === "command-exit") {
     return [`Cause: command exited with code ${failureNotificationDetail.exitCode}`];

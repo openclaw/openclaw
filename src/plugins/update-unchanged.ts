@@ -80,3 +80,21 @@ export async function reconcileUnchangedUpdate(params: {
     },
   };
 }
+
+export function reconcileRetainedSpec(
+  config: OpenClawConfig,
+  pluginId: string,
+  record: UpdatablePluginInstallRecord,
+  recordSpec: string | undefined,
+): OpenClawConfig {
+  if (recordSpec === undefined || recordSpec === record.spec) {
+    return config;
+  }
+  return {
+    ...config,
+    plugins: {
+      ...config.plugins,
+      installs: { ...config.plugins?.installs, [pluginId]: { ...record, spec: recordSpec } },
+    },
+  };
+}

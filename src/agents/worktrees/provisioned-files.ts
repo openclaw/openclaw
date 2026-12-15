@@ -16,11 +16,10 @@ import {
 import { getRegistryWorktreeProvisionedChunk } from "./registry-read.js";
 import type { ProvisionedFileState } from "./types.js";
 
-/** Copies the current manifest matches and returns only paths this call actually created. */
 export async function provisionIncludedFiles(
   repoRoot: string,
   worktreePath: string,
-  options: { signal?: AbortSignal; assertCurrent?: () => void } = {},
+  options: Parameters<typeof copyProvisionedPathsInWorker>[3] = {},
 ): Promise<string[]> {
   const inspection = await timeWorktreePreparationPhase("provisionInspect", () =>
     runGitWorkerOperation(
@@ -37,7 +36,6 @@ export async function provisionIncludedFiles(
   return await copyProvisionedPathsInWorker(repoRoot, worktreePath, inspection.paths, options);
 }
 
-/** Restores provisioned bytes and modes from SQLite, never from the mutable source checkout. */
 export async function restoreProvisionedFiles(
   env: NodeJS.ProcessEnv,
   worktreeId: string,

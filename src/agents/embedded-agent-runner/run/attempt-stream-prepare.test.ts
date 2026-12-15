@@ -65,6 +65,7 @@ import { SESSIONS_YIELD_ABORT_REASON } from "./attempt-sessions-yield.js";
 import {
   createBeforeFinalizeEvent,
   createCatalogSubscription,
+  exercisePreparedStreamProjection,
   observeTerminalRunActivity,
   createHeldSettlementSession,
   createTurnHandoffSession,
@@ -77,7 +78,6 @@ registerAgentSessionLoopTestLifecycle();
 const steeringOptions = {
   isInboundUserMessage: true,
   toolAuthorityFingerprint: "test-steering",
-  // Source-bound steering is checked again at final dispatch.
   assertCurrent: () => {},
 };
 
@@ -106,6 +106,62 @@ async function useRealSubscription() {
 }
 
 describe("prepareEmbeddedAttemptStream", () => {
+  it.each(["accepted", "revise", "cancel", "unsubscribe"])(
+    "retains presentation only for the current accepted candidate (%s)",
+    async (outcome) => {
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const presentation = { blocks: [{ type: "text" as const, text: "Summary" }] };
+      mocks.runBeforeFinalizeHook.mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return outcome === "revise"
+          ? { action: "revise", reason: "Correct the answer" }
+          : { action: "continue", finalPresentation: presentation };
+      });
+      const controller = new AbortController();
+      const prepared = prepareCatalogExecutor({
+        runAbortController: controller,
+        hookRunner: { hasHooks: (name: string) => name === "before_agent_finalize" } as never,
+      });
+      const event = {
+        ...createBeforeFinalizeEvent(),
+        lastAssistant: makeAgentAssistantMessage({
+          content: [{ type: "text", text: "Draft answer" }],
+          stopReason: "stop",
+          errorMessage: undefined,
+        }),
+      };
+      const subscription = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery: (event: unknown) => Promise<unknown>;
+      };
+      const decision = subscription.onBeforeTerminalDelivery(event);
+      try {
+        await entered.promise;
+        expect(mocks.runBeforeFinalizeHook.mock.calls[0]?.[0].event).toMatchObject({
+          supportsFinalPresentation: true,
+        });
+        if (outcome === "cancel") {
+          controller.abort();
+        } else if (outcome === "unsubscribe") {
+          prepared.subscription.unsubscribe();
+        }
+        release.resolve();
+        await decision;
+        expect(prepared.getFinalPresentation(event.lastAssistant)).toEqual(
+          outcome === "accepted" ? presentation : undefined,
+        );
+        expect(prepared.getFinalPresentation({ ...event.lastAssistant })).toBeUndefined();
+        await subscription.onBeforeTerminalDelivery({ ...event, isError: true });
+        expect(prepared.getFinalPresentation(event.lastAssistant)).toBeUndefined();
+      } finally {
+        release.resolve();
+        await decision;
+        prepared.subscription.unsubscribe();
+      }
+    },
+  );
+
   afterEach(async () => {
     const { testing } = await import("../runs.test-support.js");
     testing.resetActiveEmbeddedRuns();
@@ -114,8 +170,6 @@ describe("prepareEmbeddedAttemptStream", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     const runs = await vi.importActual<typeof import("../runs.js")>("../runs.js");
-    // Stream preparation retains its already imported spies. Fixture admission
-    // must bind the real registry, not recursively call those registration spies.
     vi.doUnmock("../runs.js");
     const { testing, registerTestEmbeddedRun } = await import("../runs.test-support.js");
     testing.resetActiveEmbeddedRuns();
@@ -134,12 +188,10 @@ describe("prepareEmbeddedAttemptStream", () => {
     const actual = await vi.importActual<typeof import("../../embedded-agent-subscribe.js")>(
       "../../embedded-agent-subscribe.js",
     );
-    let effects: unknown[] = [];
+    const effects: unknown[] = [];
     const record = (...values: unknown[]) => {
       effects.push(values);
     };
-    // Populate all inherited subscriber facts, including optional undefined values,
-    // so the legacy spread and projection can compare property presence as well.
     const attempt = {
       runId: "stream-projection",
       sessionId: "stream-projection-session",
@@ -149,6 +201,7 @@ describe("prepareEmbeddedAttemptStream", () => {
       verboseLevel: "full" as const,
       toolResultFormat: "markdown" as const,
       toolProgressDetail: "raw" as const,
+      clientCaps: ["inline-widgets"],
       shouldEmitToolResult: () => true,
       shouldEmitToolOutput: () => true,
       sourceReplyDeliveryMode: undefined,
@@ -163,8 +216,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       blockReplyChunking: undefined,
       onPartialReply: record,
       onAssistantMessageStart: record,
-      // A callback here causes the real subscriber to spread its input again;
-      // keeping it absent lets the Proxy observe the nested event consumers.
       onAgentEvent: undefined,
       onExecutionPhase: record,
       onToolStreamBoundary: record,
@@ -199,11 +250,11 @@ describe("prepareEmbeddedAttemptStream", () => {
     expect(projected.config).toBe(attempt.config);
     expect(projected.builtinToolNames).toBe(prepared.input.agentSession.builtinToolNames);
 
-    // These are precisely the explicit overrides of the former spread caller.
     const legacy: SubscribeEmbeddedAgentSessionParams = {
       ...prepared.input.attempt,
       ...prepared.input.agentSession,
       session: projected.session,
+      toolSearchCatalogRef: projected.toolSearchCatalogRef,
       onModelUsage: projected.onModelUsage,
       messageChannel: projected.messageChannel,
       hookRunner: projected.hookRunner,
@@ -226,76 +277,24 @@ describe("prepareEmbeddedAttemptStream", () => {
       currentThreadId: projected.currentThreadId,
       agentId: projected.agentId,
     };
-    type Read = { key: PropertyKey; present: boolean; value: unknown };
-    const observe = (input: SubscribeEmbeddedAgentSessionParams, reads: Read[]) =>
-      new Proxy(input, {
-        get(target, key, receiver) {
-          const value: unknown = Reflect.get(target, key, receiver);
-          reads.push({ key, present: Object.hasOwn(target, key), value });
-          return value;
-        },
-      });
-    const exercise = async (input: SubscribeEmbeddedAgentSessionParams) => {
-      const reads: Read[] = [];
-      effects = [];
-      const subscription = actual.subscribeEmbeddedAgentSession(observe(input, reads));
-      const emit = async (event: Parameters<Parameters<typeof session.subscribe>[0]>[0]) => {
-        for (const listener of listeners) {
-          await listener(event);
-        }
-        await subscription.waitForPendingEvents();
-      };
-      try {
-        const message = makeAgentAssistantMessage({
-          content: [{ type: "text", text: "Projected stream answer" }],
-          timestamp: 1,
-        });
-        await emit({ type: "agent_start" });
-        await emit({ type: "message_start", message });
-        await emit({
-          type: "message_update",
-          message,
-          assistantMessageEvent: {
-            type: "text_delta",
-            contentIndex: 0,
-            delta: "Projected stream answer",
-            partial: message,
-          },
-        });
-        await emit({ type: "message_end", message });
-        await subscription.runToolLifecycle({
-          toolName: "read",
-          toolCallId: "projection-tool",
-          args: { path: "synthetic.txt" },
-          execute: async (started) => {
-            started();
-            return { content: [{ type: "text", text: "synthetic tool output" }] };
-          },
-        });
-        await emit({
-          type: "compaction_end",
-          reason: "threshold",
-          outcome: { status: "completed", tokensBefore: 100, tokensAfter: 50, willRetry: false },
-        });
-        await emit({ type: "agent_end", messages: [message], willRetry: false });
-        return {
-          reads,
-          effects: effects.slice(),
-          assistantTexts: subscription.assistantTexts.slice(),
-          compactions: subscription.getCompactionCount(),
-        };
-      } finally {
-        subscription.unsubscribe();
-      }
-    };
     vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const legacyResult = await exercise(legacy);
-    const projectedResult = await exercise(projected);
+    const legacyResult = await exercisePreparedStreamProjection(
+      legacy,
+      actual.subscribeEmbeddedAgentSession,
+      listeners,
+      effects,
+    );
+    effects.length = 0;
+    const projectedResult = await exercisePreparedStreamProjection(
+      projected,
+      actual.subscribeEmbeddedAgentSession,
+      listeners,
+      effects,
+    );
     expect(projectedResult).toEqual(legacyResult);
     expect(projectedResult.effects.length).toBeGreaterThan(0);
     expect(projectedResult.assistantTexts).toEqual(["Projected stream answer"]);
     expect(projectedResult.compactions).toBe(1);
-    // Every real callee read is present, including inherited attempt callbacks.
     expect([
       ...new Set(projectedResult.reads.filter((read) => !read.present).map((read) => read.key)),
     ]).toEqual([]);
@@ -388,43 +387,6 @@ describe("prepareEmbeddedAttemptStream", () => {
   });
 
   registerReplyPromotionTests();
-
-  it("borrows live fork history until the fork owner creates an isolated context", async () => {
-    const { session } = await createTestSession();
-    const model = session.model!;
-    const content = [{ type: "text" as const, text: "parent history" }];
-    const message = createAssistant(model, content);
-    session.agent.state.messages = [message];
-    const prepared = prepareCatalogExecutor({
-      activeSession: session,
-      attempt: { model, sessionFile: "agent:main:main" },
-    });
-    expect(prepared.queueHandle.readSessionForkContext?.()?.messages).toBe(session.messages);
-
-    const { prepareEmbeddedSessionForkContext } = await import("../session-fork-context.js");
-    const { context } = await prepareEmbeddedSessionForkContext({
-      target: {
-        agentId: "main",
-        sessionId: "session-output-schema",
-        sessionKey: "agent:main:main",
-      },
-      sessionFile: "agent:main:main",
-      model,
-      workspaceDir: "/synthetic/fork",
-      agentDir: "/synthetic/fork/agent",
-      agentId: "main",
-      assertCurrent() {},
-    });
-    expect(context.messages).toEqual([message]);
-    const forkContent = context.messages[0]?.content;
-    if (!Array.isArray(forkContent) || forkContent[0]?.type !== "text") {
-      throw new Error("expected fork text content");
-    }
-    forkContent[0].text = "child edit";
-    context.messages.push({ role: "user", content: "child turn", timestamp: 2 });
-    expect(session.messages).toEqual([message]);
-    expect(content[0]?.text).toBe("parent history");
-  });
 
   it.each([
     ["replacement", "steering"],
@@ -542,9 +504,8 @@ describe("prepareEmbeddedAttemptStream", () => {
                 sourceCurrent = false;
               }
               if (transition.startsWith("source-recovered-")) {
-                expect(assertCurrent).toThrow("Message injection authority is no longer current");
+                expect(assertCurrent).toThrow("The message input is no longer available");
                 sourceCurrent = true;
-                // A fresh injection can proceed; recovery cannot revive this one.
                 expect(createMessageInjectionAuthority(() => sourceCurrent)).not.toThrow();
               }
               release.resolve();
@@ -749,7 +710,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       expect(getActiveNativeAttempt(sessionId)).toBe(prepared.queueHandle);
       const { steerTestSessionTurn: queueMessage } = await import("../runs.test-support.js");
       const expected = { status: "rejected", reason: "injection_unavailable" };
-      // The nonwaiting call makes the old late-admission bug fail without a delivery timeout.
       await expect(
         queueMessage(sessionId, "Start the next turn.", steeringOptions),
       ).resolves.toMatchObject(expected);
@@ -799,7 +759,6 @@ describe("prepareEmbeddedAttemptStream", () => {
     const { steerTestSessionTurn: queueMessage } = await import("../runs.test-support.js");
     const events: string[] = [];
     let queued: Awaited<ReturnType<typeof queueMessage>> | undefined;
-    // Register after preparation so an accidental raw agent_end closure is observable.
     const unsubscribe = session.subscribe(async (event) => {
       if (event.type === "agent_settled") {
         events.push(event.type);
@@ -854,18 +813,17 @@ describe("prepareEmbeddedAttemptStream", () => {
     }
   });
 
-  it.each(["ordinary", "deferred cancellation", "pending task"] as const)(
+  it.each(["ordinary", "deferred cancellation"] as const)(
     "publishes terminal activity under %s ownership",
     async (scenario) => {
       const result = await observeTerminalRunActivity(scenario, (subscribe) =>
         mocks.subscribe.mockImplementation(subscribe),
       );
       const deferred = scenario === "deferred cancellation";
-      const active = deferred || scenario === "pending task";
       expect(result).toEqual({
         activeBefore: true,
-        terminalEvents: [{ phase: deferred ? "finishing" : "end", active }],
-        activeAfter: active,
+        terminalEvents: [{ phase: deferred ? "finishing" : "end", active: deferred }],
+        activeAfter: deferred,
       });
     },
   );
@@ -927,17 +885,22 @@ describe("prepareEmbeddedAttemptStream", () => {
   it("distinguishes an accepted abort from normal steering closure and sessions_yield", () => {
     const runAbortController = new AbortController();
     let aborted = false;
+    let yieldDetected = false;
     const prepared = prepareCatalogExecutor({
       runAbortController,
       getRunState: () => ({
         aborted,
         promptError: undefined,
         timedOut: false,
-        yieldDetected: false,
+        yieldDetected,
       }),
     });
 
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
+    yieldDetected = true;
+    expect(prepared.queueHandle.messageInjectionV2?.isAvailable()).toBe(false);
+    expect(prepared.queueHandle.isStopped?.()).toBe(false);
+
     prepared.stopAcceptingSteerMessages();
     expect(prepared.queueHandle.isStopped?.()).toBe(true);
     expect(prepared.queueHandle.isAborted?.()).toBe(false);
@@ -1035,8 +998,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       expect(abortState.terminal).toEqual({ kind: "aborted", source: "external" });
       expect(abortActiveSession).toHaveBeenCalledOnce();
       expect(cancel).toHaveBeenCalledExactlyOnceWith("superseded");
-      // The controller signal reaches the attempt before backend cancellation;
-      // reentrant cancellation must preserve that first owner-provided reason.
       expect(runAbortController.signal.reason).toBe(operation.abortSignal.reason);
       expect(runAbortController.signal.reason).toMatchObject({ name: "AbortError" });
       expect(operation.result).toEqual({ kind: "failed", code: "run_stalled" });

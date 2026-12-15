@@ -98,7 +98,6 @@ describe("exact SQLite session reads", () => {
       const read = (sessionKey = scope.sessionKey) => readEntry({ ...scope, sessionKey });
       if (admission !== "cold") {
         expect(read()?.entry.label).toBe("before");
-        // Keep admission warm while evicting the target row so the race reaches SQL.
         expect(read("agent:main:missing")).toBeUndefined();
       }
       const sibling = openNodeSqliteDatabase(database.path);
@@ -337,8 +336,6 @@ describe("exact SQLite session reads", () => {
       }
     }, scope);
     const database = openDatabase(scope);
-    // Retained sessions cluster under a few parents. Analyze 446 rows before
-    // new collectors and unrelated writes grow the store to 555 rows.
     database.db.exec("ANALYZE");
     const children = [
       ["z-parent", { parentSessionKey: parent, spawnedBy: otherParent }],
@@ -569,7 +566,7 @@ describe("SQLite exclusions and candidate reference reads", () => {
     }
   });
 
-  it.each(["UTF-8", "UTF-16le"] as const)(
+  it.each(["UTF-8", "UTF-16le", "UTF-16be"] as const)(
     "preserves exact exclusions across %s text conversion",
     (encoding) => {
       const { database, seed, cap } = excludedRowsFixture(encoding);
@@ -579,11 +576,16 @@ describe("SQLite exclusions and candidate reference reads", () => {
       seed(keys);
       expect(database.db.prepare("PRAGMA encoding").get()?.encoding).toBe(encoding);
       const excluded = new Set(["agent:main:\uFFFE", "agent:main:\uFFFF", ...keys.slice(1)]);
+      const storedRows = database.db
+        .prepare("SELECT session_key, current_session_id FROM session_nodes")
+        .all();
       expect(read(excluded).toSorted()).toEqual(
-        encoding === "UTF-8" ? ["id-0"] : ["id-0", "id-1", "id-2"],
+        storedRows
+          .filter((row) => !excluded.has(String(row.session_key)))
+          .map((row) => String(row.current_session_id))
+          .toSorted(),
       );
-      const storedKeys = database.db.prepare("SELECT session_key FROM session_nodes").all();
-      expect(read(new Set(storedKeys.map((row) => String(row.session_key))))).toEqual([]);
+      expect(read(new Set(storedRows.map((row) => String(row.session_key))))).toEqual([]);
     },
   );
 
@@ -659,7 +661,6 @@ describe("SQLite exclusions and candidate reference reads", () => {
       put("agent:main:survivor", "shared");
       database.db.exec("UPDATE session_nodes SET entry_valid = 1");
     });
-    // Admit the fixture before measuring the hot lifecycle planning path.
     readSessionEntryStore(database);
     const keys = trackMaterializedKeys(database);
     const result = await plan([{ sessionKey: removedKey, expectedEntry: entry }]);

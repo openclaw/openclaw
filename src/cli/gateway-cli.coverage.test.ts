@@ -172,6 +172,26 @@ describe("gateway-cli coverage", () => {
     expect(runtimeErrors.join("\n")).not.toContain("GatewayClientRequestError");
   });
 
+  it.each([false, true])("requests administrator scope only with --admin: %s", async (admin) => {
+    const params = { key: "agent:main:cloud", agentId: "main", profileId: "aws" };
+
+    await runGatewayCommand([
+      "call",
+      "sessions.dispatch",
+      "--params",
+      JSON.stringify(params),
+      ...(admin ? ["--admin"] : []),
+      "--json",
+    ]);
+
+    expectGatewayCall({
+      method: "sessions.dispatch",
+      params,
+      scopes: admin ? ["operator.admin"] : undefined,
+    });
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });
+  });
+
   it.each([
     [["usage-cost"], "usage.cost", { days: 30 }],
     [["stability", "--limit", "5"], "diagnostics.stability", { limit: 5 }],
@@ -380,7 +400,7 @@ describe("gateway-cli coverage", () => {
           },
         ],
         summary: {
-          byType: {}, // Selection rebuilds the summary from events.
+          byType: {},
         },
       },
     };
@@ -514,7 +534,7 @@ describe("gateway-cli coverage", () => {
         OPENCLAW_TEST_FILE_LOG: "1",
       },
       async () => {
-        // A relative namespace suffix must not acquire the current home prefix.
+        resetLogger();
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(userProfile);
         try {
           for (const filename of ["first.zip", "second.zip"]) {
@@ -522,7 +542,32 @@ describe("gateway-cli coverage", () => {
             await runGatewayCommand(["diagnostics", "export", "--output", outputPath, "--json"]);
             const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
             const logs = await zip.file("logs/openclaw-sanitized.jsonl")?.async("string");
-            expect(logs).toBe(expected);
+            const diagnostics = JSON.parse(
+              (await zip.file("diagnostics.json")?.async("string")) ?? "{}",
+            ).logs;
+            let logContext: string | undefined;
+            if (logs !== expected) {
+              logContext = JSON.stringify({
+                iteration: filename === "first.zip" ? 1 : 2,
+                selectedConfiguredFile:
+                  diagnostics?.file === `$OPENCLAW_STATE_DIR${path.sep}input.log`,
+                lineCount:
+                  typeof diagnostics?.lineCount === "number" ? diagnostics.lineCount : null,
+                size: typeof diagnostics?.size === "number" ? diagnostics.size : null,
+                cursor: typeof diagnostics?.cursor === "number" ? diagnostics.cursor : null,
+                status:
+                  typeof diagnostics?.file !== "string"
+                    ? "missing-metadata"
+                    : diagnostics.file === "unavailable"
+                      ? "failed"
+                      : "included",
+              });
+            }
+            expect(
+              diagnostics?.file === `$OPENCLAW_STATE_DIR${path.sep}input.log`,
+              logContext,
+            ).toBe(true);
+            expect(logs, logContext).toBe(expected);
             if (logs === undefined) {
               throw new Error("Diagnostics export is missing sanitized logs");
             }
@@ -535,6 +580,7 @@ describe("gateway-cli coverage", () => {
           }
         } finally {
           cwd.mockRestore();
+          resetLogger();
         }
       },
     );

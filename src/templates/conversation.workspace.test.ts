@@ -6,6 +6,10 @@ import { expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as runtimeConfig from "../agents/agent-runtime-config.js";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
+import {
+  deferWorkspaceBootstrap as holdWorkspaceBootstrap,
+  seedDeferredWorkspaceDefaults,
+} from "../agents/workspace-preparation.js";
 import { readCanonicalWorkspaceStateSnapshot } from "../agents/workspace-state-read.js";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { loadWorkspaceBootstrapFiles } from "../agents/workspace.js";
@@ -23,8 +27,6 @@ import { buildGatewayTemplateAddPlan } from "./gateway-add-plan.js";
 import * as packageInstall from "./packages.js";
 import { readTemplateManifestFile } from "./reader.js";
 
-// No model call: exercise both ordinary workspace preparation owners, the shared
-// installer and the real seed-once owner. Adapter dispatch has separate coverage.
 it.each([
   { transport: "cli", failSeed: false },
   { transport: "gateway", failSeed: false },
@@ -133,7 +135,6 @@ it.each([
           },
           prepareAgentSession: async () => async () => {},
           waitForAgentRuntime: async () => {
-            // Offline runtime admission also prepares the ordinary command workspace.
             if (transport === "cli") {
               await prepare();
             }
@@ -161,14 +162,12 @@ it.each([
             installation,
             "Template Add settled before dependency installation",
           );
-          // Ordinary user turns do not carry the installer's explicit deferral flag.
           await prepare(false);
           if (failSeed) {
             await fs.writeFile(path.join(root, "BOOTSTRAP.md"), "Changed after consent.");
           }
         } finally {
           installFinished.resolve();
-          // Join installer cleanup even when the early-turn regression fails.
           await installation;
         }
         const result = await installation;
@@ -182,7 +181,6 @@ it.each([
               message: expect.stringContaining("changed after consent"),
             },
           });
-          // Retained failure must not hand bootstrap custody back to an ordinary turn.
           await prepare(false);
           const seedOptions = leaseSet ? { stateMode: "worker" as const, leaseSet } : {};
           await expect(seedTemplatePackageBootstrap(plan, seedOptions)).rejects.toThrow(
@@ -221,7 +219,6 @@ it.each([
       expect(await fs.readFile(path.join(plan.agent.workspace, "BOOTSTRAP.md"), "utf8")).toBe(
         bootstrap,
       );
-      // Durability is distinct from the primed host snapshot; do not clear that cache.
       expect(
         (await readWorkspaceStateSnapshot(plan.agent.workspace, { readOnly: true })).setup,
       ).toMatchObject({ bootstrapSeededAt: expect.any(String) });
@@ -308,6 +305,7 @@ it("retains package bootstrap custody through a fresh process after setup fails"
       agentRetained: true,
       error: { message: expect.stringContaining("Fixture dependency failure") },
     });
+    await seedDeferredWorkspaceDefaults(plan.agent.workspace);
     await closeOpenClawStateDatabaseAsync();
     const script = [
       'import { ensureAgentWorkspace } from "./src/agents/workspace.ts";',
@@ -336,7 +334,12 @@ it("retains package bootstrap custody through a fresh process after setup fails"
         timeout: 60_000,
       },
     );
-    expect(await fs.readdir(plan.agent.workspace)).toEqual(["SOUL.md"]);
+    expect((await fs.readdir(plan.agent.workspace)).toSorted()).toEqual([
+      "AGENTS.md",
+      "IDENTITY.md",
+      "SOUL.md",
+      "USER.md",
+    ]);
     expect(await fs.readFile(path.join(plan.agent.workspace, "SOUL.md"), "utf8")).toBe(soul);
     expect(
       (await readCanonicalWorkspaceStateSnapshot(plan.agent.workspace)).setup,
@@ -348,5 +351,18 @@ it("retains package bootstrap custody through a fresh process after setup fails"
     expect(await fs.readFile(path.join(plan.agent.workspace, "BOOTSTRAP.md"), "utf8")).toBe(
       bootstrap,
     );
+  });
+});
+
+it.each([
+  [{ skipOptionalBootstrapFiles: ["USER.md" as const] }, ["AGENTS.md", "IDENTITY.md", "SOUL.md"]],
+  [{ skipBootstrap: true }, []],
+])("held defaults honor configured bootstrap suppression (%j)", async (defaults, files) => {
+  await withOpenClawTestState({ label: "deferred-workspace-defaults" }, async (state) => {
+    const workspace = state.path("workspace");
+    await fs.mkdir(workspace);
+    await holdWorkspaceBootstrap(workspace);
+    await seedDeferredWorkspaceDefaults(workspace, defaults);
+    expect((await fs.readdir(workspace)).toSorted()).toEqual(files);
   });
 });

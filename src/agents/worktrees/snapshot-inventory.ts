@@ -1,13 +1,14 @@
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
-import { normalizeGitPathForFilesystem } from "../../infra/git-exec.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import {
   createStagedInputPathMatcher,
   stagedInputPathDirectory,
 } from "../../media/staged-inputs.js";
+import { WorktreePreservationError } from "./errors.js";
 import {
   checkoutPathFromGitBytes,
   containsGitMarker,
@@ -21,7 +22,7 @@ import {
   type GitTreePath,
 } from "./git-path-inventory.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
-import { commandError, requireGit, requireGitBuffer, runGit } from "./git.js";
+import { commandError, requireGit, requireGitBuffer, requireGitPath, runGit } from "./git.js";
 import { snapshotProvisionedFiles } from "./provisioned-snapshot.js";
 import {
   captureExactState,
@@ -34,7 +35,7 @@ type SnapshotIndexEnvironment = NodeJS.ProcessEnv & { GIT_INDEX_FILE: string };
 type SnapshotInput = GitWorktreeOperations["worktree.snapshot"]["input"];
 type SnapshotInventory = {
   head: string;
-  headPaths: GitTreePath[];
+  headPaths?: GitTreePath[];
   paths: Map<string, Buffer>;
   changed: Set<string>;
 };
@@ -42,19 +43,9 @@ type SnapshotInventory = {
 const assertCurrent = () =>
   requestGitWorkerEffect<"worktree.assert-current">({ type: "worktree.assert-current", input: {} });
 
-// @types/node omits opendir's buffer encoding and declares only string names.
-function openRawDirectory(directoryPath: string | Buffer) {
-  // SAFETY: Node accepts buffer encoding; the consumer validates names before use.
-  const openDirectory = fs.opendir as (
-    path: string | Buffer,
-    options: { encoding: BufferEncoding | "buffer" },
-  ) => Promise<AsyncIterable<Dirent<string | Buffer>>>;
-  return openDirectory(directoryPath, { encoding: "buffer" });
-}
+const isOwnedScratch = (entry: Buffer) => /^\.openclaw\/tmp(?:\/|$)/u.test(entry.toString("utf8"));
 
 async function listCollapsedOtherPaths(checkoutPath: string, ignored: boolean): Promise<Buffer[]> {
-  // --directory collapses whole untracked/ignored trees to one entry each, so the
-  // Git output stays bounded by top-level entries instead of every dependency file.
   return splitNullBuffer(
     await requireGitBuffer(checkoutPath, [
       "ls-files",
@@ -73,6 +64,9 @@ async function walkCollapsedPaths(
   options: { visitFile?: (entry: Buffer) => Promise<void>; skip?: ReadonlySet<string> },
 ): Promise<boolean> {
   const visitDirectory = async (relative: Buffer): Promise<boolean> => {
+    if (isOwnedScratch(relative)) {
+      return false;
+    }
     if (
       await rawPathExists(
         checkoutPathFromGitBytes(checkoutPath, Buffer.concat([relative, Buffer.from("/.git")])),
@@ -80,29 +74,73 @@ async function walkCollapsedPaths(
     ) {
       return true;
     }
-    // Buffer names preserve bytes through Node's lstat fallback for unknown entry
-    // types. opendir batches entries and closes the handle even on early retention.
-    const directory = await openRawDirectory(checkoutPathFromGitBytes(checkoutPath, relative));
-    for await (const entry of directory) {
-      if (!Buffer.isBuffer(entry.name)) {
-        throw new Error("Expected raw directory-entry bytes");
-      }
-      const child = Buffer.concat([relative, Buffer.from("/"), entry.name]);
-      if (options.skip?.has(gitPathKey(child))) {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        if (await visitDirectory(child)) {
-          return true;
+    const directoryPath = checkoutPathFromGitBytes(checkoutPath, relative);
+    const decoded = relative.toString("utf8");
+    let directoryEntries: Dirent[] | undefined;
+    if (!decoded.includes("\uFFFD")) {
+      try {
+        directoryEntries = await fs.readdir(path.join(checkoutPath, decoded), {
+          withFileTypes: true,
+        });
+      } catch (error) {
+        if (!isMissingPathError(error) && !hasErrnoCode(error, "ENAMETOOLONG")) {
+          throw error;
         }
-      } else {
-        // Never follow symlinks; only ordinary Git-style leaf paths enter the snapshot.
-        await options.visitFile?.(child);
+      }
+    }
+    if (directoryEntries?.some((entry) => entry.name.includes("\uFFFD"))) {
+      directoryEntries = undefined;
+    }
+    const names =
+      directoryEntries?.map((entry) => Buffer.from(entry.name)) ??
+      (await fs.readdir(directoryPath, { encoding: "buffer" }));
+    for (let offset = 0; offset < names.length; offset += 64) {
+      const children = names
+        .slice(offset, offset + 64)
+        .map((name, index) => {
+          const entry = directoryEntries?.[offset + index];
+          return {
+            path: Buffer.concat([relative, Buffer.from("/"), name]),
+            directory: entry?.isDirectory()
+              ? true
+              : entry && (entry.isFile() || entry.isSymbolicLink())
+                ? false
+                : undefined,
+          };
+        })
+        .filter((child) => !options.skip?.has(gitPathKey(child.path)));
+      const stats = children.some((child) => child.directory === undefined)
+        ? await Promise.allSettled(
+            children.map(
+              async (child) =>
+                child.directory ??
+                (
+                  await rawPathStat(checkoutPathFromGitBytes(checkoutPath, child.path))
+                )?.isDirectory() ??
+                false,
+            ),
+          )
+        : undefined;
+      for (const [index, child] of children.entries()) {
+        const result = stats?.[index];
+        if (result?.status === "rejected") {
+          throw result.reason;
+        }
+        if (result ? result.value : child.directory) {
+          if (await visitDirectory(child.path)) {
+            return true;
+          }
+        } else {
+          await options.visitFile?.(child.path);
+        }
       }
     }
     return false;
   };
   for (const entry of entries) {
+    if (isOwnedScratch(entry)) {
+      continue;
+    }
     if (entry.at(-1) === 47) {
       if (await visitDirectory(entry.subarray(0, -1))) {
         return true;
@@ -114,20 +152,12 @@ async function walkCollapsedPaths(
   return false;
 }
 
-/** Index entries whose flags make Git skip its worktree comparison for that path. */
 function unstattedIndexPaths(index: readonly GitIndexPath[]): Buffer[] {
   return index
     .filter((entry) => entry.assumeUnchanged || entry.skipWorktree)
     .map((entry) => entry.path);
 }
 
-/**
- * Inspect untracked and ignored paths without buffering every filename through Git.
- * Resolves true when a nested repository marker is found; ignored paths nested in
- * untracked trees stay out of the untracked visit so ignore semantics are preserved.
- * `unstattedIndexPaths` carries the index entries Git will not compare against the
- * filesystem, whose replacements only a direct stat can discover.
- */
 async function inspectOtherPaths(
   checkoutPath: string,
   options: {
@@ -138,11 +168,6 @@ async function inspectOtherPaths(
   },
 ): Promise<boolean> {
   const untracked = await listCollapsedOtherPaths(checkoutPath, false);
-  // Git omits a directory that replaced an indexed file from the collapsed listing
-  // because the index still holds that path. Git reports such entries as deleted
-  // or, for a conflict, unmerged; it deliberately skips assume-unchanged and
-  // skip-worktree entries, so those are stat-checked directly. Every candidate set stays
-  // small: worktree deletions and conflicts, plus only manually flagged paths.
   const candidates = new Map<string, Buffer>();
   for (const entry of [...options.deletedOrUnmergedPaths, ...(options.unstattedIndexPaths ?? [])]) {
     candidates.set(gitPathKey(entry), entry);
@@ -162,7 +187,12 @@ async function inspectOtherPaths(
     }
   }
   const ignored = await listCollapsedOtherPaths(checkoutPath, true);
-  if (await containsGitMarker(checkoutPath, [...untracked, ...ignored])) {
+  if (
+    await containsGitMarker(
+      checkoutPath,
+      [...untracked, ...ignored].filter((entry) => !isOwnedScratch(entry)),
+    )
+  ) {
     return true;
   }
   const ignoredKeys = new Set(
@@ -178,9 +208,6 @@ async function inspectOtherPaths(
 
 async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotInventory> {
   const head = await requireGit(input.checkoutPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const headPaths = parseGitTreePaths(
-    await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
-  );
   const index = parseGitIndexPaths(
     await requireGitBuffer(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
@@ -194,6 +221,75 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
       paths.set(key, entry);
     }
   };
+  const status = splitNullBuffer(
+    await requireGitBuffer(input.checkoutPath, [
+      "-c",
+      "core.ignoreStat=false",
+      "-c",
+      "core.trustctime=true",
+      "-c",
+      "core.checkStat=default",
+      ...(process.platform === "win32" ? [] : ["-c", "core.filemode=true"]),
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=no",
+      "--no-renames",
+    ]),
+  );
+  const isStagedInput = createStagedInputPathMatcher(await fsRoot(input.checkoutPath));
+  let untracked = 0;
+  const otherNested = await inspectOtherPaths(input.checkoutPath, {
+    deletedOrUnmergedPaths: status
+      .filter((entry) => {
+        const state = entry.toString("ascii", 0, 2);
+        return state[1] === "D" || state.includes("U") || state === "AA";
+      })
+      .map((entry) => entry.subarray(3)),
+    unstattedIndexPaths: unstattedIndexPaths(index),
+    untracked: async (entry) => {
+      untracked++;
+      add(entry);
+    },
+    ignored: async (entry) => {
+      const relativePath = entry.toString("utf8");
+      if (stagedInputPathDirectory(relativePath) && (await isStagedInput(relativePath))) {
+        add(entry);
+      }
+    },
+  });
+  if (
+    otherNested ||
+    (await containsGitMarker(
+      input.checkoutPath,
+      index.map((entry) => entry.path),
+    ))
+  ) {
+    throw new WorktreePreservationError(
+      "nested-repository",
+      "nested git repositories cannot be snapshotted losslessly",
+    );
+  }
+  await requestGitWorkerEffect({
+    type: "worktree.snapshot-inventory",
+    input: { tracked: index.length, untracked },
+  });
+  if (
+    !input.exactState &&
+    status.length === 0 &&
+    untracked === 0 &&
+    paths.size === 0 &&
+    index.every((entry) => !entry.assumeUnchanged && !entry.skipWorktree && entry.mode !== "160000")
+  ) {
+    if (input.provisionedPaths.length > 0) {
+      assertNoProvisionedTreePaths(index, input.provisionedPaths);
+    }
+    return { head, paths, changed: new Set() };
+  }
+  const headPaths = parseGitTreePaths(
+    await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
+  );
   const sparseConfig = await runGit(input.checkoutPath, [
     "config",
     "--bool",
@@ -208,9 +304,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   const headKeys = new Set(headPaths.map((entry) => gitPathKey(entry.path)));
   for (const entry of index) {
     sourcePaths.add(gitPathKey(entry.path));
-    // A directory replacing an indexed path is no blob. HEAD paths still delete
-    // cleanly against the snapshot index, but a conflicted path carries no stage 0
-    // for Git to drop by name; its untracked children arrive through the listing.
     if (
       !headKeys.has(gitPathKey(entry.path)) &&
       (await rawPathStat(checkoutPathFromGitBytes(input.checkoutPath, entry.path)))?.isDirectory()
@@ -239,59 +332,11 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
       add(entry);
     }
   }
-  // Index omissions are staged deletions; every remaining indexed path was already selected.
   for (const entry of headPaths) {
     if (!sourcePaths.has(gitPathKey(entry.path))) {
       add(entry.path);
     }
   }
-  // One read-only status supplies both snapshot changes and directory-replacement candidates.
-  const status = splitNullBuffer(
-    await requireGitBuffer(input.checkoutPath, [
-      "-c",
-      "core.ignoreStat=false",
-      "-c",
-      "core.trustctime=true",
-      "-c",
-      "core.checkStat=default",
-      ...(process.platform === "win32" ? [] : ["-c", "core.filemode=true"]),
-      "--no-optional-locks",
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--untracked-files=no",
-      "--no-renames",
-    ]),
-  );
-  const isStagedInput = createStagedInputPathMatcher(await fsRoot(input.checkoutPath));
-  let untracked = 0;
-  const otherNested = await inspectOtherPaths(input.checkoutPath, {
-    deletedOrUnmergedPaths: status
-      .filter((entry) => {
-        const state = entry.toString("ascii", 0, 2);
-        // DD and AA are the two unmerged states without a U status letter.
-        return state[1] === "D" || state.includes("U") || state === "AA";
-      })
-      .map((entry) => entry.subarray(3)),
-    unstattedIndexPaths: unstattedIndexPaths(index),
-    untracked: async (entry) => {
-      untracked++;
-      add(entry);
-    },
-    ignored: async (entry) => {
-      const relativePath = entry.toString("utf8");
-      if (stagedInputPathDirectory(relativePath) && (await isStagedInput(relativePath))) {
-        add(entry);
-      }
-    },
-  });
-  if (otherNested || (await containsGitMarker(input.checkoutPath, paths.values()))) {
-    throw new Error("nested git repositories cannot be snapshotted losslessly");
-  }
-  await requestGitWorkerEffect({
-    type: "worktree.snapshot-inventory",
-    input: { tracked: sourcePaths.size, untracked },
-  });
   const changed = new Set(status.map((entry) => gitPathKey(entry.subarray(3))));
   for (const entry of unstattedIndexPaths(index)) {
     if (paths.has(gitPathKey(entry))) {
@@ -301,8 +346,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   return { head, headPaths, paths, changed };
 }
 
-// A dirty snapshot starts from HEAD and hashes only the selected working paths.
-// Sparse and split-index policy belongs to the live checkout, not this private index.
 const snapshotIndexArgs = [
   "-c",
   "submodule.recurse=false",
@@ -323,7 +366,7 @@ const snapshotIndexArgs = [
 
 async function prepareSnapshotIndex(
   input: SnapshotInput,
-  inventory: SnapshotInventory,
+  inventory: SnapshotInventory & { headPaths: GitTreePath[] },
   indexEnv: SnapshotIndexEnvironment,
   temporaryDirectory: string,
 ): Promise<{ paths: Buffer[]; changed: boolean }> {
@@ -345,8 +388,6 @@ async function prepareSnapshotIndex(
   let provisionedBytes = 0;
   const candidates = [...unique];
   const missing = new Set<string>();
-  // Large deletion sets need bounded filesystem batches, as cleanup inspection does.
-  // Join every read before reporting the first error or releasing snapshot custody.
   for (let offset = 0; offset < candidates.length; offset += 64) {
     const batch = candidates.slice(offset, offset + 64);
     const stats = await Promise.allSettled(
@@ -368,9 +409,7 @@ async function prepareSnapshotIndex(
       }
     }
   }
-  const common = normalizeGitPathForFilesystem(
-    await requireGit(input.repoRoot, ["rev-parse", "--git-common-dir"]),
-  );
+  const common = await requireGitPath(input.repoRoot, ["rev-parse", "--git-common-dir"]);
   await requestGitWorkerEffect<"worktree.snapshot-capacity">({
     type: "worktree.snapshot-capacity",
     input: {
@@ -383,8 +422,6 @@ async function prepareSnapshotIndex(
     },
   });
   const paths = candidates.filter(([key]) => !provisioned.has(key)).map(([, entry]) => entry);
-  // Remove missing descendants first, then update tracked entries in place to
-  // preserve executable/symlink modes on filesystems that cannot represent them.
   const rank = (entry: Buffer) =>
     missing.has(gitPathKey(entry)) ? 0 : tracked.has(gitPathKey(entry)) ? 1 : 2;
   paths.sort(
@@ -403,11 +440,17 @@ async function prepareSnapshotIndex(
   return { paths, changed: paths.length > 0 };
 }
 
-function assertNoProvisionedTreePaths(tree: GitTreePath[], provisionedPaths: readonly string[]) {
+function assertNoProvisionedTreePaths(
+  tree: readonly (GitTreePath | GitIndexPath)[],
+  provisionedPaths: readonly string[],
+) {
   const provisioned = new Set(provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))));
   for (const entry of tree) {
     if (entry.mode === "160000") {
-      throw new Error("nested git repositories cannot be snapshotted losslessly");
+      throw new WorktreePreservationError(
+        "nested-repository",
+        "nested git repositories cannot be snapshotted losslessly",
+      );
     }
     for (let end = entry.path.length; end >= 0; end = entry.path.lastIndexOf(47, end - 1)) {
       const prefix = entry.path.subarray(0, end);
@@ -429,9 +472,7 @@ export async function snapshotWorktree(
     type: "git.temporary-directory",
     input: {},
   });
-  const snapshotRef = input.exactState
-    ? `${exactSnapshotPrefix}${input.worktreeId}`
-    : `refs/openclaw/snapshots/${input.worktreeId}`;
+
   const filemodeArgs = process.platform === "win32" ? [] : ["-c", "core.filemode=true"];
   const env: SnapshotIndexEnvironment = {
     GIT_INDEX_FILE: path.join(temporaryDirectory, "index"),
@@ -442,9 +483,19 @@ export async function snapshotWorktree(
   };
   const inventory = await collectSnapshotInventory(input);
   await assertCurrent();
-  const prepared = input.exactState
-    ? undefined
-    : await prepareSnapshotIndex(input, inventory, env, temporaryDirectory);
+  const clean = inventory.headPaths === undefined;
+  const snapshotRef = input.exactState
+    ? `${exactSnapshotPrefix}${input.worktreeId}`
+    : `refs/openclaw/snapshots/${clean ? "clean-v1/" : ""}${input.worktreeId}`;
+  const prepared =
+    input.exactState || (clean && input.provisionedPaths.length === 0)
+      ? undefined
+      : await prepareSnapshotIndex(
+          input,
+          { ...inventory, headPaths: inventory.headPaths ?? [] },
+          env,
+          temporaryDirectory,
+        );
   const exact = input.exactState
     ? await captureExactState({
         checkoutPath: input.checkoutPath,
@@ -495,33 +546,6 @@ export async function snapshotWorktree(
       },
     );
   }
-  const unchanged = prepared?.changed === false;
-  const tree = unchanged
-    ? await requireGit(input.checkoutPath, ["rev-parse", `${inventory.head}^{tree}`])
-    : await requireGit(input.checkoutPath, [...snapshotIndexArgs, "write-tree"], { env });
-  const treePaths = unchanged
-    ? inventory.headPaths
-    : parseGitTreePaths(await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]));
-  assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
-  // Cached trees can bypass write-tree's object checks even in a dirty snapshot.
-  // Verify before publication; buffer replies because the complete batch is already supplied.
-  const objects = await requireGitBuffer(
-    input.checkoutPath,
-    ["cat-file", "--buffer", "--batch-check=%(objectname) %(objecttype)"],
-    {
-      input: Buffer.from(
-        [...new Set(treePaths.filter((entry) => entry.mode !== "160000").map((entry) => entry.oid))]
-          .map((oid) => `${oid}\n`)
-          .join(""),
-      ),
-    },
-  );
-  const missingObject = /^([a-f0-9]{40,64}) missing$/mu.exec(objects.toString("ascii"));
-  if (missingObject) {
-    throw new Error(
-      `Worktree snapshot has missing blob ${missingObject[1]}; repair the repository before retrying cleanup. Checkout preserved.`,
-    );
-  }
   const assertHeadCurrent = async () => {
     const current = await requireGit(input.checkoutPath, [
       "rev-parse",
@@ -533,31 +557,63 @@ export async function snapshotWorktree(
     }
     await assertCurrent();
   };
-  await assertHeadCurrent();
-  const exactCommit = exact ? await writeExactStateCommit(input.checkoutPath, exact) : undefined;
-  if (exact) {
-    await verifyExactStateSnapshot({ ...input, expectedDigest: exact.digest });
+  let commit = inventory.head;
+  if (!clean) {
+    const unchanged = prepared?.changed === false;
+    const tree = unchanged
+      ? await requireGit(input.checkoutPath, ["rev-parse", `${inventory.head}^{tree}`])
+      : await requireGit(input.checkoutPath, [...snapshotIndexArgs, "write-tree"], { env });
+    const treePaths = unchanged
+      ? (inventory.headPaths ?? [])
+      : parseGitTreePaths(
+          await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]),
+        );
+    assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
+    const objects = await requireGitBuffer(
+      input.checkoutPath,
+      ["cat-file", "--buffer", "--batch-check=%(objectname) %(objecttype)"],
+      {
+        input: Buffer.from(
+          [
+            ...new Set(
+              treePaths.filter((entry) => entry.mode !== "160000").map((entry) => entry.oid),
+            ),
+          ]
+            .map((oid) => `${oid}\n`)
+            .join(""),
+        ),
+      },
+    );
+    const missingObject = /^([a-f0-9]{40,64}) missing$/mu.exec(objects.toString("ascii"));
+    if (missingObject) {
+      throw new Error(
+        `Worktree snapshot has missing blob ${missingObject[1]}; repair the repository before retrying cleanup. Checkout preserved.`,
+      );
+    }
+    await assertHeadCurrent();
+    const exactCommit = exact ? await writeExactStateCommit(input.checkoutPath, exact) : undefined;
+    if (exact) {
+      await verifyExactStateSnapshot({ ...input, expectedDigest: exact.digest });
+    }
+    commit = await requireGit(
+      input.checkoutPath,
+      [
+        ...filemodeArgs,
+        "commit-tree",
+        tree,
+        "-p",
+        inventory.head,
+        ...(exactCommit ? ["-p", exactCommit] : []),
+        "-m",
+        `OpenClaw worktree snapshot: ${input.reason}`,
+      ],
+      { env },
+    );
   }
-  const commit = await requireGit(
-    input.checkoutPath,
-    [
-      ...filemodeArgs,
-      "commit-tree",
-      tree,
-      "-p",
-      inventory.head,
-      ...(exactCommit ? ["-p", exactCommit] : []),
-      "-m",
-      `OpenClaw worktree snapshot: ${input.reason}`,
-    ],
-    { env },
-  );
   await assertHeadCurrent();
-  // Verify this checkout's HEAD inside publication, after shared-ref admission.
-  // A commit made while the queue waits must preserve the checkout for retry.
   await requireGit(input.checkoutPath, ["update-ref", "--stdin", "-z"], {
     input: Buffer.from(
-      `start\0verify HEAD\0${inventory.head}\0${input.exactState ? `verify refs/heads/${input.exactState.branch}\0${input.exactState.expected.branchHead}\0` : ""}update ${snapshotRef}\0${commit}\0\0prepare\0commit\0`,
+      `start\0verify HEAD\0${inventory.head}\0${input.exactState ? `verify refs/heads/${input.exactState.branch}\0${input.exactState.expected.branchHead}\0` : ""}update ${snapshotRef}\0${commit}\0\0${input.exactState ? "" : `delete refs/openclaw/snapshots/${clean ? "" : "clean-v1/"}${input.worktreeId}\0\0`}prepare\0commit\0`,
     ),
   });
   return { snapshotRef, provisionedState, ...(exact ? { exactStateDigest: exact.digest } : {}) };

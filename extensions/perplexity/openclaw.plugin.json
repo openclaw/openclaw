@@ -1,8 +1,7 @@
 {
   "id": "perplexity",
   "categories": [
-    "web",
-    "models"
+    "web"
   ],
   "activation": {
     "onStartup": false
@@ -85,6 +84,9 @@
   "providers": [
     "perplexity-decisions"
   ],
+  "providerNames": {
+    "perplexity-decisions": "Perplexity"
+  },
   "providerAuthChoices": [
     {
       "provider": "perplexity-decisions",

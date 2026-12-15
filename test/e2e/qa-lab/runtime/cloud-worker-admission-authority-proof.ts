@@ -35,7 +35,6 @@ import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
 const SCENARIO_ID = "cloud-worker-admission-authority";
 const VERDICT_FILE = `${SCENARIO_ID}-verdict.json`;
-// qa-channel per-peer routing for SENDER_ID; created first so inbound turns land in this worktree session.
 const SESSION_KEY = "agent:qa:direct:dm:cloud-admission-authority";
 const SENDER_ID = "cloud-admission-authority";
 const BASELINE_MARKER = "AUTH-PROBE-BASELINE";
@@ -105,7 +104,6 @@ function writeSse(response: ServerResponse, text: string, id: string) {
   response.end("data: [DONE]\n\n");
 }
 
-/** Mock OpenAI Responses provider; every request is retained so cases can count model I/O. */
 async function startProbeProvider() {
   const requests: string[] = [];
   const server = createServer((request, response) => {
@@ -175,7 +173,6 @@ async function runProof(options: ProducerOptions) {
     published = await createPublishedWireWorkspace(root);
     const gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       providerBaseUrl: `${provider.baseUrl}/v1`,
       providerMode: "mock-openai",
@@ -232,7 +229,6 @@ async function runProof(options: ProducerOptions) {
         : undefined,
     );
     const deviceId = node.identity.deviceId;
-    // Baseline follow-up work can keep the session busy briefly; dispatch refuses until it settles.
     await waitFor("worker dispatch", async () => {
       try {
         await gateway.call(
@@ -268,7 +264,6 @@ async function runProof(options: ProducerOptions) {
       );
 
     const waitTerminal = async (runId: string) => {
-      // A follow-up queued behind an earlier lane reports pending until it starts.
       return await waitFor(`terminal ${runId}`, async () => {
         const waited = await client.request<RunResult>(
           "agent.wait",
@@ -279,11 +274,6 @@ async function runProof(options: ProducerOptions) {
       });
     };
 
-    /**
-     * One turn through the real dispatch path. `chat` input is staged and admitted by the worker
-     * admission RPC; `channel` input is persisted by reply admission before dispatch, so the
-     * worker launcher receives an already-persisted recorder that carries its receipt.
-     */
     const runCase = async (
       name: string,
       input: "chat" | "channel",
@@ -300,16 +290,12 @@ async function runProof(options: ProducerOptions) {
         const params = JSON.parse(frame.paramsJSON ?? "{}") as { launchId?: string };
         const runId = /"runId":"([^"]+)"/u.exec(frame.paramsJSON ?? "")?.[1];
         launches.push({ runId, launchId: params.launchId });
-        // Shows which admission path the launcher took: already-persisted input carries its
-        // receipt into the launch; staged input is committed later by the worker admission RPC.
         userInTranscriptAtLaunch = (await history()).some((message) =>
           wireMessageText(message).includes(marker),
         );
         if (!revoke || !runId) {
           return;
         }
-        // The launch frame is on the node but not yet handled: revoke authority, wait for the
-        // Gateway's own cancel, then hand the stale launch to the real node handler.
         const cancelsBefore = commandCount(workerNode.frames.slice(framesBefore), CANCEL);
         await revoke(runId);
         await waitFor("Gateway worker cancel", () =>
@@ -352,7 +338,6 @@ async function runProof(options: ProducerOptions) {
         runId = launches[0].runId;
       }
       const waited = await waitTerminal(runId);
-      // Join the held launch and its real node handling before reading node facts.
       await workerNode.waitForInvokes();
       await workerNode.waitForWorkersIdle();
       onLaunch = undefined;
@@ -412,7 +397,6 @@ async function runProof(options: ProducerOptions) {
     });
     let reclaim: Promise<unknown> | undefined;
     const placementReclaimed = await runCase("reclaim", "chat", async () => {
-      // Reclaim closes the turn claim first; its response waits for this turn to settle.
       reclaim = client.request("sessions.reclaim", { key: SESSION_KEY });
     });
     const reclaimed = record(await reclaim, "sessions.reclaim");

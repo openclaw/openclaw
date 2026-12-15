@@ -1,7 +1,7 @@
 import type { Model } from "../../llm/types.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../../secrets/model-provider-header-policy.js";
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import type { RegistryProviderSources } from "./model-registry-sources.js";
 
 function sanitizeFallbackRequestHeaders(
@@ -30,7 +30,8 @@ export function applySanitizedFallbackRequestHeaders(params: {
   for (const model of params.models) {
     const fallbackProvider = params.fallbackProviders[model.provider];
     const fallbackModel = fallbackProvider?.models?.find(
-      (candidate) => candidate.id === model.id && modelTransportRoutesMatch(candidate, model),
+      (candidate) =>
+        candidate.id === model.id && modelTransportRoutesPhysicallyMatch(candidate, model),
     );
     if (!fallbackProvider || !fallbackModel) {
       continue;

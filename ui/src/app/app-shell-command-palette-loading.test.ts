@@ -6,6 +6,7 @@ import type { CommandPaletteElement } from "../components/command-palette-contra
 import { installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../test-helpers/storage.ts";
 import "../components/modal-dialog.tsx";
 import { CommandPaletteLoading } from "./app-shell-command-palette-loading-view.tsx";
 import { ShellCommandPaletteOwner } from "./app-shell-command-palette-loading.ts";
@@ -14,6 +15,7 @@ let restoreDialog: () => void;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  vi.stubGlobal("localStorage", createStorageMock());
   vi.useFakeTimers();
   restoreDialog = installDialogPolyfill();
   container = document.createElement("div");
@@ -26,6 +28,7 @@ afterEach(() => {
   restoreDialog();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const emptyActions = { request: () => {}, clear: () => {}, cancel: () => {}, pending: () => false };
@@ -296,7 +299,6 @@ describe("cold command palette input custody", () => {
           replacement.selectionEnd,
           replacement.selectionDirection,
         ]).toEqual([start, end, "backward"]);
-        // The removed Solid root cleans up after its replacement has mounted.
         await Promise.resolve();
       }
       expect(take()).toEqual({
@@ -324,7 +326,6 @@ describe("cold command palette input custody", () => {
     expect(accepted).not.toHaveBeenCalled();
     expect(state.waitingForComposition()).toBe(true);
     compose(input, true, "日本");
-    // Some engines emit the final input after compositionend.
     type(input, "日本");
     input.setSelectionRange(1, 2, "backward");
     expect(accepted).not.toHaveBeenCalled();
@@ -355,7 +356,6 @@ describe("cold command palette input custody", () => {
         disposeOwner();
       } else {
         state.clear();
-        // A late ref/input from the old render cannot resurrect custody.
         state.inputRef(undefined);
         state.captureInput();
         state.begin();

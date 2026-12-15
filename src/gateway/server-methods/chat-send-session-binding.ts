@@ -2,6 +2,7 @@ import type {
   InternalGetReplyOptions,
   ReplySessionBinding,
 } from "../../auto-reply/reply/get-reply.types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
@@ -18,8 +19,6 @@ import {
 import { bindSessionControllerEntryTarget } from "../../sessions/session-controller.state.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// Native initialization may create the SID after admission. Only the original
-// registration can adopt it; retained callbacks cannot bind a successor.
 export function bindChatSendPreparedSession(params: {
   runId: string;
   sessionKey: string;
@@ -28,7 +27,6 @@ export function bindChatSendPreparedSession(params: {
   admission: Pick<SessionEffectRef, "isActive">;
 }): (binding: ReplySessionBinding) => void {
   const { sourceRef } = params;
-  // The controller can adopt its new SID before this request context is rebound.
   let requestSessionId = getRpcSourceIdentity(sourceRef).sessionId;
   return (binding) => {
     const input = sourceRef.input;
@@ -81,6 +79,7 @@ export function createChatSendSessionInitialization(params: {
   sessionKey: string;
   agentId: string;
   needsCreationBinding: boolean;
+  bindOwnerSession?: (source: SessionEntry) => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -109,7 +108,12 @@ export function createChatSendSessionInitialization(params: {
             authorization.bindCreation?.(target, operation);
             return authorization.assertCurrent;
           },
-          onSessionCreated: authorization.recordCreatedSession,
+          onSessionCreated: (created) => {
+            authorization.recordCreatedSession?.(created);
+            if (created.agentId === target.agentId && created.sessionKey === target.sessionKey) {
+              params.bindOwnerSession?.(created.entry);
+            }
+          },
         }
       : {}),
   });

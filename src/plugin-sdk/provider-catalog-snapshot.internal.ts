@@ -17,7 +17,6 @@ export type ProviderCatalogSnapshot = ReadonlyMap<
   }
 >;
 
-/** Rebuilds public metadata from trusted seeds without retaining withdrawn upstream rows. */
 export function projectUpstreamProviderCatalogSnapshot(params: {
   providerId: string;
   provider: UpstreamProviderCatalog;
@@ -43,7 +42,6 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
     const decorated = params.decorateModel ? params.decorateModel(projected) : projected;
     // SAFETY: Normalization preserves the projector's validated transport and model shape.
     const model = normalizeModelCompat(decorated) as ProjectedUpstreamProviderCatalogModel;
-    // Replace lifecycle with the same accepted row; rejected metadata leaves its seed untouched.
     snapshot.set(model.id.toLowerCase(), {
       model,
       ...(upstreamModel.status === "deprecated" ? { status: "deprecated" } : {}),
@@ -52,7 +50,6 @@ export function projectUpstreamProviderCatalogSnapshot(params: {
   return snapshot;
 }
 
-/** Intersects advertised ids with active trusted metadata, retaining endpoint order. */
 export function projectProviderCatalogSnapshotRows(
   rows: readonly unknown[],
   snapshot: ProviderCatalogSnapshot,
@@ -68,13 +65,9 @@ export function projectProviderCatalogSnapshotRows(
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
       const chat = readLiveModelChatCapability(row);
+      const { chatEvidence: _guess, ...inference } = entry.model.inference ?? {};
       models.push(
-        chat === undefined
-          ? entry.model
-          : {
-              ...entry.model,
-              inference: { ...entry.model.inference, chat },
-            },
+        chat === undefined ? entry.model : { ...entry.model, inference: { ...inference, chat } },
       );
     }
   }

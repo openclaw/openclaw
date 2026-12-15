@@ -8,6 +8,7 @@ import {
   resolveOpenClawCompileCacheDirectory,
   resolveOpenClawCompileCacheRespawnEnv,
 } from "../node-compile-cache.mjs";
+import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { isForegroundGatewayRunArgv } from "./cli/gateway-run-argv.js";
@@ -31,9 +32,11 @@ const isMain = isMainModule({
 if (isMain) {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
 }
-const handledAdmission =
-  isMain && (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv)));
 const packageRootUrl = new URL("../", import.meta.url);
+const handledAdmission =
+  isMain &&
+  ((await forwardToReleaseLauncher(packageRootUrl)) ||
+    (await tryRunUpdateAdmissionBeforeStartup(resolveCliArgvInvocation(process.argv))));
 if (
   !handledAdmission &&
   !existsSync(new URL("entry.ts", import.meta.url)) &&
@@ -62,8 +65,6 @@ type LegacyCliDeps = {
 
 type LibraryExports = typeof import("./library.js");
 
-// These bindings are populated only for library consumers. The CLI entry stays
-// on the lean path and must not read them while running as main.
 export let applyTemplate: LibraryExports["applyTemplate"];
 export let createDefaultDeps: LibraryExports["createDefaultDeps"];
 export let deriveSessionKey: LibraryExports["deriveSessionKey"];
@@ -93,7 +94,6 @@ async function loadLegacyCliDeps(argv: string[]): Promise<LegacyCliDeps> {
   return { runCli };
 }
 
-// Legacy executable bridge, also exported for callers that retain their own process lifecycle.
 export async function runLegacyCliEntry(
   argv: string[] = process.argv,
   deps?: LegacyCliDeps,
@@ -152,7 +152,6 @@ if (compileCacheRespawnEnv) {
   const { command, args } = resolveOpenClawCliInvocation({
     entryPath: fileURLToPath(import.meta.url),
   });
-  // External supervisors require the serving Gateway to retain its listener PID.
   if (process.platform !== "win32" && process.execve && isForegroundGatewayRunArgv(process.argv)) {
     process.execve(command, [command, ...args], compileCacheRespawnEnv);
   }
@@ -170,7 +169,12 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
     foregroundGateway: isForegroundGatewayRunArgv(process.argv),
   });
   const [
-    { formatCliFailureLines, formatCliJsonFailure, handleCliUncaughtException, isExpectedCliError },
+    {
+      formatCliFailureLines,
+      formatCliJsonFailure,
+      installCliUncaughtExceptionHandler,
+      isExpectedCliError,
+    },
     { isJsonOutputModeActive },
     { runCliWithExitFinalization },
     { withCliProcessScope },
@@ -187,18 +191,14 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
 
   const { defaultRuntime, restoreRuntimeTerminalState } = await import("./runtime.js");
 
-  // Global error handlers to prevent silent crashes from unhandled rejections/exceptions.
   installUnhandledRejectionHandler();
 
-  process.on("uncaughtException", (error) => {
-    handleCliUncaughtException(error);
-  });
+  installCliUncaughtExceptionHandler();
 
   void runCliWithExitFinalization({
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {
-          // Finalizers and process-exit hooks can still emit diagnostics after runCli settles.
           retainConsoleRoutingUntilProcessExit: true,
         }),
       ),

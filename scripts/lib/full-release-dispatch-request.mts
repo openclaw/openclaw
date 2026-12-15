@@ -1,5 +1,3 @@
-// Retained request and its admission transition share one atomic owner. The CLI
-// supplies its selected GitHub transport; only that CLI initiates dispatch.
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -42,11 +40,8 @@ type QualificationDispatchClient = {
   readApi: (endpoint: string, fields?: string[]) => string;
   postApi: (args: string[]) => string;
   httpStatus: (response: string) => number;
-  // Throws unless the observed main tip is trusted admission tooling that
-  // descends from the previously selected P.
-  verifyMainAdvance?: (previousSha: string, currentSha: string) => void;
+  verifyMainAdvance?: (previousSha: string, currentSha: string, preflightFirst: boolean) => void;
 };
-// Bounded re-reads absorb ordinary main merges between P selection and the POST.
 const MAX_ADMISSION_MAIN_ADVANCES = 3;
 function stringValue(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -110,14 +105,17 @@ export function dispatchInputsDigest(inputs: DispatchInputs): string {
 }
 
 export function formatDispatchSelection(
-  request: Pick<DispatchRequest, "targetSha" | "workflowSha" | "inputs" | "effectiveSoak">,
+  request: Pick<
+    DispatchRequest,
+    "targetSha" | "workflowSha" | "inputs" | "effectiveSoak" | "trustedWorkflowRef"
+  >,
 ): string {
   const { inputs } = request;
   const selection = `Frozen validation selection: candidate=${request.targetSha} tooling=${request.workflowSha} release_profile=${inputs.release_profile} rerun_group=${inputs.rerun_group} soak=${request.effectiveSoak}`;
-  if (request.targetSha === request.workflowSha) {
+  if (request.targetSha === request.workflowSha || request.trustedWorkflowRef === "candidate") {
     return selection;
   }
-  return `${selection}\nWARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use matching candidate and tooling SHAs (Q=C) for candidate qualification.`;
+  return `${selection}\nWARNING: Cross-revision runs cannot produce candidate-sealed child receipts. Release verification may fail even when workloads succeed. Use the admitted candidate route for publication qualification, with Q=C by default or an explicit reviewed Q.`;
 }
 
 function validateDispatchRecord(value: unknown): asserts value is DispatchRecord {
@@ -171,9 +169,7 @@ function validateDispatchRecord(value: unknown): asserts value is DispatchRecord
       /^[0-9]{4}\.[0-9]+\.[0-9]+(?:-.+)?$/u.test(request.targetVersion) &&
       typeof request.targetContextRef === "string" &&
       typeof request.trustedWorkflowRef === "string" &&
-      ((value.kind === CANDIDATE_REQUEST_KIND &&
-        request.trustedWorkflowRef === "candidate" &&
-        request.targetSha === request.workflowSha) ||
+      ((value.kind === CANDIDATE_REQUEST_KIND && request.trustedWorkflowRef === "candidate") ||
         request.trustedWorkflowRef === "main" ||
         TRUSTED_WORKFLOW_TAG_PATTERN.test(request.trustedWorkflowRef)) &&
       typeof request.workflowRef === "string" &&
@@ -249,8 +245,8 @@ function validateDispatchRecord(value: unknown): asserts value is DispatchRecord
   }
   if (value.kind === CANDIDATE_REQUEST_KIND) {
     requireDispatch(
-      request.trustedWorkflowRef === "candidate" && request.workflowSha === request.targetSha,
-      "Candidate request cannot change its qualification mode or C=Q identity",
+      request.trustedWorkflowRef === "candidate",
+      "Candidate request cannot change its admitted qualification mode",
     );
     const admission = value.admission;
     const admissionKeys = [
@@ -398,7 +394,6 @@ export function retainDispatchRecord(
       );
       renameSync(temporary, path);
     } else {
-      // A fully written exclusive claim prevents a second caller from issuing the POST.
       linkSync(temporary, path);
       unlinkSync(temporary);
     }
@@ -529,10 +524,6 @@ export async function qualifyAdmission(
   let admission = record.admission;
   requireDispatch(admission, "Candidate admission is missing");
   if (admission.phase === "prepared") {
-    // P's mutable dispatch selector is checked immediately before the one POST.
-    // If it moves in the API window, the observed run SHA refuses adoption.
-    // Before any POST, a moved main may only advance P to a verified descendant;
-    // protected tags never move.
     const refPath =
       admission.workflowRef === "main" ? "heads/main" : "tags/" + admission.workflowRef;
     let workflowSha = admission.workflowSha;
@@ -557,7 +548,12 @@ export async function qualifyAdmission(
         "Admission tooling ref moved before dispatch",
       );
       try {
-        client.verifyMainAdvance(workflowSha, currentSha);
+        client.verifyMainAdvance(
+          workflowSha,
+          currentSha,
+          decodePublicationDispatchEnvelope(record.request.inputs.trusted_workflow_json).laneInputs
+            ?.preflight_first === "true",
+        );
       } catch (error) {
         throw new Error(
           "Admission tooling ref moved before dispatch: " +
@@ -607,9 +603,7 @@ export async function qualifyAdmission(
       let status = 0;
       try {
         status = client.httpStatus(response);
-      } catch {
-        /* uncertain response is observation-only */
-      }
+      } catch {}
       if ([400, 401, 403, 404, 422].includes(status)) {
         record = { ...record, admission: { ...admission, phase: "rejected" } };
         retain(record);
@@ -624,7 +618,6 @@ export async function qualifyAdmission(
     const observed = observeQualificationAdmission(record, client);
     if (observed) {
       if (admission.phase === "observed") {
-        // Reauthenticate without repacking the already frozen workflow input bytes.
         return { record, authenticated: observed.authenticated };
       }
       const envelope = decodePublicationDispatchEnvelope(

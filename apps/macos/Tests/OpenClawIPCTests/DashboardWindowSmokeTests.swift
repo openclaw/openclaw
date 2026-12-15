@@ -71,6 +71,25 @@ private final class DashboardWindowGestureSpy: NSWindow {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardWindowSmokeTests {
+    @Test func `dashboard pane preserves the frame assigned by a docked inspector`() {
+        let webView = NSView()
+        let pane = BrowserProfileImportBannerView.makeDashboardPane(webView: webView)
+        pane.setFrameSize(NSSize(width: 1000, height: 700))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == pane.bounds)
+
+        // WebKit changes the inspected view's frame when it docks at the bottom.
+        let dockedFrame = NSRect(x: 0, y: 230, width: 1000, height: 470)
+        webView.frame = dockedFrame
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == dockedFrame)
+
+        pane.setFrameSize(NSSize(width: 950, height: 650))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == NSRect(x: 0, y: 230, width: 950, height: 420))
+    }
+
     @Test func `dashboard frame routes single click to drag and double click to zoom`() throws {
         let window = DashboardWindowGestureSpy(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -303,7 +322,7 @@ struct DashboardWindowSmokeTests {
 
         // A terminal failure drops moment-bound intent instead of replaying it
         // after a later recovery reload.
-        controller.showFailure(title: "Dashboard unavailable", message: "offline")
+        controller.showFailure(title: "OpenClaw unavailable", message: "offline")
         #expect(controller._testPendingNativeCommands.isEmpty)
     }
 
@@ -806,7 +825,7 @@ extension DashboardWindowSmokeTests {
             message: "Delete 1 session?",
             host: "127.0.0.1")
 
-        #expect(alert.messageText == "OpenClaw Dashboard")
+        #expect(alert.messageText == "OpenClaw")
         #expect(alert.informativeText.contains("127.0.0.1 is asking:"))
         #expect(alert.informativeText.contains("Delete 1 session?"))
         #expect(alert.buttons.map(\.title) == ["OK", "Cancel"])
@@ -829,7 +848,7 @@ extension DashboardWindowSmokeTests {
             requestBrowserProfileImportOffer: { _ in false })
         defer { controller.closeDashboard() }
         controller.showFailure(
-            title: "Dashboard unavailable",
+            title: "OpenClaw unavailable",
             message: "Remote control tunnel failed",
             detail: "Reset the remote tunnel and try again.")
         #expect(controller.window?.isVisible == true)

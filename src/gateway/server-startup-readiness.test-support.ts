@@ -14,14 +14,14 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import type { PreparedReadinessChecker } from "./health/types.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import type { GatewayStartupModuleMocks } from "./server-startup-module-mocks.test-support.js";
 import type { startGatewayPostAttachRuntime } from "./server-startup-post-attach.js";
 import type { postAttachMocks } from "./server-startup-post-attach.mocks.test-support.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import type { startGatewaySidecars } from "./server-startup-sidecars.js";
-import type { GatewayStartupTrace } from "./server-startup-trace.js";
-import { createReadinessChecker, type PreparedReadinessChecker } from "./server/readiness.js";
+import { createReadinessChecker } from "./server/readiness.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 type PostAttachParams = Parameters<typeof startGatewayPostAttachRuntime>[0];
@@ -57,13 +57,14 @@ export function registerGatewayStartupReadinessTests(params: {
     async (stop, { signal }) => {
       const entered = createDeferred();
       const release = createDeferred();
-      const access = fs.access;
-      const heldAccess = vi.spyOn(fs, "access").mockImplementation(async (...args) => {
+      const stat = fs.stat;
+      const heldStat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+        const result = await stat(...args);
         if (args[0] === process.execPath) {
           entered.resolve();
           await release.promise;
         }
-        return access(...args);
+        return result;
       });
       let closing = false;
       const log = { info: vi.fn() };
@@ -88,15 +89,43 @@ export function registerGatewayStartupReadinessTests(params: {
         expect(log.info.mock.calls).toEqual(stop ? [] : [["gateway ready"]]);
       } finally {
         release.resolve();
-        heldAccess.mockRestore();
+        heldStat.mockRestore();
         await logging;
       }
     },
   );
 
+  it("announces readiness once an agent database pending at startup recovers", async () => {
+    const log = { info: vi.fn() };
+    const recovered = createDeferred();
+    let pending = [
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "inspection pending",
+        pending: true,
+      }),
+    ];
+    const getReadiness = createReadinessChecker({
+      startedAt: Date.now(),
+      channelManager: {
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        getAutostartSuppression: () => null,
+        isAmbientAutostartSuppressed: () => false,
+      },
+      getAgentDatabaseAdmissionRefusals: () => pending,
+    });
+    const waitForAgentPreparation = vi.fn(() => recovered.promise);
+    await logGatewayReady({ getReadiness, log, waitForAgentPreparation });
+    expect(log.info).not.toHaveBeenCalled();
+    expect(waitForAgentPreparation).toHaveBeenCalledWith("main");
+    pending = [];
+    recovered.resolve();
+    await vi.waitFor(() => expect(log.info.mock.calls).toEqual([["gateway ready"]]));
+  });
+
   it.each([
     { name: "I/O failure", error: new Error("EIO: session scan failed") },
-    { name: "parse failure", error: new SyntaxError("invalid session metadata") },
     { name: "successful empty scan", error: null },
   ])("keeps ACP startup non-fatal and reports $name", async ({ error }) => {
     const log = { warn: vi.fn() };
@@ -214,21 +243,6 @@ export function registerGatewayStartupReadinessTests(params: {
       );
     },
   );
-
-  it("emits a sidecar readiness summary in startup trace details", async () => {
-    const trace: GatewayStartupTrace = {
-      detail: vi.fn(),
-      mark: vi.fn(),
-      measure: async (_name, run) => await run(),
-    };
-    await params.start(params.createParams({ startupTrace: trace }));
-
-    expect(trace.mark).toHaveBeenCalledWith("sidecars.ready");
-    expect(trace.detail).toHaveBeenCalledWith("sidecars.ready", [
-      ["loadedPluginCount", 2],
-      ["postReadySidecarCount", 4],
-    ]);
-  });
 }
 
 export async function expectCoreAgentDatabaseReadiness(

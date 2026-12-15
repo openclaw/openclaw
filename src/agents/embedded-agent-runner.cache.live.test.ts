@@ -1,4 +1,3 @@
-// Live cache-behavior checks for embedded-agent direct provider runs.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -60,7 +59,6 @@ const LIVE_TEST_PNG_URL = new URL(
 type CacheRun = {
   hitRate: number;
   suffix: string;
-  text: string;
   usage: AssistantMessage["usage"];
 };
 type CacheTraceEvent = {
@@ -101,8 +99,6 @@ function makeUserHistoryTurn(content: UserContent): Message {
 }
 
 function makeImageUserTurn(text: string): Message {
-  // Image cache tests use a small repo fixture so payload bytes are stable across
-  // runs and do not require external downloads.
   if (!liveTestPngBase64) {
     throw new Error("live test PNG not loaded");
   }
@@ -129,8 +125,6 @@ function buildRunnerSessionPaths(sessionId: string) {
 }
 
 async function readCacheTraceEvents(sessionId: string): Promise<CacheTraceEvent[]> {
-  // Trace events are JSONL so live assertions can inspect cache state transitions
-  // after the provider call completes.
   if (!liveCacheTraceFile) {
     throw new Error("live cache trace file not initialized");
   }
@@ -204,7 +198,6 @@ async function runEmbeddedCacheProbe(params: {
       transport: params.transport,
     });
   using _ = useLiveTestRuntimeConfig(config);
-  // Full-runner probes own a real admission through settlement, just like production callers.
   const preparedRunAdmission = prepareSystemAgentRunAdmission(config, runId, "main", "live-cache");
   const recorder = createUserTurnTranscriptRecorder({
     target: {
@@ -268,7 +261,6 @@ async function runEmbeddedCacheProbe(params: {
     const usage = normalizeLiveUsage(result.meta.agentMeta?.usage);
     return {
       suffix: params.suffix,
-      text,
       usage,
       hitRate: computeCacheHitRate(usage),
     };
@@ -325,7 +317,6 @@ async function compactLiveCacheSession(params: {
         agentDir: sessionPaths.agentDir,
         apiKey: params.apiKey,
         cacheRetention: params.cacheRetention,
-        compactionModel: "live-compaction",
         model: params.model,
         modelAlias: "live-compaction",
       }),
@@ -425,7 +416,6 @@ function cacheRunFromResponse(response: AssistantMessage, suffix: string): Cache
   expect(text.toLowerCase()).toContain(suffix.toLowerCase());
   return {
     suffix,
-    text,
     usage: response.usage,
     hitRate: computeCacheHitRate(response.usage),
   };
@@ -522,19 +512,15 @@ async function runImageCacheProbe(params: DirectCacheProbeParams): Promise<Cache
 
 describeCacheLive("embedded agent runner prompt caching (live)", () => {
   beforeAll(async () => {
-    // Live runs build the real plugin runtime on a shared, often busy host; the
-    // default 120 s publication budget is sized for CI, not for this proof.
     await import("./prepared-model-runtime.js");
     (
       (globalThis as Record<PropertyKey, unknown>)[
         Symbol.for("openclaw.preparedModelRuntimeTestApi")
       ] as { setModelRuntimeBuildTimeoutMsForTest(timeoutMs: number): void }
     ).setModelRuntimeBuildTimeoutMsForTest(10 * 60_000);
-    // Database disposal must use the registered path even when the temporary root is a symlink.
     const rootDir = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-cache-")),
     );
-    // Auth/catalog and transcript state share this database and must agree on its agent owner.
     const agentDir = path.join(rootDir, "agents", "main", "agent");
     liveRunnerPaths = {
       rootDir,
@@ -1099,8 +1085,6 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
         const sessionId = `${ANTHROPIC_SESSION_ID}-compaction`;
         const { workspaceDir } = buildRunnerSessionPaths(sessionId);
         await fs.mkdir(workspaceDir, { recursive: true });
-        // Extra system context sits after the cache boundary. Workspace context must
-        // make the marked prefix exceed Haiku 4.5's 4,096-token cache minimum.
         await fs.writeFile(
           path.join(workspaceDir, "AGENTS.md"),
           buildStableCachePrefix("anthropic-compaction", 96),
@@ -1149,8 +1133,6 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
         );
 
         expect(followup.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        // Only previously written prefixes can hit; compacted history must be written again.
-        // Compare the marked stable prefix and policy, not the whole prompt's cache-hit fraction.
         const cacheEvents = await readCacheTraceEvents(sessionId);
         const cacheRunIds = ["compact-prime-a", "compact-prime-b", "compact-hit"].map(
           (suffix) => `${sessionId}-${suffix}-default`,
@@ -1259,4 +1241,3 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

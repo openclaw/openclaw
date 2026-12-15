@@ -1,6 +1,3 @@
-// Targeted same-service UX/resource proof. Production source/builds remain untouched.
-// Reuses the existing native512 workload and Gateway/pairing/cleanup/resource owners.
-// Required: --comparison-plan <json> --candidate <path> --candidate-source <commit> --candidate-tree <tree> --output <path>.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,6 +13,7 @@ import { parseArgs } from "node:util";
 import { registerSealedRuntimeProcessEntrypoints } from "../../src/infra/runtime-process-url.ts";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.ts";
 import { prepareGatewayMatrixProcessOwner } from "../lib/code-mode-matrix-process-owner.ts";
+import { verifyInlineCommandBuilds } from "./inline-command-build-verification.mjs";
 import { installSameServiceBrowserProbe } from "./inline-command-same-service-browser-probe.mjs";
 import { createSameServiceNativeProvider } from "./inline-command-same-service-native-provider.mjs";
 
@@ -103,68 +101,8 @@ assert(
   executionSeconds >= cells.length * (minimumCellSeconds + postActiveIdleSeconds + 60) + 120,
   "Execution bound must include selected cell cycles, recovery and startup/settlement runway",
 );
-for (const cell of cells) {
-  cell.commit = execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: cell.cwd,
-    encoding: "utf8",
-  }).trim();
-  const html = await readFile(path.join(cell.cwd, "dist/control-ui/index.html"));
-  cell.indexSha256 = sha(html);
-  cell.runtimeBuild = JSON.parse(
-    await readFile(path.join(cell.cwd, "dist/build-info.json"), "utf8"),
-  );
-  cell.runtimeEntrySha256 = sha(await readFile(path.join(cell.cwd, "dist/index.js")));
-  cell.sourceCommit = cell.source;
-  assert.equal(cell.commit, cell.sourceCommit, "checkout must match the selected exact source");
-  cell.liveOutputExpected = cell.inline;
-  cell.tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
-    cwd: cell.cwd,
-    encoding: "utf8",
-  }).trim();
-  assert.equal(cell.tree, comparisonPlan.cells.find((entry) => entry.label === cell.label).tree);
-  if (cell.role === "candidate") {
-    assert.equal(
-      cell.tree,
-      values["candidate-tree"],
-      "candidate transport tree must equal reviewed source tree",
-    );
-  }
-  assert.equal(
-    cell.runtimeBuild.commit,
-    cell.sourceCommit,
-    "Gateway runtime must identify selected original source",
-  );
-  cell.build = JSON.parse(
-    html.toString().match(/globalThis\.OPENCLAW_CONTROL_UI_BUILD_INFO=(\{.*?\});<\/script>/su)[1],
-  );
-  assert.equal(
-    cell.build.commit,
-    cell.sourceCommit,
-    "UI build must identify selected original source",
-  );
-  const require = createRequire(path.join(cell.cwd, "extensions/codex/package.json"));
-  const codexPackage = require.resolve("@openai/codex/package.json");
-  cell.codexVersion = JSON.parse(await readFile(codexPackage, "utf8")).version;
-  assert.equal(cell.codexVersion, "0.164.0", "all revisions must use the pinned native binary");
-  cell.launcher = path.join(path.dirname(codexPackage), "bin/codex.js");
-  cell.launcherSha256 = sha(await readFile(cell.launcher));
-  assert.equal(process.arch, "x64", "This workload pins the Linux x64 native package");
-  const nativeRequire = createRequire(codexPackage);
-  cell.binary = path.join(
-    path.dirname(nativeRequire.resolve("@openai/codex-linux-x64/package.json")),
-    "vendor/x86_64-unknown-linux-musl/bin/codex",
-  );
-  cell.binarySha256 = sha(await readFile(cell.binary));
-  cell.nativeVersion = execFileSync(cell.launcher, ["--version"], { encoding: "utf8" }).trim();
-  assert(cell.nativeVersion.includes(cell.codexVersion));
-}
-for (const cell of cells) {
-  assert.equal(cell.launcherSha256, cells[0].launcherSha256);
-  assert.equal(cell.binarySha256, cells[0].binarySha256);
-}
+await verifyInlineCommandBuilds(cells, comparisonPlan, values["candidate-tree"]);
 
-// The source-loaded driver needs the built kernel owner, shared across all cells.
-// Loading the owner through tsx would invalidate its exclusive child-wait contract.
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
   await prepareGatewayMatrixProcessOwner(path.resolve(values.candidate), root),
@@ -203,6 +141,7 @@ const toolingFiles = [
   "../../src/infra/runtime-process-url.ts",
   "../lib/code-mode-matrix-process-owner.ts",
   "inline-command-opt-in-analysis.mjs",
+  "inline-command-build-verification.mjs",
 ];
 const toolingHashes = Object.fromEntries(
   await Promise.all(
@@ -253,8 +192,6 @@ try {
   };
   const readGatewayTree = (rootPid, commandPid, browserPid) => {
     assert(Number.isInteger(rootPid) && rootPid > 0, "Gateway custody root is required");
-    // Existing proof needs live native-process RSS as well as the Gateway isolate.
-    // PIDs/parentage only: never capture unrelated command lines or environments.
     const children = new Map();
     for (const line of execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" })
       .trim()
@@ -295,7 +232,6 @@ try {
         }
       }
     }
-    // One inventory covers custody/browser helpers while retaining command-only attribution.
     return {
       commandTree: selected.filter((entry) => commandPids.has(entry.pid)),
       custodyTree: selected.filter((entry) => custodyPids.has(entry.pid)),
@@ -696,7 +632,6 @@ try {
             await page.evaluate((index) => window.sameServiceProbe.begin(index), turn);
             await pane.getByRole("button", { name: "Send message", exact: true }).click();
             await waitForFile(path.join(turnDir, "producer-ready"));
-            // A typed draft hides Stop; establish running state before composing.
             await stop.waitFor({ state: "visible" });
             if (cell.inline) {
               await pane
@@ -730,7 +665,6 @@ try {
             for (let checkpoint = 0; checkpoint < 16; checkpoint++) {
               await delay(Math.max(0, warmStart + checkpoint * 640 - performance.now()));
               const action = { checkpoint, atMs: performance.now() };
-              // Keep the in-progress action if an awaited outcome fails.
               receipt.actions.push(action);
               if ([6, 8, 10].includes(checkpoint) && releasedReaderAnchor !== undefined) {
                 const currentTop = await thread.evaluate((element) => element.scrollTop);
@@ -752,7 +686,6 @@ try {
                 await page.mouse.wheel(0, deltaY);
                 action.wheel = { before, deltaY, box };
               }
-              // Hover/wheel must not steal keyboard focus from this same composer.
               if (checkpoint === 12) {
                 await page.keyboard.press("Shift+ArrowLeft");
                 action.selectionBefore = await composer.evaluate((element) => ({
@@ -810,7 +743,6 @@ try {
                 action.wheel.hadRoom =
                   deltaY < 0 ? before.top >= 24 : before.max - before.top >= 24;
                 if (action.wheel.hadRoom) {
-                  // Produced position, not wheel dispatch acknowledgement. Animation may finish after two frames.
                   await page.waitForFunction(
                     ({ deltaY: requestedDeltaY, top }) => {
                       const target = document.querySelector(
@@ -1109,7 +1041,6 @@ try {
           await writeFile(path.join(cellDir, "completion.json"), JSON.stringify(summary, null, 2));
           await json("cells.json", summaries);
         } catch (error) {
-          // Failed gestures need the same trusted-event evidence as completed turns.
           const observation =
             page && !page.isClosed()
               ? await page
@@ -1187,8 +1118,6 @@ try {
         );
       })
       .catch(async (error) => {
-        // A failing historical control must not hide current-candidate evidence.
-        // Continue only after the existing owner settled every cleanup phase.
         if (
           settlementPhases.length !== 7 ||
           settlementPhases.some((phase) => phase.status !== "settled")

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -13,21 +14,33 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
-import { readSessionForkTurn } from "../session-fork-run.js";
+import {
+  readCacheTtlCheckpoint,
+  type CacheTtlCheckpoint,
+} from "../embedded-agent-runner/cache-ttl-checkpoint.js";
+import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
+import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
+
+const runEmbeddedAgent = vi.hoisted(() =>
+  vi.fn<typeof import("../embedded-agent.js").runEmbeddedAgent>(),
+);
+// mock-isolation: run the real fork preparation without sending a provider request.
+vi.mock("../embedded-agent.js", () => ({ runEmbeddedAgent }));
 
 async function withHistory(
   label: string,
   run: (fixture: {
     scope: SessionTranscriptRuntimeTarget;
     source: SessionManager;
+    workspaceDir: string;
     verifyRead: (read: () => void | Promise<void>) => Promise<void>;
   }) => Promise<void>,
 ) {
-  await withSessionState(label, async ({ scope }) => {
+  await withSessionState(label, async ({ scope, state }) => {
     const source = SessionManager.open(scope);
     const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
     const snapshot = () =>
@@ -38,6 +51,7 @@ async function withHistory(
     await run({
       scope,
       source,
+      workspaceDir: state.workspaceDir,
       verifyRead: async (read) => {
         const before = snapshot();
         try {
@@ -213,9 +227,7 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
   try {
     nativeJson.prepare("SELECT jsonb_extract('{}', '$')").get();
     supportsBinaryJson = true;
-  } catch {
-    // The supported SQLite 3.44 line exercises the text fallback below.
-  }
+  } catch {}
   try {
     await withHistory("context-navigation-copies", async ({ scope, source, verifyRead }) => {
       const marker = "omitted-message-object:";
@@ -224,7 +236,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
       const expected = source.buildSessionContext().messages.slice(-1);
       const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
       const payload = transcriptEventJsonSql(database.db).compile(getNodeSqliteKysely(database.db));
-      // Exercise native identity projection on both JSONB and SQLite 3.44.
       expect(
         database.db
           .prepare(`UPDATE transcript_events SET event_json = ${payload.sql},
@@ -235,7 +246,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
           .run(scope.sessionId, scope.sessionId, omittedId).changes,
       ).toBe(1);
       let messageObjectCopies = 0;
-      // Preserve SQLite extraction while observing whole-message text intermediates.
       requireNativeSqliteDatabase(database.db).function(
         "json_extract",
         { deterministic: true },
@@ -599,7 +609,6 @@ it.each(["sync", "async"])(
               ? await SessionManager.openModelContextAsync(scope, options)
               : SessionManager.openModelContext(scope, options);
           if (mode === "sync") {
-            // One decode to size the omission, then one to hydrate the selected result.
             expect(decompress).toHaveBeenCalledTimes(2);
           }
         } finally {
@@ -776,3 +785,94 @@ it.each([false, true])(
     );
   },
 );
+
+it("shows a fork a still-running tool call as pending without writing the source", async () => {
+  await withHistory("fork-running-tool", async ({ source, workspaceDir, verifyRead }) => {
+    await source.appendMessageAsync(makeUserMessage("Run the probe", 1));
+    await source.appendMessageAsync(
+      makeAgentAssistantMessage({
+        content: [toolCall("done"), toolCall("running")],
+        stopReason: "toolUse",
+      }),
+    );
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      toolResult("done-output", "done", 1),
+    );
+    assert(anchor);
+    await verifyRead(async () => {
+      let messages: ReturnType<SessionManager["buildSessionContext"]>["messages"] = [];
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        messages = sessionManager.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review the probe results",
+          tools: [],
+          runId: "pending-tool-fork",
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      const results = messages.filter((message) => message.role === "toolResult");
+      expect(results).toMatchObject([
+        { toolCallId: "done", content: [{ text: "done-output" }] },
+        {
+          toolCallId: "running",
+          isError: false,
+          content: [{ text: "This tool call is still running. Its result is not available yet." }],
+        },
+      ]);
+    });
+  });
+});
+
+it("gives a fork the session's tool-result projection checkpoint", async () => {
+  await withHistory("fork-cache-ttl-checkpoint", async ({ source, workspaceDir }) => {
+    await source.appendMessageAsync(makeUserMessage("Read the file", 1));
+    appendCalls(source, "sent");
+    appendResult(source, "sent");
+    const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
+    await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+      prunedToolResults: [],
+      ambiguousToolResultBaseKeys: [],
+      frozenToolResults: [frozen],
+    });
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+    );
+    assert(anchor);
+    let checkpoint: CacheTtlCheckpoint | undefined;
+    runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+      assert(sessionManager);
+      checkpoint = readCacheTtlCheckpoint(
+        sessionManager[sessionManagerReadToolResultProjectionEntries](),
+      );
+      return { meta: { durationMs: 1 } };
+    });
+    const outcome = await runSessionFork(
+      {
+        config: {},
+        source: anchor,
+        prompt: "Review",
+        tools: [],
+        runId: "checkpoint-fork",
+        owner: "core:test",
+        model: { provider: "openai", model: "gpt-test" },
+        workspaceDir,
+        timeoutMs: 1_000,
+      },
+      async (result) => result,
+    );
+    expect(outcome).toMatchObject({ ok: true });
+    expect(checkpoint?.snapshot.frozenToolResults).toEqual([frozen]);
+  });
+});

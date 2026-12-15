@@ -25,7 +25,6 @@ import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { claimAgentSessionWriter } from "./session-bootstrap.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture } = await vi.hoisted(
   async () => await import("./attempt-execution-phase.test-support.js"),
 );
@@ -60,7 +59,6 @@ describe("embedded native provider authority", () => {
         },
         providerRuntimeHandle,
       );
-      // Resolve the native SDK from its owning plugin, not the core package.
       const sdk: {
         BedrockRuntimeClient: {
           prototype: {
@@ -141,6 +139,7 @@ describe("embedded native provider authority", () => {
             getProviderRuntimeHandle: () => providerRuntimeHandle,
             sandboxSessionKey: key,
             codeModeControlsEnabled: false,
+            preparedRequesterPolicy: undefined,
             providerPromptState: { state: {}, effectiveContextTokenBudget: 32_768 },
           });
           const payloadEntered = createDeferred();

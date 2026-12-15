@@ -1,8 +1,6 @@
 import Foundation
 import Security
 
-/// The keys an app holds as an owner device: D signs, W is its owner peer key, and W_node is the
-/// only key its node worker ever sees. D and W never leave the app process.
 public struct OpenClawIDOwnerDeviceKeys: Sendable {
     public let device: OpenClawIDNodeIdentity
     public let peer: OpenClawIDNodeIdentity
@@ -15,32 +13,22 @@ public struct OpenClawIDOwnerDeviceKeys: Sendable {
     }
 }
 
-/// Why an owner enrollment ended without admission. Never carries remote text or key material.
 public enum OpenClawIDOwnerEnrollmentError: Error, Sendable, Equatable {
-    /// The approving device declined or aborted.
     case denied
-    /// Nobody approved in time, or the kit attempt's two minutes ran out.
     case expired
-    /// Not a recovery code (format or checksum).
     case kitInvalid
-    /// A valid kit for a different claw (its root is not this claw's).
     case wrongKit
-    /// The sealed handoff did not open, or named another device or claw.
     case handoffInvalid
 }
 
-/// What the app pins and connects with after admission.
 public struct OpenClawIDOwnerEnrolled: Sendable, Equatable {
     public let hostname: String
     public let clawID: String
     public let rootFingerprint: String
+    public var memberRole: String?
 }
 
-/// Sign-in-first owner enrollment of an app (enrollment.md, "Owner device node"): approval from an
-/// existing owner device over SAS, or with the recovery kit. Both end with D and W listed as an
-/// owner device and W_node listed as its node, verified in the claw's K_gw-signed snapshot.
 public struct OpenClawIDOwnerEnrollmentClient: Sendable {
-    /// The owner capabilities a kit-enrolled device requests, as a kit-enrolled browser does.
     static let ownerCapabilities = ["approve_device", "bind", "invite", "manage_members"]
 
     private let discovery: OpenClawIDDiscoveryAccount
@@ -49,7 +37,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
     private let now: @Sendable () -> Int64
     private let sleep: @Sendable (UInt64) async throws -> Void
 
-    /// `deviceStore` keeps the pin and W's restart inputs; `nodeStore` keeps W_node's for the node route.
     public init(
         discoveryOrigin: URL,
         deviceStore: any OpenClawIDNodeTrustStore,
@@ -65,10 +52,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         self.sleep = sleep
     }
 
-    /// SAS approval from an existing owner device. `onCode` shows the six digits. The person must
-    /// also confirm on this Mac that they match (`confirmed`: nil while undecided, false for a
-    /// mismatch) before any sealed handoff is opened: otherwise a relay playing the approver could
-    /// seal its own root to a Mac nobody compared (enrollment.md step 6, "both screens").
     public func approveFromDevice(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
@@ -83,14 +66,14 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         let attempt = OpenClawIDSASNewDevice(
             start: Self.sasStart(requestID: requestID, clawID: claw.id, keys: keys, label: label, node: node),
             requestID: requestID)
+        let recipient = Self.member(claw) ? "self" : "owners"
         try await self.discovery.send(
-            session, device: keys.device, clawID: claw.id, to: "owners", payload: .object([
+            session, device: keys.device, clawID: claw.id, to: recipient, payload: .object([
                 "kind": .string("enrollment"),
                 "request_id": .string(attempt.requestID),
                 "step": .string("start"),
                 "data": attempt.startData,
             ]))
-        // The approver keeps a request for five minutes after it arrives.
         let deadline = self.now() + 330
         var cursor: String?
         var accepted: (sas: OpenClawIDSASNewDevice.Accepted, approver: String)?
@@ -160,10 +143,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             ]))
     }
 
-    /// Recovery-kit enrollment (enrollment.md, "Kit enrollment"). R is derived here, signs this
-    /// device's certificate and `add_owner_device` (and their re-sign after a `seq_conflict`
-    /// notice), and is dropped when this call returns: admitted, refused, cancelled or after two
-    /// minutes. R is never stored, logged or sent; only R-signed statements leave the process.
     public func approveWithRecoveryKit(
         _ kitText: String,
         session: OpenClawIDDiscoverySession,
@@ -229,12 +208,10 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                       let ref = Int64(text), ref >= signedSeq else { continue }
                 pendingRef = max(pendingRef ?? ref, ref)
             }
-            // Re-sign at Discovery's verified snapshot seq + 1 once it has caught up with the notice.
             guard let ref = pendingRef else { continue }
             guard retries < 3 else { throw OpenClawIDOwnerEnrollmentError.expired }
             seq = try await self.snapshotSequence(session: session, claw: claw, rootFingerprint: rootFingerprint)
             guard seq >= ref else { continue }
-            // The two-minute bound holds across the awaits above: never sign with R after it.
             guard self.now() < deadline else { throw OpenClawIDOwnerEnrollmentError.expired }
             try await self.sendRootChange(
                 cert: cert,
@@ -324,8 +301,10 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         return .object(fields)
     }
 
-    /// The handoff's binding verifies under the root it names, for this claw and hostname, and its
-    /// certificate is for this device's D and W. Returns fp(R), the pin.
+    static func member(_ claw: OpenClawIDDiscoveryClaw) -> Bool {
+        claw.relationship == "member"
+    }
+
     static func verifyHandoff(
         _ handoff: OpenClawIDCanonicalJSON,
         claw: OpenClawIDDiscoveryClaw,
@@ -336,10 +315,15 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             let root = try fields["root_pub"]!.text()
             let binding = try OpenClawIDNodeTrust.envelope(fields["binding"]!, type: "ServerBinding", signer: root)
                 .fields(["claw_id", "hostname", "k_srv", "k_gw", "binding_seq", "root_epoch", "issued_at"])
+            guard try binding["claw_id"]!.text() == claw.id, try binding["hostname"]!.text() == claw.hostname
+            else { throw OpenClawIDOwnerEnrollmentError.handoffInvalid }
+            if Self.member(claw) {
+                guard fields["cert"] == .null else { throw OpenClawIDOwnerEnrollmentError.handoffInvalid }
+                return try OpenClawIDStatement.fingerprint(root)
+            }
             let cert = try fields["cert"]!.fields(["v", "type", "body", "signer", "alg", "sig"])["body"]!
                 .fields(["device_pub", "peer_keys", "label", "scope", "caps", "issued_at", "expires_at", "root_epoch"])
-            guard try binding["claw_id"]!.text() == claw.id, try binding["hostname"]!.text() == claw.hostname,
-                  try cert["device_pub"]!.text() == keys.device.signingKey,
+            guard try cert["device_pub"]!.text() == keys.device.signingKey,
                   try cert["peer_keys"]!.list() == [.string(keys.peer.peerKey)]
             else { throw OpenClawIDOwnerEnrollmentError.handoffInvalid }
             return try OpenClawIDStatement.fingerprint(root)
@@ -354,6 +338,13 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         rootFingerprint: String) async throws -> Int64
     {
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try await self.deviceStore.prepareEnrollment(.init(
+            hostname: claw.hostname,
+            clawID: claw.id,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         return try await OpenClawIDNodeTrust.verifiedSnapshotSequence(
             response: response,
             hostname: claw.hostname,
@@ -364,7 +355,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             now: self.now())
     }
 
-    /// Waits until the claw's snapshot lists W as an owner peer key (Discovery may lag the Gateway).
     private func awaitAdmission(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
@@ -386,7 +376,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         throw OpenClawIDOwnerEnrollmentError.expired
     }
 
-    /// Verifies and persists W's (and W_node's) admission; nil while the snapshot does not list W yet.
     private func admitted(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
@@ -394,12 +383,19 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled?
     {
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try await self.deviceStore.prepareEnrollment(.init(
+            hostname: claw.hostname,
+            clawID: claw.id,
+            rootFingerprint: rootFingerprint,
+            discoveryOrigin: self.discovery.origin,
+            response: response,
+            now: self.now()))
         let device = try await OpenClawIDNodeTrust.assessDevice(
             response: response,
             hostname: claw.hostname,
             pin: (claw.id, rootFingerprint),
             discoveryOrigin: self.discovery.origin,
-            listed: (keys.peer.peerKey, .owner),
+            listed: (keys.peer.peerKey, Self.member(claw) ? .member : .owner),
             previous: self.deviceStore.load(hostname: claw.hostname),
             now: self.now())
         if let observation = device.observation {
@@ -421,8 +417,11 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                 guard case let .success(listed) = nodeTarget.verdict else { return nil }
                 try await nodeStore.commit(listed)
             }
+            let role = try Self.member(claw)
+                ? OpenClawIDMemberJoinClient.role(of: keys.peer.peerKey, in: response) : nil
             try await self.deviceStore.commit(target)
-            return .init(hostname: claw.hostname, clawID: claw.id, rootFingerprint: rootFingerprint)
+            return .init(
+                hostname: claw.hostname, clawID: claw.id, rootFingerprint: rootFingerprint, memberRole: role)
         }
     }
 

@@ -1,4 +1,3 @@
-/** Container image admission and Docker daemon availability diagnostics. */
 import { DEFAULT_SANDBOX_IMAGE } from "./constants.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 
@@ -24,12 +23,14 @@ export function formatDockerDaemonUnavailableError(stderr: string): string {
     .join(" ");
 }
 
-async function inspectContainerImage(
+export async function inspectContainerImage(
   engine: SandboxContainerEngine,
   image: string,
+  signal?: AbortSignal,
 ): Promise<"exists" | "missing"> {
   const result = await execContainer(engine, ["image", "inspect", image], {
     allowFailure: true,
+    signal,
   });
   if (result.code === 0) {
     return "exists";

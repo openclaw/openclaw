@@ -1,10 +1,11 @@
-import "./session-accessor.sqlite-replacement-publication.test-support.js";
 import { afterEach, expect, it, vi } from "vitest";
+import "./session-accessor.sqlite-replacement-publication.test-support.js";
 import { createSessionMembershipProjection } from "../../gateway/session-membership-projection.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import * as logging from "../../logging/logger.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import {
   onSessionIdentityMutation,
   type SessionIdentityMutation,
@@ -30,6 +31,7 @@ import {
   retainPreparedSessionSharingFacts,
   retainSessionEntryWorkerPublication,
 } from "./session-accessor.sqlite-entry-cache.js";
+import * as sharingFacts from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -37,7 +39,7 @@ import {
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { applySessionEntryExactReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
-import { prepareSessionDeliveryGeneration } from "./session-delivery-generation.js";
+import { prepareChatDeliveryLease } from "./session-delivery-generation.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import { sealSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
@@ -125,6 +127,7 @@ it("publishes full replacement snapshots without returning unused historical row
     const { scope, write, read } = setup("replacement-reply-payload");
     const skillsSnapshot = { prompt: "synthetic saved instructions ".repeat(1024), skills: [] };
     write(makeEntry("replacement-reply-payload", { label: "before", skillsSnapshot }));
+    using projections = vi.spyOn(sharingFacts, "projectSessionSharingEntry");
     const replies: unknown[] = [];
     const publications: Array<ReturnType<typeof readPreparedSessionEntryChange>> = [];
     const stop = sessionChanges.subscribeFacts((change) => {
@@ -147,6 +150,7 @@ it("publishes full replacement snapshots without returning unused historical row
         }),
       });
       expect(result).toBe("replacement result");
+      expect(projections).toHaveBeenCalledTimes(1);
       expect(read()).toMatchObject({ label: "after", skillsSnapshot });
       expect(publications).toEqual([
         expect.objectContaining({
@@ -448,7 +452,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           !scheduled
         ) {
           scheduled = true;
-          // Subscribe after this notification: listeners added during it see the live Set.
           queueMicrotask(() => {
             acquired = retainConversationBindingFacts([conversationRef], scope.storePath);
             acquired.acknowledge(snapshot);
@@ -478,7 +481,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
               request,
               request.stage === "commit" && boundary === "rollback"
                 ? () => {
-                    // The real owner has begun publication; refusal makes its native writer roll back.
                     throw failure;
                   }
                 : grant,
@@ -491,7 +493,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         delivered++;
         expect(acquired).toBeDefined();
         withoutSql(() => {
-          // Real COMMIT has finished; the publication owner has not installed its receipt yet.
           expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
             "Conversation binding publication is unavailable",
           );
@@ -499,7 +500,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
         if (boundary === "unknown") {
           const owned = nativeAdmission!;
           expect(owned.committed).toBeDefined();
-          // Withhold real receipt/result delivery; do not invent a committed postimage.
           vi.spyOn(owned, "committed", "get").mockReturnValue(undefined);
           vi.spyOn(owned, "settlement", "get").mockReturnValue({ kind: "completed" });
           throw failure;
@@ -522,7 +522,6 @@ it.each(["commit", "rollback", "unknown"] as const)(
           if (boundary === "commit") {
             expect(acquired!.currentSessionKey(conversationRef)).toBe(scope.sessionKey);
           } else {
-            // No received COMMIT receipt retires the old view even after confirmed native rollback.
             expect(() => acquired!.currentSessionKey(conversationRef)).toThrow(
               "Conversation binding publication is unavailable",
             );
@@ -581,11 +580,11 @@ it.each(["metadata only", "lost result", "callback failure", "release failure"] 
       writeSessionEntry(database, sessionKey, original);
       addSessionMember(scope, { identityId: "member", addedBy: "owner", addedAt: 1 });
       const { identity, sharing } = retainSharing(database, sessionKey, original);
-      const generation = await prepareSessionDeliveryGeneration({
-        ...scope,
-        sessionId: original.sessionId,
-        lifecycleRevision: original.lifecycleRevision,
-      });
+      const generation = await prepareChatDeliveryLease(
+        chatRef({
+          ...scope,
+        }),
+      );
       generation.assertCurrent();
       const projection = createSessionMembershipProjection();
       projection.updateTargets([

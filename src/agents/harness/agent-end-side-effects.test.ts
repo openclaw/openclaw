@@ -25,15 +25,10 @@ import {
 import { bindAgentHarnessHookMessages, takeHookMessageLoader } from "./lifecycle-hook-messages.js";
 
 // mock-isolation: Tests inspect prepared hook params without reaching the global hook runner.
-vi.mock("./lifecycle-hook-helpers.js", () => {
-  const dispatch = vi.fn();
-  return {
-    awaitAgentHarnessAgentEndHook: vi.fn(),
-    runAgentHarnessAgentEndHook: dispatch,
-    // Message hydration is covered with the helper; here the bundled path reaches the same dispatch.
-    startAgentHarnessAgentEndHook: vi.fn(async (params: unknown) => dispatch(params)),
-  };
-});
+vi.mock("./lifecycle-hook-helpers.js", () => ({
+  awaitAgentHarnessAgentEndHook: vi.fn(),
+  runAgentHarnessAgentEndHook: vi.fn(),
+}));
 
 const mockAwaitAgentEndHook = vi.mocked(awaitAgentHarnessAgentEndHook);
 const mockRunAgentEndHook = vi.mocked(runAgentHarnessAgentEndHook);
@@ -116,7 +111,6 @@ it("hands hooks an append receipt without rereading it and refuses a revoked wri
       },
     );
     expect(mockRunAgentEndHook).toHaveBeenCalledTimes(2);
-    // A revoked writer's turn gives hooks no completed turn to fork.
     expect(mockRunAgentEndHook.mock.calls[1]?.[0].ctx.completedTurn).toBeUndefined();
   });
 });
@@ -172,7 +166,6 @@ it.each(["anchor read", "CLI context"])("still runs agent_end hooks with %s", as
   await awaitAgentEndSideEffects(params);
 
   expect(mockAwaitAgentEndHook).toHaveBeenCalledTimes(1);
-  // A turn whose anchor could not be read gives hooks no completed turn to fork.
   expect(mockAwaitAgentEndHook.mock.calls[0]?.[0].ctx.completedTurn).toBeUndefined();
 });
 
@@ -195,7 +188,6 @@ it("gives plugin hooks the run's skills, iterations and tool names, keeping the 
   });
   expect(hook?.ctx.toolNames).toEqual(["read", "skill_workshop"]);
   expect(hook?.ctx.completedTurn).toEqual({ sessionId: "session-1", entryId: "completed-message" });
-  // Hooks still hydrate the full transcript evidence bound by the runtime.
   expect(takeHookMessageLoader(hook!.event)).toBe(loadMessages);
 });
 

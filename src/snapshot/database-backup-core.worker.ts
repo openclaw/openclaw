@@ -43,7 +43,6 @@ export async function assertDatabaseArtifact(
   }
 }
 
-/** Export from an admitted family into a private capture with its anchor already held. */
 export async function exportPostgresBackup(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -61,11 +60,9 @@ export async function exportPostgresBackup(params: {
   let verification;
   {
     params.assertCurrent();
-    // The private artifact must exist before the host admits a worker's native open.
     await fs.writeFile(raw, "", { flag: "wx", mode: 0o600 });
     using db = openNodeSqliteDatabase(raw, { readBigInts: true });
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
-    // Allocations are read inside the export snapshot so they cover every captured row ID.
     verification = await materializeDatabasePort({
       source,
       destination: { engine: "sqlite", db },
@@ -80,8 +77,6 @@ export async function exportPostgresBackup(params: {
           )
         : undefined,
     });
-    // The portable image uses SQLite allocation, while a matched PG restore retains its sequence.
-    // Sequences are not transactional; a later read can only leave gaps above captured rows.
     verification.allocations = await readDatabasePortAllocations(source, descriptor);
   }
   const sanitizedDifferences: string[] = [];
@@ -95,7 +90,6 @@ export async function exportPostgresBackup(params: {
     await createVerifiedSqliteSnapshot({
       sourcePath: raw,
       targetPath: image,
-      // This worker created and closed the private export; no live source locks need isolation.
       sourceAcquisition: {
         mode: "isolated-process",
         stagingRoot: params.directory,
@@ -123,7 +117,6 @@ export async function exportPostgresBackup(params: {
           sanitizedDifferences.push("transient-state");
         }
         if (params.gitIdentity) {
-          // Publish hashes of redacted rows, never fingerprints of omitted credentials.
           verification.tables = (
             await inspectDatabasePort({ engine: "sqlite", db }, descriptor)
           ).tables;
@@ -152,7 +145,28 @@ export async function exportPostgresBackup(params: {
   return manifest;
 }
 
-/** Capture into a frozen schema on the source server; only the anchor is written locally. */
+export async function clonePostgresSchema(params: {
+  client: Client;
+  descriptor: PortDescriptor;
+  anchor: Anchor;
+  assertCurrent: () => void;
+}) {
+  const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
+  try {
+    const verification = await materializeDatabasePort({
+      source: { engine: "postgres", db: params.client, namespace: params.anchor.namespace },
+      destination: { engine: "postgres", db: params.client, namespace },
+      descriptor: params.descriptor,
+      storeId: params.anchor.storeId,
+      assertCurrent: params.assertCurrent,
+    });
+    return { namespace, verification };
+  } catch (error) {
+    await discardPostgresNamespace(params.client, namespace);
+    throw error;
+  }
+}
+
 export async function capturePostgresSchema(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -162,8 +176,7 @@ export async function capturePostgresSchema(params: {
   assertCurrent: () => void;
 }): Promise<PostgresExportEnvelope> {
   const { client, descriptor, anchor } = params;
-  const schema = `restore_${randomUUID().replaceAll("-", "")}`;
-  // Schema comments are visible across database roles. Keep local custody paths private.
+  let schema: string | undefined;
   const marker = params.prune
     ? JSON.stringify({
         openclawCapture: {
@@ -173,21 +186,16 @@ export async function capturePostgresSchema(params: {
       })
     : undefined;
   try {
-    params.assertCurrent();
-    const verification = await materializeDatabasePort({
-      source: { engine: "postgres", db: client, namespace: anchor.namespace },
-      destination: { engine: "postgres", db: client, namespace: schema },
-      // Commit the prune marker with the capture so a lost client cannot leave an
-      // unmarked schema behind. Ordinary restores keep their unmarked descriptor.
+    const copied = await clonePostgresSchema({
+      ...params,
       descriptor: {
         ...descriptor,
         postgresPostData: (namespace) =>
           `${descriptor.postgresPostData?.(namespace) ?? ""}\n;\n` +
           (marker ? `COMMENT ON SCHEMA "${namespace}" IS ${client.escapeLiteral(marker)}` : ""),
       },
-      storeId: anchor.storeId,
-      assertCurrent: params.assertCurrent,
     });
+    schema = copied.namespace;
     const manifest: PostgresExportEnvelope = {
       schemaVersion: 2,
       snapshotId: path.basename(params.directory),
@@ -196,7 +204,7 @@ export async function capturePostgresSchema(params: {
       source: { ...anchor, owner: descriptor.id, schemaVersion: descriptor.version },
       exportSchemaVersion: descriptor.version,
       activeFragments: [...descriptor.activeFragments!],
-      verification,
+      verification: copied.verification,
       carrier: "postgres-schema",
       schema,
       artifacts: { "anchor.sqlite": await artifact(path.join(params.directory, "anchor.sqlite")) },
@@ -206,12 +214,13 @@ export async function capturePostgresSchema(params: {
     await writePostgresExportEnvelope(params.directory, manifest);
     return manifest;
   } catch (error) {
-    await discardPostgresNamespace(client, schema);
+    if (schema) {
+      await discardPostgresNamespace(client, schema);
+    }
     throw error;
   }
 }
 
-/** Restore an already verified capture; the caller owns its client and publication. */
 export async function restorePostgresBackup(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -230,7 +239,6 @@ export async function restorePostgresBackup(params: {
   }
   const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
   try {
-    // A schema capture stays frozen: restore copies it, so a retry can start again from it.
     using image = manifest.schema
       ? undefined
       : openNodeSqliteDatabase(path.join(params.directory, "database.sqlite"), {
@@ -248,6 +256,7 @@ export async function restorePostgresBackup(params: {
       sourceAllocations: manifest.verification.allocations,
       activeFragments: manifest.activeFragments,
       assertCurrent: params.assertCurrent,
+      legacyDigest: !manifest.verification.digest,
     });
     if (params.profile === "exact" && !isDeepStrictEqual(verified, manifest.verification)) {
       throw new Error("Exact PostgreSQL export verification differs from its manifest.");
@@ -274,7 +283,6 @@ export async function restorePostgresBackup(params: {
   }
 }
 
-/** Only namespaces allocated by this restore owner may be discarded. */
 export async function discardPostgresNamespace(client: Client, namespace: string) {
   if (!/^restore_[a-f0-9]{32}$/.test(namespace)) {
     throw new Error("Refusing to discard a namespace not allocated by PostgreSQL restore.");
@@ -282,12 +290,10 @@ export async function discardPostgresNamespace(client: Client, namespace: string
   await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
 }
 
-/** Drop marked captures of this store whose directory under the prefix is gone. */
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: { storeId: string; directoryPrefix: string },
 ) {
-  // Installs sharing a database may run as separate roles; only schemas this role may drop are read.
   const marked = await client.query<{ schema: string; note: string }>(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
   );
@@ -309,7 +315,6 @@ export async function pruneOrphanedPostgresCaptures(
     ) {
       continue;
     }
-    // Only a generated ID may extend the trusted local prefix; comments never select a path.
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
     if (await fs.lstat(directory).catch(ignoreMissingPath)) {
       continue;

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
+import childProcess from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -14,9 +14,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { isDeepStrictEqual, promisify, stripVTControlCharacters } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { validateArtifactProducerRun } from "./full-release-artifacts.mjs";
+import {
+  selectPublicationArtifactSource,
+  validateArtifactProducerRun,
+} from "./full-release-artifacts.mjs";
 import {
   publicationAdmissionContract,
   publicationSourceContract,
@@ -27,6 +30,7 @@ import {
   classifyReleaseGhTransportError,
   composeReleaseAttemptJobs,
   composeReleaseChildAttemptEvidence,
+  resolveReleaseAttemptJobs,
   formatReleaseStateOutcome,
   GHOST_JOBS_ADVICE,
   isReleaseGhArtifactMissingError,
@@ -43,11 +47,18 @@ import {
   validateReleaseChildRunProvenance,
   validateReleaseExecutionPlanArtifact,
   validateReleaseStateArtifact,
+  validateReleaseManifestAdvisoryJobs,
 } from "./full-release-validation-policy.mjs";
 import {
   inspectActionsArtifactZipWithPolicy,
   sha256Digest,
 } from "./lib/actions-artifact-archive.mjs";
+import { artifactProducerSlots } from "./lib/full-release-publication-artifacts.mjs";
+import { INITIAL_NPM_PREPARATION_JOB } from "./lib/full-release-publication-inputs.mjs";
+import {
+  dispatchReceiptRecovery,
+  parseReceiptRecoveryArgs,
+} from "./lib/full-release-recovery-dispatch.mjs";
 import { execPlainGh, plainGhAuthenticatedEnv, resolvePlainGhBin } from "./lib/plain-gh.mjs";
 import {
   RELEASE_PRIORITY_VARIABLE,
@@ -59,7 +70,13 @@ import {
   selectDeferredRunCandidates,
   selectLatestRunsPerLane,
 } from "./lib/release-priority.mjs";
-import { evaluateReleaseChildPolicy } from "./lib/release-validation-waivers.mjs";
+import {
+  decodeReleaseValidationSource,
+  evaluateReleaseChildPolicy,
+  isWaived,
+  readReleaseValidationWaiversAsync,
+  RELEASE_VALIDATION_WAIVERS_PATH,
+} from "./lib/release-validation-waivers.mjs";
 import { sleep } from "./lib/sleep.mjs";
 import { sameJobExecution } from "./npm-prepared-bundle.mjs";
 import {
@@ -69,7 +86,7 @@ import {
   tryReadReleaseDecisionArtifact,
 } from "./release-ci-summary.mjs";
 
-const execFileAsync = promisify(execFile);
+const execFileAsync = promisify(childProcess.execFile);
 const DEFAULT_REPOSITORY = "openclaw/openclaw";
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 12 * 60 * 60_000;
@@ -80,7 +97,7 @@ const DEFAULT_CHILD_MAX_ATTEMPTS = 2;
 const PLAN_ARTIFACT_PROPAGATION_MS = 2 * 60_000;
 const PLAN_FILENAME = "full-release-execution-plan.json";
 const USAGE =
-  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record>";
+  "usage: pnpm frv <status|watch|cancel|continue|rerun|verify|recover> --run <id> [--failed [--wait-for-seal] | --job <child>:<name> [--no-follow] | --child <key|run-id> [--max-attempts <n>]] | pnpm frv logs --job <job-id> [--grep <text>] | pnpm frv prioritize --restore <record> | pnpm frv recover --run <original> --workflow-sha <P> [--request-file <path> [--policy-admission-run <id> [--policy-sha <Q>]] | --prepare-policy-admission --policy-sha <Q>] | pnpm frv recover --reconcile-request <path>";
 const PACIFIC_TIME_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Los_Angeles",
   year: "numeric",
@@ -138,6 +155,9 @@ function remainingOperationTime(deadline, label = "FRV operation") {
 
 function parseArgs(argv) {
   const command = argv[0];
+  if (command === "recover") {
+    return parseReceiptRecoveryArgs(argv.slice(1));
+  }
   const options = {
     command,
     dryRun: false,
@@ -210,7 +230,6 @@ function parseArgs(argv) {
   const restoring = command === "prioritize";
   const readingLogs = command === "logs";
   if (restoring && options.restore === undefined) {
-    // Release validation no longer pauses PR CI; only historical records remain.
     throw new Error("prioritize --run is retired; use prioritize --restore <record>");
   }
   if (restoring || readingLogs) {
@@ -365,8 +384,6 @@ async function execGhRead(args, { smallerPageFallback = false, ...options } = {}
 }
 
 async function readGhApi(repository, path, args = [], options = {}, fresh = true) {
-  // Rerun decisions require current attempts and jobs, not a relay's earlier snapshot.
-  // Polling watchers keep the relay's own freshness policy.
   const include = !path.endsWith("/logs");
   const output = await execGhRead(
     [
@@ -378,8 +395,6 @@ async function readGhApi(repository, path, args = [], options = {}, fresh = true
     ],
     options,
   );
-  // gh emits a header block for each paginated response, even with --jq.
-  // Keep successful JSON rows intact while retaining failed-response retry headers.
   return include
     ? output.replace(/^HTTP\/\d+(?:\.\d+)? [^\r\n]+\r?\n(?:[^\r\n]+\r?\n)*\r?\n/gmu, "").trim()
     : output.trim();
@@ -584,10 +599,18 @@ async function recheckArtifactProducers(
   }
 }
 
-const ARTIFACT_PRODUCER_STAGES = new Set(["npm", "docker", "candidate"]);
-const ARTIFACT_RECOVERY_STAGES = new Set(["npm", "docker"]);
+const ARTIFACT_PRODUCER_STAGES = new Set(["npm", "docker", "candidate", "plugin-npm"]);
+const ARTIFACT_RECOVERY_STAGES = new Set(["npm", "docker", "plugin-npm"]);
 
-async function legacyNpmRecoveryProducers(plan, parentJobs, client, repository, workflow, options) {
+async function legacyNpmRecoveryProducers(
+  plan,
+  parentJobs,
+  client,
+  repository,
+  workflow,
+  options,
+  retainedArtifacts,
+) {
   if (!workflow.includes("node scripts/full-release-artifacts.mjs resolve")) {
     return { pending: false, producers: [] };
   }
@@ -612,6 +635,22 @@ async function legacyNpmRecoveryProducers(plan, parentJobs, client, repository, 
       /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Dispatched full-release-artifacts\.yml: https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
     ),
   ];
+  if (retainedArtifacts) {
+    const jobs = Object.values(parseYaml(workflow).jobs ?? {}).filter(
+      (entry) => entry.name === job.name,
+    );
+    if (
+      dispatches.length !== 0 ||
+      job.conclusion !== "success" ||
+      jobs.length !== 1 ||
+      !jobs[0].steps?.some(
+        (step) => step.id === "reused" && step.if === "env.PUBLICATION_ARTIFACTS_REUSED == 'true'",
+      )
+    ) {
+      throw new Error("Retained npm artifact recovery identity is unavailable or ambiguous");
+    }
+    return { pending: false, producers: [] };
+  }
   if (
     dispatches.length !== 1 ||
     dispatches[0][1] !== repository ||
@@ -637,7 +676,7 @@ async function legacyNpmRecoveryProducers(plan, parentJobs, client, repository, 
   };
 }
 
-function artifactRecoveryJobs(workflow) {
+function artifactRecoveryJobs(workflow, inputs, attemptJobs) {
   let source;
   try {
     source = parseYaml(workflow);
@@ -649,21 +688,22 @@ function artifactRecoveryJobs(workflow) {
     return [];
   }
   const producers = [];
-  for (const job of Object.values(jobs)) {
+  for (const job of artifactProducerSlots(source, inputs, attemptJobs)) {
     if (!job || typeof job !== "object" || Array.isArray(job)) {
       continue;
     }
     const childKind = job.env?.CHILD_WORKFLOW_KIND;
-    if (typeof childKind !== "string" || !childKind.startsWith("artifact-")) {
+    if (
+      typeof childKind !== "string" ||
+      (!childKind.startsWith("artifact-") && childKind !== "plugin-npm-preflight")
+    ) {
       continue;
     }
-    const stage = childKind.slice("artifact-".length);
+    const stage =
+      childKind === "plugin-npm-preflight" ? "plugin-npm" : childKind.slice("artifact-".length);
     if (!ARTIFACT_PRODUCER_STAGES.has(stage) || typeof job.name !== "string" || !job.name.trim()) {
       throw new Error("Source workflow artifact producer contract is unsupported");
     }
-    // Candidate acquisition gates later candidate consumers. A failed acquisition
-    // leaves those selected consumers undispatched, so same-parent continuation
-    // cannot recover the complete graph by rerunning the producer alone.
     if (!ARTIFACT_RECOVERY_STAGES.has(stage)) {
       continue;
     }
@@ -690,7 +730,15 @@ function artifactRecoveryJobs(workflow) {
   return producers;
 }
 
-async function artifactRecoveryProducers(plan, parentJobs, client, repository, workflow, options) {
+async function artifactRecoveryProducers(
+  plan,
+  parentJobs,
+  client,
+  repository,
+  workflow,
+  options,
+  retainedArtifacts,
+) {
   let source;
   try {
     source = parseYaml(workflow);
@@ -699,11 +747,23 @@ async function artifactRecoveryProducers(plan, parentJobs, client, repository, w
   }
   const recoveryContract = source?.env?.FULL_RELEASE_ARTIFACT_RECOVERY_CONTRACT;
   if (!["1", "2"].includes(recoveryContract)) {
-    return legacyNpmRecoveryProducers(plan, parentJobs, client, repository, workflow, options);
+    return legacyNpmRecoveryProducers(
+      plan,
+      parentJobs,
+      client,
+      repository,
+      workflow,
+      options,
+      retainedArtifacts,
+    );
   }
   const producers = [];
   let pending = false;
-  for (const { jobName, stage, allowsReuse } of artifactRecoveryJobs(workflow)) {
+  for (const { jobName, stage, allowsReuse } of artifactRecoveryJobs(
+    workflow,
+    plan.qualificationInputs,
+    parentJobs.filter((job) => Number(job.run_attempt) === plan.parentRunAttempt),
+  )) {
     const matches = parentJobs.filter(
       (job) => job.name === jobName && Number(job.run_attempt) === plan.parentRunAttempt,
     );
@@ -719,11 +779,45 @@ async function artifactRecoveryProducers(plan, parentJobs, client, repository, w
       continue;
     }
     const log = stripVTControlCharacters(await client.getJobLog(job.id, options));
-    const dispatches = [
-      ...log.matchAll(
-        /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Artifact dispatch (npm|docker) target ([a-f0-9]{40}): https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
-      ),
-    ];
+    const plugin = stage === "plugin-npm";
+    const pluginDispatches = plugin
+      ? [
+          ...log.matchAll(
+            /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Dispatched plugin-npm-release\.yml: https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
+          ),
+        ]
+      : [];
+    const distTags = plugin
+      ? [
+          ...new Set(
+            [
+              ...log.matchAll(
+                /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?\s*NPM_DIST_TAG: (default|extended-stable)\r?(?=\n|$)/gu,
+              ),
+            ].map((match) => match[1]),
+          ),
+        ]
+      : [];
+    const dispatches = plugin
+      ? pluginDispatches.map((match) => [
+          match[0],
+          stage,
+          plan.targetSha,
+          match[1],
+          match[2],
+          match[3],
+        ])
+      : [
+          ...log.matchAll(
+            /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Artifact dispatch (npm|docker) target ([a-f0-9]{40}): https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
+          ),
+        ];
+    if (retainedArtifacts) {
+      if (dispatches.length !== 0 || !allowsReuse || job.conclusion !== "success") {
+        throw new Error(`Retained ${stage} artifact recovery identity is unavailable or ambiguous`);
+      }
+      continue;
+    }
     if (
       dispatches.length === 0 &&
       plan.evidenceReuse?.requested === true &&
@@ -731,6 +825,9 @@ async function artifactRecoveryProducers(plan, parentJobs, client, repository, w
       job.conclusion === "success"
     ) {
       continue;
+    }
+    if (plugin && (distTags.length !== 1 || !log.includes(`TARGET_SHA: ${plan.targetSha}`))) {
+      throw new Error("Original plugin-npm dispatch inputs are unavailable or ambiguous");
     }
     if (
       dispatches.length !== 1 ||
@@ -747,8 +844,6 @@ async function artifactRecoveryProducers(plan, parentJobs, client, repository, w
           /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Artifact preparation npm identity: job ([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
         ),
       ];
-      // Failed preparation may never emit its identity. Only consumed candidate
-      // bytes require that witness; ambiguous identities are never safe to adopt.
       if (identities.length > 1 || (plan.candidate && identities.length === 0)) {
         throw new Error("Original npm preparation identity is unavailable or ambiguous");
       }
@@ -760,7 +855,10 @@ async function artifactRecoveryProducers(plan, parentJobs, client, repository, w
       request: {
         stage,
         repository,
-        dispatchId: `full-release-validation-${plan.parentRunId}-${plan.parentRunAttempt}-artifacts-${stage}`,
+        dispatchId: plugin
+          ? `full-release-validation-${plan.parentRunId}-${plan.parentRunAttempt}-plugin-npm-preflight`
+          : `full-release-validation-${plan.parentRunId}-${plan.parentRunAttempt}-artifacts-${stage}`,
+        ...(plugin ? { sourceSha: plan.targetSha, npmDistTag: distTags[0] } : {}),
         toolingSha: plan.workflowSha,
         workflowRef: plan.workflowRef,
       },
@@ -840,9 +938,14 @@ export async function preflightContinuation(
       "parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV",
     );
   }
-  const missingChildren = selectedChildren(plan)
+  const waiverPolicy = await readReleaseWaiverPolicy(plan, client);
+  const scope = { targetVersion: plan.targetVersion, targetSha: plan.targetSha };
+  const children = selectedChildren(plan).filter(
+    ({ key }) => !isWaived({ ...scope, childRole: key }, waiverPolicy),
+  );
+  const missingChildren = children
     .filter((child) => !hasExactChildRunIdentity(child))
-    .map((child) => child.key)
+    .map(({ key }) => key)
     .toSorted();
   if (missingChildren.length > 0) {
     throw new Error(
@@ -892,8 +995,10 @@ export async function preflightContinuation(
       request: sourceAdmission,
       client: {
         ...evidenceClient,
-        getWorkflowSource: (sha) =>
-          sha === plan.workflowSha ? workflow : evidenceClient.getWorkflowSource(sha),
+        getWorkflowSource: (sha, sourcePath) =>
+          sha === plan.workflowSha && sourcePath === undefined
+            ? workflow
+            : evidenceClient.getWorkflowSource(sha, sourcePath),
       },
     });
     const validated = validateReleaseExecutionPlanArtifact(plan, {
@@ -905,6 +1010,34 @@ export async function preflightContinuation(
       throw new Error("continuation differs from the authenticated original publication plan");
     }
   }
+  const selection = sourceAdmission?.coverage.publication_artifact_source_json;
+  if (selection) {
+    const selected = await selectPublicationArtifactSource(
+      JSON.parse(selection),
+      {
+        GH_TOKEN: process.env.GH_TOKEN,
+        GITHUB_REPOSITORY: repository,
+        GITHUB_RUN_ID: String(rootRunId),
+        GITHUB_RUN_ATTEMPT: String(plan.parentRunAttempt),
+        TARGET_SHA: plan.targetSha,
+        PARENT_WORKFLOW_SHA: plan.workflowSha,
+        SOURCE_ADMISSION_JSON: JSON.stringify(sourceAdmission),
+        CANDIDATE_REQUEST_JSON: JSON.stringify(plan.candidateRequest),
+        PLUGIN_NPM_REQUIRED: String(
+          sourceAdmission.publicationSelection?.pluginPublishScope !== "none",
+        ),
+      },
+      evidenceClient,
+    );
+    if (
+      !isDeepStrictEqual(selected.source, plan.publicationArtifactSource) ||
+      !isDeepStrictEqual(selected.candidate, plan.candidate)
+    ) {
+      throw new Error("Retained publication artifacts differ from the authenticated original plan");
+    }
+  } else if (plan.publicationArtifactSource) {
+    throw new Error("Historical publication artifacts require explicit admitted selection");
+  }
   const artifactRecovery = await artifactRecoveryProducers(
     plan,
     parentJobs,
@@ -912,9 +1045,10 @@ export async function preflightContinuation(
     repository,
     workflow,
     options,
+    Boolean(selection),
   );
   const childObservations = await Promise.all(
-    selectedChildren(plan).map(async (child) => {
+    children.map(async (child) => {
       const sourceParentAttempt = child.sourceParentAttempt ?? source.sourceRunAttempt;
       const parentJob = exactParentJob(parentJobs, child, sourceParentAttempt);
       const [childRun, parentLog] = await Promise.all([
@@ -1011,10 +1145,17 @@ async function readChildAttemptEvidence(child, client, options) {
           throw new Error(`child changed during attempt materialization: ${child.key}`);
         }
       }
-      return { run, evidence };
+      const activeJobs = (attempts.at(-1)?.jobs ?? [])
+        .filter((job) => job.status === "in_progress")
+        .map((job) => {
+          const step = job.steps?.find((entry) => entry.status === "in_progress");
+          return {
+            name: job.name,
+            step: step ? { name: step.name, startedAt: step.started_at } : null,
+          };
+        });
+      return { run, evidence, activeJobs };
     } catch (error) {
-      // GitHub briefly returns overlapping job identities while a new attempt
-      // materializes. Never normalize those rows into accepted evidence.
       if (
         error?.code !== "FRV_DUPLICATE_JOB_IDENTITY" ||
         error.runAttempt !== effectiveRunAttempt ||
@@ -1038,10 +1179,23 @@ async function readChildAttemptEvidence(child, client, options) {
   }
 }
 
+async function readReleaseWaiverPolicy(plan, client) {
+  const sourceClient = client.getReleaseEvidenceClient?.() ?? client;
+  return readReleaseValidationWaiversAsync(async (sourcePath) => {
+    const source = await sourceClient.getWorkflowSource(plan.workflowSha, sourcePath);
+    return typeof source === "string" ? source : decodeReleaseValidationSource(source, sourcePath);
+  });
+}
+
 export async function inspectContinuation(plan, client, options = {}) {
+  const waiverPolicy = await readReleaseWaiverPolicy(plan, client);
   const children = await Promise.all(
     selectedChildren(plan).map(async (child) => {
-      if (!hasExactChildRunIdentity(child)) {
+      const waived = isWaived(
+        { childRole: child.key, targetSha: plan.targetSha, targetVersion: plan.targetVersion },
+        waiverPolicy,
+      );
+      if (waived || !hasExactChildRunIdentity(child)) {
         return {
           compositeJobsSha256: "",
           conclusion: "",
@@ -1050,11 +1204,11 @@ export async function inspectContinuation(plan, client, options = {}) {
           passed: false,
           plannedRunAttempt: child.runAttempt ?? null,
           runId: String(child.runId ?? ""),
-          status: "missing",
+          status: waived ? "waived" : "missing",
           url: String(child.url ?? ""),
         };
       }
-      const { run, evidence } = await readChildAttemptEvidence(child, client, options);
+      const { run, evidence, activeJobs } = await readChildAttemptEvidence(child, client, options);
       const effectiveRunAttempt = Number(run.run_attempt);
       if (!evidence) {
         return {
@@ -1075,10 +1229,21 @@ export async function inspectContinuation(plan, client, options = {}) {
         jobs: evidence.jobs,
         key: child.key,
         runId: child.runId,
+        runAttempt: effectiveRunAttempt,
         status: run.status,
       };
-      const passed = !active && terminalPolicyPass(policyChild, plan.targetVersion);
+      const policy = evaluateReleaseChildPolicy({
+        child: policyChild,
+        targetVersion: plan.targetVersion,
+        targetSha: plan.targetSha,
+        waiverPolicy,
+      });
+      const passed =
+        !active &&
+        terminalPolicyPass(policyChild, plan.targetVersion, plan.targetSha, waiverPolicy);
       return {
+        activeJobs,
+        blockingJobs: policy.blockingJobs,
         compositeJobsSha256: evidence.compositeJobsSha256,
         conclusion: String(run.conclusion ?? ""),
         dispatchActor: evidence.dispatchActor,
@@ -1162,7 +1327,7 @@ async function inspectQualificationStatus(plan, runId, client) {
   const currentJobs = jobs.filter((job) => Number(job.run_attempt) === Number(parent.run_attempt));
   const blockers = [
     ...parentJobBlockers(currentJobs, parent.run_attempt),
-    ...childJobBlockers(status.children, plan.targetVersion),
+    ...childJobBlockers(status.children),
   ];
   const drainJobs = currentJobs.filter(
     (job) => releaseWatcherJobName(job.name) === "Diagnostic Drain",
@@ -1211,7 +1376,9 @@ async function inspectQualificationStatus(plan, runId, client) {
           operationDeadline,
         );
         evidence = (await client.verifySeal(runId, plan, operationDeadline, attempts))
-          ? "accepted"
+          ? plan.rerunGroup === "build-only"
+            ? "prepared-validation-skipped"
+            : "accepted"
           : "needs-refresh";
       } catch {
         evidence = "unavailable";
@@ -1221,18 +1388,20 @@ async function inspectQualificationStatus(plan, runId, client) {
   }
   const qualification = {
     state:
-      evidence === "accepted"
-        ? "passed"
-        : evidence === "unavailable"
-          ? "observation-unavailable"
-          : decision && !["qualifying", "passed"].includes(decision.state)
-            ? "blocked"
-            : parent.status === "completed" ||
-                status.failed.length ||
-                status.missing.length ||
-                blockers.length
+      evidence === "prepared-validation-skipped"
+        ? "prepared-not-validated"
+        : evidence === "accepted"
+          ? "passed"
+          : evidence === "unavailable"
+            ? "observation-unavailable"
+            : decision && !["qualifying", "passed"].includes(decision.state)
               ? "blocked"
-              : "running",
+              : parent.status === "completed" ||
+                  status.failed.length ||
+                  status.missing.length ||
+                  blockers.length
+                ? "blocked"
+                : "running",
     evidence,
   };
   let candidate = releaseCandidateIdentity(plan);
@@ -1244,7 +1413,7 @@ async function inspectQualificationStatus(plan, runId, client) {
   const nextCommand = `pnpm frv ${
     status.active.length || parent.status !== "completed"
       ? "watch"
-      : qualification.state === "blocked"
+      : qualification.state === "blocked" && plan.rerunGroup !== "build-only"
         ? "continue --failed --dry-run"
         : "verify"
   } --run ${runId}`;
@@ -1304,7 +1473,7 @@ export function createClient(repository, dependencies = {}) {
       process.execPath,
       [
         "scripts/release-ci-summary.mjs",
-        "--validate-run",
+        plan.rerunGroup === "build-only" ? "--verify-build-only" : "--validate-run",
         runId,
         "--repo",
         repository,
@@ -1347,7 +1516,6 @@ export function createClient(repository, dependencies = {}) {
         .split("/")
         .map(encodeURIComponent)
         .join("/");
-      // Mutable candidate tips must stay fresh even when watcher job reads use the relay cache.
       return dependencies.apiJson
         ? dependencies.apiJson(`git/ref/${ref}`, options)
         : ghJson(repository, `git/ref/${ref}`, options, true);
@@ -1360,13 +1528,10 @@ export function createClient(repository, dependencies = {}) {
     },
     getParentJobs: (runId, options) => readJobs(`actions/runs/${runId}/jobs?filter=all`, options),
     async getJobLog(jobId, options) {
-      // Octopool's gh shim refuses log bodies with terminal escape sequences even off a TTY;
-      // real gh ignores the flag off-TTY, so the controller works with either binary.
       const path = `actions/jobs/${jobId}/logs`;
       try {
         return await apiText(path, undefined, ["--allow-escape-sequences"], options);
       } catch (error) {
-        // gh before 2.97 rejects this flag before issuing the protected request.
         if (!isUnknownAllowEscapeSequencesFlag(error)) {
           throw error;
         }
@@ -1583,15 +1748,12 @@ function exactTerminalRunState(run, runId) {
 }
 
 async function freezeVerificationAttempts(plan, rootRunId, status, client, operationDeadline) {
-  // Artifact producers are checked independently around verification; the
-  // manifest verifier consumes only parent and selected diagnostic run IDs.
   const diagnosticRunIds = new Set(selectedChildren(plan).map((child) => child.runId));
   const expectedRunAttempts = new Map(
     status.children
       .filter((child) => diagnosticRunIds.has(child.runId))
       .map((child) => [child.runId, child.effectiveRunAttempt]),
   );
-  // Reuse verification rereads its root and selected parent manifests too.
   const parentRunIds = new Set([
     rootRunId,
     ...(plan.evidenceReuse?.requested
@@ -1620,7 +1782,9 @@ async function selectedRerunJob(child, target, client, operationDeadline) {
   const jobs = await client.getAttemptJobs(child.runId, accepted.acceptedRunAttempt, {
     operationDeadline,
   });
-  const matches = jobs.filter((job) => job.name === target.name && job.conclusion !== "skipped");
+  const matches = resolveReleaseAttemptJobs(jobs, accepted.acceptedRunAttempt).filter(
+    (job) => job.name === target.name,
+  );
   if (matches.length !== 1) {
     throw new Error(
       `job identity changed before rerun dispatch: ${target.childKey}:${target.name}`,
@@ -1631,10 +1795,11 @@ async function selectedRerunJob(child, target, client, operationDeadline) {
   if (
     job.status !== accepted.status ||
     job.conclusion !== accepted.conclusion ||
-    String(job.html_url ?? "") !== accepted.url ||
-    String(job.started_at ?? "") !== accepted.startedAt ||
-    String(job.completed_at ?? "") !== accepted.completedAt ||
-    (job.run_id !== undefined && String(job.run_id) !== child.runId) ||
+    (job.html_url ?? "") !== accepted.url ||
+    (job.started_at ?? "") !== accepted.startedAt ||
+    (job.completed_at ?? "") !== accepted.completedAt ||
+    (job.run_id !== undefined &&
+      String(positiveInteger(job.run_id, "job run id")) !== child.runId) ||
     (job.run_attempt !== undefined && Number(job.run_attempt) !== accepted.acceptedRunAttempt)
   ) {
     throw new Error(
@@ -1652,7 +1817,6 @@ export async function clearReleasePriority(client, parentRunId) {
   return true;
 }
 
-// Raw discovery facts bind dispatch without changing legacy pause records.
 function restoreRunFacts(run) {
   const described = describeRun(run);
   if (
@@ -1707,9 +1871,6 @@ async function canRestoreRun(expected, record, client) {
       return false;
     }
   }
-  // Finish awaited attempt/job work before this last, branch-scoped inventory.
-  // It includes the candidate itself, so both its exact attempt and its lane are
-  // revalidated together. Reuse complete capped discovery, not a first-page probe.
   const query = new URLSearchParams({
     created: ">=" + expected.created_at,
     branch: expected.head_branch,
@@ -1728,8 +1889,6 @@ async function canRestoreRun(expected, record, client) {
     ) {
       continue;
     }
-    // Missing PR metadata cannot prove independence for the same source branch.
-    // Distinct PRs (including forks with identical branch names) remain independent.
     const otherLane = describeRun(run).lane;
     if (
       otherLane === lane ||
@@ -1741,14 +1900,11 @@ async function canRestoreRun(expected, record, client) {
       return false;
     }
   }
-  // GitHub has no compare-and-rerun API. This narrows, but cannot atomically
-  // close, races during that last inventory read or between its response and the POST.
   return true;
 }
 
 export async function restoreReleasePriority(recordPath, client, options = {}) {
   const record = readReleasePriorityRecord(recordPath);
-  // Close the pause window first so nothing defers while the batch is collected.
   const cleared = options.dryRun ? false : await clearReleasePriority(client, record.parentRunId);
   const runs = await client.listRuns(`created=${encodeURIComponent(`>=${record.recordedAt}`)}`);
   const deferred = [];
@@ -1763,7 +1919,6 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   const observed = new Map(runs.map((run) => [String(run.id), run]));
   const cancelled = [];
   for (const saved of record.cancelled) {
-    // Older records predate lane identity, and a prior restore can have rerun the same ID.
     const current = observed.get(saved.id) ?? (await client.getRun(saved.id));
     if (String(current.id) !== saved.id) {
       throw new Error(`Cancelled workflow run identity changed: ${saved.id}`);
@@ -1775,9 +1930,7 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   }
   const candidates = [...cancelled, ...deferred];
   const eligible = new Set(candidates.map((run) => run.id));
-  // Manual dispatches have independent concurrency and cannot replace a PR check.
   const laneRuns = runs.filter((run) => isDeferrableRun(run, record.parentRunId)).map(describeRun);
-  // A newer active or already-executed PR run owns its lane even when it was not deferred.
   const rerun = selectLatestRunsPerLane([...candidates, ...laneRuns]).filter((run) =>
     eligible.has(run.id),
   );
@@ -1802,7 +1955,6 @@ export async function restoreReleasePriority(recordPath, client, options = {}) {
   return { action: "restored", cleared, failures, rerun: attempted, skipped };
 }
 
-// A sealed parent releases hosted-runner priority; a failure here never undoes the seal.
 async function releaseSealedPriority(client, parentRunId) {
   try {
     if (await clearReleasePriority(client, parentRunId)) {
@@ -1880,8 +2032,6 @@ function payloadRerunMessage(child, rerun) {
     : `[frv] ${child.key} run ${child.runId} attempt ${child.effectiveRunAttempt}: rerunning all jobs; payload consumers bind the producer's run attempt and failures outside its dependents need the whole run`;
 }
 
-// continue --failed applies the same exact-job policy as rerun --child, without its
-// attempt budget. Ambiguous or multi-job failures are refused before mutation.
 function normalizedRerunJob(job, runAttempt) {
   return {
     acceptedRunAttempt: runAttempt,
@@ -1958,19 +2108,18 @@ function reportChildRerun(child, rerun, log) {
   log(`[frv]   OPENCLAW_CI_RUNNER_BACKEND=${rerun.runnerBackend || "(unset)"}`);
 }
 
-function duplicateJobNames(jobs) {
-  const seen = new Set();
-  const duplicates = new Set();
-  for (const job of jobs) {
-    if (!(job.status === "completed" && job.conclusion === "skipped")) {
-      (seen.has(job.name) ? duplicates : seen).add(job.name);
+function duplicateJobNames(jobs, runAttempt, allowRunning = false) {
+  try {
+    resolveReleaseAttemptJobs(jobs, runAttempt, { allowRunning });
+    return [];
+  } catch (error) {
+    if (error?.code !== "FRV_DUPLICATE_JOB_IDENTITY") {
+      throw error;
     }
+    return error.jobNames;
   }
-  return [...duplicates].toSorted((left, right) => left.localeCompare(right));
 }
 
-// Any rerun request (single-job or batched) can leave duplicate queued jobs without
-// runners in the new attempt; such an attempt can never seal.
 async function verifyRerunAttemptJobs(child, runAttempt, client, operationDeadline) {
   const deadline = Math.min(
     operationDeadline,
@@ -1979,7 +2128,7 @@ async function verifyRerunAttemptJobs(child, runAttempt, client, operationDeadli
   );
   while (true) {
     const jobs = await client.getAttemptJobs(child.runId, runAttempt, { operationDeadline });
-    const duplicates = duplicateJobNames(jobs);
+    const duplicates = duplicateJobNames(jobs, runAttempt, true);
     if (jobs.length > 0 && duplicates.length === 0) {
       return;
     }
@@ -2175,7 +2324,6 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
       await recheckArtifactProducers(artifactProducers, status, client, true, {
         operationDeadline,
       });
-      // Finish admission for the whole batch before any sibling can send a POST.
       await Promise.all(
         requests.map(async ({ child }) => {
           const current = exactTerminalRunState(
@@ -2267,10 +2415,19 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
       }
       continue;
     }
-    // One invocation reruns a child once; report a repeat failure now instead of
-    // idling until unrelated siblings settle. The budget is re-derived from attempts.
     const failedAgain = status.failed.find((child) => ownedAttempts.has(child.runId));
     if (failedAgain) {
+      if (target?.name !== undefined && failedAgain.key === target.childKey) {
+        const job = failedAgain.jobs.find((entry) => entry.name === target.name);
+        if (job?.acceptedRunAttempt === ownedAttempts.get(failedAgain.runId)) {
+          log(
+            `[frv] target ${target.childKey}:${target.name}: ${job.conclusion} (accepted attempt ${job.acceptedRunAttempt})`,
+          );
+          log(
+            `[frv] composite ${failedAgain.key}: failed (attempt ${failedAgain.effectiveRunAttempt})`,
+          );
+        }
+      }
       const used = failedAgain.effectiveRunAttempt - failedAgain.plannedRunAttempt + 1;
       throw new Error(
         `child ${failedAgain.key} failed again on attempt ${failedAgain.effectiveRunAttempt}; rerun budget remaining ${Math.max(0, DEFAULT_CHILD_MAX_ATTEMPTS - used)}; rerun pnpm frv continue --failed --run ${rootRunId}${repositoryOption} to retry a confirmed flake, otherwise start a fresh all-group FRV`,
@@ -2411,8 +2568,16 @@ export async function loadPlan(options, loadExecutionPlan = downloadExecutionPla
   if (plan.attemptEvidenceVersion === undefined) {
     throw new Error("run predates attempt-aware immutable plans; run a fresh all-group FRV");
   }
-  if (plan.rerunGroup !== "all") {
-    throw new Error("FRV continuation requires an all-group root");
+  if (
+    plan.rerunGroup !== "all" &&
+    !(
+      plan.rerunGroup === "build-only" &&
+      ["status", "watch", "verify", "cancel"].includes(options.command)
+    )
+  ) {
+    throw new Error(
+      "FRV continuation requires an all-group root; build-only permits status, watch, verify and cancel only",
+    );
   }
   return plan;
 }
@@ -2442,7 +2607,6 @@ function unsealedParentIdentity(run, options) {
   return identity;
 }
 
-/** Project only authenticated lifecycle facts while the immutable plan is not yet available. */
 export async function inspectUnsealedPlan(options, client) {
   const operationDeadline = options.operationDeadline ?? createOperationDeadline();
   const parent = await client.getRun(options.runId, { operationDeadline });
@@ -2806,14 +2970,18 @@ async function createPublicationReader(repository) {
     repository,
     getRun,
     getRunAttempt,
+    getWorkflowSource(sha, sourcePath) {
+      requirePublication(
+        /^[a-f0-9]{40}$/u.test(sha) && sourcePath === RELEASE_VALIDATION_WAIVERS_PATH,
+      );
+      return json("contents/" + sourcePath + "?ref=" + sha);
+    },
     authenticate,
     readArtifact,
     listArtifacts,
     findLinuxBuilders(request) {
       requirePublication(request.created_at, "incomplete");
       const title = `Linux App Release request=${request.id} attempt=${request.run_attempt}`;
-      // workflow_run uses current main, which can reject an older request.
-      // Filter by request creation, not SHA, so that rejection remains visible.
       const created = encodeURIComponent(`>=${request.created_at}`);
       return collection(
         `actions/workflows/linux-app-release.yml/runs?event=workflow_run&branch=main&created=${created}`,
@@ -2931,7 +3099,6 @@ async function inspectPublicationStatus(options) {
         maxParentRunAttempt: root.run_attempt,
       });
     });
-    // Authenticate the publication link before unrelated child observations can fail.
     const jobs = await reader.getAttemptJobs(String(publisher.id), publisher.run_attempt);
     observePublicationJobs(publication, publisher, jobs);
     const evidence = await reader.readArtifact(
@@ -2943,7 +3110,6 @@ async function inspectPublicationStatus(options) {
     publication.diagnostics.state = evidence.state;
     let diagnostic;
     if (evidence.state === "available") {
-      // Failed publishers can upload diagnostics. Their job need not pass; its exact upload must.
       requireArtifactUploadJob(
         jobs,
         "Publish plugins, then OpenClaw",
@@ -2977,6 +3143,10 @@ async function inspectPublicationStatus(options) {
               workflowRef: root.head_branch,
               workflowSha: root.head_sha,
               candidateBinding: plan.candidate,
+              deferWaiverPolicy: true,
+            });
+            validateReleaseManifestAdvisoryJobs(manifestArtifact.value, {
+              waiverPolicy: await readReleaseWaiverPolicy(plan, reader),
             });
             joinPublicationValidation(
               publication,
@@ -3197,7 +3367,6 @@ async function inspectPublicationStatus(options) {
         );
         if (terminal.state === "available") {
           const nativeJobs = await reader.getAttemptJobs(String(run.id), run.run_attempt);
-          // Keep pre-split published runs readable through their artifact retention window.
           const evidenceOwner = nativeJobs.some(
             (job) => job.name === "Record detached Windows outcome",
           )
@@ -3221,7 +3390,6 @@ async function inspectPublicationStatus(options) {
     }
     const children = selectedChildren(plan);
     requirePublication(children.length <= PUBLICATION_LIMITS.runs - 2, "limits");
-    // Bound attempt fanout before inspectContinuation allocates its attempt array.
     for (const child of children) {
       if (!hasExactChildRunIdentity(child)) {
         continue;
@@ -3236,8 +3404,8 @@ async function inspectPublicationStatus(options) {
     }
     status = await inspectContinuation(plan, reader);
     for (const child of status.children) {
-      // Keep publication observations within their bounded validation projection.
       delete child.jobs;
+      delete child.blockingJobs;
       child.url = child.runId
         ? `https://github.com/${options.repository}/actions/runs/${child.runId}`
         : "";
@@ -3247,7 +3415,6 @@ async function inspectPublicationStatus(options) {
   } catch (error) {
     recordFailure(error);
   }
-  // Partial collection still requires final identity checks within the original budget.
   try {
     reader?.finish();
   } catch (error) {
@@ -3272,6 +3439,7 @@ const DISPATCHED_CHILD_PATTERN =
   /Dispatched ([\w.-]+\.ya?ml): https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)/gu;
 const ARTIFACT_DISPATCH_JOBS = [
   ["Prepare release npm artifacts", "artifact:npm"],
+  [INITIAL_NPM_PREPARATION_JOB, "artifact:npm"],
   ["Prepare release Docker artifacts", "artifact:docker"],
   ["Acquire full release candidate", "artifact:candidate"],
   ["Prepare exact plugin npm artifacts", "artifact:plugin-npm"],
@@ -3352,10 +3520,10 @@ function parentJobBlockers(jobs, attempt) {
     }));
 }
 
-function childJobBlockers(children, targetVersion) {
+function childJobBlockers(children) {
   return children.flatMap((child) =>
-    child.jobs
-      ? evaluateReleaseChildPolicy({ child, targetVersion }).blockingJobs.map((job) => ({
+    child.blockingJobs
+      ? child.blockingJobs.map((job) => ({
           owner: child.key,
           job: job.name,
           conclusion: job.conclusion,
@@ -3411,7 +3579,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       });
     }
   };
-  // An ordinary failure may become a settled blocker on a later poll.
   const reportFailure = (failure, blockerId) => {
     if (!failure) {
       return;
@@ -3424,7 +3591,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       report(id, message, url);
     }
   };
-  // Transient GitHub failures, including HTML 5xx bodies, never become job results.
   const read = async (label, operation, required = true) => {
     if (state.nextCheckAt > Date.now()) {
       return undefined;
@@ -3469,7 +3635,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
   const parentJobs = await read("parent jobs", () =>
     client.getParentJobs(parentRunId, readOptions),
   );
-  // A relay snapshot can lag the parent run; completion waits for settled jobs and every dispatch log.
   let dispatchPending =
     !parentJobs?.some((job) => Number(job.run_attempt) === Number(parent.run_attempt)) ||
     parentJobs.some((job) => job.status !== "completed");
@@ -3524,7 +3689,38 @@ async function pollRelease(state, client, pending, observation, readOptions) {
     }
     state.reported.add(`log:${job.id}`);
   }
-  // Bounded fanout keeps shared GitHub quota for the rest of the release.
+  if (
+    !observation.plan &&
+    parentJobs?.some(
+      (job) =>
+        job.name === "Seal release execution plan" &&
+        (job.conclusion === "success" ||
+          job.steps?.some(
+            (step) =>
+              step.name === "Upload immutable release execution plan" &&
+              step.conclusion === "success",
+          )),
+    )
+  ) {
+    observation.plan = await read(
+      "execution plan",
+      async () => {
+        const evidence = await client
+          .getReleaseEvidenceClient()
+          .loadExecutionPlanEvidence(parentRunId);
+        return validateReleaseExecutionPlanArtifact(evidence.plan, {
+          parentRunId,
+          workflowSha: parent.head_sha,
+        });
+      },
+      false,
+    );
+  }
+  if (observation.plan && !observation.waiverPolicy) {
+    observation.waiverPolicy = await read("current Q waiver policy", () =>
+      readReleaseWaiverPolicy(observation.plan, client),
+    );
+  }
   const childStates = await mapBounded(
     Object.entries(state.children),
     4,
@@ -3555,15 +3751,15 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       const artifact = child.key.startsWith("artifact:");
       const currentProducer =
         artifact && Number(child.parentAttempt) === Number(parent.run_attempt);
-      // Reuse the evidence owner's partial-rerun view, including names omitted
-      // from the latest listing. A saved scan marker does not settle promotion.
       if ((!artifact || currentProducer) && (currentProducer || current > 1)) {
         const attempts = [];
         for (let attempt = 1; attempt <= current; attempt += 1) {
           const jobs = await readJobs(attempt);
           if (
             !jobs?.length ||
-            (attempt < current && jobs.some((job) => job.status !== "completed"))
+            (attempt < current &&
+              duplicateJobNames(jobs, attempt).length === 0 &&
+              resolveReleaseAttemptJobs(jobs, attempt).some((job) => job.status !== "completed"))
           ) {
             return false;
           }
@@ -3583,21 +3779,20 @@ async function pollRelease(state, client, pending, observation, readOptions) {
         }
         if (composite) {
           for (const job of evaluateReleaseChildPolicy({
-            child: { key: child.key, jobs: composite.jobs },
+            child: {
+              key: child.key,
+              jobs: composite.jobs,
+              runId,
+              runAttempt: current,
+            },
             targetVersion: observation.plan?.targetVersion,
+            targetSha: observation.plan?.targetSha,
+            waiverPolicy: observation.waiverPolicy ?? [],
           }).blockingJobs) {
             const raw = attempts[job.acceptedRunAttempt - 1].jobs.find(
-              (row) => row.name === job.name && row.conclusion !== "skipped",
+              (row) => row.name === job.name && row.html_url === job.url,
             );
-            let sourceAttempt = Number(raw.run_attempt ?? job.acceptedRunAttempt);
-            // GitHub also restamps retained executions with a new attempt and ID.
-            for (const previous of attempts.slice(0, job.acceptedRunAttempt - 1)) {
-              if (
-                previous.jobs.some((row) => row.name === job.name && sameJobExecution(row, raw))
-              ) {
-                sourceAttempt = Math.min(sourceAttempt, previous.runAttempt);
-              }
-            }
+            const sourceAttempt = job.acceptedRunAttempt;
             if (currentProducer || sourceAttempt < current) {
               reportFailure(
                 failedJobEvent(child.key, raw, current, runId, sourceAttempt),
@@ -3607,7 +3802,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
           }
         }
       }
-      // Earlier attempts are final; scan each once so a late start still reports them.
       let scansComplete = true;
       for (let attempt = 1; attempt <= current; attempt += 1) {
         const scanned = `jobs:${runId}:${attempt}`;
@@ -3618,11 +3812,13 @@ async function pollRelease(state, client, pending, observation, readOptions) {
         if (!jobs) {
           return false;
         }
-        // A relay snapshot can lag the run; only an all-terminal job list is final.
+        const duplicates = duplicateJobNames(jobs, attempt, !done && attempt === current);
         const final =
           (attempt < current || done) &&
           jobs.length > 0 &&
-          jobs.every((job) => job.status === "completed");
+          (jobs.every((job) => job.status === "completed") ||
+            (duplicates.length === 0 &&
+              resolveReleaseAttemptJobs(jobs, attempt).every((job) => job.status === "completed")));
         scansComplete &&= final;
         for (const job of jobs) {
           const failure = failedJobEvent(
@@ -3636,9 +3832,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
             report(...failure);
           }
         }
-        const duplicates = duplicateJobNames(jobs);
-        // Attempts briefly list overlapping jobs while GitHub materializes them; only a
-        // final attempt that still holds duplicates is unsealable ghost-job evidence.
         if (duplicates.length > 0 && (final || pending.has(scanned))) {
           report(
             `duplicates:${runId}:${attempt}${final ? ":final" : ""}`,
@@ -3654,39 +3847,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       return done && scansComplete;
     },
   );
-  // Required tree reads precede advisory metadata so a tip throttle cannot suppress
-  // terminal evidence; its shared backoff still prevents requests before the retry boundary.
-  // The execution plan binds the candidate, not the parent's tooling SHA. Before sealing,
-  // candidate identity is unknown; retained in-process bytes never replace a fresh tip read.
-  if (
-    !observation.plan &&
-    parentJobs?.some(
-      (job) =>
-        job.name === "Seal release execution plan" &&
-        (job.conclusion === "success" ||
-          job.steps?.some(
-            (step) =>
-              step.name === "Upload immutable release execution plan" &&
-              step.conclusion === "success",
-          )),
-    )
-  ) {
-    observation.plan = await read(
-      "execution plan",
-      async () => {
-        const evidence = await client
-          .getReleaseEvidenceClient()
-          .loadExecutionPlanEvidence(parentRunId);
-        return validateReleaseExecutionPlanArtifact(evidence.plan, {
-          parentRunId,
-          workflowSha: parent.head_sha,
-        });
-      },
-      false,
-    );
-  }
-  // Candidate metadata is advisory: absent artifacts or refs stay unknown, never hold
-  // an independently verified terminal tree open or grant qualification authority.
   const candidate =
     (await read(
       "candidate tip",
@@ -3694,7 +3854,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       false,
     )) ?? releaseCandidateIdentity(observation.plan);
   const candidateKey = `candidate:${candidate.sha}:${candidate.tipSha}:${candidate.state}`;
-  // Deduplicate unchanged observations, not historical values: a ref can return to an old tip.
   for (const previous of state.reported) {
     if (previous.startsWith("candidate:") && previous !== candidateKey) {
       state.reported.delete(previous);
@@ -3721,7 +3880,6 @@ async function pollRelease(state, client, pending, observation, readOptions) {
   return { complete, events, failedReads };
 }
 
-/** Report parent and child transitions once, resuming from a small local state file. */
 export async function watchRelease(parentRunId, client, options = {}) {
   const repository = client.repository ?? DEFAULT_REPOSITORY;
   const operationDeadline = options.operationDeadline ?? createOperationDeadline();
@@ -3806,7 +3964,9 @@ function print(value, json) {
     );
     console.log(`candidate: ${value.candidate.sha}; tip: ${value.candidate.state}`);
     if (value.decision) {
-      console.log(formatReleaseStateOutcome(value.decision));
+      console.log(
+        formatReleaseStateOutcome(value.decision, { observedDrainStatus: value.drain.status }),
+      );
     }
     for (const error of value.observationErrors) {
       console.log(`observation: ${error}`);
@@ -3823,6 +3983,15 @@ function print(value, json) {
     console.log(
       `${child.key}: ${child.status}${child.conclusion && child.conclusion !== "success" ? ` (${child.conclusion})` : ""} attempt=${child.effectiveRunAttempt} planned=${child.plannedRunAttempt} run=${child.runId}`,
     );
+    for (const job of child.activeJobs ?? []) {
+      const startedAt = Date.parse(job.step?.startedAt);
+      const age = Number.isFinite(startedAt)
+        ? `${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s`
+        : "unknown";
+      console.log(
+        `  ${JSON.stringify(job.name)}: step=${JSON.stringify(job.step?.name ?? "unavailable")} age=${age}`,
+      );
+    }
   }
   for (const run of value.rerun ?? []) {
     console.log(`${run.name} ${run.id} ${run.headBranch} ${run.url}`);
@@ -3877,6 +4046,50 @@ async function main() {
     console.log(USAGE);
     return;
   }
+  if (options.command === "recover") {
+    const client = createReleaseEvidenceClient(options.repository);
+    const result = await dispatchReceiptRecovery(options, {
+      ...client,
+      async listRecoveryRuns() {
+        const inventory = await ghJson(
+          options.repository,
+          "actions/workflows/full-release-receipt-recovery.yml/runs?event=workflow_dispatch&branch=main&per_page=100",
+        );
+        if (!Array.isArray(inventory.workflow_runs)) {
+          throw new Error("Invalid recovery run inventory");
+        }
+        return inventory.workflow_runs;
+      },
+      async postRecovery(wire) {
+        const directory = mkdtempSync(join(dirname(options.requestFile), ".frv-recovery-"));
+        const path = join(directory, "dispatch.json");
+        try {
+          writeFileSync(path, wire, { flag: "wx", mode: 0o600 });
+          await execGh([
+            "api",
+            "--method",
+            "POST",
+            "repos/" +
+              options.repository +
+              "/actions/workflows/full-release-receipt-recovery.yml/dispatches",
+            "--input",
+            path,
+          ]);
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    });
+    print(result, options.json || options.preparePolicyAdmission);
+    if (!options.json && !options.preparePolicyAdmission) {
+      const runSummary = `recovery run: ${result.runId ?? "unconfirmed"}; status: ${result.status ?? "unknown"}; conclusion: ${result.conclusion ?? "unknown"}`;
+      console.log(result.guidance ?? runSummary);
+      if (!result.complete) {
+        console.log("next: " + result.nextCommand);
+      }
+    }
+    return;
+  }
   if (options.publicationRunId) {
     const value = await inspectPublicationStatus(options);
     print(value, options.json);
@@ -3915,9 +4128,26 @@ async function main() {
   }
   const client = createClient(options.repository);
   if (options.command === "logs") {
-    const log = stripVTControlCharacters(
-      await client.getJobLog(positiveInteger(options.job, "--job")),
-    );
+    const jobId = positiveInteger(options.job, "--job");
+    let log;
+    try {
+      log = stripVTControlCharacters(await client.getJobLog(jobId));
+    } catch (error) {
+      if (!/\b(?:HTTP|returned status) 404\b/iu.test(String(error?.stderr ?? ""))) {
+        throw error;
+      }
+      const job = await ghJson(options.repository, `actions/jobs/${jobId}`, {}, true);
+      if (
+        job.id !== jobId ||
+        !["queued", "waiting", "pending", "requested", "in_progress"].includes(job.status)
+      ) {
+        throw error;
+      }
+      throw new Error(
+        `Job ${jobId} ${JSON.stringify(job.name)} is ${job.status}. Retry the log request after the job completes.`,
+        { cause: error },
+      );
+    }
     const output = options.grep
       ? log
           .split("\n")
@@ -3948,6 +4178,16 @@ async function main() {
     const evidence = await client.verify(options.runId, plan, createOperationDeadline());
     console.log(evidence);
     await releaseSealedPriority(client, options.runId);
+    if (!options.json) {
+      console.log(`VERIFIED: Full Release Validation run ${options.runId}`);
+      console.log(`Qualification tooling (Q): ${plan.trustedWorkflow.sha}`);
+      console.log(
+        `Candidate inputs: --target-sha ${plan.targetSha} --full-release-validation-run-id ${options.runId} --release-profile ${String(plan.releaseProfile)} --skip-dispatch`,
+      );
+      console.log(
+        "Supply independently pinned publication tooling (P) via --workflow-sha <P> or --publish-workflow-ref <tag>, plus the release tag, channel, route, and any required SDK acknowledgement; these are not inferred from verification.",
+      );
+    }
     return;
   }
   const loaded = await loadPlanForCommand(options, client);

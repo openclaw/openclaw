@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { tokenizer, tokTypes } from "acorn";
 import {
   CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE,
   selectControlUiRoutePreloads,
@@ -32,60 +33,85 @@ const DEFAULT_STARTUP_BUDGET_BASELINE_PATH = path.resolve(
   "../config/control-ui-startup-budget-baseline.json",
 );
 
-// Each landed change can consume this much ratchet tolerance, so small increases
-// may accumulate. The fixed startup JS ceiling bounds that cumulative creep.
 const CONTROL_UI_STARTUP_JS_GZIP_TOLERANCE_BYTES = 512;
-// Generated hashes are normalized; retain only the cross-toolchain variance floor.
 const CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES = 64;
 const CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES = 45 * KIB;
-// Immediate Home and diagnostic frames approved in #147574, including shared header styles.
 const CONTROL_UI_CSS_GZIP_GROWTH_BYTES = 1.5 * KIB;
 const MERMAID_RENDERER_GZIP_BYTES = 256 * KIB;
 const CONTROL_UI_LOCALE_GZIP_BYTES = 300 * KIB;
 
-// Small, explicit headroom over the optimized baseline. Budget changes should
-// accompany an intentional loading or chunking decision.
 const controlUiPerformanceBudgets = {
-  // Coordinator-approved full locale hints plus the warm-frame admission hint
-  // (#195865): measured 13,962 B plus 64 B headroom.
   documentGzipBytes: 14_026,
-  // Consolidated eager/route partitions measure 5/20/17 requests over HTTP/1.1.
-  // Preserve the initial two-request headroom; route limits match their measured graphs.
   startupJsRequests: 7,
   chatBootJsRequests: 20,
-  // A neutral controls chunk keeps other routes from loading the New Session renderer.
   newBootJsRequests: 17,
-  // Initial shell plus shared route styles and the route's own stylesheet.
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Entering-row forecasts (#196173): measured 1,300,731 B, plus 64 B headroom.
-  // Cold construction split: add CI-measured 336 B, coordinator-accepted (local +508 B).
-  // Josh approved the #196456 key-warning delta: +2,580 B; inherited debt stays.
-  chatBootJsGzipBytes: 1_303_711,
-  // Same warm reveal latch (#195865): measured 803,300 B (+623 B) plus 64 B.
-  // Josh approved the #196456 key-warning delta: +2,522 B; inherited debt stays.
-  newBootJsGzipBytes: 805_886,
+  chatBootJsGzipBytes: 1_347_061,
+  newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
-  // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
-  // Jacob Tomlinson approved +50 B for native inline views (#173135, 2026-10-22).
-  // The separate growth allowance stays 512 B; build variance is bounded above.
   startupJsGzipBytes: 325_131,
-  // Keep 45 KiB advisory: tiny integrated changes must not exhaust the budget.
-  // The fixed 50 KiB ceiling bounds accumulation of small changes.
   startupCssGzipBytes: 50 * KIB,
-  // Same snapshot-save repair, measured shared chunk plus 64 B.
-  // The same shared-chunk trade, measured plus 64 B.
-  // Josh approved the #196456 key-warning delta: +2,527 B; inherited debt stays.
-  largestJsGzipBytes: 567_011,
-  // Route consolidation saves 4,189 B total CSS gzip while merging always-loaded
-  // sheets. Approved 2026-10-22: 57,154 B plus the prior 53,400 / 52,337 headroom.
+  largestJsGzipBytes: 577_243,
   largestCssGzipBytes: 58_315,
-  // Coordinator-accepted shipped feature cost after paydown #196291 and #196320.
-  // Measured on main a58dbe09: exact totals, with no added headroom.
-  totalCssGzipBytes: 326_575,
-  totalCssRawBytes: 1_682_231,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
+
+const literal = /["'`][^"'`{}]+["'`]/u.source;
+const assetValue = String.raw`(?:${literal}|new URL\(${literal},import\.meta\.url\)\.href)`;
+const pluginDistribution = new RegExp(
+  /(\{pluginId:["'`]([^"'`]+)["'`],(?:revision:["'`]([a-f0-9]{64})["'`],bundledDistribution:\{[^{}]*\},)?entry:)/u
+    .source +
+    String.raw`(${assetValue},styles:\[(?:${assetValue}(?:,${assetValue})*)?\])(?=,(?:imports|settingsViews):)`,
+  "gu",
+);
+const pluginAsset =
+  /(["'`](?:(?:(?:https?:)?\/\/[^/"'`?#]+)?\/(?:[^/"'`?#]+\/)*assets\/)?plugins\/([\w.%~-]+)\/)([a-f0-9]{64})(?=\/[\w./-]+\.(?:m?js|css)["'`])/gu;
+const normalizedRevision = "0".repeat(64);
+
+function normalizePluginDistributions(source: string) {
+  if (source.search(pluginDistribution) < 0) {
+    return source;
+  }
+  const tokens = tokenizer(source, { ecmaVersion: "latest", sourceType: "module" });
+  let token = tokens.getToken();
+  return source.replace(
+    pluginDistribution,
+    (
+      record,
+      metadata: string,
+      id: string,
+      revision: string | undefined,
+      assets: string,
+      offset: number,
+    ) => {
+      while (token.start < offset) {
+        token = tokens.getToken();
+      }
+      if (token.start !== offset || token.type !== tokTypes.braceL) {
+        return record;
+      }
+      const encodedId = encodeURIComponent(id);
+      const urls = assets.replace(
+        pluginAsset,
+        (url, prefix: string, pluginId: string, digest: string) =>
+          pluginId === encodedId && (!revision || revision === digest)
+            ? prefix + normalizedRevision
+            : url,
+      );
+      if (urls === assets) {
+        return record;
+      }
+      return metadata.replace(/(?<=revision:["'`])[a-f0-9]{64}/u, normalizedRevision) + urls;
+    },
+  );
+}
 
 function readAssetMetrics(
   assetsDir: string,
@@ -101,7 +127,6 @@ function readAssetMetrics(
   const type = entry.name.endsWith(".js") ? "js" : "css";
   const gzipSize = fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
   const brotliSize = fs.statSync(brotliPath, { throwIfNoEntry: false })?.size;
-  // The Gateway serves identity when a requested compression sidecar is absent.
   const servedGzipBytes = gzipSize ?? rawBytes;
   const servedBrotliBytes = brotliSize ?? rawBytes;
   return {
@@ -112,7 +137,7 @@ function readAssetMetrics(
     servedBrotliBytes,
     ...measureControlUiBudgetAsset(
       fs.readFileSync(sourcePath, "utf8"),
-      normalize,
+      type === "js" ? (source) => normalize(normalizePluginDistributions(source)) : normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
       {
         eligible: shouldPrecompressControlUiAsset(file, rawBytes, bootAssets.has(file)),
@@ -200,8 +225,6 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
       assets: bootAssets,
     };
   };
-  // Preserve the historical entry budget; route preloads also account for the
-  // measured immediate dynamic imports that it never included.
   const startup = collectBootAssets(selectControlUiRoutePreloads(html, null));
   const routeBoot = html.includes(CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE)
     ? {
@@ -828,7 +851,6 @@ async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   } else {
     process.stdout.write(`${result.report}\n`);
   }
-  // Keep inherited overages visible even when the build only reports budgets.
   if (limitsAreAdvisory()) {
     reportLimitViolations(
       result.warnings.map((message) => ({

@@ -7,15 +7,12 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { readTriageUpdateFailure } from "../../commands/triage-update.js";
+import {
+  readTriageUpdateArtifact,
+  writeTriageUpdateFailure,
+} from "../../commands/triage-update.js";
 import { readReleasedTriageUpdateFailure } from "../../commands/triage-update.released-reader.test-support.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "../../infra/update-doctor-result.js";
-import { writeTriageUpdateFailure } from "../../infra/update-failure-report-artifact.js";
-import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
-import {
-  renderUpdateRunReport,
-  updateRunReportInputFromResult,
-} from "../../infra/update-run-report.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { CommandOptions } from "../../process/exec.js";
@@ -96,7 +93,6 @@ export function registerFreshDoctorDiagnosticTests({
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ name: `${phase} doctor`, exitCode: 0 }),
         );
-        // Terminal replay retains both diagnostic streams, including the live phase.
         expect(vi.mocked(defaultRuntime.error).mock.calls).toEqual([
           [captured.stdout.trimEnd()],
           [captured.stderr.trimEnd()],
@@ -278,22 +274,15 @@ export function registerFreshDoctorDiagnosticTests({
         },
       ],
     };
-    const report = renderUpdateRunReport(updateRunReportInputFromResult(updateResult));
-    const publicReport = await prepareUpdateFailureReport(
-      { attemptId: "validator-missing-module", result: updateResult },
-      { env: process.env, stateDir },
-    );
-    for (const body of [report.markdown, publicReport.body]) {
-      expect(body).toContain("ERR_MODULE_NOT_FOUND");
-      expect(body).not.toContain(secret);
-      expect(body).not.toContain(root);
-    }
     const outputPath = await writeTriageUpdateFailure(
       { result: updateResult },
       { env: process.env, outputPath: path.join(root, "failure.json") },
     );
-    for (const read of [readTriageUpdateFailure, readReleasedTriageUpdateFailure]) {
-      const failure = await read(outputPath, { env: process.env, stateDir });
+    const readContext = { env: process.env, stateDir };
+    for (const failure of [
+      (await readTriageUpdateArtifact(outputPath, readContext)).failure,
+      await readReleasedTriageUpdateFailure(outputPath, readContext),
+    ]) {
       expect(failure).toMatchObject({
         result: {
           reason: "post-update-plugins",

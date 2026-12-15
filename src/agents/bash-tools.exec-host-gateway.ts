@@ -1,11 +1,5 @@
-/**
- * Evaluates shell allowlists, auto-review, durable approvals, follow-up routing,
- * and approved command execution for gateway-backed exec calls.
- */
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -40,7 +34,6 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-resolution.js";
-import { LruCache } from "../infra/lru-cache.js";
 import {
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -59,14 +52,22 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  beginExecAutoReview,
+  recordExecAutoReview,
 } from "./bash-tools.exec-approval-output.js";
 import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
+import {
+  MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
+  consecutiveAutoReviewDenials,
+  recordAutoReviewDenial,
+} from "./bash-tools.exec-auto-review-state.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
+  createGatewayExecDenial,
   buildGatewayExecAllowlistDeniedMessage,
   publishGatewayGuardianReview,
   buildGatewayExecApprovalDeniedToolResult,
@@ -80,47 +81,27 @@ import {
   buildHeadlessExecApprovalDeniedMessage,
   buildExecApprovalPendingToolResult,
   createExecApprovalRequestRoute,
+  execDeniedError,
   resolveExecApprovalWaitOutcome,
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
+import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { resolveExecLifetime } from "./exec-tool-timeout.js";
+import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
   reasons: ["no-reusable-pattern"],
 };
-// Keep compound reviews bounded independently of the serialized prompt cap.
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
-const MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS = 3;
-const MAX_AUTO_REVIEW_SESSIONS = 256;
-const consecutiveAutoReviewDenials = new LruCache<number>(MAX_AUTO_REVIEW_SESSIONS);
 
-function recordAutoReviewDenial(sessionKey: string | undefined): number {
-  if (!sessionKey) {
-    return 1;
-  }
-  const count = Math.min(
-    (consecutiveAutoReviewDenials.get(sessionKey) ?? 0) + 1,
-    MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
-  );
-  consecutiveAutoReviewDenials.set(sessionKey, count);
-  return count;
-}
-
-/** Processes gateway exec policy and returns execution/approval/denial outcome. */
 export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
-  const deny = (deniedReason: string, approvalId?: string): ProcessGatewayAllowlistResult => ({
-    deniedResult: buildGatewayExecApprovalDeniedToolResult({
-      approvalId,
-      deniedReason,
-      command: params.command,
-      cwd: params.workdir,
-    }),
-  });
+  const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
     agentId: params.agentId,
     security: params.security,
@@ -171,6 +152,9 @@ export async function processGatewayAllowlist(
     hostSecurity === "allowlist" &&
     (!analysisOk || !allowlistSatisfied) &&
     !durableApprovalSatisfied;
+  if (params.participationDenyMisses && hasAllowlistMiss) {
+    return deny("participant-allowlist-miss");
+  }
   function emitApprovalEvent(event: {
     action: "exec.approval.requested" | "exec.approval.approved" | "exec.approval.denied";
     outcome: "success" | "denied" | "error";
@@ -217,9 +201,9 @@ export async function processGatewayAllowlist(
       },
     });
   }
-  const inlineEvalHit =
-    params.strictInlineEval === true ? detectInlineEvalInSegments(allowlistEval.segments) : null;
+  const inlineEvalHit = inlineEvalFact(params, allowlistEval);
   const allowAlwaysPersistence = await resolveAllowAlwaysPersistenceDecision({
+    agentId: params.agentId,
     segments: allowlistEval.segments,
     cwd: params.workdir,
     env: params.env,
@@ -229,13 +213,6 @@ export async function processGatewayAllowlist(
     authorizationPlan: allowlistEval.authorizationPlan,
     runtimePayload: inlineEvalHit !== null,
   });
-  if (inlineEvalHit) {
-    params.warnings.push(
-      `Warning: strict inline-eval mode requires reviewer or explicit approval for ${describeInterpreterInlineEval(
-        inlineEvalHit,
-      )}.`,
-    );
-  }
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
     commandText: params.command,
@@ -284,8 +261,6 @@ export async function processGatewayAllowlist(
     (allowlistAuthorizationSatisfied || exactCommandDurableApprovalSatisfied);
   const fallbackAllowlistPlanSatisfied =
     exactCommandDurableApprovalSatisfied || fallbackEnforcedCommand !== undefined;
-  // Timeout fallback is current policy, not human approval. Require the live
-  // allowlist basis plus an enforceable plan before treating it as executable.
   const applyTimedOutAllowlistFallback = (state: {
     baseDecision: { timedOut: boolean };
     approvedByAsk: boolean;
@@ -315,8 +290,6 @@ export async function processGatewayAllowlist(
   }) => {
     const policyAuthorization =
       options.source === "current-policy" || options.source === "ask-fallback";
-    // Exact trust can be the sole basis for bypassing an unavailable execution
-    // plan, so derive the durable requirement from the final commit source.
     const durableApprovalRequired =
       options.source === "current-policy"
         ? hostSecurity === "allowlist" &&
@@ -366,11 +339,9 @@ export async function processGatewayAllowlist(
   const timedOutFallbackRequiresHeredocApproval =
     hasHeredocSegment && fallbackAllowlistAuthorizationSatisfied;
   const requiresInlineEvalApproval = inlineEvalHit !== null;
-  // Exact-command durable trust must bypass plan approval: allow-always here
-  // persists an `=command:` grant for the raw command text, so unenforceability
-  // is moot and re-prompting would make that grant permanently ineffective.
-  // Pattern-based durable trust stays gated because enforcement cannot pin the
-  // resolved executables for an unenforceable plan.
+  const requiresOpaqueProgramApproval =
+    !durableApprovalSatisfied &&
+    (await opaqueProgramAsk(params, allowlistEval, hostSecurity, hostAsk));
   const requiresAllowlistPlanApproval =
     hostSecurity === "allowlist" &&
     analysisOk &&
@@ -388,7 +359,8 @@ export async function processGatewayAllowlist(
     }) ||
     requiresAllowlistPlanApproval ||
     requiresHeredocApproval ||
-    requiresInlineEvalApproval;
+    requiresInlineEvalApproval ||
+    requiresOpaqueProgramApproval;
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
@@ -418,8 +390,6 @@ export async function processGatewayAllowlist(
     askFallback === "deny";
   if (shouldDenyUnpromptedShellExpansion) {
     const deniedReason = "ask-fallback-deny: execution-plan-miss";
-    // The allowlist matched, but the gateway cannot bind an enforceable command.
-    // With prompting disabled, apply the fail-closed fallback before registration.
     emitApprovalEvent({
       action: "exec.approval.denied",
       outcome: "denied",
@@ -436,8 +406,6 @@ export async function processGatewayAllowlist(
       !allowlistSatisfied ||
       (exactCommandDurableApprovalSatisfied && allowlistPlanUnavailableReason !== null));
   if (policyRequiresAsk || durableApprovalRequiresBinding) {
-    // Durable text grants cannot authorize future bytes. Prepare before they
-    // suppress prompting so mutable operands always return to one-shot review.
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
         ? { kind: "segments", segments: allowlistEval.segments }
@@ -446,8 +414,6 @@ export async function processGatewayAllowlist(
       env: params.env,
     });
     if (!prepared.ok) {
-      // Headless auto-review only helps commands the reviewer can bind; an
-      // unbindable command keeps the same approval-required guidance as ask mode.
       if (policyRequiresAsk && params.nonInteractiveApproval) {
         return denyHeadlessApproval();
       }
@@ -457,18 +423,10 @@ export async function processGatewayAllowlist(
   }
   const mutableFileApprovalRequiresOneShot =
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
-  // Cron standing grants: a prior allow-always for this exact job + operation
-  // minted a scoped SQLite grant instead of a JSON allowlist digest. Consult it
-  // before prompting; any validation failure falls through to the normal prompt
-  // path (fail closed to prompting, never to silent execution or denial).
-  // Special approval classes (inline eval, heredoc) and
-  // mutable operands keep prompting — mirroring one-shot durable-trust guards.
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
     policyRequiresAsk &&
-    // Mirror durable-approval semantics: ask "always" and security "deny"
-    // always keep their prompt/deny behavior regardless of standing trust.
     hostAsk !== "always" &&
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
@@ -519,6 +477,7 @@ export async function processGatewayAllowlist(
           const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
           emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
           return buildGatewayExecApprovalDeniedToolResult({
+            policyDenied: grantUse !== undefined,
             deniedReason: `standing grant no longer valid (${reason}); the next occurrence will prompt for approval again`,
             command: params.command,
             cwd: params.workdir,
@@ -557,12 +516,9 @@ export async function processGatewayAllowlist(
             reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,
           }
         : dispatchEligibility;
-  // Mutable operands and unenforceable patterns cannot authorize later cwd/env bindings.
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
-    (params.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !unpinnedEligibility.eligible)) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -643,7 +599,6 @@ export async function processGatewayAllowlist(
       requiresHeredocApproval;
     if (canAutoReviewApprovalMiss) {
       const reviewer = params.autoReviewer ?? defaultExecAutoReviewer;
-      publishGatewayGuardianReview(params, "in_progress");
       bindApprovalExecution(approvedEnforcedCommand);
       const reviewInput = {
         command: params.command,
@@ -651,6 +606,7 @@ export async function processGatewayAllowlist(
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
         envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
+        hostAddedEnvKeys: params.hostAddedEnvKeys,
         host: "gateway" as const,
         reason: requiresInlineEvalApproval
           ? "strict-inline-eval"
@@ -658,7 +614,7 @@ export async function processGatewayAllowlist(
             ? "heredoc"
             : autoReviewEnforcedCommand === undefined
               ? "execution-plan-miss"
-              : hasAllowlistMiss
+              : hasAllowlistMiss || requiresOpaqueProgramApproval
                 ? "allowlist-miss"
                 : "approval-required",
         analysis: {
@@ -668,36 +624,31 @@ export async function processGatewayAllowlist(
           inlineEval: requiresInlineEvalApproval,
           heredoc: hasHeredocSegment,
         },
-        agent: {
-          id: params.agentId,
-          sessionKey: params.sessionKey,
-        },
+        agent: { id: params.agentId, sessionKey: params.sessionKey },
       } satisfies Parameters<typeof reviewer>[0];
-      const pendingDecision = params.approvalTransport
-        ? params.approvalTransport.review(reviewInput)
-        : resolveExecAutoReviewDecision(reviewer, reviewInput);
-      let decision: Awaited<typeof pendingDecision>;
+      const startedReview = beginExecAutoReview(params);
+      publishGatewayGuardianReview(params, startedReview);
+      let decision: Awaited<ReturnType<typeof reviewer>>;
       try {
-        // Custom reviewers may never settle; cancellation must not retain approval authority.
+        const pendingDecision = params.approvalTransport
+          ? params.approvalTransport.review(reviewInput, startedReview?.id)
+          : resolveExecAutoReviewDecision(reviewer, reviewInput);
         decision = params.signal
           ? await abortable(params.signal, pendingDecision)
           : await pendingDecision;
         params.signal?.throwIfAborted();
       } catch (error) {
-        publishGatewayGuardianReview(params, "aborted");
+        const aborted = recordExecAutoReview(params, startedReview, reviewInput.reason, "aborted");
+        publishGatewayGuardianReview(params, aborted);
         throw error;
       }
       const denialEscalated =
         decision.decision === "deny" &&
         recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
-      publishGatewayGuardianReview(
-        params,
-        decision.decision === "allow-once" ? "approved" : "denied",
-        decision,
-      );
+      const review = recordExecAutoReview(params, startedReview, reviewInput.reason, decision);
+      publishGatewayGuardianReview(params, review);
       switch (decision.decision) {
         case "allow-once": {
-          // Custom reviewers still have to satisfy the runtime risk contract.
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
@@ -750,7 +701,7 @@ export async function processGatewayAllowlist(
               command: params.command,
               cwd: params.workdir,
               decision,
-              toolCallId: params.toolCallId,
+              review,
             }),
           };
         }
@@ -841,7 +792,7 @@ export async function processGatewayAllowlist(
           reason: inlineDeniedReason,
           decision: preResolvedDecision,
         });
-        throw new Error(
+        throw execDeniedError(
           buildHeadlessExecApprovalDeniedMessage({
             trigger: params.trigger,
             host: "gateway",
@@ -955,8 +906,6 @@ export async function processGatewayAllowlist(
         requestFailed: false,
         authorizationSource:
           decision === null ? ("ask-fallback" as const) : ("explicit-approval" as const),
-        // Cron contexts mint a scoped standing grant in the durable resolution
-        // transaction instead of writing an unbounded JSON allowlist digest.
         allowAlwaysDecision:
           decision === "allow-always" && !cronExecutionSource
             ? approvalAllowAlwaysPersistence
@@ -979,8 +928,6 @@ export async function processGatewayAllowlist(
           : {}),
       });
 
-    // Keep the original run and its delivery callback until approval resolves.
-    // Only callers with an explicit follow-up owner may detach this work.
     if (unavailableReason === null && params.approvalFollowupMode === undefined) {
       const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
         if (params.runId) {
@@ -989,7 +936,12 @@ export async function processGatewayAllowlist(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
             stream: "lifecycle",
-            data: { phase, approvalId, toolCallId: params.toolCallId },
+            data: {
+              phase,
+              approvalId,
+              toolCallId: params.toolCallId,
+              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
+            },
           });
         }
       };
@@ -1000,21 +952,17 @@ export async function processGatewayAllowlist(
       } finally {
         emitApprovalLifecycle("approval-resolved");
       }
-      // A run-abort cancellation must propagate as cancellation, not resolve
-      // into an ordinary denial the aborted run would keep processing. The
-      // abort owner cancels approvals before firing the controller, so the
-      // signal is aborted by the time the released waiter reaches us.
       if (approvalDecision.runAborted) {
         params.signal?.throwIfAborted();
       }
       if (approvalDecision.deniedReason) {
-        return deny(approvalDecision.deniedReason, approvalId);
+        return deny(approvalDecision.deniedReason, approvalId, {
+          policyDenied: !approvalDecision.requestFailed && !approvalDecision.runAborted,
+        });
       }
 
       params.signal?.throwIfAborted();
       await commitApprovalDecision(approvalDecision);
-      // The commit awaits: an abort that lands during it must not admit the
-      // process (mirrors the detached path's post-commit check).
       params.signal?.throwIfAborted();
       return {
         execCommandOverride: approvalDecision.execCommandOverride,
@@ -1024,14 +972,19 @@ export async function processGatewayAllowlist(
       };
     }
 
-    const effectiveTimeout =
-      typeof params.timeoutSec === "number" ? params.timeoutSec : params.defaultTimeoutSec;
+    const lifetime = resolveExecLifetime(params.timeoutSec, params.defaultTimeoutSec, false);
     const followupTarget = buildExecApprovalFollowupTarget(params, approvalId);
-    const sendDeniedFollowup = (reason: string) =>
-      sendExecApprovalFollowupResult(
+    const recordOutcome = await params.admitShellDispatch?.();
+    let gatewayInvocationStarted = false;
+    const sendDeniedFollowup = async (reason: string) => {
+      if (!gatewayInvocationStarted) {
+        await recordOutcome?.({ kind: "not-dispatched" });
+      }
+      return sendExecApprovalFollowupResult(
         followupTarget,
         `Exec denied (gateway id=${approvalId}, ${reason}): ${params.command}`,
       );
+    };
     const denyApprovalStateWriteFailure = async () => {
       emitApprovalEvent({
         action: "exec.approval.denied",
@@ -1046,7 +999,6 @@ export async function processGatewayAllowlist(
         await sendDeniedFollowup("approval-request-failed");
       }
     };
-    let gatewayInvocationStarted = false;
 
     void (async () => {
       const approvalDecision = await resolveApprovalForExecution(sendApprovalRequestFailedFollowup);
@@ -1067,8 +1019,6 @@ export async function processGatewayAllowlist(
         | { status: "spawn-failed" };
       try {
         admitted = await runWithGatewayIndependentRootWorkAdmission(async () => {
-          // Admission can queue: recheck abort before writing authorization so
-          // an abort that wins while waiting cannot persist an allow-always.
           if (params.signal?.aborted) {
             return { status: "run-aborted" as const };
           }
@@ -1095,7 +1045,9 @@ export async function processGatewayAllowlist(
             gatewayInvocationStarted = true;
             run = await runExecProcess({
               approvalTransport: params.approvalTransport,
+              spillOwner: params.spillOwner,
               command: params.command,
+              title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
@@ -1116,7 +1068,7 @@ export async function processGatewayAllowlist(
               scopeKey: params.scopeKey,
               sessionKey: params.notifySessionKey ?? params.sessionKey,
               agentId: params.agentId,
-              timeoutSec: effectiveTimeout,
+              timeoutSec: lifetime.killAfterSec,
               startupSignal: params.signal,
               assertCurrent,
               beforeSpawn: async () => {
@@ -1137,8 +1089,6 @@ export async function processGatewayAllowlist(
             return { status: "spawn-failed" as const };
           }
 
-          // Keep the admitted root until the registry owns the live process.
-          // Suspension must observe one side of this handoff at every instant.
           markBackgrounded(run.session);
           return { status: "started" as const, run };
         }, "exec-host:approval");
@@ -1147,9 +1097,6 @@ export async function processGatewayAllowlist(
           await sendDeniedFollowup("gateway-draining");
           return;
         }
-        // Detached approval work must always settle through a follow-up. Treat
-        // any unexpected admission failure as a spawn failure, never an
-        // unhandled rejection from this fire-and-forget chain.
         admitted = { status: "spawn-failed" };
       }
 
@@ -1161,6 +1108,7 @@ export async function processGatewayAllowlist(
         return;
       }
       if (admitted.status === "operand-drift") {
+        await recordOutcome?.({ kind: "not-dispatched" });
         await sendExecApprovalFollowupResult(followupTarget, admitted.message);
         return;
       }
@@ -1172,6 +1120,9 @@ export async function processGatewayAllowlist(
       const { run } = admitted;
 
       const outcome = await run.promise;
+      if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
+        await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
+      }
       const dynamicFollowupText = await resolveGatewayExecApprovalFollowupText({
         approvalFollowup: params.approvalFollowup,
         approvalId,
@@ -1193,7 +1144,6 @@ export async function processGatewayAllowlist(
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()
       .catch(async (): Promise<void> => {
-        // Once dispatch starts, a delivery failure cannot mean execution was denied.
         if (gatewayInvocationStarted || params.signal?.aborted) {
           return;
         }
@@ -1220,7 +1170,7 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    throw new Error(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
+    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval));
   }
 
   await commitExecutionAuthorization({
@@ -1246,4 +1196,3 @@ export async function processGatewayAllowlist(
       : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

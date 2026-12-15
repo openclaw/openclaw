@@ -16,7 +16,6 @@ type ConfigIssueFormatOptions = {
   sourceFile?: string;
 };
 
-/** Return the public config issue shape with a normalized path and non-empty allowed values. */
 function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValidationIssue {
   const hasAllowedValues = Array.isArray(issue.allowedValues) && issue.allowedValues.length > 0;
   const normalized: ConfigValidationIssue = {
@@ -38,7 +37,6 @@ function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValidationIss
   return normalized;
 }
 
-/** Normalize a batch of config validation issues for display or JSON output. */
 export function normalizeConfigIssues(
   issues: ReadonlyArray<ConfigValidationIssue>,
 ): ConfigValidationIssue[] {
@@ -57,10 +55,6 @@ function resolveIssueLocationPrefix(
   return `${sanitizeTerminalText(sourceFile)}:${issue.line} — `;
 }
 
-/**
- * Format one config issue for terminal output.
- * Path and message are sanitized because issues can include user-edited config text.
- */
 export function formatConfigIssueLine(
   issue: ConfigIssueLineInput,
   marker = "-",
@@ -82,7 +76,6 @@ export function formatConfigIssueLine(
   return `${prefix}${locationPrefix}${path}: ${message}`;
 }
 
-/** Format config issues as terminal-safe lines with a shared marker prefix. */
 export function formatConfigIssueLines(
   issues: ReadonlyArray<ConfigIssueLineInput>,
   marker = "-",
@@ -91,7 +84,6 @@ export function formatConfigIssueLines(
   return issues.map((issue) => formatConfigIssueLine(issue, marker, opts));
 }
 
-/** Build a compact, terminal-safe issue summary for logs and recovery diagnostics. */
 export function formatConfigIssueSummary(
   issues: ReadonlyArray<ConfigIssueLineInput>,
 ): string | null {
@@ -104,6 +96,5 @@ export function formatConfigIssueSummary(
   if (hiddenIssueCount <= 0) {
     return lines.join("; ");
   }
-  // Keep log lines bounded while preserving the exact hidden count for triage.
   return `${lines.join("; ")}; and ${hiddenIssueCount} more`;
 }

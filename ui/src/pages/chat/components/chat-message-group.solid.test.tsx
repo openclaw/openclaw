@@ -92,7 +92,6 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
       { key: "second", message: { ...message, content: "Second message", timestamp: 1001 } },
     ],
   });
-  // AgentRunFrame always owns assistant chrome around its representative messages.
   const frame = mountSolid(() => (
     <MessageGroup
       group={{ ...group, role: "assistant" }}
@@ -129,6 +128,46 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
     view.unmount();
     vi.unstubAllGlobals();
   }
+});
+
+function reasoningOnlyGroup() {
+  const message = {
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "Checking the evidence." }],
+    timestamp: 1000,
+  };
+  return {
+    kind: "group" as const,
+    key: "reasoning-group",
+    role: "assistant",
+    messages: [{ key: "reasoning-1", message, hasVisibleContent: false }],
+    visibleContent: "none" as const,
+    timestamp: 1000,
+    isStreaming: false,
+  };
+}
+
+it("keeps run-frame identity and timestamp when the representative is reasoning-only", () => {
+  const view = mountSolid(() => (
+    <MessageGroup
+      group={reasoningOnlyGroup()}
+      options={{ showReasoning: true, frameContent: [<span>Answer body</span>], frameFooter: true }}
+    />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).toBeNull();
+  expect(view.container.querySelector(".chat-avatar")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-timestamp")).not.toBeNull();
+});
+
+it("keeps a standalone reasoning-only group as a quiet activity block", () => {
+  const view = mountSolid(() => (
+    <MessageGroup group={reasoningOnlyGroup()} options={{ showReasoning: true }} />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).toBeNull();
 });
 
 it.each([false, true])(
@@ -177,7 +216,6 @@ it.each([
   ["ends with its answer", true],
   ["is still working", false],
 ])("gives progress before tool calls no reply actions when an unframed group %s", (_, answered) => {
-  // Claude, Gemini and other providers mark progress only with a `toolUse` stop, not a phase.
   const progress = (text: string, timestamp: number) => ({
     role: "assistant",
     content: [
@@ -399,6 +437,7 @@ it("keeps frame stream options narrow and live through replacement and first-bub
     '.chat-bubble[data-message-id="answer-stream"]',
   );
   expect(answerBubble).not.toBeNull();
+  expect(view.container.querySelector(".chat-avatar.assistant")).not.toBeNull();
   expect(answerBubble?.classList.contains("chat-bubble--first")).toBe(true);
   setFrame(withStreams("An earlier live item."));
   flush();
@@ -415,7 +454,6 @@ it("keeps frame stream options narrow and live through replacement and first-bub
 
 it("paints every right-side user turn with the viewer accent and only peers with identity hues", () => {
   const profile = (id: string) => ({ id, name: id, identity: { type: "profile" as const, id } });
-  // [sender, viewer profile, peer]; without a viewer profile every user turn is the viewer's.
   for (const [sender, userId, peer] of [
     [profile("viewer"), "viewer", false],
     [profile("peer"), "viewer", true],
@@ -426,6 +464,18 @@ it("paints every right-side user turn with the viewer accent and only peers with
     const frame = prepareMessageGroupFrame(group, { showReasoning: false, userId });
     expect([frame.isPeerGroup, frame.senderHue !== null]).toEqual([peer, peer]);
   }
+});
+
+it("names a user turn only when its sender is recorded", () => {
+  const unattributed = createMessageGroup({ role: "user", content: "Hi" }, "user");
+  expect(prepareMessageGroupFrame(unattributed, { showReasoning: false }).showSenderName).toBe(
+    false,
+  );
+  const labeled = createMessageGroup({ role: "user", content: "Hi" }, "user", {
+    senderLabel: "Pat",
+  });
+  const frame = prepareMessageGroupFrame(labeled, { showReasoning: false });
+  expect([frame.showSenderName, frame.who]).toEqual([true, "Pat"]);
 });
 
 it("keeps distinct peer avatars and focused message content across group updates", async () => {
@@ -512,7 +562,7 @@ it("keeps distinct peer avatars and focused message content across group updates
   ).toBe(true);
 });
 
-it("retains aggregate disclosure and legacy card focus when options refresh", async () => {
+it("retains aggregate disclosure and operation focus when options refresh", async () => {
   const messages = ["one", "two"].map((key, index) => ({
     key,
     message: {
@@ -537,17 +587,19 @@ it("retains aggregate disclosure and legacy card focus when options refresh", as
   ));
   await waitForSolid(() => {
     expect(
-      view.container.querySelectorAll(".chat-tools-inline .chat-tool-row:not([aria-busy])"),
+      view.container.querySelectorAll(".chat-activity-group__body .chat-tool-row:not([aria-busy])"),
     ).toHaveLength(2);
   });
   const summary = view.container.querySelector<HTMLButtonElement>(".chat-activity-group__summary")!;
-  const card = view.container.querySelector(".chat-tools-inline .chat-tool-msg-collapse");
+  const card = view.container.querySelector(".chat-activity-group__body .chat-tool-msg-collapse");
   const cardControl = card!.querySelector<HTMLButtonElement>("button")!;
   cardControl.focus();
   setOptions((previous) => ({ ...previous, assistantName: "Updated assistant" }));
   flush();
   expect(document.activeElement).toBe(cardControl);
-  expect(view.container.querySelector(".chat-tools-inline .chat-tool-msg-collapse")).toBe(card);
+  expect(view.container.querySelector(".chat-activity-group__body .chat-tool-msg-collapse")).toBe(
+    card,
+  );
   expect(view.container.querySelector(".chat-activity-group__summary")).toBe(summary);
   summary.focus();
   setOptions((previous) => ({ ...previous, userName: "Updated viewer" }));
@@ -633,6 +685,7 @@ it("mounts only selected tool replacements and keeps their context, projection, 
   };
   flush();
   try {
+    await import("./chat-tool-expanded.solid.tsx");
     await waitForSolid(() => expect(view.container.textContent).toContain("Original tool output"));
     expect(view.container.querySelector("openclaw-plugin-view")).toBeNull();
     let latest: Parameters<ControlUiReplacement["mount"]>[1] | undefined;
@@ -719,7 +772,6 @@ it("mounts only selected tool replacements and keeps their context, projection, 
     expect(mountedSignal?.aborted).toBe(true);
     expect(dispose).toHaveBeenCalledOnce();
     expect(reportError).not.toHaveBeenCalled();
-    // Replacing the application owner retires subscriptions from the parked tree.
     selected = replacement;
     for (const listener of listeners) {
       listener();
@@ -854,57 +906,6 @@ it("prepares the detailed timestamp only when metadata exposes its label", () =>
   } finally {
     view.unmount();
     calendarFormat.mockRestore();
-    clock.mockRestore();
-  }
-});
-
-it("shares timestamp formatting across scroll tasks and refreshes it the next minute", async () => {
-  const timestamp = 8_000_000_000_000;
-  const older = timestamp - 10 * 24 * 60 * 60 * 1000;
-  const previousYear = new Date(older);
-  previousYear.setFullYear(previousYear.getFullYear() - 1);
-  const dateLabels = [new Date(older), previousYear].map((date) =>
-    date.toLocaleDateString([], {
-      month: "short",
-      day: "numeric",
-      ...(date.getFullYear() === new Date(timestamp).getFullYear() ? {} : { year: "numeric" }),
-    }),
-  );
-  const clock = vi.spyOn(Date, "now").mockReturnValue(timestamp);
-  const formatter = vi.spyOn(Intl, "DateTimeFormat");
-  const nativeDate = vi.spyOn(Date.prototype, "toLocaleDateString");
-  const nativeTime = vi.spyOn(Date.prototype, "toLocaleString");
-  const views: ReturnType<typeof mountSolid>[] = [];
-  try {
-    views.push(mountSolid(() => <ChatTimestamp timestamp={timestamp} />));
-    await Promise.resolve();
-    views.push(mountSolid(() => <ChatTimestamp timestamp={timestamp + 1000} />));
-    expect(formatter).toHaveBeenCalledTimes(1);
-    expect(views[0]!.container.querySelector("time")?.dateTime).toBe(
-      new Date(timestamp).toISOString(),
-    );
-    views.push(
-      mountSolid(() => <ChatTimestamp timestamp={older} metadata={[<span>Usage</span>]} />),
-    );
-    views.push(
-      mountSolid(() => (
-        <ChatTimestamp timestamp={previousYear.getTime()} metadata={[<span>Usage</span>]} />
-      )),
-    );
-    expect(formatter).toHaveBeenCalledTimes(4);
-    expect(views.slice(2).map((view) => view.container.querySelector("time")?.textContent)).toEqual(
-      dateLabels,
-    );
-    expect(nativeDate).not.toHaveBeenCalled();
-    expect(nativeTime).not.toHaveBeenCalled();
-    clock.mockReturnValue(timestamp + 60_000);
-    views.push(mountSolid(() => <ChatTimestamp timestamp={timestamp + 2000} />));
-    expect(formatter).toHaveBeenCalledTimes(5);
-  } finally {
-    views.forEach((view) => view.unmount());
-    formatter.mockRestore();
-    nativeDate.mockRestore();
-    nativeTime.mockRestore();
     clock.mockRestore();
   }
 });

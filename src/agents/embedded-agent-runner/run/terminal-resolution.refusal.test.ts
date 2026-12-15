@@ -29,7 +29,7 @@ function refusalInput(
 }
 
 it.each(["prior turn", "current attempt"])(
-  "resolves server compaction with a refusal in %s",
+  "resolves compaction with a refusal in %s",
   async (refusalOwner) => {
     const refusal = emptyAssistant({
       provider: "anthropic",
@@ -48,9 +48,11 @@ it.each(["prior turn", "current attempt"])(
       ...refusal,
       stopReason: refusalOwner === "current attempt" ? "error" : "stop",
       diagnostics: refusalOwner === "current attempt" ? refusal.diagnostics : undefined,
-      providerReplay,
     });
-    const input = refusalInput(assistant, refusalOwner === "prior turn" ? refusal : assistant);
+    const input = {
+      ...refusalInput(assistant, refusalOwner === "prior turn" ? refusal : assistant),
+      attemptCompactionCount: 1,
+    };
     const resolved = await resolveEmbeddedRunTerminal(input);
 
     if (refusalOwner === "current attempt") {
@@ -71,7 +73,6 @@ it.each(["prior turn", "current attempt"])(
     }
     const continuations = refusalOwner === "current attempt" ? 0 : 1;
     expect(input.retryState.compactionContinuationAttempts).toBe(continuations);
-    expect(input.armPostCompactionGuard).toHaveBeenCalledTimes(continuations);
   },
 );
 
@@ -96,5 +97,4 @@ it.each([false, true])("resolves incomplete turns with fallbackSafe=%s", async (
     action: "complete",
     result: { meta: { error: { kind: "incomplete_turn", fallbackSafe } } },
   });
-  expect(input.armPostCompactionGuard).not.toHaveBeenCalled();
 });

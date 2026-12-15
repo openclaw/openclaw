@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import type { CronCreatorAuthorityCapability } from "../gateway/cron-creator-authority-grant.types.js";
 import type { GatewaySchedulerClock } from "../infra/gateway-scheduler.js";
 import { resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import {
@@ -18,7 +19,7 @@ import {
 import { resetPluginLoaderTestStateForTest, writePlugin } from "../plugins/loader.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createGatewaySchedulerClock,
@@ -45,10 +46,7 @@ import {
   settlePreparedCliRun,
 } from "./cli-runner/cli-run-settlement.js";
 import type { AgentCommandOpts } from "./command/types.js";
-import {
-  bindActiveOperatorTurnAuthority,
-  type CronCreatorAuthorityCapability,
-} from "./cron-creator-authority-context.js";
+import { bindActiveOperatorTurnAuthority } from "./cron-creator-authority-context.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const mocks = vi.hoisted(() => {
@@ -87,7 +85,6 @@ let state: OpenClawTestState;
 let clock: ReturnType<typeof createGatewaySchedulerClock>;
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
-  // A drained manager still retains the previous file's transport loader.
   Reflect.deleteProperty(globalThis, SESSION_MCP_RUNTIME_MANAGER_KEY);
   clock = createGatewaySchedulerClock();
   mocks.scheduler.clock = clock.clock;
@@ -183,6 +180,7 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     { name: "borrowed retained", borrowed: true, cleanup: false, preparationFailure: false },
     { name: "borrowed cleanup", borrowed: true, cleanup: true, preparationFailure: false },
   ])("settles $name without retiring another session", async (scenario) => {
+    const listing = await createMcpPeer("listing");
     const survivor = await createMcpPeer("survivor");
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
@@ -276,7 +274,9 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
       await disposeAllSessionMcpRuntimes();
       await scheduler.stop();
       await host.close();
-      await Promise.all([survivor.server.close(), commandPeer.server.close()]);
+      await Promise.all(
+        [listing, survivor, commandPeer].map(async (peer) => await peer.server.close()),
+      );
     }
   });
 });
@@ -422,21 +422,16 @@ describe("runLocalAgentCommand resource lifetime", () => {
 });
 
 describe("runLocalAgentCommand operator authority", () => {
-  it("admits only local operator owners and revokes their authority at settlement", async () => {
-    for (const testCase of [
-      { operatorAuthority: true, senderIsOwner: true },
-      { operatorAuthority: true, senderIsOwner: false },
-      { operatorAuthority: false, senderIsOwner: true },
-    ]) {
-      const admitted = testCase.operatorAuthority && testCase.senderIsOwner;
+  it("admits local operator runs as the local-host owner and revokes them at settlement", async () => {
+    for (const operatorAuthority of [true, false]) {
       let retained: ReturnType<typeof bindActiveOperatorTurnAuthority>;
       let capability: CronCreatorAuthorityCapability | undefined;
-      mocks.prepare.mockResolvedValueOnce(createPrepared(testCase.senderIsOwner));
+      mocks.prepare.mockResolvedValueOnce(createPrepared(true));
       await runCommand(
         async (prepared) => {
           capability = prepared.opts.cronCreatorAuthorityCapability;
           retained = bindActiveOperatorTurnAuthority(prepared.runId);
-          if (admitted) {
+          if (operatorAuthority) {
             expect(capability?.callerOrigin).toEqual({ kind: "local" });
             expect(retained?.source).toBe("local");
           } else {
@@ -444,9 +439,10 @@ describe("runLocalAgentCommand operator authority", () => {
             expect(retained).toBeUndefined();
           }
         },
-        { operatorAuthority: testCase.operatorAuthority },
+        { operatorAuthority },
       );
-      if (admitted) {
+      expect(mocks.prepare.mock.calls.at(-1)?.[0]).toMatchObject({ senderIsOwner: true });
+      if (operatorAuthority) {
         expect(() => retained?.assertActive()).toThrow();
         expect(capability?.active).toBe(false);
       }
@@ -516,7 +512,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   try {
     await runCommand(
       async () => {
-        // Headless local runs still enforce the prepared registry's tool policy.
         expect(await runBeforeToolCallHook({ toolName: "exec", params: {} })).toMatchObject({
           blocked: true,
           reason: "local policy",
@@ -532,9 +527,6 @@ it("runs on the prepared plugin registry without another registration", async ()
   expect(registrations).toEqual(["discovery"]);
 });
 
-// This suite owns LiteLLM first-request capability proof. Authored models must
-// have capabilities that differ from the bundled defaults in both merge and
-// replace modes, or the cases cannot show which source won.
 describe("agent command static capabilities", () => {
   const cases = [
     { inventory: "empty", contextTokens: 1_000_000, thinking: "medium" },
@@ -603,9 +595,6 @@ describe("agent command static capabilities", () => {
           const baseUrl = `http://127.0.0.1:${address.port}/proxy/v1`;
           const env = { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: configPath };
           const primary = "litellm/claude-opus-4-6";
-          // LiteLLM onboarding and replace-mode config generation are covered in
-          // extensions/litellm/index.test.ts. This integration test needs only the
-          // exact config inputs for each isolated first local request.
           const litellmProvider = {
             baseUrl,
             api: "openai-completions",

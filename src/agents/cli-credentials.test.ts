@@ -1,4 +1,3 @@
-/** Tests CLI credential parsing and cache expiry. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,8 +14,6 @@ const CLI_CREDENTIALS_CACHE_TTL_MS = 15 * 60 * 1000;
 let credentials: typeof import("./cli-credentials.js");
 
 function createJwtWithExp(expSeconds: number): string {
-  // Signature verification is out of scope; expiration extraction only needs a
-  // syntactically valid JWT-like payload.
   const encode = (value: Record<string, unknown>) =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
   return `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ exp: expSeconds })}.signature`;
@@ -325,7 +322,6 @@ describe("cli credentials", () => {
   });
 
   it("resolves a native login owner only for backends that own one", async () => {
-    // A readable Claude login must not leak into other backends' history ownership.
     mockClaudeManagedSettings(path.join(tempHome, "managed"));
     vi.stubEnv("HOME", tempHome);
     writeJson(path.join(tempHome, ".claude", ".credentials.json"), {
@@ -338,15 +334,9 @@ describe("cli credentials", () => {
     vi.stubGlobal("fetch", fetchFn);
     for (const backendId of ["google-gemini-cli", "codex-cli"]) {
       expect(await credentials.resolveNativeCliLoginOwner(backendId, process.env)).toEqual({});
-      expect(credentials.readAttestedNativeCliLoginOwner(backendId, process.env)).toBeUndefined();
     }
     expect(fetchFn).not.toHaveBeenCalled();
-    // The Claude backend attests the same login, and only then answers the local check.
-    expect(credentials.readAttestedNativeCliLoginOwner("claude-cli", process.env)).toBeUndefined();
     expect((await credentials.resolveNativeCliLoginOwner("claude-cli", process.env)).owner).toBe(
-      "uuid:uuid-a",
-    );
-    expect(credentials.readAttestedNativeCliLoginOwner("claude-cli", process.env)).toBe(
       "uuid:uuid-a",
     );
   });

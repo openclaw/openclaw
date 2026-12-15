@@ -1,9 +1,9 @@
+import { createGitHubPublicationReadEnvironment } from "./github-publication-command-env.js";
 import {
   githubPublicationApiArgs,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
 
-/** Native transport/response failure, distinct from a caller or source authority refusal. */
 export class GitHubPublicationReadUnavailableError extends Error {}
 
 export function createGitHubPublicationJsonReader(params: {
@@ -14,6 +14,7 @@ export function createGitHubPublicationJsonReader(params: {
   requireSuccess: boolean;
 }) {
   const { host, env, assertCurrent, unavailable, requireSuccess } = params;
+  const prepareEnv = createGitHubPublicationReadEnvironment(env);
   const readFailure = () => {
     const cause = unavailable();
     return new GitHubPublicationReadUnavailableError(cause.message, { cause });
@@ -29,7 +30,7 @@ export function createGitHubPublicationJsonReader(params: {
         ...(query?.jq ? ["--jq", query.jq] : []),
       ],
       {
-        env,
+        prepareEnv,
         ...(query?.query
           ? { input: JSON.stringify({ query: query.query, variables: query.variables }) }
           : {}),

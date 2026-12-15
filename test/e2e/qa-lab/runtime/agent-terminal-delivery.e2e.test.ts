@@ -86,8 +86,6 @@ function createScript(id: string) {
     append(delta: string, barrier: string) {
       text += delta;
       textEvent("delta", { delta });
-      // A subsequent thinking event flushes the assistant stream in provider order.
-      // Observing it proves the prefix was consumed, not merely written to a socket.
       progress += barrier;
       reasoningEvent("text.delta", { delta: barrier });
     },
@@ -167,7 +165,6 @@ it(
             );
             const empty = createScript(`empty-${index}`);
             empty.open(response);
-            // A provider-declared output limit permits fallback; the final model exhausts empty.
             empty.finish(asOptionalObjectRecord(body)?.model === "terminal-primary");
             return;
           }
@@ -350,7 +347,6 @@ it(
         await client.stopAndWait();
         client = undefined;
         await gateway.restartAfterStateMutation(async ({ runtimeEnv }) => {
-          // The Gateway is stopped: the parent now has exclusive custody of its SQLite stores.
           const envKeys = ["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"];
           withEnv(
             Object.fromEntries(envKeys.map((key) => [key, runtimeEnv[key] ?? process.env[key]])),
@@ -380,7 +376,6 @@ it(
             },
           );
         });
-        // A fresh Gateway process cannot satisfy history from the first process's caches.
         for (const { sessionKey, expected } of cases) {
           const history = (await gateway.call("chat.history", {
             sessionKey,

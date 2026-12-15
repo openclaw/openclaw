@@ -4,24 +4,33 @@ import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import {
   projectSessionRowTranscriptFields,
+  sessionRowPreviewMessage,
+  SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
+  type SessionRowTranscriptProjection,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { applyTranscriptEventUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   sqliteSessionIdWriteScope,
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { readSessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { advanceCliHistoryBoundaryInTransaction } from "./session-accessor.sqlite-cli-history-boundary.js";
+import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
   createTranscriptIdentityReader,
   readEventTimestamp,
+  type SqliteTranscriptSnapshotDigest,
 } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -56,6 +65,10 @@ import {
   writableSessionActorNavigation,
 } from "./session-actor-transaction.js";
 import type { PriorWorkspaceRewriteRows } from "./session-prior-workspace-boundary.js";
+import {
+  publishForwardTranscriptAppendFromActor,
+  publishIndeterminateTranscriptAppend,
+} from "./session-transcript-authority.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { TranscriptWindowUpdate } from "./session-transcript-index-postgres.js";
 import {
@@ -76,7 +89,6 @@ export {
   updateSqliteTranscriptEventJsonInTransaction,
 } from "./session-accessor.sqlite-transcript-rewrite.js";
 
-/** Returns the exact committed JSON, or false when an existing identity owns the event. */
 export function appendTranscriptEventInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -104,22 +116,45 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       const window = initial?.roots[0];
       const isCompaction = isRecord(persistedEvent) && persistedEvent.type === "compaction";
-      const previousCompactionDisplay = isCompaction
-        ? (cursor.rowTranscript ??
-          readStoredSessionRowTranscriptProjection({
-            json: window?.row_transcript_json,
-            updatedAt: window?.row_transcript_updated_at,
-            transcriptUpdatedAt: window?.transcript_updated_at,
-            indexedSeq: initial?.projection?.indexedSeq,
-          }))
-        : undefined;
+      const previewMessage = sessionRowPreviewMessage(persistedEvent);
+      const isNotice =
+        isRecord(persistedEvent) &&
+        persistedEvent.type === "custom_message" &&
+        Boolean(previewMessage);
+      const previousDisplay =
+        isCompaction || isNotice
+          ? (cursor.rowTranscript ??
+            readStoredSessionRowTranscriptProjection({
+              json: window?.row_transcript_json,
+              updatedAt: window?.row_transcript_updated_at,
+              transcriptUpdatedAt: window?.transcript_updated_at,
+              indexedSeq: initial?.projection?.indexedSeq,
+            }))
+          : undefined;
+      let markerFacts:
+        | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
+        | undefined = isNotice ? previousDisplay : undefined;
+      if (isNotice && !markerFacts && !cursor.initialized) {
+        const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
+          const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
+            maxMessages: 1,
+            maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
+            offset: 0,
+          });
+          return {
+            hasMessages: tail.totalMessages > 0,
+            terminalModel: readSessionTranscriptTerminalModel(tail.events[0]?.event),
+          };
+        });
+        if (prior.kind === "value") {
+          markerFacts = prior.value;
+        }
+      }
       const createdAt = readEventTimestamp(persistedEvent) ?? Date.now();
       let windowUpdatedAt = createdAt;
       const windowExists = Boolean(
         cursor.initialized || actor?.window || window?.persisted_session_key,
       );
-      // The existing window can share the final watermark write. Rejected identities
-      // still need their recency-only write, without advancing the transcript fence.
       const deferWindowTouch =
         cursor.deferWrites || (options.touchMutation !== false && windowExists);
       const touchWindow = (shouldTouch: boolean) => {
@@ -128,7 +163,6 @@ export function appendTranscriptEventInTransaction(
         }
       };
       if (cursor.initialized) {
-        // The first attempt established this window and the batch cannot delete it.
         touchWindow(!deferWindowTouch);
       } else {
         ensureTranscriptSessionRoot(database, scope, createdAt, {
@@ -160,7 +194,6 @@ export function appendTranscriptEventInTransaction(
       if (windowExists) {
         cursor.windowUpdatedAt = createdAt;
       }
-      // Sequence admission also refuses cold archives, once for the entire batch.
       const seq = (cursor.nextSeq ??= readNextTranscriptSeq(database, scope.sessionId));
       const identity = readTranscriptEventIdentity(persistedEvent);
       const batch = cursor.batch;
@@ -193,7 +226,6 @@ export function appendTranscriptEventInTransaction(
       if (identity && idempotencyKeyOwner && options.idempotencyKeyMode !== "relocate-owner") {
         identity.messageIdempotencyKey = null;
       }
-      // Relocation must accept the event before clearing the previous identity's key.
       const insertWithIdentity =
         !batch &&
         identity &&
@@ -266,7 +298,6 @@ export function appendTranscriptEventInTransaction(
             options.touchMutation !== false &&
             options.persistActorMutation !== false
           ) {
-            // The actor supplies current projection facts until the same transaction flushes.
             flushProjectionWithMutation = cursor.appendToIndex.flush;
           } else {
             cursor.appendToIndex.flush();
@@ -286,6 +317,14 @@ export function appendTranscriptEventInTransaction(
         touchWindow(deferWindowTouch);
         return false;
       }
+      applyTranscriptEventUsageInTransaction(
+        database.db,
+        { ...scope, storePath: database.path },
+        seq,
+        persistedEvent,
+        (cursor.usage ??= {}),
+        () => readTranscriptGenerationInTransaction(database, scope.sessionId),
+      );
       if (projectionNeedsRebuild) {
         withoutSqliteDatabaseWriteScope(database.db, () => options.onProjectionReconcileNeeded?.());
       }
@@ -294,8 +333,6 @@ export function appendTranscriptEventInTransaction(
           if (actor) {
             actor.transcript.identities = writableSessionActorMap(actor.transcript.identities);
           }
-          // Replayed copies take ownership so later retries resolve on the active branch.
-          // scan-assistant preserves a colliding user's ownership instead.
           if (idempotencyKeyOwner && options.idempotencyKeyMode === "relocate-owner") {
             const pending = batch?.identities.get(idempotencyKeyOwner.eventId);
             if (pending) {
@@ -347,11 +384,9 @@ export function appendTranscriptEventInTransaction(
           });
         });
       }
-      advanceCliHistoryBoundaryInTransaction(database, scope, seq);
       if (isCompaction && parseCompactionDetails(persistedEvent.details)?.qualityDegraded) {
         const entry = readSessionEntryRow(database, scope.sessionKey)?.entry;
         if (entry?.sessionId === scope.sessionId && !entry.compactionQualityDegraded) {
-          // A later successful summary cannot recover facts already lost from this history.
           windowUpdatedAt = writeSessionEntry(
             database,
             scope.sessionKey,
@@ -364,12 +399,13 @@ export function appendTranscriptEventInTransaction(
         ? undefined
         : (projectSessionRowTranscriptFields(
             persistedEvent,
+            previewMessage,
             serializedBytes,
             seq,
             priorAssistant,
+            markerFacts,
           ) ??
-          // Forward compaction changes model context, not the visible message tail.
-          (previousCompactionDisplay && { ...previousCompactionDisplay, indexedSeq: seq }));
+          (isCompaction && previousDisplay ? { ...previousDisplay, indexedSeq: seq } : undefined));
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
       }
@@ -381,8 +417,13 @@ export function appendTranscriptEventInTransaction(
             persistActorMutation: options.persistActorMutation,
             writeActorMutation: flushProjectionWithMutation,
             projectionReady: !projectionNeedsRebuild,
+            forwardSearchAppend: !projectionNeedsRebuild,
           });
         });
+      } else if (projectionNeedsRebuild && !batch) {
+        publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+      } else if (actor && !batch) {
+        publishForwardTranscriptAppendFromActor(database, actor, scope.sessionId, scope.sessionKey);
       }
       scheduleTranscriptProjectionReconcile(
         database,
@@ -426,17 +467,13 @@ export function appendTranscriptEventsInTransaction(
         appended += 1;
       }
       batch.flushFullChunk();
-      // Streaming imports acknowledge only inserted rows in their byte-dedupe
-      // spool; ordinary array iterators ignore this feedback.
       next = iterator.next(inserted !== false);
     }
     completed = true;
   } catch (error) {
     try {
       iterator.return?.();
-    } catch {
-      // Preserve the append error if iterator cleanup also fails.
-    }
+    } catch {}
     throw error;
   } finally {
     batch.settle(completed, appended, projectionNeedsRebuild);
@@ -448,8 +485,23 @@ export function replaceSqliteTranscriptEventsInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ResolvedTranscriptScope,
   events: readonly TranscriptEvent[],
+  options: TranscriptReplacementOptions & { captureSnapshotDigest: true },
+): SqliteTranscriptSnapshotDigest;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
+  options?: TranscriptReplacementOptions,
+): void;
+export function replaceSqliteTranscriptEventsInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
   options: TranscriptReplacementOptions = {},
-): void {
+): SqliteTranscriptSnapshotDigest | void {
+  let replacementDigest = options.captureSnapshotDigest
+    ? createEmptySqliteTranscriptSnapshotDigest()
+    : undefined;
   return withSqliteDatabaseWriteScope(
     database.db,
     [resolved.sessionKey, sqliteSessionIdWriteScope(resolved.sessionId)],
@@ -495,10 +547,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
             database,
             resolved.sessionId,
             preservedTranscriptUpdatedAt,
-            true,
+            {
+              projectionReady: true,
+              destructiveRewrite: deleted,
+            },
           );
         }
-        return;
+        return replacementDigest;
       }
       if (!deleted || options.preserveSessionWindowRecency !== true) {
         ensureTranscriptSessionRoot(
@@ -519,7 +574,6 @@ export function replaceSqliteTranscriptEventsInTransaction(
       if (rebuildSynchronously) {
         deleteSessionTranscriptIndexInTransaction(database.db, resolved.sessionId);
       } else {
-        // Preserve large old FTS rows; the dirty watermark hides them until worker reconciliation.
         markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
       }
       let seq = 0;
@@ -528,7 +582,6 @@ export function replaceSqliteTranscriptEventsInTransaction(
       const seenMessageIdempotencyKeys = new Set<string>();
       const insertEvent = createTranscriptEventInserter(database.db, resolved.sessionId);
       const insertIdentity = createTranscriptIdentityInserter(database, resolved.sessionId, false);
-      // The reset/dirty transition above owns the initial projection state for this whole batch.
       const appendToIndex = createTranscriptIndexAppenderInTransaction(
         database.db,
         resolved.sessionId,
@@ -564,6 +617,12 @@ export function replaceSqliteTranscriptEventsInTransaction(
             });
           }
           options.writtenRows?.push({ seq, eventJson });
+          if (replacementDigest) {
+            replacementDigest = appendSqliteTranscriptSnapshotDigestRow(replacementDigest, {
+              seq,
+              eventJson,
+            });
+          }
           appendToIndex.append({
             preparedPayload: payload,
             serializedBytes: transcriptSerializedBytes(database.db, eventJson),
@@ -607,9 +666,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
           database,
           resolved.sessionId,
           preservedTranscriptUpdatedAt,
-          rebuildSynchronously,
+          {
+            projectionReady: rebuildSynchronously,
+            destructiveRewrite: deleted,
+          },
         );
       }
+      return replacementDigest;
     },
   );
 }

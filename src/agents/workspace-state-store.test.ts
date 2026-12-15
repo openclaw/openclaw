@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { defaultPayload } from "../infra/gateway-state-owner-record.js";
 import {
   acquireGatewayStateOwner,
   captureGatewayStateOwner,
 } from "../infra/gateway-state-owner.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -19,11 +20,6 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import {
-  readWorkspaceFileCache,
-  retireWorkspaceFileCache,
-  writeWorkspaceFileCache,
-} from "./workspace-file-cache.js";
-import {
   createWorkspaceStateIdentity,
   resolveWorkspaceStateIdentity,
 } from "./workspace-state-identity.js";
@@ -31,6 +27,7 @@ import { workspaceStatePublication } from "./workspace-state-publication.js";
 import {
   clearExpiredWorkspaceStateForVanishedWorkspace,
   deleteWorkspaceState,
+  listWorkspaceStateAliases,
   mergeWorkspaceSetupState,
   prepareWorkspaceStateDeletion,
   readWorkspaceStateSnapshot as read,
@@ -49,7 +46,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  retireWorkspaceFileCache(dir);
+  await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   await testState.cleanup();
 });
@@ -68,11 +65,11 @@ it("adds deferred bootstrap custody only at the workspace writer on existing dat
   const before = await read(dir);
   const pathname = openOpenClawStateDatabase().path;
   await closeOpenClawStateDatabaseAsync();
+  retireSqliteDatabaseAdmissionForPath(pathname);
   {
     using legacy = new DatabaseSync(pathname);
     legacy.exec("ALTER TABLE workspace_setup_state DROP COLUMN bootstrap_deferred");
   }
-  // Offline replacement must acquire a new physical admission, not reuse cached schema facts.
   fs.copyFileSync(pathname, `${pathname}.legacy`);
   fs.renameSync(`${pathname}.legacy`, pathname);
   const { db } = openOpenClawStateDatabase();
@@ -114,7 +111,7 @@ function attest(nowMs: number, hashes: [string, string][]) {
 }
 
 async function deleteState(targetDir: string): Promise<void> {
-  await deleteWorkspaceState(prepareWorkspaceStateDeletion(targetDir));
+  await deleteWorkspaceState(await prepareWorkspaceStateDeletion(targetDir));
 }
 
 function insertPersistedAttestationHash(filename: string, sha256: string): void {
@@ -194,6 +191,76 @@ it("does not create shared state for a read-only snapshot", async () => {
   expect(fs.existsSync(statePath)).toBe(false);
 });
 
+it("does not create a database or sidecars when listing absent workspace aliases", async () => {
+  const statePath = resolveOpenClawStateSqlitePath(testState.env);
+  const paths = [path.dirname(statePath), statePath, `${statePath}-wal`, `${statePath}-shm`];
+  const before = paths.map((entry) => fs.existsSync(entry));
+  expect(fs.existsSync(statePath)).toBe(false);
+
+  expect(await listWorkspaceStateAliases({ env: testState.env })).toEqual([]);
+
+  expect(paths.map((entry) => fs.existsSync(entry))).toEqual(before);
+});
+
+it("lists every stored alias deterministically without registering or resolving paths", async () => {
+  const aliases = ["WoRkSpAcE-Link", "Workspace-Link", "workspace-link", "other-link"].map((name) =>
+    createWorkspaceStateIdentity(testState.path(name)),
+  );
+  const oldTarget = createWorkspaceStateIdentity(testState.path("old-target"));
+  const target = createWorkspaceStateIdentity(dir);
+  runOpenClawStateWriteTransaction((database) => {
+    registerWorkspaceStateAliasIdentitiesInTransaction({
+      database,
+      identity: oldTarget,
+      aliases: [aliases[0]!],
+      updatedAtMs: 1000,
+    });
+    registerWorkspaceStateAliasIdentitiesInTransaction({
+      database,
+      identity: target,
+      aliases: aliases.slice(1).toReversed(),
+      updatedAtMs: 1000,
+    });
+  });
+  const before = sql("SELECT * FROM workspace_path_aliases ORDER BY alias_key").all();
+  const observed = observeFacts();
+  const expected = aliases.toSorted((left, right) =>
+    left.workspaceKey.localeCompare(right.workspaceKey),
+  );
+
+  expect(await listWorkspaceStateAliases()).toEqual(expected);
+  expect(await listWorkspaceStateAliases()).toEqual(expected);
+
+  expect(sql("SELECT * FROM workspace_path_aliases ORDER BY alias_key").all()).toEqual(before);
+  expect(observed.size).toBe(0);
+});
+
+it("lists aliases from the caller-selected state database", async () => {
+  const env = { ...testState.env, OPENCLAW_STATE_DIR: testState.path("custom-state") };
+  const alias = createWorkspaceStateIdentity(testState.path("stored-alias"));
+  runOpenClawStateWriteTransaction(
+    (database) =>
+      registerWorkspaceStateAliasIdentitiesInTransaction({
+        database,
+        identity: createWorkspaceStateIdentity(dir),
+        aliases: [alias],
+        updatedAtMs: 1000,
+      }),
+    { env },
+  );
+
+  expect(await listWorkspaceStateAliases({ env })).toEqual([alias]);
+  expect(await listWorkspaceStateAliases()).toEqual([]);
+  expect(fs.existsSync(resolveOpenClawStateSqlitePath(testState.env))).toBe(false);
+});
+
+it("rejects an invalid stored alias key without treating it as an empty inventory", async () => {
+  await seed();
+  sql("UPDATE workspace_path_aliases SET alias_key = ?").run("invalid-key");
+
+  await expect(listWorkspaceStateAliases()).rejects.toThrow("workspace path alias key collision");
+});
+
 it.each([
   ["NUL.md", "a".repeat(64)],
   [".hidden.md", "a".repeat(64)],
@@ -212,9 +279,7 @@ it("refuses a retired Gateway's pending deletion and lets its successor delete s
   await seed();
   await attest(1_000, [["AGENTS.md", "a".repeat(64)]]);
   const before = await read(dir);
-  const filePath = path.join(dir, "AGENTS.md");
-  writeWorkspaceFileCache({ filePath, content: "cached", identity: "identity" });
-  const pending = deleteWorkspaceState(prepareWorkspaceStateDeletion(dir), captured);
+  const pending = deleteWorkspaceState(await prepareWorkspaceStateDeletion(dir), captured);
   owner.release();
   const successor = acquireGatewayStateOwner({ databasePath, payload });
   onTestFinished(() => successor.release());
@@ -223,13 +288,11 @@ it("refuses a retired Gateway's pending deletion and lets its successor delete s
     databasePath,
   });
   expect(await read(dir)).toEqual(before);
-  expect(readWorkspaceFileCache(filePath, "identity")).toBe("cached");
   await deleteWorkspaceState(
-    prepareWorkspaceStateDeletion(dir),
+    await prepareWorkspaceStateDeletion(dir),
     captureGatewayStateOwner(databasePath)!,
   );
   expect((await read(dir, { readOnly: true })).setupExists).toBe(false);
-  expect(readWorkspaceFileCache(filePath, "identity")).toBeUndefined();
 });
 
 it("registers and retires aliases in the captured caller-selected state database", async () => {
@@ -248,11 +311,46 @@ it("registers and retires aliases in the captured caller-selected state database
   expect((await read(alias)).setupExists).toBe(false);
 
   const selectedPath = resolveOpenClawStateSqlitePath(env);
-  const deletion = deleteWorkspaceState(prepareWorkspaceStateDeletion(alias), { env });
+  const deletion = deleteWorkspaceState(await prepareWorkspaceStateDeletion(alias), { env });
   env.OPENCLAW_STATE_DIR = process.env.OPENCLAW_STATE_DIR!;
   await deletion;
   expect((await read(dir, { path: selectedPath })).setupExists).toBe(false);
 });
+
+it.each(["directory", "link"] as const)(
+  "detaches a removed alias without deleting its target before %s reuse",
+  async (replacementKind) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const alias = testState.path("workspace-link");
+    const replacement = testState.path("replacement-workspace");
+    fs.symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+    await mergeWorkspaceSetupState(alias, { bootstrapSeededAt: seededAt }, 1_000);
+    await replaceWorkspaceAttestation({
+      workspaceDir: alias,
+      attestedAtMs: 1_000,
+      nowMs: 1_000,
+      generatedHashes: new Map([["AGENTS.md", "a".repeat(64)]]),
+    });
+    const before = await read(alias);
+    const deletion = await prepareWorkspaceStateDeletion(alias, "alias");
+    fs.unlinkSync(alias);
+    await deleteWorkspaceState(deletion);
+    await deleteWorkspaceState(deletion);
+    expect(await read(dir, { readOnly: true })).toEqual(before);
+    expect(
+      sql("SELECT alias_key FROM workspace_path_aliases WHERE alias_path = ?").get(alias),
+    ).toBeUndefined();
+
+    fs.mkdirSync(replacementKind === "directory" ? alias : replacement);
+    if (replacementKind === "link") {
+      fs.symlinkSync(replacement, alias, process.platform === "win32" ? "junction" : "dir");
+    }
+    await expect(
+      mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-07-16T02:00:00.000Z" }, 2_000),
+    ).resolves.toMatchObject({ setupCompletedAt: "2026-07-16T02:00:00.000Z" });
+    expect(await read(dir, { readOnly: true })).toEqual(before);
+  },
+);
 
 it("cleans current state and only the stale association for a repointed alias", async () => {
   const alias = testState.path("workspace-link");
@@ -268,7 +366,11 @@ it("cleans current state and only the stale association for a repointed alias", 
   fs.unlinkSync(alias);
   fs.symlinkSync(replacement, alias, process.platform === "win32" ? "junction" : "dir");
 
-  const deletion = prepareWorkspaceStateDeletion(alias);
+  using realpath = vi.spyOn(fs.realpathSync, "native");
+  using stat = vi.spyOn(fs, "lstatSync");
+  const deletion = await prepareWorkspaceStateDeletion(alias);
+  expect(realpath.mock.calls.filter(([pathname]) => pathname === alias)).toHaveLength(0);
+  expect(stat.mock.calls.filter(([pathname]) => pathname === alias)).toHaveLength(0);
   fs.unlinkSync(alias);
   await deleteWorkspaceState(deletion);
 
@@ -280,10 +382,8 @@ it("cleans current state and only the stale association for a repointed alias", 
   expect(staleAlias).toBeUndefined();
 });
 
-it.each(["delete", "expire"])("keeps %s cache entries when the commit fails", async (cleanup) => {
+it.each(["delete", "expire"])("keeps %s state when the commit fails", async (cleanup) => {
   await seed();
-  const filePath = path.join(dir, "AGENTS.md");
-  writeWorkspaceFileCache({ filePath, content: "cached", identity: "identity" });
   const db = openOpenClawStateDatabase().db;
   db.exec(`CREATE TABLE workspace_commit_guard (
         workspace_key TEXT REFERENCES workspace_setup_state(workspace_key)
@@ -299,17 +399,13 @@ it.each(["delete", "expire"])("keeps %s cache entries when the commit fails", as
 
   await expect(remove()).rejects.toThrow(/FOREIGN KEY constraint failed/u);
   expect((await read(dir)).setupExists).toBe(true);
-  expect(readWorkspaceFileCache(filePath, "identity")).toBe("cached");
 
   db.exec("DELETE FROM workspace_commit_guard");
   await remove();
   expect((await read(dir)).setupExists).toBe(false);
-  expect(readWorkspaceFileCache(filePath, "identity")).toBeUndefined();
 });
 
 it("does not recreate a missing database during delete-only cleanup", async () => {
-  const filePath = path.join(dir, "AGENTS.md");
-  writeWorkspaceFileCache({ filePath, content: "cached", identity: "identity" });
   const databasePath = resolveOpenClawStateSqlitePath();
   closeOpenClawStateDatabaseForTest();
   fs.rmSync(path.dirname(databasePath), { recursive: true, force: true });
@@ -318,7 +414,6 @@ it("does not recreate a missing database during delete-only cleanup", async () =
 
   expect(fs.existsSync(databasePath)).toBe(false);
   expect(fs.existsSync(path.dirname(databasePath))).toBe(false);
-  expect(readWorkspaceFileCache(filePath, "identity")).toBeUndefined();
 });
 
 it("deletes migration receipts owned by the workspace", async () => {

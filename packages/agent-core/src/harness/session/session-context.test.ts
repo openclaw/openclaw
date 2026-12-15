@@ -12,7 +12,14 @@ import {
 } from "../compaction/shard-fixtures.test-support.js";
 import { convertToLlm } from "../messages.js";
 import type { SessionTreeEntry as Entry } from "../types.js";
-import { buildSessionContext, projectSessionEntryMessage } from "./session.js";
+import {
+  buildSessionContext,
+  collectSessionContextEntryFact,
+  iterateSessionContextEntryFacts,
+  projectSessionEntryMessage,
+} from "./session.js";
+import { selectResetKeptMessageFacts } from "./tool-pairing-facts.js";
+import { collectToolPairingMessageFact, selectResetKeptEntries } from "./tool-result-pairing.js";
 
 const timestamp = "2026-07-17T00:00:00.000Z";
 const historyPrelude = Symbol.for("openclaw.sessionHistoryPrelude");
@@ -106,6 +113,31 @@ function resetContext(entries: [Entry, ...Entry[]], firstKeptEntryId = "kept") {
     user("new", "reset", "new turn"),
   ]);
 }
+
+it("selects reset facts by row identity while preserving public message aliases", () => {
+  const result = toolResult("result", "call", "call-id", "BODY_PAYLOAD");
+  const entries = [
+    user("kept", null, "ask"),
+    toolCall("call", "kept", "call-id"),
+    result,
+    { ...result, id: "alias" },
+    toolResult("orphan", "alias", "unknown", "ORPHAN_PAYLOAD"),
+  ];
+  expect(selectResetKeptEntries(entries).map((entry) => entry.id)).toEqual([
+    "kept",
+    "call",
+    "result",
+    "alias",
+  ]);
+  const facts = entries.map(({ id, message }) => ({
+    role: message.role,
+    pairing: collectToolPairingMessageFact(message),
+    identity: id,
+  }));
+  expect(JSON.stringify(facts)).not.toContain("PAYLOAD");
+  const kept = selectResetKeptMessageFacts(facts).map((fact) => fact.identity);
+  expect(kept).toEqual(["kept", "call", "result"]);
+});
 
 it.each(["reply", "model-change"])(
   "ignores a synthetic %s when selecting the inference model",
@@ -256,15 +288,13 @@ it.each(["activity", "shell"])("keeps excluded %s in history but out of model in
 });
 
 it("replays only the retained tail and newer entries after compaction", () => {
-  const checkpoint = replayState("openai-responses-compaction", "retained-checkpoint");
-  const anthropic = replayState("anthropic-compaction", "retained-anthropic-checkpoint");
   const suppression = replayState("openai-responses-compaction-suppression", "rejected");
-  const post = replayState("openai-responses-compaction", "post-boundary-checkpoint");
+  const post = replayState("openai-responses-compaction-suppression", "post-boundary");
   const context = buildSessionContext([
     user("old", null, "discarded"),
     user("kept", "old", "retained"),
-    assistant("checkpoint", "kept", "retained checkpoint", checkpoint),
-    assistant("anthropic", "checkpoint", "retained Anthropic checkpoint", anthropic),
+    assistant("checkpoint", "kept", "retained checkpoint"),
+    assistant("anthropic", "checkpoint", "retained Anthropic checkpoint"),
     assistant("suppression", "anthropic", "retained suppression", suppression),
     { type: "model_change", ...entryBase("model", "suppression"), ...model },
     compaction("compaction", "model", "kept", "older context", 123),
@@ -282,8 +312,6 @@ it("replays only the retained tail and newer entries after compaction", () => {
     ["user", "new turn"],
   ]);
   const assistants = context.messages.filter((message) => message.role === "assistant");
-  expect(assistants[0]).not.toHaveProperty("providerReplay");
-  expect(assistants[1]).not.toHaveProperty("providerReplay");
   expect(assistants[2]?.providerReplay).toEqual(suppression);
   expect(assistants[3]?.providerReplay).toEqual(post);
 });
@@ -318,7 +346,6 @@ it.each([
 
 it("keeps tool ownership within the latest reset when resets repeat", () => {
   const retained = toolCall("latest-assistant", "thinking", "latest-call");
-  retained.message.providerReplay = replayState("openai-responses-compaction", "reset-checkpoint");
   const context = buildSessionContext([
     user("first-user", null, "first conversation"),
     toolCall("first-assistant", "first-user", "first-call"),
@@ -345,7 +372,81 @@ it("keeps tool ownership within the latest reset when resets repeat", () => {
     { role: "user", content: "new turn" },
   ]);
   const keptAssistant = context.messages[1];
-  expect(keptAssistant).not.toHaveProperty("providerReplay");
   expect(Object.getOwnPropertyDescriptor(keptAssistant ?? {}, historyPrelude)?.value).toBe(true);
   expect(JSON.stringify(context.messages)).not.toContain("discarded conversation");
+});
+
+it("selects background reset context from detached facts without validating discarded placements", () => {
+  const entries: Entry[] = [
+    {
+      ...entryBase("invalid", null),
+      type: "custom",
+      customType: "openclaw.background-result-placement",
+      data: {},
+    },
+    user("kept", "invalid", "USER_PAYLOAD"),
+    messageEntry(
+      "pending",
+      "kept",
+      Object.assign(
+        assistantMessage("BACKGROUND_PAYLOAD", {
+          provider: "openclaw",
+          model: "automation-result",
+        }),
+        { excludeFromContext: true, openclawModelPlacement: "pending" },
+      ),
+    ),
+    {
+      ...entryBase("placement", "pending"),
+      type: "custom",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "kept", resultEntryIds: ["pending"] },
+    },
+    reset("reset", "placement", "kept"),
+    user("new", "reset", "NEW_PAYLOAD"),
+  ];
+  const facts = structuredClone(entries.map(collectSessionContextEntryFact));
+  entries.length = 0;
+  expect(JSON.stringify(facts)).not.toContain("PAYLOAD");
+  expect(
+    [...iterateSessionContextEntryFacts(facts)].map(({ entry, placement, context }) => [
+      entry.id,
+      placement?.id,
+      context,
+    ]),
+  ).toEqual([
+    ["reset", undefined, "current"],
+    ["kept", undefined, "reset-retained"],
+    ["pending", "placement", "reset-retained"],
+    ["new", undefined, "current"],
+  ]);
+  expect(() => [
+    ...iterateSessionContextEntryFacts([...facts.slice(0, 1), ...facts.slice(-1)]),
+  ]).toThrow("Invalid background result placement marker");
+});
+
+it.each([
+  [undefined, "no data"],
+  [{ resultEntryIds: ["pending"] }, "afterEntryId is missing, not a string or null"],
+  [
+    { afterEntryId: 7, resultEntryIds: ["pending"] },
+    "afterEntryId is number, not a string or null",
+  ],
+  [{ afterEntryId: null, resultEntryIds: [] }, "resultEntryIds is not a non-empty list of ids"],
+])("names why a selected placement marker is invalid (%j)", (data, reason) => {
+  const facts = structuredClone(
+    [
+      {
+        ...entryBase("marker-1", null),
+        type: "custom",
+        customType: "openclaw.background-result-placement",
+        data: data as never,
+      } satisfies Entry,
+      user("new", "marker-1", "NEW_PAYLOAD"),
+    ].map(collectSessionContextEntryFact),
+  );
+  expect(() => [...iterateSessionContextEntryFacts(facts)]).toThrow(
+    `Invalid background result placement marker: ${reason} (entry marker-1)`,
+  );
+  expect(JSON.stringify(facts)).not.toContain("PAYLOAD");
 });

@@ -31,7 +31,7 @@ const sessionList = (sessions: ReturnType<typeof recent>[], ts = Date.now()) => 
 });
 
 suite.define(() => {
-  it.each([1, 2])("keeps phone setup compact with %s agents", async (agentCount) => {
+  it.each([1, 2])("keeps phone pickers aligned with %s agents", async (agentCount) => {
     const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
     await installMockGateway(page, {
       workspace: "/workspace/openclaw",
@@ -111,7 +111,6 @@ suite.define(() => {
             .getBoundingClientRect();
           return name.left + name.width / 2 - (portrait.left + portrait.width / 2);
         });
-      // The chevron must not pull the displayed name off the avatar’s centerline.
       expect(Math.abs(nameOffset)).toBeLessThan(1);
 
       if (captureUiProofEnabled && width === 390 && agentCount === 2) {
@@ -120,10 +119,26 @@ suite.define(() => {
 
         await evaluateControlUiContext(page, (context) => context.theme.setMode("light"));
       }
+      if (width <= 768) {
+        for (const trigger of await triggerRow.locator(".new-session-page__trigger").all()) {
+          const label = trigger.locator(".new-session-page__trigger-label");
+          const textRight = await label.evaluate((element) => {
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            return Math.min(
+              text.getBoundingClientRect().right,
+              element.getBoundingClientRect().right,
+            );
+          });
+          const chevron = trigger.locator(".new-session-page__picker-chevron");
+          const gap = (await chevron.boundingBox())!.x - textRight;
+          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(gap).toBeLessThanOrEqual(8);
+        }
+      }
       const layout = await triggerRow.locator(".new-session-page__trigger").evaluateAll((buttons) =>
         buttons.map((button) => {
           const box = button.getBoundingClientRect();
-          // Flex/grid aligns the wrapper; inline button baselines can differ within one row.
           const item = button.closest(".new-session-page__select")!.getBoundingClientRect();
           return {
             row: Math.round(item.top + item.height / 2),
@@ -137,8 +152,6 @@ suite.define(() => {
       for (const [index, box] of layout.entries()) {
         expect(box.left).toBeGreaterThanOrEqual(0);
         expect(box.right).toBeLessThanOrEqual(width);
-        // The approved tray uses 36px rows; enforce the 24px accessibility floor,
-        // not the previous layout's 44px rows.
         expect(box.height).toBeGreaterThanOrEqual(24);
         if (mobile) {
           expect(box.width).toBeGreaterThanOrEqual(44);
@@ -265,8 +278,6 @@ suite.define(() => {
     const rows = page.locator(".agent-chat__recent");
     await pollCount(rows).toBe(4);
     await page.evaluate(() => document.fonts.ready);
-    // A narrow chat pane; the second pass lets inherited text wrap, as a
-    // theme or plugin stylesheet may, which must not squeeze the timestamp.
     await page.addStyleTag({ content: ".agent-chat__recents { width: 320px; }" });
     for (const textWrap of ["default", "inherited-wrap"] as const) {
       if (textWrap === "inherited-wrap") {
@@ -297,7 +308,6 @@ suite.define(() => {
         expect(row.timeClipped, JSON.stringify(row)).toBe(false);
         expect(row.timeRight).toBeLessThanOrEqual(row.rowRight);
       }
-      // The left side gives up the width: the long title truncates instead.
       expect(layout[1]!.nameTruncated).toBe(true);
     }
   });
@@ -406,7 +416,6 @@ suite.define(() => {
           documentWidth: document.documentElement.scrollWidth,
         };
       });
-      // Same avatar as a sent reference: the text size plus its 2px ring.
       expect(geometry.avatarWidth).toBeGreaterThanOrEqual(geometry.font);
       expect(geometry.avatarWidth).toBeLessThanOrEqual(geometry.font + 2.5);
       expect(geometry.avatarHeight).toBeCloseTo(geometry.avatarWidth, 1);

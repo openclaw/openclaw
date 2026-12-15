@@ -1,10 +1,3 @@
-// Run unchanged on each revision, alternating base/candidate:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-suppression-resolver.ts
-// --iterations 5000 --warmup 500; add --allocations for a separate allocation pass.
-// Forty plugins, twenty suppression rules, forty configured providers, one stable
-// config/snapshot and an already-materialized matching route. No model/network I/O.
-// Compare untraced main-thread CPU/work and sampled bytes/work; traced timings are
-// diagnostic only. This isolates the owner path, not whole-Gateway throughput.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -14,6 +7,7 @@ import { materializePreparedRuntimeModel } from "../../src/agents/runtime-plan/m
 import type { AgentRuntimeAuthPlan } from "../../src/agents/runtime-plan/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -125,12 +119,7 @@ try {
   await nextTurn();
   const hostLoadStart = loadavg();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   const started = performance.now();

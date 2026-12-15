@@ -123,7 +123,6 @@ describe("cloud attachment transfer confinement", () => {
     const [directory] = await fs.readdir(remote);
     expect(note).toContain(directory);
     expect(await fs.readFile(path.join(remote, directory!, "1-original.pdf"))).toEqual(bytes);
-    // Integral budget: the node protocol rejects fractional timeoutMs.
     expect(runWorkspaceCommand.mock.calls.map(([command]) => command.timeoutMs)).toEqual([
       4999, 4999,
     ]);

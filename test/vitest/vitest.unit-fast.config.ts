@@ -1,4 +1,3 @@
-// Vitest unit fast config wires the unit fast test shard.
 import path from "node:path";
 import { defineConfig } from "vitest/config";
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
@@ -37,7 +36,6 @@ export function createUnitFastVitestConfig(
 
   return defineConfig({
     ...sharedVitestConfig,
-    // Keep the pilot's native dependency history private to this invocation.
     ...(env.OPENCLAW_VITEST_OBSERVATION_DIR
       ? { cacheDir: path.join(env.OPENCLAW_VITEST_OBSERVATION_DIR, "vite") }
       : {}),
@@ -46,8 +44,6 @@ export function createUnitFastVitestConfig(
       name: "unit-fast",
       isolate: false,
       runner: options.runner,
-      // Env isolation only (no shared-setup mocks): membership is auto-curated,
-      // so tests must never read the developer's real config/state.
       setupFiles: [resolveRepoRootPath("test/setup.env.ts")],
       include: includeFromEnv ?? cliInclude ?? unitFastTestFiles,
       exclude: sharedTest.exclude ?? [],

@@ -349,9 +349,7 @@ it("waits for all overlapping admissions", async ({ credential, readCurrent }) =
   } finally {
     first.resolve({ kind: "completed" });
     second.resolve({ kind: "completed" });
-    for (const admission of admissions) {
-      admission.finish();
-    }
+    await Promise.all(admissions.map((admission) => Promise.resolve(admission.finish())));
   }
 });
 
@@ -702,7 +700,6 @@ it.for(["disconnect", "link-switch", "merge"] as const)(
         const successor = ensureProfileForEmail("personal-refresh-successor@example.test");
         await mergeCanonicalUserProfiles(target.id, successor.id);
       }
-      // Changing only selection/ownership must not replace the old credential row.
       expect(readUserModelAuthProfile(profileId)?.credential).toEqual(fenced);
       return () => {
         expectTerminalFence(profileId);

@@ -1,10 +1,3 @@
-/**
- * Owner-only probe: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/session-source-preparation.ts [--owner /absolute/path/to/owner.ts]
- * [--mode cpu|allocation] [--iterations 10000]
- * Run baseline/candidate alternately in fresh processes; allocation sampling is
- * separate from CPU timing and includes collected objects. No Gateway or real state.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -12,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type * as Owner from "../../src/config/sessions/session-source-authority.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -71,12 +65,7 @@ for (const [scenario, count, scoped] of [
   releases = 0;
   const inspector = new Session();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   const load = os.loadavg();
   const cpuStart = process.cpuUsage();

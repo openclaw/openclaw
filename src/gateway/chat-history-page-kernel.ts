@@ -12,7 +12,7 @@ import {
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
-  isProjectedHistoryTurnBoundaryMessage,
+  projectedHistoryTurnBoundary,
 } from "./chat-display-projection.history.js";
 import { attachChatHistoryReplyMessages } from "./chat-history-reply-messages.js";
 import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-page.js";
@@ -51,7 +51,6 @@ function resolveChatHistoryActiveLeafEntryId(
   return resolveSessionTranscriptActiveLeafEntryId(readPage.transcriptEvents ?? []) ?? null;
 }
 
-/** Assemble one page from admitted readers; host imports and profile discovery stay outside. */
 export async function readChatHistoryPageKernel(
   params: ChatHistoryPageParams,
   options: ChatHistoryPageKernelOptions,
@@ -95,7 +94,6 @@ export async function readChatHistoryPageKernel(
     const direction = pageCursor?.direction;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
-      // Directional pages exclude the anchor; older pages also need preceding turn context.
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
       direction,
       allowResetArchiveFallback: true,
@@ -157,13 +155,14 @@ export async function readChatHistoryPageKernel(
         includePluginSteering: params.includePluginSteering,
         subagentCoordination: options.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
+        includeCommentaryLineRanges: params.includeCommentaryLineRanges,
         maxChars: effectiveMaxChars,
         toolResultMaxChars: params.toolResultMaxChars,
         resolveCronJobName: options.resolveCronJobName,
         ...(options.deferProfileDisplay
           ? {}
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
-        turnBoundaryPending: isProjectedHistoryTurnBoundaryMessage(overreadContextMessage),
+        turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
       });
     const projection = project(localMessages);
     let projected = projection.messages;
@@ -227,6 +226,7 @@ export async function readChatHistoryPageKernel(
     max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
+    includeCommentaryLineRanges: params.includeCommentaryLineRanges,
     maxBytes: maxHistoryBytes,
     isPageFull: (projection) =>
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),

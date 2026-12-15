@@ -52,7 +52,6 @@ suite.define(() => {
     await installMockGateway(page, {
       historyMessages: Array.from({ length: MESSAGE_COUNT }, (_, index) => ({
         role: index % 2 === 0 ? "user" : "assistant",
-        // Unequal paragraph counts make rewrap change row heights non-uniformly.
         content: `Message number ${index}: ${filler.repeat((index % 4) + 1)}`,
         timestamp: now - (MESSAGE_COUNT - index) * 60_000,
       })),
@@ -72,7 +71,6 @@ suite.define(() => {
       )
       .toBeLessThanOrEqual(2);
 
-    // Use native input to release the initial end anchor.
     const readingDelta = await scroller.evaluate((element) =>
       Math.floor((element.scrollHeight - element.clientHeight) / 2),
     );
@@ -87,7 +85,6 @@ suite.define(() => {
     expect(readingPosition.top).toBeGreaterThan(readingPosition.height);
     expect(readingPosition.endDistance).toBeGreaterThan(readingPosition.height);
 
-    // Move footer/turn gaps into message content before capturing the anchor.
     if (!(await sampleAnchor(page, null)).contentVisible) {
       const contentDelta = await scroller.evaluate((element) => {
         const top = element.getBoundingClientRect().top;
@@ -114,7 +111,6 @@ suite.define(() => {
       await settleFrames(page, 30);
       const sample = await sampleAnchor(page, before.key);
       expect(sample.key, `anchor visible at width ${width}`).toBe(before.key);
-      // Font rewrap drifts up to 63px; the regression lost the row by 250px+.
       expect(
         Math.abs(sample.topDelta - before.topDelta),
         `anchor drift at width ${width}`,

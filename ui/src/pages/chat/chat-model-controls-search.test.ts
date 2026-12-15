@@ -14,7 +14,7 @@ beforeEach(() => {
 
 const openai = { id: "gpt-5.5", name: "GPT-5.5", provider: "openai" };
 const anthropic = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" };
-const headerState = (models: ModelCatalogEntry[] = [openai, anthropic]) =>
+const headerState = (models: ModelCatalogEntry[]) =>
   createChatHeaderState({ model: openai.id, modelProvider: openai.provider, models }).state;
 const keydown = (target: HTMLElement, key: string) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
@@ -31,6 +31,33 @@ function pickerElements(container: HTMLElement) {
 }
 
 describe("chat model controls", () => {
+  it("does not borrow the previous pin's name after an optimistic reset", async () => {
+    const container = await renderModelControls(headerState([]), {
+      modelCatalogState: { hasSnapshot: false, status: "loading" },
+      modelOverrides: { main: null },
+      selectedSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        model: openai.id,
+        modelProvider: openai.provider,
+        modelDisplayName: "Previous pin",
+      },
+    });
+    expect(container.querySelector("[data-chat-model-select]")?.getAttribute("aria-label")).toBe(
+      "Chat model: gpt-5 · openai",
+    );
+  });
+
+  it("preserves a catalog failure even with pending provider metadata", async () => {
+    const container = await renderModelControls(headerState([]), {
+      modelCatalogState: { hasSnapshot: true, status: "error", pendingProviders: ["example"] },
+    });
+    expect(container.querySelector("[data-chat-model-select]")?.textContent).toBe(
+      "Models unavailable",
+    );
+  });
+
   it("groups catalog models and selects a search result", async () => {
     const state = headerState([
       openai,

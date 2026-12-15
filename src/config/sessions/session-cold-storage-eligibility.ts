@@ -9,17 +9,17 @@ import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Cold storage preserves logical owners; only activity and explicit cross-generation references protect bytes. */
-export function readSessionColdStorageProtection(
+export function readSessionColdNodeProtection(
   database: { db: EngineConnection },
   beforeMs: number,
   liveSessionKeys: ReadonlySet<string>,
   sessionIds?: readonly string[],
-): Set<string> {
+  assertCurrent?: () => void,
+  previousPage?: { protectedIds: Set<string>; busyKeys: Set<string> },
+) {
   const db = getNodeSqliteKysely<DB>(database.db);
-  const protectedIds = new Set<string>();
-  const busyKeys = new Set(liveSessionKeys);
-  // Keep only protection facts, not a second store-wide array of serialized metadata.
+  const protectedIds = previousPage?.protectedIds ?? new Set<string>();
+  const busyKeys = previousPage?.busyKeys ?? new Set(liveSessionKeys);
   for (const row of iterateSqliteQuerySync(
     database.db,
     db
@@ -32,10 +32,12 @@ export function readSessionColdStorageProtection(
         "last_interaction_at",
         "entry_json",
       ])
+      .$if(previousPage !== undefined && sessionIds === undefined, (query) =>
+        query.where("has_optional_references", "!=", 1),
+      )
       .$if(sessionIds !== undefined, (query) =>
-        query.where((eb) =>
-          eb.or([
-            eb("has_optional_references", "=", 1),
+        query.where((eb) => {
+          const owners = eb.or([
             eb("current_session_id", "in", sqliteStringSet(sessionIds!)),
             eb(
               "session_key",
@@ -45,10 +47,14 @@ export function readSessionColdStorageProtection(
                 .select("session_key")
                 .where("session_id", "in", sqliteStringSet(sessionIds!)),
             ),
-          ]),
-        ),
+          ]);
+          return !previousPage
+            ? eb.or([eb("has_optional_references", "=", 1), owners])
+            : eb.and([eb("has_optional_references", "!=", 1), owners]);
+        }),
       ),
   )) {
+    assertCurrent?.();
     const entry: InternalSessionEntry | undefined =
       parseCanonicalSqliteSessionEntry(row) ?? undefined;
     if (!entry || entry.resumeAfterRestart) {
@@ -65,13 +71,7 @@ export function readSessionColdStorageProtection(
     if (entry.previousSessionId) {
       protectedIds.add(entry.previousSessionId);
     }
-    for (const id of entry.usageFamilySessionIds ?? []) {
-      if (id !== row.current_session_id) {
-        protectedIds.add(id);
-      }
-    }
     for (const checkpoint of readLegacyCompactionHistory(entry)) {
-      // A self-reference is not cross-generation; the current window stays governed by activity.
       for (const id of [
         checkpoint.sessionId,
         checkpoint.preCompaction.sessionId,
@@ -83,6 +83,24 @@ export function readSessionColdStorageProtection(
       }
     }
   }
+  return { protectedIds, busyKeys };
+}
+
+export function readSessionColdStorageProtection(
+  database: { db: EngineConnection },
+  beforeMs: number,
+  liveSessionKeys: ReadonlySet<string>,
+  sessionIds?: readonly string[],
+  assertCurrent?: () => void,
+): Set<string> {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const { protectedIds, busyKeys } = readSessionColdNodeProtection(
+    database,
+    beforeMs,
+    liveSessionKeys,
+    sessionIds,
+    assertCurrent,
+  );
   for (const row of iterateSqliteQuerySync(
     database.db,
     db
@@ -91,7 +109,6 @@ export function readSessionColdStorageProtection(
       .$if(sessionIds !== undefined, (query) =>
         query.where("session_id", "in", sqliteStringSet(sessionIds!)),
       )
-      // Live work, a graceful resume marker, and unreadable nodes protect the exact key.
       .where((eb) =>
         eb.or([
           ...(busyKeys.size > 0 ? [eb("session_key", "in", sqliteStringSet([...busyKeys]))] : []),
@@ -100,6 +117,7 @@ export function readSessionColdStorageProtection(
         ]),
       ),
   )) {
+    assertCurrent?.();
     protectedIds.add(row.session_id);
   }
 

@@ -41,7 +41,9 @@ function nativeSessionContext(
 
 function navigationShell(context: Partial<ApplicationContext> = {}) {
   const shell = createShellOwner();
-  shell.runtime = { context: { navigate, ...context } } as ApplicationRuntime;
+  shell.runtime = {
+    context: { ...nativeSessionContext("main"), ...context },
+  } as ApplicationRuntime;
   shell.routeState = { routeId: "chat" };
   return shell;
 }
@@ -296,7 +298,6 @@ it.each(["operator.write", "operator.sessions.write"])(
 
     expect(openPalette).toHaveBeenCalledOnce();
     expect(togglePalette).toHaveBeenCalledOnce();
-    // preventDefault is the handled signal for the native legacy fallback.
     expect(toggleEvent.defaultPrevented).toBe(true);
     expect(navigate).toHaveBeenCalledWith("new-session", { search: "?agent=agent%2Fa" });
 
@@ -304,7 +305,6 @@ it.each(["operator.write", "operator.sessions.write"])(
     shell.elements.commandPalette.remove();
     const shortcut = keydown({ key: "k", metaKey: true });
     document.dispatchEvent(shortcut);
-    // Join the cold import before the shared runner retires this module graph.
     await vi.dynamicImportSettled();
     expect(shortcut.defaultPrevented).toBe(true);
     expect(togglePalette).toHaveBeenCalledOnce();
@@ -322,7 +322,6 @@ it.each(
   const textarea = append(document.createElement("textarea"));
   textarea.value = "Keep this foreground draft";
   const modifier = platform === "MacIntel" ? { metaKey: true } : { ctrlKey: true };
-  // Receiver semantics only; synthetic DOM events cannot prove OS delivery.
   const chord = native
     ? { key: "n", code: "KeyN", shiftKey: false }
     : { key: "O", code: "KeyO", shiftKey: true };

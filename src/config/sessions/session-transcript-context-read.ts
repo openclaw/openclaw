@@ -24,7 +24,7 @@ import {
   type SessionTranscriptWorkerReadSource,
 } from "./session-transcript-read-source.js";
 import { readSessionTranscriptModelContextInWorker } from "./session-transcript-read-worker-runtime.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
   sameTranscriptEntryAnchor,
   snapshotTranscriptEntryAnchor,
@@ -36,7 +36,6 @@ import { getOwnedSessionTranscriptReader } from "./transcript-write-context.js";
 export type SessionTranscriptContextProjectionSource = {
   target: SessionTranscriptRuntimeTarget;
   admission?: UserTurnTranscriptAdmissionReceipt;
-  /** Presence pins a durable source; undefined identity means the captured file was absent. */
   physicalSource?: { expectedIdentity: DatabaseFileIdentity | undefined };
 };
 
@@ -44,7 +43,6 @@ function assertCurrentInputAnchor(
   admission: UserTurnTranscriptAdmissionReceipt,
   current: TranscriptEntryAnchor | undefined,
 ): void {
-  // The retained reader may use an alias of the admission owner's physical store.
   const admittedCurrent =
     current &&
     current.storePath !== admission.storePath &&
@@ -56,7 +54,6 @@ function assertCurrentInputAnchor(
   }
 }
 
-/** Keep a worker's bounded projection attached to its physical source until final acceptance. */
 export async function readSessionTranscriptContextProjectionAsync<T>(
   target: SessionTranscriptRuntimeTarget,
   project: (
@@ -105,11 +102,10 @@ export async function readSessionTranscriptContextProjectionAsync<T>(
       return result.value;
     },
     signal,
-    targetDiscoveryLane,
+    sessionStoreLane,
   );
 }
 
-/** Accept consumed results while the original writer FIFO and native witness remain current. */
 export function readSessionTranscriptModelContextAsync<T>(
   target: SessionTranscriptRuntimeTarget,
   consume: (context: SessionTranscriptModelContext) => T,
@@ -181,7 +177,6 @@ export function readSessionTranscriptModelContextAsync<T>(
         await readSessionTranscriptAnchorsAsync(scope, selection, signal, onRead);
       }
     } catch (error) {
-      // Reader cleanup still joins any write-capable consumer it already started.
       if (consumed) {
         await consumed.value.catch(() => undefined);
       }
@@ -190,7 +185,6 @@ export function readSessionTranscriptModelContextAsync<T>(
     if (!consumed) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    // The consumer owns its effects. Transcript changes after this snapshot are best effort.
     return await consumed.value;
   };
   const memory = captureSessionActorTranscriptRead(target, signal);
@@ -231,7 +225,7 @@ export function readSessionTranscriptModelContextAsync<T>(
         getOwnedSessionTranscriptReader(captured);
       if (selected) {
         return readSessionTranscriptCohort(
-          selected.database,
+          { ...selected.database, expectedIdentity: selected.identity },
           captured,
           () =>
             readSessionTranscriptModelContextInWorker(

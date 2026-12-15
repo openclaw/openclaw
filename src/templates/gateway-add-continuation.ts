@@ -1,25 +1,27 @@
+import { rmdir } from "node:fs/promises";
+import { coerceErrorMessage } from "@openclaw/normalization-core";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { StatelessTemplateAddOptions } from "./add-stateless.js";
+import { defaultRuntime } from "../runtime.js";
+import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
+import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { StatelessTemplateAddOptions } from "./add-stateless-contract.js";
 import type { ClawHubCoordinate } from "./clawhub-source.js";
+import type { ChatTemplateAddInput, PreparedAgentChat } from "./gateway-add-input.js";
 
 type Initialization = NonNullable<SessionEntry["templateInitialization"]>;
-export type PreparedAgentChat = (() => Promise<void>) & {
-  assertCurrent?: () => Promise<void>;
-  complete?: () => Promise<void>;
-  checkpoint?: (initialization: Initialization) => Promise<void>;
-};
 export type AdmittedTemplateAgent = {
   agentId: string;
   workspace: string;
   config: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
   chat: PreparedAgentChat;
   workspaceIdentity: string;
+  deviceTimeZone?: string;
   configured?: Initialization["configured"];
   preparing?: Initialization["preparing"];
+  createdByRequest?: true;
 };
 
-/** Adapt installer checkpoints to the existing pending-session owner, not a second ledger. */
 export function templateInitializationCheckpoints(
   pending: AdmittedTemplateAgent,
   source: ClawHubCoordinate,
@@ -28,7 +30,10 @@ export function templateInitializationCheckpoints(
     if (!pending.chat.checkpoint) {
       throw new Error("Template initialization checkpoint owner is unavailable");
     }
-    await pending.chat.checkpoint(initialization);
+    await pending.chat.checkpoint({
+      ...initialization,
+      ...(pending.deviceTimeZone ? { deviceTimeZone: pending.deviceTimeZone } : {}),
+    });
   };
   return {
     onAgentConfiguring: async (preparing) => {
@@ -57,4 +62,52 @@ export function templateInitializationCheckpoints(
       pending.preparing = undefined;
     },
   };
+}
+
+export async function refuseAdmittedTemplateAgent(
+  admitted: AdmittedTemplateAgent | undefined,
+  input: Pick<ChatTemplateAddInput, "rollbackNewAgent" | "signal">,
+  stateContext: OpenClawStateWorkerContext,
+  refusal: Error,
+): Promise<void> {
+  const { rollbackNewAgent, signal } = input;
+  if (!admitted?.createdByRequest || !rollbackNewAgent) {
+    return;
+  }
+  const { agentId, config, chat, workspace } = admitted;
+  let removed = false;
+  try {
+    await withOpenClawStateLeaseAsync(
+      {
+        scope: "core:agent-deletion",
+        key: agentId,
+        leaseMs: 60_000,
+        waitMs: 5_000,
+        heartbeat: "worker",
+        signal,
+        leaseLabel: "Template add rollback",
+        operationLabel: "template.add.rollback",
+      },
+      stateContext,
+      async () => {
+        await rollbackNewAgent(
+          agentId,
+          { ...config, id: agentId, workspace: config.workspace ?? workspace },
+          [],
+        );
+        removed = true;
+        await chat();
+      },
+    );
+  } catch (error) {
+    if (!removed) {
+      defaultRuntime.log(`Refused Template Add kept its new agent: ${coerceErrorMessage(error)}`);
+      return;
+    }
+    defaultRuntime.log(
+      `Refused Template Add removed its new agent but not its conversation: ${coerceErrorMessage(error)}`,
+    );
+  }
+  await rmdir(workspace).catch(() => {});
+  throw refusal;
 }

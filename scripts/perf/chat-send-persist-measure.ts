@@ -1,18 +1,6 @@
-/**
- * Pending-input owner contention benchmark (not a Gateway/WebSocket load test).
- * node --import ./scripts/tsx.mjs scripts/perf/chat-send-persist-measure.ts \
- *   --state-dir .local/persist-base --iterations 2000 --sessions 10000 --mode timing
- * Repeat unchanged on both revisions in AB/BA order, then --mode allocation.
- * Real actors, pending custody, sharing readers and commit receipts; synthetic
- * authority validates identity only, so policy/revocation proof belongs to tests.
- * Four unrelated metadata/append writers compete per staged input. CPU/allocation
- * cover the fixed foreground+background workload including input settlement;
- * latency and phase samples cover stage only. No cron/audit scheduler is started.
- * Outside measurement, live and cleaned-up owners each quiesce for three seconds;
- * checkpoints force main-isolate GC and report fresh direct-worker sample coverage.
- * Worker heaps are sampled, not forcibly collected; raw endpoints remain intact.
- */
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -85,7 +73,6 @@ const scope = (index: number) => ({
   sessionKey: `agent:main:persist-${index}`,
   sessionId: `persist-${index}`,
 });
-// Bootstrap before any actors/readers exist; each row still uses the native entry owner.
 runOpenClawAgentWriteTransaction(
   (db) => {
     for (let index = 0; index < sessions; index++) {
@@ -102,6 +89,30 @@ runOpenClawAgentWriteTransaction(
 const actors: NonNullable<Awaited<ReturnType<typeof acquireSessionInputActor>>>[] = [];
 const phases = new Map<string, number[]>();
 const latencies: number[] = [];
+const roundMs: number[] = [];
+const competingMs: number[] = [];
+const stagingScope = new AsyncLocalStorage<"stage" | "append" | "replace">();
+const reservations = channel("openclaw.agent-database.reservation");
+function recordReservation(value: unknown) {
+  const lane = stagingScope.getStore();
+  if (!lane) {
+    return;
+  }
+  assert(
+    value &&
+      typeof value === "object" &&
+      "operation" in value &&
+      typeof value.operation === "string",
+  );
+  for (const key of ["queueWaitMs", "writerExecutionMs"]) {
+    const duration: unknown = Reflect.get(value, key);
+    assert(typeof duration === "number");
+    const name = `${lane}.reservation.${value.operation}.${key}`;
+    const samples = phases.get(name) ?? [];
+    samples.push(duration);
+    phases.set(name, samples);
+  }
+}
 let authorityReads = 0,
   preparedChecks = 0,
   backgroundWrites = 0;
@@ -146,7 +157,6 @@ const memoryCheckpoints: Awaited<ReturnType<typeof memoryCheckpoint>>[] = [];
 const pauses: Array<{ kind: number; duration: number }> = [];
 const observer = new PerformanceObserver((list) => {
   for (const entry of list.getEntries()) {
-    // The observer subscribes only to Node's GC entries.
     const { kind } = (entry as typeof entry & { detail: { kind: number } }).detail;
     pauses.push({ kind, duration: entry.duration });
   }
@@ -226,27 +236,31 @@ async function measure() {
       const slot = ((index % 16) + 16) % 16,
         target = scope(slot),
         runId = `persist-run-${index}`;
-      const background = Array.from({ length: writers }, async (_, lane) => {
-        const other = scope(16 + lane);
-        if (lane % 2) {
-          await appendTranscriptMessage(other, {
-            message: {
-              role: "assistant",
-              content: "Synthetic background append",
-              timestamp: index + 100,
-            },
-          });
-        } else {
-          await replaceSessionEntry(other, {
-            sessionId: other.sessionId,
-            updatedAt: index + 100,
-            label: `Synthetic update ${index}`,
-          });
-        }
-        if (measured) {
-          backgroundWrites++;
-        }
-      });
+      const roundStart = performance.now();
+      const background = Array.from({ length: writers }, (_, lane) =>
+        stagingScope.run(lane % 2 ? "append" : "replace", async () => {
+          const other = scope(16 + lane);
+          if (lane % 2) {
+            await appendTranscriptMessage(other, {
+              message: {
+                role: "assistant",
+                content: "Synthetic background append",
+                timestamp: index + 100,
+              },
+            });
+          } else {
+            await replaceSessionEntry(other, {
+              sessionId: other.sessionId,
+              updatedAt: index + 100,
+              label: `Synthetic update ${index}`,
+            });
+          }
+          if (measured) {
+            backgroundWrites++;
+            competingMs.push(performance.now() - roundStart);
+          }
+        }),
+      );
       const start = performance.now();
       const stage = () =>
         withSessionInputActor({ phase: "acceptInput", acquire: async () => actors[slot] }, () =>
@@ -265,14 +279,17 @@ async function measure() {
         );
       const staging = (
         measured
-          ? withDiagnosticsTimelineObserver((name, _attributes, durationMs) => {
-              const begin = performance.now();
-              return () => {
-                const samples = phases.get(name) ?? [];
-                samples.push(durationMs ?? performance.now() - begin);
-                phases.set(name, samples);
-              };
-            }, stage)
+          ? withDiagnosticsTimelineObserver(
+              (name, _attributes, durationMs) => {
+                const begin = performance.now();
+                return () => {
+                  const samples = phases.get(name) ?? [];
+                  samples.push(durationMs ?? performance.now() - begin);
+                  phases.set(name, samples);
+                };
+              },
+              () => stagingScope.run("stage", stage),
+            )
           : stage()
       ).then((receipt) => {
         assert(receipt?.state === "queued");
@@ -282,8 +299,11 @@ async function measure() {
         return receipt;
       });
       const [receipt] = await Promise.all([staging, ...background]);
-      receipt.finish("interrupted");
+      receipt.finish("interrupted", "failed");
       await receipt.settled?.();
+      if (measured) {
+        roundMs.push(performance.now() - roundStart);
+      }
     }
     for (let index = -16; index < 0; index++) {
       await run(index, false);
@@ -301,6 +321,7 @@ async function measure() {
         includeObjectsCollectedByMinorGC: true,
       });
     }
+    reservations.subscribe(recordReservation);
     const before = { load: loadavg(), memory: process.memoryUsage() };
     const main = process.threadCpuUsage(),
       total = process.cpuUsage(),
@@ -332,6 +353,8 @@ async function measure() {
       totalCpuMs: (totalUsed.user + totalUsed.system) / 1000,
       sampledAllocatedBytes: sampledBytes,
       stageMs: quantiles(latencies),
+      roundMs: quantiles(roundMs),
+      competingMs: quantiles(competingMs),
       phases: Object.fromEntries([...phases].map(([name, samples]) => [name, quantiles(samples)])),
       gc: {
         count: pauses.length,
@@ -352,6 +375,7 @@ async function measure() {
       memoryCheckpoints,
     };
   } finally {
+    reservations.unsubscribe(recordReservation);
     observer.disconnect();
     for (const actor of actors.splice(0)) {
       await actor.actor.release();

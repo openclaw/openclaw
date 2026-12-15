@@ -55,7 +55,6 @@ const imageReference = (value: string) => ({
   contentType: "image/png",
 });
 
-/** Hold external results while native detached tasks reach terminal publication. */
 export async function withHeldMediaGenerationResult(
   generate: MockInstance,
   tasks: TaskMocks,
@@ -77,25 +76,6 @@ export async function withHeldMediaGenerationResult(
   } finally {
     released.resolve();
     await settlement.wait(tasks.createOperation.mock.calls.length);
-  }
-}
-
-/** Join the exact cron cleanup tail before this fixture restores module mocks. */
-export async function withHeldCronMediaGenerationResult(
-  ...args: Parameters<typeof withHeldMediaGenerationResult>
-) {
-  const cleanup = vi.spyOn(
-    await import("../../cron/run-continuation-cleanup.js"),
-    "removeCronRunContinuationSessionIfIdle",
-  );
-  try {
-    await withHeldMediaGenerationResult(...args);
-  } finally {
-    try {
-      await Promise.all(cleanup.mock.results.map(({ value }) => value));
-    } finally {
-      cleanup.mockRestore();
-    }
   }
 }
 

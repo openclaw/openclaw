@@ -14,6 +14,7 @@ const { syncBuiltinESMExports } = require("node:module");
 const sqlite = require("node:sqlite");
 const expected = ${JSON.stringify(databasePath)};
 const root = ${JSON.stringify(fs.realpathSync(path.dirname(directory)))};
+Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root });
 const relativePath = (from, to) => path.relative(path.toNamespacedPath(from), path.toNamespacedPath(to));
 const original = sqlite.DatabaseSync;
 sqlite.DatabaseSync = new Proxy(original, {
@@ -24,7 +25,7 @@ sqlite.DatabaseSync = new Proxy(original, {
       const queryAt = input.indexOf("?");
       const pathname = queryAt < 0 ? input : input.slice(0, queryAt);
       const query = queryAt < 0 ? "" : input.slice(queryAt);
-      assert(["", "?mode=rw", "?mode=ro&immutable=1"].includes(query), "Unexpected SQLite URI options");
+      assert(["", "?mode=rw", "?mode=ro&immutable=1", "?mode=ro&readonly_shm=1"].includes(query), "Unexpected SQLite URI options");
       location = process.platform === "win32" ? decodeURIComponent(pathname.slice(5)) : fileURLToPath(pathname);
       const canonical = process.platform === "win32"
         ? "file:" + encodeURIComponent(path.toNamespacedPath(path.resolve(location)))

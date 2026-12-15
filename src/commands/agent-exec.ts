@@ -27,8 +27,6 @@ import {
 } from "./agent-exec-input.js";
 import { classifyAgentExecResult, type AgentExecEnvelope } from "./agent-exec-result.js";
 
-const AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS = 600;
-
 type AgentExecCommandResult = {
   envelope: AgentExecEnvelope;
   exitCode: 0 | 1 | 2;
@@ -84,7 +82,6 @@ function isStructuredTimeoutError(error: unknown): boolean {
   return false;
 }
 
-/** Run one isolated embedded agent turn and project its stable CLI result. */
 export async function agentExecCommand(
   positionalMessage: string | undefined,
   opts: AgentExecCliOptions,
@@ -124,27 +121,26 @@ export async function agentExecCommand(
     const prompt = await resolveAgentExecPrompt(positionalMessage, opts.messageFile);
     const cwd = await requireDirectory(opts.cwd ?? process.cwd(), "Working directory");
     const { createProcessSignalBridge } = await import("../infra/process-signal-bridge.js");
-    // Admit cancellation before creating state so signals unwind temporary runs too.
     signalBridge = createProcessSignalBridge();
     abortSignal = AbortSignal.any([signal, signalBridge.signal]);
     const stateDir = opts.stateDir
       ? await requireDirectory(opts.stateDir, "State directory")
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
-    // Cleanup owns only the temporary state directory, never the caller's --state-dir.
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
     configIo = await import("../config/io.js");
-    // Ambient loading publishes a snapshot, so capture the caller's snapshot first.
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
+    const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
     const snapshotIo = configIo;
     restoreRuntimeConfigSnapshot = () => {
       if (previousRuntimeConfigSnapshot) {
-        snapshotIo.setRuntimeConfigSnapshot(previousRuntimeConfigSnapshot);
+        snapshotIo.setRuntimeConfigSnapshot(
+          previousRuntimeConfigSnapshot,
+          previousRuntimeConfigSourceSnapshot ?? undefined,
+        );
       } else {
         snapshotIo.clearRuntimeConfigSnapshot();
       }
     };
-    // Load before redirecting state, then undo its env/shell imports so later runs
-    // cannot inherit these credentials. The loader rolls back its own failed loads.
     const { restoreEnvChangesIfUnchanged, snapshotEnv } = configIo;
     const envBeforeConfigLoad = snapshotEnv(process.env);
     const loadedConfig = await resolveExecBaseConfig(opts);
@@ -164,18 +160,21 @@ export async function agentExecCommand(
       }).publish();
     }
     const runConfig = buildExecRunConfig({ base: baseConfig, cwd, opts });
+    const runSourceConfig = buildExecRunConfig({
+      base: snapshotIo.projectConfigOntoRuntimeSourceSnapshot(baseConfig),
+      cwd,
+      opts,
+    });
     if (temporaryStateDir || opts.isolated) {
-      // Throwaway state must never create stores in the operator's PostgreSQL namespaces.
       runConfig.database = { engine: "sqlite" };
+      runSourceConfig.database = runConfig.database;
     }
-    // Plugin discovery and its index keep the operator's roots after state moves.
     const inheritInstalledPlugins = opts.isolated !== true && opts.authEnvOnly !== true;
     const pluginInstallContext = inheritInstalledPlugins
       ? await import("../plugins/install-root-context.js")
       : undefined;
     const pluginInstallRoots = pluginInstallContext?.resolvePluginInstallRoots();
-    const timeout = opts.timeout ?? String(AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS);
-    if (parseStrictNonNegativeInteger(timeout) === undefined) {
+    if (opts.timeout !== undefined && parseStrictNonNegativeInteger(opts.timeout) === undefined) {
       throw new Error("--timeout must be a non-negative integer in seconds.");
     }
     const fallbacks = (opts.fallback ?? []).map((value) => value.trim()).filter(Boolean);
@@ -184,8 +183,6 @@ export async function agentExecCommand(
     }
     const { resolveAgentDir, resolveAmbientOwnerAgentId } =
       await import("../agents/agent-scope-config.js");
-    // Credentials follow the inherited agentDir, which runConfig strips for isolation.
-    // Resolve their owner before redirecting state so default paths also stay real.
     const execAgentId = resolveAmbientOwnerAgentId(baseConfig, undefined, {
       surface: "agent exec",
       hint: "Set agents.defaults.systemAgent.agentId.",
@@ -196,8 +193,6 @@ export async function agentExecCommand(
         import("../agents/lazy-exec-tool.js"),
       ]);
       const execHost = resolveExecToolConfig({ cfg: runConfig, agentId: execAgentId }).host;
-      // Exec creates a fresh explicit (non-main) session. Preserve its configured
-      // isolation instead of launching a fixer against a remote or sandbox copy.
       if (
         resolveSandboxConfigForAgent(runConfig, execAgentId).mode !== "off" ||
         execHost === "node" ||
@@ -206,8 +201,6 @@ export async function agentExecCommand(
         throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
       }
     }
-    // Auth, session keys, and SQLite ownership must share one resolved owner.
-    // Splitting these paths can select an agent's store but emit a `main` key.
     const storedAuthAgentDir = resolveAgentDir(baseConfig, execAgentId);
     runtimePaths = await import("../config/paths.js");
     const storedAuthStateDir = runtimePaths.resolveStateDir();
@@ -216,7 +209,6 @@ export async function agentExecCommand(
       OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH,
       OPENCLAW_WORKSPACE_DIR: process.env.OPENCLAW_WORKSPACE_DIR,
     };
-    // The published runtime snapshot owns config while state/workspace paths are redirected.
     process.env.OPENCLAW_STATE_DIR = stateDir;
     delete process.env.OPENCLAW_CONFIG_PATH;
     process.env.OPENCLAW_WORKSPACE_DIR = cwd;
@@ -225,7 +217,6 @@ export async function agentExecCommand(
     if (temporaryStateDir) {
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");
-      // Temporary runs own their resources without borrowing maintenance schema authority.
       temporaryDatabaseScope = createOpenClawDatabaseMaintenanceScope();
     }
     const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =
@@ -234,8 +225,7 @@ export async function agentExecCommand(
         import("../infra/database-engine/context.js"),
       ]);
     installDatabaseEngineSelection(await resolveDatabaseEngineSelection(runConfig));
-    // Publish in memory; a temporary config file would expose resolved provider keys to tools.
-    snapshotIo.setRuntimeConfigSnapshot(runConfig);
+    snapshotIo.setRuntimeConfigSnapshot(runConfig, runSourceConfig);
     const [
       { withAuthProfileStoreAgentDir, withEnvOnlyAuthProfileStore },
       { withHostExecInheritedEnvOmitted },
@@ -266,7 +256,7 @@ export async function agentExecCommand(
           model: opts.model,
           codeModeOverride,
           thinking: opts.thinking,
-          timeout,
+          timeout: opts.timeout,
           modelFallbacksOverride: fallbacks.length > 0 ? fallbacks : undefined,
           cleanupBundleMcpOnRunEnd: true,
           cleanupMemoryOnRunEnd: Boolean(temporaryStateDir),
@@ -303,9 +293,7 @@ export async function agentExecCommand(
           stopLocalAuditWriter = (
             await import("./agent-local-audit.js")
           ).startAgentLocalAuditWriter(runConfig, { stateDir });
-        } catch {
-          // Admission emits a bounded warning if the direct-process writer is unavailable.
-        }
+        } catch {}
       }
       try {
         return await toolBudget.run(() =>
@@ -319,7 +307,6 @@ export async function agentExecCommand(
       }
     };
     const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
-    // A caller's --state-dir is shared state: a running Gateway owns it.
     const result = await runtimeCleanup.run(() =>
       temporaryDatabaseScope
         ? temporaryDatabaseScope.run(run)
@@ -329,7 +316,7 @@ export async function agentExecCommand(
             target: "agent state",
             onForeignOwner: "refuse",
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
-            retainAfterUncertainCleanup: true,
+            signal: abortSignal,
             runLocal: run,
           }),
     );
@@ -368,8 +355,10 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
-  // Delayed worker registration can outlive its lexical maintenance scope. Drain the
-  // exact temporary owners before the scope closes and the filesystem root is removed.
+  if (!cleanupError && temporaryDatabaseScope) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await waitForLocalBackgroundWork(abortSignal);
+  }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");

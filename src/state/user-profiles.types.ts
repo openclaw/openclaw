@@ -23,12 +23,16 @@ export type UserProfile = Omit<
 
 export type UserProfileOwnerErrorCode = "merge" | "role" | "repair-required";
 
-export type UserProfileDisplay = Pick<UserProfileListItem, "id" | "displayName" | "hasAvatar"> & {
+export type UserProfileDisplay = Pick<
+  UserProfileListItem,
+  "id" | "displayName" | "hasAvatar" | "invitePending"
+> & {
   avatarRevision: string;
 };
 
 type UserProfileAuthority = {
   profileId: string;
+  openclawIdAccountIds?: readonly string[];
   role: string | null;
   githubLogin?: string | null;
   aliases: string[];
@@ -37,12 +41,11 @@ type UserProfileAuthority = {
 
 export type UserProfileRoleAuthority = Pick<
   UserProfileAuthority,
-  "profileId" | "role" | "githubLogin"
+  "profileId" | "role" | "githubLogin" | "openclawIdAccountIds"
 >;
 
 export type CachedGitHubIdentity = { profileId: string; updatedAt: number };
 
-/** A sign-in binding verified earlier: Access email + immutable account ID, or a GitHub login alias. */
 export type CachedGitHubIdentityBinding = { accountId: number; email: string } | { login: string };
 
 export type StoredGitHubIdentity = { accountId: number; login: string };
@@ -84,6 +87,8 @@ export type UserChannelIdentitySelector =
   | { authorizationId: string; policy: UserChannelAuthorizationPolicy };
 export type UserChannelIdentityLink = { profileId: string; identity: UserChannelIdentity };
 export type UserChannelIdentityAuthorityFacts = {
+  identity: UserChannelIdentity;
+  openclawIdAccountIds?: readonly string[];
   authorization?: UserChannelAuthorization;
   profileId: string;
   displayName: string | null;
@@ -128,6 +133,8 @@ export type UserProfileEmailBinding = {
 
 export type UserProfileAccessFacts = Readonly<{
   profileId: string;
+  hasOpenClawIdIdentity?: boolean;
+  openclawIdAccountIds?: readonly string[];
   emails: readonly string[];
   githubAccountIds?: readonly number[];
   enterpriseGitHubAccounts?: ReadonlyArray<Readonly<{ host: string; accountId: number }>>;
@@ -140,13 +147,15 @@ export type UserProfileIdentity = Omit<UserProfileAuthority, "aliases" | "displa
 };
 
 export type PreparedUserProfileIdentity = {
-  /** Opaque access-fact revision, after checking the bound owner and email lifetimes; excludes aliases. */
   readCurrentRevision(this: void, requiredEmailBindingIds?: readonly string[]): object;
   readCurrentProfile(
     this: void,
     requiredEmailBindingIds?: readonly string[],
     requiredGithubAccountIds?: readonly number[],
-  ): Pick<UserProfileAccessFacts, "profileId" | "assignedRole" | "githubLogin">;
+  ): Pick<
+    UserProfileAccessFacts,
+    "profileId" | "assignedRole" | "githubLogin" | "openclawIdAccountIds"
+  >;
   readonly emailBindingIds: readonly string[];
   readCurrentFacts(
     this: void,
@@ -195,11 +204,12 @@ export type ProfileDisplayRow = Pick<
   | "role"
 > & {
   has_avatar: SqlBool;
+  hasOpenClawIdIdentity?: boolean;
+  invitePlaceholder?: boolean;
+  openclawIdAccountIds?: readonly string[];
   githubAccountIds?: readonly number[];
-  /** The canonical Enterprise reader's proof-validated host/account pairs; aliases alone never set them. */
   enterpriseGitHubAccounts?: ReadonlyArray<Readonly<{ host: string; accountId: number }>>;
   githubLogin?: string | null;
   githubIdentity?: UserProfileListItem["githubIdentity"];
-  /** Present only for the canonical row with its exact local-owner identity binding. */
   gatewayOwnerCreatedAt?: number;
 };

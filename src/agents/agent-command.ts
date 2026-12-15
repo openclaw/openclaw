@@ -13,6 +13,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
@@ -84,6 +85,7 @@ async function agentCommandInternal(
       detached: prepared.opts.sessionEffects === "internal",
     },
     async (_operation, abortSignal) => {
+      prepared.opts.assertTurnAdmissionCurrent?.();
       return await agentCommandInternalOwned(
         { ...prepared, opts: { ...prepared.opts, abortSignal } },
         admissionIngress,
@@ -121,7 +123,6 @@ async function agentCommandInternalOwned(
   if (parentAbortSignal?.aborted) {
     lifecycleAbortController.abort(parentAbortSignal.reason);
   }
-  // Node 24's AbortSignal.any can replace an unread reason when another source aborts.
   using _ =
     parentAbortSignal && !parentAbortSignal.aborted
       ? addAbortListener(parentAbortSignal, () => {
@@ -165,15 +166,11 @@ async function agentCommandInternalOwned(
   } = preparedContext;
   const isIncognito =
     prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(sessionKey);
-  // Provider and persistence errors can include temporary conversation content.
   const diagnosticError = (error: unknown) =>
     formatErrorMessage(isIncognito ? "Incognito agent error." : error);
   let lifecycleGeneration = opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(runId);
   let sessionEntry = prepared.sessionEntry,
     runOwnedSessionId = sessionId;
-  // Subagent-lane turns are the parent's own task dispatch into the child (they
-  // carry no inter_session provenance today); classifying them as human would tell
-  // the parent a human interjected on every spawn, for embedded and ACP children alike.
   const sessionStateActor = classifySessionStateActor({
     inputProvenance: opts.inputProvenance,
     internalEvents: opts.internalEvents,
@@ -295,8 +292,6 @@ async function agentCommandInternalOwned(
         const now = Date.now();
         const currentStoreEntry = sessionStore[sessionKey];
         const allowCreate = currentStoreEntry === undefined && sessionEntry === undefined;
-        // A local operator's own root records the direct chat type that
-        // operator-created Gateway roots receive, so memory audience resolves.
         const initialEntry = currentStoreEntry ??
           sessionEntry ?? {
             sessionId,
@@ -318,7 +313,10 @@ async function agentCommandInternalOwned(
           updatedAt: now,
           status: undefined,
           abortedLastRun: false,
-          endedAt: undefined,
+          endedAt:
+            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
+              ? entry.endedAt
+              : undefined,
           lastRunError: undefined,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
           lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
@@ -354,8 +352,6 @@ async function agentCommandInternalOwned(
             );
           },
         });
-        // The commit already happened. Cleanup must retain ownership even if
-        // cancellation invalidates the task during the awaited session write.
         sessionEntry = persisted;
         if (automaticReset && persisted) {
           clearCommittedSessionResetRuntimeState({
@@ -416,9 +412,6 @@ async function agentCommandInternalOwned(
         opts.inputProvenance?.kind === "inter_session" &&
         opts.inputProvenance.sourceTool === "sessions_send"
       ) {
-        // A sessions_send resume continues the session like an ordinary turn, so it adopts the
-        // passive notices queued since its last turn through the same drain owner. Other
-        // agent-method callers (CLI, hooks, completions) keep their existing behavior.
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         const { drainFormattedSystemEvents } =
           await import("../auto-reply/reply/session-system-events.js");
@@ -426,7 +419,6 @@ async function agentCommandInternalOwned(
           cfg,
           agentId: sessionAgentId,
           sessionKey,
-          // The channel summary introduces a new main conversation; a resume continues one.
           isMainSession: false,
           isNewSession: false,
         });
@@ -478,7 +470,7 @@ async function agentCommandInternalOwned(
         { config: cfg },
       );
       sessionEntry = modelSelection.sessionEntry;
-      const { prepared: attemptPrepared, admission } = await prepareCommandForegroundRun({
+      const { prepared: attemptPrepared, admission } = prepareCommandForegroundRun({
         prepared,
         opts,
         sessionEntry,
@@ -486,11 +478,6 @@ async function agentCommandInternalOwned(
         modelSelection,
         lifecycleGeneration,
         ingress: admissionIngress,
-        suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          recordCompactionSessionId(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;
@@ -652,6 +639,7 @@ async function agentCommandFromIngressInternal(
         }
         return result;
       } finally {
+        prepared.releaseParticipation?.();
         await prepared.runLease?.release();
       }
     });
@@ -666,13 +654,11 @@ async function agentCommandFromIngressInternal(
     : await executeIngress();
 }
 
-/** Runs an agent turn from an inbound channel/gateway ingress context. */
 export async function agentCommandFromIngress(
   opts: AgentCommandIngressOpts,
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
-  // Public callers cannot supply host-issued authority or execution identity.
   return await agentCommandFromIngressInternal(
     sanitizePublicAgentCommandIngressOpts(opts),
     runtime,
@@ -680,7 +666,6 @@ export async function agentCommandFromIngress(
   );
 }
 
-/** Runs an ingress turn in the prepared Gateway runtime. */
 export async function agentCommandFromGatewayIngress(
   opts: AgentCommandGatewayIngressOpts,
   runtime: RuntimeEnv,

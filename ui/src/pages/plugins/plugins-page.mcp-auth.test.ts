@@ -39,6 +39,8 @@ const signOutButton = (page: ParentNode) =>
   );
 const heroSignIn = (page: ParentNode) =>
   page.querySelector<HTMLButtonElement>(".plugin-catalog-detail__sign-in");
+const heroEnabled = (page: ParentNode) =>
+  page.querySelector(".plugin-catalog-detail__enabled [role='status']")?.textContent?.trim();
 async function setup(handlers: Record<string, () => unknown>, advertiseMcpLogin = true) {
   const fixture = pageFixture(handlers);
   const { client, gateway, emit } = fixture;
@@ -98,13 +100,13 @@ it("starts the server's existing OAuth flow and waits for authoritative status a
       return { done: true, status: "done" };
     },
   });
-  // Until the account is connected, sign-in takes the hero's primary action slot.
   expect(heroSignIn(page)?.textContent?.trim()).toBe("Sign in");
   expect(heroSignIn(page)?.getAttribute("aria-label")).toBe("Sign in to workboard-mcp");
+  expect(heroEnabled(page)).toBeUndefined();
   expect(accountButton(page)?.textContent?.trim()).toBe("Sign in");
   heroSignIn(page)!.click();
   await waitForCall("mcp.authLogin");
-  expect(calls("mcp.authLogin")[0]?.[1]).toEqual({
+  expect(calls("mcp.authLogin")[0]?.[1]).toStrictEqual({
     serverName: "workboard-mcp",
     sessionId: expect.any(String),
   });
@@ -113,6 +115,7 @@ it("starts the server's existing OAuth flow and waits for authoritative status a
   refreshed.resolve(inspectionWithAuth("authorized"));
   await waitForSolid(() => expect(accountButton(page)).toBeNull());
   expect(heroSignIn(page)).toBeNull();
+  expect(heroEnabled(page)).toBe("Enabled");
   expect(page.querySelector(".plugin-capabilities")?.textContent).toContain("Connected");
   expect(signOutButton(page)?.textContent?.trim()).toBe("Sign out");
 });
@@ -134,7 +137,6 @@ it("signs out after confirmation and shows the account as signed out again", asy
     title: "Sign out of Workboard?",
     danger: true,
   });
-  // The account stays connected until the operator confirms.
   expect(calls("mcp.authLogout")).toHaveLength(0);
   confirmation.resolve(true);
   await waitForCall("mcp.authLogout");
@@ -142,6 +144,7 @@ it("signs out after confirmation and shows the account as signed out again", asy
   await waitForSolid(() => expect(accountButton(page)?.textContent?.trim()).toBe("Sign in"));
   expect(signOutButton(page)).toBeNull();
   expect(heroSignIn(page)).not.toBeNull();
+  expect(heroEnabled(page)).toBeUndefined();
 });
 
 it("reports a confirmation that cannot open and keeps the account connected", async () => {
@@ -190,6 +193,7 @@ it("disables Sign in and refuses sign-in when the gateway does not advertise MCP
   const button = accountButton(page)!;
   expect.soft(button.disabled).toBe(true);
   expect(heroSignIn(page)).toBeNull();
+  expect(heroEnabled(page)).toBe("Enabled");
   button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await page.updateComplete;
   expect(calls("mcp.authLogin")).toHaveLength(0);

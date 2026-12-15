@@ -17,6 +17,7 @@ export type NpmProjectInstallEnvOptions = NpmConfigScope & {
 const NPM_CONFIG_SCRIPT_SHELL_KEYS = ["NPM_CONFIG_SCRIPT_SHELL", "npm_config_script_shell"];
 
 const NPM_CONFIG_KEYS_TO_RESET = new Set([
+  "npm_config_allow_scripts",
   "npm_config_cache",
   "npm_config_dry_run",
   "npm_config_global",
@@ -161,6 +162,7 @@ function readNpmGlobalConfigPath(env: NodeJS.ProcessEnv, scope: NpmConfigScope):
   try {
     const raw = runNpmConfigProbe({
       args: ["config", "get", "globalconfig"],
+      cwd: scope.npmConfigCwd?.trim() || tryProcessCwd() || undefined,
       env: createNpmConfigPathProbeEnv(env, scope),
       timeoutMs: 2_000,
     }).trim();
@@ -237,7 +239,6 @@ function hasNpmEnvConfigKey(env: NodeJS.ProcessEnv, key: string): boolean {
   });
 }
 
-/** Finds keys npm resolves from explicit config layers rather than built-in defaults. */
 export function findExplicitNpmConfigKeys(
   env: NodeJS.ProcessEnv,
   keys: readonly string[],
@@ -288,10 +289,6 @@ function resolveNpmFreshnessBypassMode(
   return hasRawKey("before") ? "before" : "min-release-age";
 }
 
-/**
- * Builds npm args that bypass host freshness policies for OpenClaw-managed installs.
- * Existing npmrc policy decides whether `before` or `min-release-age` is safer.
- */
 export function createNpmFreshnessBypassArgs(
   env: NodeJS.ProcessEnv = process.env,
   now = new Date(),
@@ -324,10 +321,6 @@ export function applyNpmFreshnessBypassEnv(
   }
 }
 
-/**
- * Creates npm env for project-local installs, clearing global/workspace config
- * and adding fetch, freshness, cache, and POSIX script-shell defaults.
- */
 export function createNpmProjectInstallEnv(
   env: NodeJS.ProcessEnv,
   options: NpmProjectInstallEnvOptions = {},
@@ -338,7 +331,6 @@ export function createNpmProjectInstallEnv(
       delete nextEnv[key];
     }
   }
-  // npm accepts every casing; a new lowercase key can shadow an explicit setting.
   for (const [key, fallback] of Object.entries({
     npm_config_fetch_retries: "5",
     npm_config_fetch_retry_maxtimeout: "120000",
@@ -367,7 +359,6 @@ export function createNpmProjectInstallEnv(
   return installEnv;
 }
 
-/** Sets npm's script-shell env only when the caller has not configured one. */
 export function applyPosixNpmScriptShellEnv(env: NodeJS.ProcessEnv): void {
   if (
     NPM_CONFIG_SCRIPT_SHELL_KEYS.some((key) => Boolean(env[key]?.trim())) ||

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Client } from "pg";
 import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
 import { stateEngineSchema } from "../state/openclaw-state-db-engine.js";
-import { readEngineAnchorIdentity } from "./database-engine/physical-store.js";
+import { readEngineAnchorIdentity } from "./database-engine/physical-store-inspection.js";
 import {
   readPostgresStoreMetadata,
   withPostgresConnection,
@@ -33,7 +33,6 @@ export type PostgresGatewayRecovery = {
   lease: RecoveryLease | null;
 };
 
-/** Lease inspection can outlive an application schema; destructive recovery cannot. */
 export function assertPostgresGatewayRecoveryMutationSupported(
   recovery: PostgresGatewayRecovery,
 ): void {

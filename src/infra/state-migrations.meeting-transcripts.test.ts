@@ -601,7 +601,6 @@ async function seedStoredSession(sessionId: string, options: { historicalSlug?: 
       .where("session_id", "=", sessionId),
   );
   if (options.historicalSlug) {
-    // Model the old durable projection without creating an impossible filename.
     const selector = `2026-07-01/${options.historicalSlug}`;
     executeSqliteQuerySync(
       db,

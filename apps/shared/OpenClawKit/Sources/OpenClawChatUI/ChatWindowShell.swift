@@ -133,6 +133,11 @@ public struct OpenClawChatWindowShell: View {
                         voiceNoteControl: self.voiceNoteControl,
                         speech: self.speech,
                         mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                        .background {
+                            if let key = self.viewModel.emptyFirstRunWelcomeKey {
+                                ChatFirstRunWelcome(viewModel: self.viewModel, sessionKey: key).id(key)
+                            }
+                        }
                 }
                 if let detailHost {
                     detailHost
@@ -145,7 +150,6 @@ public struct OpenClawChatWindowShell: View {
             // its native safe area and window controls.
             .ignoresSafeArea(.container, edges: self.viewModel.usesWebConversation ? .top : [])
             .environment(\.openClawChatDesktopLayout, true)
-            .environment(\.openClawChatWindowCommands, self.windowCommands)
             .navigationTitle(self.activeSessionTitle)
             .toolbar { self.detailToolbar }
             .background(self.keyboardShortcutHandlers)
@@ -205,6 +209,7 @@ public struct OpenClawChatWindowShell: View {
                     self.viewModel.refreshSessions(limit: 200)
                 }
             }
+            .environment(\.openClawChatWindowCommands, self.windowCommands)
     }
 
     /// Key equivalents only fire for installed views; buttons inside a closed
@@ -235,7 +240,7 @@ public struct OpenClawChatWindowShell: View {
                 Button {
                     self.exportTranscript()
                 } label: {
-                    Text("Export Transcript")
+                    Text("Export Chat")
                         .font(OpenClawChatTypography.body)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
@@ -413,18 +418,24 @@ public struct OpenClawChatWindowShell: View {
                     systemImage: "arrow.triangle.branch")
             }
 
+            let savedPin = self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.isPinnedForAction(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } ?? false
             Button {
                 self.viewModel.setSessionPinned(
                     key: self.activeSessionKey,
-                    pinned: self.activeSessionEntry?.pinned != true,
+                    pinned: !savedPin,
                     agentID: self.viewModel.currentSessionTarget.agentID)
             } label: {
                 chatWindowActionLabel(
-                    LocalizedStringKey(self.activeSessionEntry?.pinned == true
+                    LocalizedStringKey(savedPin
                         ? String(localized: "Unpin")
                         : String(localized: "Pin")),
-                    systemImage: self.activeSessionEntry?.pinned == true ? "pin.slash" : "pin")
+                    systemImage: savedPin ? "pin.slash" : "pin")
             }
+            .disabled(self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.canTogglePin(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } != true)
 
             Button {
                 self.viewModel.setSessionUnread(
@@ -482,7 +493,7 @@ public struct OpenClawChatWindowShell: View {
             Button {
                 self.exportTranscript()
             } label: {
-                chatWindowActionLabel("Export Transcript…", systemImage: "square.and.arrow.up")
+                chatWindowActionLabel("Export Chat…", systemImage: "square.and.arrow.up")
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(self.viewModel.messages.isEmpty)

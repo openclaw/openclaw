@@ -19,7 +19,11 @@ import {
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
-import { SettingsEmpty, SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsEmpty,
+  SettingsLoadingSkeleton,
+  SettingsRow,
+} from "../../components/solid/settings-ui.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
@@ -33,7 +37,6 @@ import { PluginSettingsReadStatus } from "./settings-read-status.tsx";
 
 registerPluginManagementEnglish();
 export type PluginSettingsField = ConfigLeafField & {
-  /** Inspected host grants supply effective state without becoming configured defaults. */
   effectiveValue?: unknown;
 };
 
@@ -54,7 +57,8 @@ export function pluginSettingsNodeOptions(model: PluginSettingsEditorModel) {
 
 export type PluginSettingsEditorProps = {
   model?: PluginSettingsEditorModel;
-  permissions?: { fields: PluginSettingsField[]; loading?: boolean };
+  onConnectProvider?: () => void;
+  permissions?: { fields: PluginSettingsField[]; loading?: boolean; known?: boolean };
   onAskSetting?: (field: PluginSettingsField) => void;
   resolveCredential?: (field: PluginSettingsField) => PluginCredentialEditorProps | undefined;
 };
@@ -211,6 +215,7 @@ function EditorSection(props: {
 type GroupsProps = Pick<PluginSettingsEditorProps, "onAskSetting" | "resolveCredential"> & {
   params: ConfigNodeRenderParams;
   permissions: PluginSettingsEditorProps["permissions"];
+  permissionsKnown: boolean;
   query: string;
 };
 function PluginSettingsGroups(props: GroupsProps) {
@@ -336,7 +341,7 @@ function PluginSettingsGroups(props: GroupsProps) {
             />
           </EditorSection>
         ) : null}
-        {!fields().length && !additional() && !props.permissions ? (
+        {!fields().length && !additional() && !props.permissions && props.permissionsKnown ? (
           <SettingsEmpty
             message={t(query() ? "pluginsPage.editor.noMatches" : "pluginsPage.editor.empty")}
           />
@@ -400,6 +405,26 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
               onBack: props.model.onBack,
             })}
           </header>
+          <Show when={props.onConnectProvider}>
+            {(onConnect) => (
+              <EditorSection title={t("pluginsPage.auth.accounts")}>
+                <SettingsRow
+                  info
+                  title={t("routeTitles.modelProviders")}
+                  control={
+                    <button
+                      type="button"
+                      class="btn oc-action oc-action-secondary"
+                      onClick={() => onConnect()()}
+                    >
+                      {t("pluginsPage.auth.connect")}
+                    </button>
+                  }
+                  carapace
+                />
+              </EditorSection>
+            )}
+          </Show>
           <label class="plugin-editor__search">
             <Icon name="search" />
             <input
@@ -413,10 +438,18 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
           </label>
           <PluginSettingsReadStatus
             model={props.model}
-            loading={props.model.configSchemaLoading || !props.model.configValue}
+            loading={
+              props.model.configSchemaLoading ||
+              (!props.model.configValue && props.model.configBusy)
+            }
             rows={2}
+            hideWriteErrors
             renderError={(error, retry) => (
-              <InlineAlert tone="danger" role="alert">
+              <InlineAlert
+                tone="danger"
+                role="alert"
+                title={t("pluginsPage.settingsUnavailableTitle")}
+              >
                 {error}
                 <button class="btn btn--sm" onClick={() => retry()}>
                   {t("common.retry")}
@@ -428,6 +461,7 @@ export function PluginSettingsEditor(props: PluginSettingsEditorProps) {
             <PluginSettingsDraft
               params={params()!}
               permissions={permissions()}
+              permissionsKnown={props.permissions?.known !== false}
               query={query()}
               onAskSetting={props.onAskSetting}
               resolveCredential={props.resolveCredential}

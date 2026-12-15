@@ -1,7 +1,5 @@
 import Foundation
 
-/// A Discovery account session (`ds_…`) from an OpenClaw ID sign-in. It authenticates the person
-/// to Discovery only (listing claws, binding devices, device mail); it never grants claw access.
 public struct OpenClawIDDiscoverySession: Sendable, Equatable {
     public let token: String
     public let accountID: String
@@ -16,7 +14,6 @@ public struct OpenClawIDDiscoverySession: Sendable, Equatable {
     }
 }
 
-/// One claw from `listClaws`, as Discovery reports it (not verified).
 public struct OpenClawIDDiscoveryClaw: Sendable, Equatable, Identifiable {
     public let id: String
     public let hostname: String
@@ -33,7 +30,6 @@ public struct OpenClawIDDiscoveryClaw: Sendable, Equatable, Identifiable {
     }
 }
 
-/// One device-mail message: the fields enrollment reads, with the payload's string fields.
 struct OpenClawIDDeviceMail: Sendable {
     let id: String
     let to: String
@@ -45,8 +41,6 @@ struct OpenClawIDDeviceMail: Sendable {
     let data: [String: String]
 }
 
-/// User- and device-authenticated Discovery calls (discovery.md). Responses are untrusted:
-/// enrollment verifies every signed statement it acts on.
 public struct OpenClawIDDiscoveryAccount: Sendable {
     let origin: URL
     let http: any OpenClawIDNodeEnrollmentHTTP
@@ -62,7 +56,6 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         self.now = now
     }
 
-    /// POST /v1/sessions: exchanges the OpenClaw ID token for an account session.
     public func createSession(idToken: String) async throws -> OpenClawIDDiscoverySession {
         struct Response: Decodable { let session: String
             let account_id: String
@@ -103,7 +96,17 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         }
     }
 
-    /// The claw's descriptor and snapshot in the `{ descriptor, snapshot }` shape the verifier reads.
+    func joinTicketClawID(_ session: OpenClawIDDiscoverySession, hostname: String) async throws -> String {
+        struct Response: Decodable { let claw_id: String }
+        let body = OpenClawIDCanonicalJSON.object(["hostname": .string(hostname)]).encoded
+        let data = try await self.call("POST", "/v1/join-tickets", body: body, bearer: session.token)
+        let clawID = try Self.decode(Response.self, data).claw_id
+        guard OpenClawIDNodeEnrollmentLink.matches(clawID, "^[0-9a-f]{32}$") else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        return clawID
+    }
+
     func descriptorAndSnapshot(_ session: OpenClawIDDiscoverySession, clawID: String) async throws -> Data {
         let descriptor = try await OpenClawIDCanonicalJSON.parse(
             self.call("GET", "/v1/claws/\(clawID)/descriptor", bearer: session.token)).fields(["descriptor"])
@@ -115,7 +118,6 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         ]).encoded
     }
 
-    /// POST /v1/devices: links D and W to the account so Discovery can address device mail.
     func bindDevice(
         _ session: OpenClawIDDiscoverySession,
         device: OpenClawIDNodeIdentity,
@@ -134,7 +136,6 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         _ = try await self.call("POST", "/v1/devices", body: body, bearer: session.token, device: device)
     }
 
-    /// POST /v1/claws/{id}/mailbox, device-signed.
     func send(
         _ session: OpenClawIDDiscoverySession,
         device: OpenClawIDNodeIdentity,
@@ -147,7 +148,6 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
             "POST", "/v1/claws/\(clawID)/mailbox", body: body, bearer: session.token, device: device)
     }
 
-    /// GET /v1/claws/{id}/mailbox/device: mail to this device's fingerprint (and to owners once it is one).
     func receive(
         _ session: OpenClawIDDiscoverySession,
         device: OpenClawIDNodeIdentity,
@@ -205,7 +205,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         let response = try await self.http.send(request)
         try Task.checkCancellation()
         guard (200...299).contains(response.status) else {
-            throw OpenClawIDDiscoveryAccountError(status: response.status, code: Self.errorCode(response.body))
+            throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
         }
         return response.body
     }
@@ -213,18 +213,4 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
     private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do { return try JSONDecoder().decode(type, from: data) } catch { throw OpenClawIDNodeEnrollmentError.malformed }
     }
-
-    /// Discovery's error `code` only; the message is never surfaced.
-    private static func errorCode(_ data: Data) -> String? {
-        struct Failure: Decodable { struct Details: Decodable { let code: String }
-            let error: Details
-        }
-        return try? JSONDecoder().decode(Failure.self, from: data).error.code
-    }
-}
-
-/// A refused Discovery call: HTTP status and the protocol's error code, never remote text.
-public struct OpenClawIDDiscoveryAccountError: Error, Sendable, Equatable {
-    public let status: Int
-    public let code: String?
 }

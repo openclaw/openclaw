@@ -1,6 +1,6 @@
 import type { Model } from "../../llm/types.js";
 import { applyLocalNoAuthHeaders, resolveExplicitProviderNoAuth } from "../model-auth-markers.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
 import {
   getModelProviderRequestTransport,
   applyPreparedRuntimeAuthToModel,
@@ -13,7 +13,6 @@ import {
   resolveHeadersOrThrow,
 } from "./resolve-config-value.js";
 
-/** Authored request settings apply only to their captured provider routes. */
 export function scopeModelProviderRequestConfig(
   config: ProviderRequestConfig | undefined,
   model: Model,
@@ -21,7 +20,7 @@ export function scopeModelProviderRequestConfig(
   if (
     config?.baseUrls &&
     !config.baseUrls.some((baseUrl) =>
-      modelTransportRoutesMatch({ baseUrl }, { baseUrl: model.baseUrl }),
+      modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: model.baseUrl }),
     )
   ) {
     return undefined;
@@ -29,7 +28,6 @@ export function scopeModelProviderRequestConfig(
   return config;
 }
 
-/** Resolves registry request auth after the registry has scoped the provider to this route. */
 export async function resolveModelRegistryRequestAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;
@@ -68,7 +66,6 @@ export async function resolveModelRegistryRequestAuth(params: {
           )
         : undefined);
 
-    // Do not evaluate credentials the prepared request (or no-auth policy) replaces.
     const replacedHeaders = new Set<string>();
     if (hasExplicitRequestAuth) {
       for (const name of ["authorization", "api-key", "x-api-key"]) {
@@ -103,8 +100,6 @@ export async function resolveModelRegistryRequestAuth(params: {
         : undefined;
 
     if (hasExplicitRequestAuth) {
-      // Prepared request auth owns the credential choice; registry inventory may
-      // add route headers but must not synthesize a second generic credential.
       headers = applyPreparedRuntimeAuthToModel(
         { ...model, headers },
         { request: { auth: requestAuth } },
@@ -131,7 +126,6 @@ export async function resolveModelRegistryRequestAuth(params: {
   }
 }
 
-/** Provider-only callers share the same native-only credential boundary as model requests. */
 export async function resolveModelRegistryProviderApiKey(params: {
   provider: string;
   readProviderConfig: () => ProviderRequestConfig | undefined;
@@ -148,7 +142,6 @@ export async function resolveModelRegistryProviderApiKey(params: {
   return providerApiKey ? resolveConfigValueUncached(providerApiKey) : undefined;
 }
 
-/** Registry availability describes host credentials, never a native runtime's command. */
 export function hasModelRegistryConfiguredAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;

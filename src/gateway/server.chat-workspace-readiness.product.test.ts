@@ -1,4 +1,3 @@
-// Load the deferred Gateway and model runtime during collection, outside the authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -16,6 +15,8 @@ import {
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import * as workspaceReadiness from "../agents/workspace-readiness.js";
 import { requireGit } from "../agents/worktrees/git.js";
+import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
+import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import type { CreateManagedWorktreeParams } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -215,7 +216,6 @@ it(
           throw error;
         }
       });
-    // The spy calls this captured method with its original service instance below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const create = ManagedWorktreeService.prototype.createWithOutcome;
     const creationObserver = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
@@ -429,8 +429,10 @@ it(
       activeGate = undefined;
       const normal = await createWorktree<{
         key: string;
-        worktree: { path: string; branch: string };
+        worktree: { id: string; path: string; branch: string };
       }>("readiness-normal", { displayName: "Readiness proof" });
+      await updateRegistryWorktree(process.env, normal.worktree.id, { lastActiveAt: 1 });
+      const resumedAt = Date.now();
       nextCall = createDeferred<ProviderCall>();
       const normalRun = await gateway.client.request<{ runId: string }>("chat.send", {
         sessionKey: normal.key,
@@ -448,6 +450,10 @@ it(
       expect(initialPrefix).toBe(preparedPrefix);
       finishText(prepared.response, "Prepared prompt matches.", "normal");
       await expectRun(normalRun.runId);
+      expect(
+        (await readRegistryWorktrees(process.env)).find((row) => row.id === normal.worktree.id)
+          ?.lastActiveAt,
+      ).toBeGreaterThanOrEqual(resumedAt);
 
       for (const toolName of ["write", "message"] as const) {
         for (const revoked of [false, true]) {
@@ -462,7 +468,6 @@ it(
               ? "Write a workspace canary."
               : "Send the workspace marker attachment.",
           );
-          // Checkout rollback must not erase evidence of an unauthorized effect.
           const canary = state.path(`effects/${name}.txt`);
           nextCall = createDeferred<ProviderCall>();
           request.response.writeHead(200, { "content-type": "text/event-stream" });

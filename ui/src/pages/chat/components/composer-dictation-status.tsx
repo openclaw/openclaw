@@ -4,9 +4,6 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import { MicrophoneActivity } from "./chat-voice-activity.tsx";
 
-// Dictation feedback starts on the click itself: pulsing bars while the microphone
-// opens, then the live input level while listening. The permission hint only
-// appears when opening takes long enough that a browser prompt is the likely cause.
 const DICTATION_PERMISSION_HINT_DELAY_MS = 1_000;
 
 function DictationStartingLabel() {
@@ -27,42 +24,44 @@ export function ActiveDictationStatus(props: {
 }) {
   const phase = createMemo((): MicrophoneMeterStatus | null => {
     const dictation = props.readDictation();
-    if (!dictation?.active) {
+    if (!dictation?.active && !dictation?.transcribing) {
       return null;
     }
-    return dictation.connecting ? "connecting" : dictation.finalizing ? "thinking" : "listening";
+    return dictation.connecting
+      ? "connecting"
+      : dictation.finalizing || !dictation.active
+        ? "thinking"
+        : "listening";
   });
   return (
     <Show when={phase()} keyed>
       {(current) => (
-        <div class="agent-chat__composer-status-stack">
-          <div
+        <div
+          class="agent-chat__dictation-status"
+          data-transcribing={current === "thinking" ? "" : undefined}
+          role={current === "listening" ? undefined : "status"}
+          aria-live={current === "listening" ? undefined : "polite"}
+          aria-atomic={current === "listening" ? undefined : "true"}
+        >
+          <span
             class={[
-              "agent-chat__dictation-status",
-              { "agent-chat__dictation-status--finalizing": current === "thinking" },
+              "agent-chat__dictation-phase",
+              { "agent-chat__dictation-phase--listening text-shimmer": current === "listening" },
             ]}
-            role={current === "connecting" ? "status" : undefined}
-            aria-live={current === "connecting" ? "polite" : undefined}
+            style={{ "--text-shimmer-duration": "4s" }}
           >
-            <MicrophoneActivity
-              status={current}
-              inputLevel={current === "listening" ? props.readDictation()?.inputLevel : undefined}
-            />
-            <span
-              class={[
-                "agent-chat__dictation-phase",
-                { "agent-chat__dictation-phase--listening text-shimmer": current === "listening" },
-              ]}
-            >
-              {current === "connecting" ? (
-                <DictationStartingLabel />
-              ) : current === "thinking" ? (
-                t("chat.composer.dictationFinalizing")
-              ) : (
-                t("chat.composer.dictationListening")
-              )}
-            </span>
-          </div>
+            {current === "connecting" ? (
+              <DictationStartingLabel />
+            ) : current === "thinking" ? (
+              t("chat.composer.dictationFinalizing")
+            ) : (
+              t("chat.composer.dictationListening")
+            )}
+          </span>
+          <MicrophoneActivity
+            status={current}
+            inputLevel={current === "listening" ? props.readDictation()?.inputLevel : undefined}
+          />
         </div>
       )}
     </Show>

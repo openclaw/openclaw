@@ -108,7 +108,7 @@ When block streaming is enabled, media in streamed blocks must ride on structure
 
 Rules:
 
-- `[view ...]` is not valid for new output. `[embed ...]` replaced it in 2026.4.11 ([#64104](https://github.com/openclaw/openclaw/pull/64104)).
+- `[view ...]` is not valid for new output. `[embed ...]` replaced it in 2026.4.11.
 - Embed shortcodes render only in the assistant message surface.
 - Only URL-backed embeds render; use `ref="..."` or `url="..."`.
 - Block-form inline HTML embed shortcodes do not render.
@@ -121,7 +121,7 @@ rehosting is needed:
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI renders a thumbnail card and loads the YouTube player when the user
+The Control UI and iOS render a thumbnail card and load the YouTube player when the user
 presses **Play**. This dedicated card does not require
 `gateway.controlUi.allowExternalEmbedUrls`; it does not allow arbitrary external
 pages or YouTube iframes inside `show_widget`. In strict embed mode it offers a

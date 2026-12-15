@@ -1,9 +1,3 @@
-// Owner microbenchmark: 40 synthetic provider plugins and a frozen runtime config.
-// Run each revision with its own OPENCLAW_STATE_DIR on the approved benchmark host:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/provider-auth-lookup-maps-measure.ts timing 4000
-// Repeat with allocation, alternating revisions. Allocation sampling includes collected
-// objects; timing/GC are untraced. This does not measure whole-Gateway/RPC performance.
-// Paired launches may set OPENCLAW_PERF_START_AT_MS to synchronize warmed measurement windows.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -12,6 +6,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import { resolveProviderAuthLookupMaps } from "../../src/secrets/provider-env-vars.js";
 import { freezeJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -89,12 +84,7 @@ const observer = new PerformanceObserver((list) => {
 });
 try {
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

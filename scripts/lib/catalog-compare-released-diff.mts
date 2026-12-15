@@ -1,5 +1,3 @@
-// Diff of what released OpenClaw readers do with a baseline vs a candidate catalog bundle.
-
 export type CapturedCall = {
   method: string;
   url: string;
@@ -46,7 +44,6 @@ function flatten(value: unknown, field: string, into: Map<string, unknown>): voi
   into.set(field, value);
 }
 
-/** Every observed fact as model + level + field → value. */
 function flattenRun(run: ReleaseRun): Map<string, unknown> {
   const facts = new Map<string, unknown>();
   const put = (model: string, level: string, field: string, value: unknown) => {
@@ -105,7 +102,6 @@ function show(value: unknown): string {
   return text.length > 160 ? `${text.slice(0, 157)}...` : text;
 }
 
-/** One line per changed field; an added or dropped row is one line (`--json` keeps its fields). */
 export function formatReport(
   releases: Array<{
     release: string;

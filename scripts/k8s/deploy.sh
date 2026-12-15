@@ -1,33 +1,28 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Deploy OpenClaw to Kubernetes.
-#
-# Secrets are generated in a temp directory and applied server-side.
-# No secret material is ever written to the repo checkout.
-#
-# Usage:
-#   ./scripts/k8s/deploy.sh                   # Deploy (requires API key in env or secret already in cluster)
-#   ./scripts/k8s/deploy.sh --create-secret   # Create or update the K8s Secret from env vars
-#   ./scripts/k8s/deploy.sh --show-token      # Print the gateway token after deploy
-#   ./scripts/k8s/deploy.sh --delete          # Tear down safely for the selected namespace
-#   ./scripts/k8s/deploy.sh --delete-resources # Delete OpenClaw resources only
-#   ./scripts/k8s/deploy.sh --delete-namespace # Delete the namespace and all resources
-#
-# Environment:
-#   OPENCLAW_NAMESPACE   Kubernetes namespace (default: openclaw)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFESTS="$SCRIPT_DIR/manifests"
 NS="${OPENCLAW_NAMESPACE:-openclaw}"
-
-for cmd in kubectl openssl; do
-  command -v "$cmd" &>/dev/null || { echo "Missing: $cmd" >&2; exit 1; }
-done
-kubectl cluster-info &>/dev/null || { echo "Cannot connect to cluster. Check kubeconfig." >&2; exit 1; }
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'HELP'
@@ -51,6 +46,11 @@ Environment:
 HELP
   exit 0
 fi
+
+for cmd in kubectl openssl; do
+  command -v "$cmd" &>/dev/null || { echo "Missing: $cmd" >&2; exit 1; }
+done
+kubectl cluster-info &>/dev/null || { echo "Cannot connect to cluster. Check kubeconfig." >&2; exit 1; }
 
 SHOW_TOKEN=false
 MODE="deploy"
@@ -121,7 +121,7 @@ _apply_secret() {
   OPENROUTER_VALUE="${OPENROUTER_API_KEY:-$OPENROUTER_VALUE}"
   SECRET_MANIFEST="$TMP_DIR/secrets.yaml"
 
-  # Write secret material to temp files so kubectl handles encoding safely.
+
   printf '%s' "$TOKEN" > "$TMP_DIR/OPENCLAW_GATEWAY_TOKEN"
   printf '%s' "$ANTHROPIC_VALUE" > "$TMP_DIR/ANTHROPIC_API_KEY"
   printf '%s' "$OPENAI_VALUE" > "$TMP_DIR/OPENAI_API_KEY"
@@ -147,7 +147,7 @@ _apply_secret() {
 
   kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl apply --server-side --field-manager=openclaw -f "$SECRET_MANIFEST" >/dev/null
-  # Clean up any annotation left by older client-side apply runs.
+
   kubectl annotate secret openclaw-secrets -n "$NS" kubectl.kubernetes.io/last-applied-configuration- >/dev/null 2>&1 || true
   rm -rf "$TMP_DIR"
   trap - EXIT
