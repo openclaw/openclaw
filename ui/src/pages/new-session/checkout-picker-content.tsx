@@ -1,5 +1,16 @@
-import { createMemo, createSignal, Errored, For, Loading, onSettled, type Element } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  Errored,
+  For,
+  Loading,
+  onSettled,
+  type Element,
+} from "solid-js";
+import "../../components/tooltip.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Popover } from "../../components/solid/popover.tsx";
 import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -124,6 +135,15 @@ function WorktreeFields(props: {
   });
   const suggestionsVisible = () => suggestionsOpen() && suggestions().length > 0;
   const branchName = () => props.params.place.worktreeName.trim();
+  const branchNote = () =>
+    branchName()
+      ? t("newSession.worktreeBranchNote", { branch: `openclaw/${branchName()}` })
+      : undefined;
+  const nameDisabled = () => props.params.submitting || props.params.pendingPlacement;
+  const nameInvalid = () =>
+    !nameDisabled() && !isWorktreeNameValid(props.params.place.worktreeName);
+  const nameErrorId = createUniqueId();
+  const branchNoteId = createUniqueId();
   const baseRefInput = (
     <input
       id="new-session-worktree-base-ref"
@@ -239,23 +259,44 @@ function WorktreeFields(props: {
         }
       </RepositoryRead>
       {props.params.place.remoteRepository ? undefined : (
-        <label class="new-session-page__menu-field">
-          <span>{t("newSession.worktreeName")}</span>
-          <input
-            type="text"
-            data-worktree-name=""
-            disabled={props.params.submitting || props.params.pendingPlacement}
-            placeholder={t("newSession.worktreeNamePlaceholder")}
-            title={
-              branchName()
-                ? t("newSession.worktreeBranchNote", { branch: `openclaw/${branchName()}` })
-                : undefined
-            }
-            value={props.params.place.worktreeName}
-            onInput={(event) => props.params.place.setWorktreeName(event.currentTarget.value)}
-            ref={[(node) => (nameInput = node), nativeListener("keydown", handleFieldKeydown)]}
-          />
-        </label>
+        <>
+          <label class="new-session-page__menu-field">
+            <span>{t("newSession.worktreeName")}</span>
+            <openclaw-tooltip prop:content={branchNote() ?? ""} prop:describe={false}>
+              <input
+                type="text"
+                data-worktree-name=""
+                disabled={nameDisabled()}
+                placeholder={t("newSession.worktreeNamePlaceholder")}
+                aria-invalid={nameInvalid() ? "true" : undefined}
+                aria-describedby={
+                  nameInvalid()
+                    ? `${nameErrorId} ${branchNoteId}`
+                    : branchName()
+                      ? branchNoteId
+                      : undefined
+                }
+                value={props.params.place.worktreeName}
+                onInput={(event) => props.params.place.setWorktreeName(event.currentTarget.value)}
+                ref={[(node) => (nameInput = node), nativeListener("keydown", handleFieldKeydown)]}
+              />
+            </openclaw-tooltip>
+          </label>
+          <span id={branchNoteId} hidden>
+            {branchNote()}
+          </span>
+          {nameInvalid() ? (
+            <InlineAlert
+              id={nameErrorId}
+              class="new-session-page__worktree-name-error"
+              tone="danger"
+              compact
+              role="none"
+            >
+              {t("newSession.worktreeNameInvalid")}
+            </InlineAlert>
+          ) : undefined}
+        </>
       )}
     </div>
   );
