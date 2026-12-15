@@ -97,7 +97,6 @@ export function createModelCatalogView(params: {
     params.pluginRegistry?.agentHarnesses ?? [],
     ({ harness }) => harness.id,
   );
-  // Identity lookups use the same captured policy as this view's physical index.
   const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
     variantsByKey.get(key);
   const isExplicitOnlyForProvider = (runtimeId: string, provider: string) => {
@@ -392,7 +391,6 @@ export function prepareModelCatalogView(params: {
             modelProvider: { preparedAuth: { source: "harness" } },
           }),
         ).supported;
-      // A shared native route owns a separate login, not the host credential.
       if (
         !explicitSharedLogin &&
         (prepared.hostConfigured ||

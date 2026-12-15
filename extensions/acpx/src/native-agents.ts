@@ -23,14 +23,7 @@ export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentI
 
 export function createAcpxAgentRegistry(rawConfig: unknown) {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  return createNativeRegistry(config.agents);
-}
-
-function createNativeRegistry(agents: ReturnType<typeof resolveAcpxPluginConfig>["agents"]) {
-  // Until acpx registers Vibe, keep the fallback out of classic ACP session lookup.
-  return createAgentRegistry({
-    overrides: { vibe: ["vibe-acp"], ...withNativeCliLaunches(agents) },
-  });
+  return createAgentRegistry({ overrides: withNativeCliLaunches(config.agents) });
 }
 
 export function listAcpxNativeAgents(
@@ -38,7 +31,7 @@ export function listAcpxNativeAgents(
   agents: readonly NativeAgentDescriptor[],
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  const registry = createNativeRegistry(config.agents);
+  const registry = createAgentRegistry({ overrides: config.agents });
   const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
     const cli = Object.hasOwn(config.agents, agent.id)

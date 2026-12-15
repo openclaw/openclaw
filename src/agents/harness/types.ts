@@ -36,7 +36,6 @@ export type AgentHarnessSupportContext = {
     azureApiVersion?: string;
     requestTransportOverrides?: ProviderRouteOverridePresence;
     endpointOverrides?: ProviderRouteOverridePresence;
-    /** Configured endpoint, retained when a native model supplies placeholder transport. */
     configuredEndpoint?: { api?: string; baseUrl?: string };
     runtimePolicy?: ProviderModelRouteRuntimePolicy;
     preparedAuth?: AgentHarnessPreparedAuthSupport;
