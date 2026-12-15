@@ -247,16 +247,16 @@ describe("chat composer queue reordering", () => {
     const scroll = find(container, "scroll")!;
     vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
     scroll.scrollTop = 10;
-    drag(scroll, "dragover", {
-      clientY: 99,
-      dataTransfer: { types: ["application/x-openclaw-queued-message"] },
-    });
+    const row = find(container, "item")!;
+    drag(row, "dragstart", { dataTransfer: { setData: vi.fn() } });
+    drag(scroll, "dragover", { clientY: 99 });
     expect(requestFrame).toHaveBeenCalledOnce();
     frames.shift()?.(0);
     expect(scroll.scrollTop).toBeGreaterThan(10);
 
     drag(scroll, "dragleave", { relatedTarget: null });
     expect(cancelFrame).toHaveBeenCalled();
+    drag(row, "dragend", {});
   });
 
   it.each([false, true])("ignores non-reorder gestures (editing=%s)", (editing) => {
@@ -422,21 +422,6 @@ describe("chat composer queue reordering", () => {
     expect(steerButtons).toHaveLength(2);
     expect(steerButtons.every((button) => button.disabled)).toBe(true);
     expect(all(container, "badge--steered")).toHaveLength(1);
-  });
-
-  it("reports the drop position of the row the message was dropped on", () => {
-    const onQueueMove = vi.fn();
-    const container = renderQueue({ queue: items("abc"), onQueueMove });
-    const rows = all(container, "item");
-    drag(rows[0]!, "drop", {
-      dataTransfer: {
-        types: ["application/x-openclaw-queued-message"],
-        getData: () => "c",
-        dropEffect: "none",
-      },
-    });
-
-    expect(onQueueMove.mock.calls).toEqual([["c", "a"]]);
   });
 });
 

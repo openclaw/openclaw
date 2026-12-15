@@ -182,8 +182,12 @@
   box-shadow: inset 0 2px 0 0 var(--accent);
 }
 
-/* The handle owns reordering for both input methods: drag it, or focus it and
-   press the arrow keys. It stays a real button so keyboards can reach it. */
+/* A movable card drags from anywhere outside its controls; the always-visible
+   grip marks it and stays a real button so keyboards reorder with the arrows. */
+.chat-queue__item--movable {
+  cursor: grab;
+}
+
 .chat-queue__grip {
   display: inline-flex;
   align-items: center;
@@ -212,29 +216,12 @@
   cursor: default;
 }
 
-.chat-queue__grip-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.chat-queue__grip-state--active,
-.chat-queue__item:hover .chat-queue__grip:not(:disabled) .chat-queue__grip-state--idle,
-.chat-queue__grip:is(:focus-visible, :active) .chat-queue__grip-state--idle {
-  display: none;
-}
-
-.chat-queue__item:hover .chat-queue__grip:not(:disabled) .chat-queue__grip-state--active,
-.chat-queue__grip:is(:focus-visible, :active) .chat-queue__grip-state--active {
-  display: inline-flex;
-}
-
 .chat-queue__grip svg {
   width: 14px;
   height: 14px;
 }
 
-.chat-queue__grip .chat-queue__grip-state--active svg {
+.chat-queue__grip:not(:disabled) svg {
   width: 18px;
   height: 18px;
 }

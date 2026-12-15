@@ -75,6 +75,9 @@ function QueueWaitingIcon() {
 }
 
 let queueDragScroll: { container: HTMLElement; velocity: number; frame: number | null } | undefined;
+// The in-flight queue drag, so rows accept it without reading the payload,
+// which browsers protect during dragover and other windows can forge.
+let queueDragId: string | undefined;
 const queueDoubleClickEditRows = new WeakSet<Element>();
 
 function stopQueueDragAutoScroll(): void {
@@ -251,7 +254,10 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
             data-at-start="true"
             data-at-end={visibleQueue().length > 3 ? "false" : "true"}
             onDragOver={(event) => {
-              if (event.dataTransfer?.types.includes(DRAG_MIME)) {
+              if (queueDragId) {
+                // The chat drop surface cancels every non-file drag it sees,
+                // which would overwrite the row's accepted move.
+                event.stopPropagation();
                 updateQueueDragAutoScroll(event.currentTarget, event.clientY);
               }
             }}
@@ -299,6 +305,7 @@ function ChatQueueItem(rowProps: {
   let menu!: MenuHandle;
   const queueEditor = connectedElementRef<HTMLTextAreaElement>();
   let pointerSelection = false;
+  let pressedControl = false;
   const item = () => rowProps.item;
   const reorder = () => rowProps.reorder;
   const edit = () => rowProps.controls.queuedEdit;
@@ -365,8 +372,8 @@ function ChatQueueItem(rowProps: {
   const segment = createMemo(() => reorder().segments.find((ids) => ids.includes(item().id)) ?? []);
   const moveIndex = () => segment().indexOf(item().id);
   const move = () => rowProps.controls.onQueueMove;
-  // Queue-level: once any row can move, every row's own state icon becomes the
-  // handle so text stays on one x without adding a second grabber column.
+  // Queue-level: once any row can move, every row's state icon slot becomes the
+  // handle (a grip on movable rows) so text stays on one x without a second column.
   const showsHandle = () => Boolean(move()) && reorder().offered;
   const canMove = () => showsHandle() && moveIndex() >= 0 && segment().length > 1;
   // Every row keeps its handle and action slots in every state and goes inert
@@ -415,9 +422,32 @@ function ChatQueueItem(rowProps: {
           "chat-queue__item--failed": failed(),
           "chat-queue__item--reconnect": reconnecting(),
           "chat-queue__item--editing": editing(),
+          "chat-queue__item--movable": canMove(),
         },
       ]}
       data-chat-queue-item={item().id}
+      draggable={canMove() ? "true" : "false"}
+      onPointerDown={(event) => {
+        // The whole card drags; its controls keep their own press gestures.
+        const control =
+          event.target instanceof Element ? event.target.closest(QUEUE_ROW_CONTROL_SELECTOR) : null;
+        pressedControl = control !== null && !control.classList.contains("chat-queue__grip");
+      }}
+      onDragStart={(event: DragEvent) => {
+        if (!canMove() || pressedControl) {
+          event.preventDefault();
+          return;
+        }
+        queueDragId = item().id;
+        event.dataTransfer?.setData(DRAG_MIME, item().id);
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+        }
+      }}
+      onDragEnd={() => {
+        queueDragId = undefined;
+        stopQueueDragAutoScroll();
+      }}
       onClick={(event) => {
         const row = event.currentTarget;
         const target = event.target;
@@ -441,11 +471,14 @@ function ChatQueueItem(rowProps: {
         edit()?.onEdit?.(item().id);
       }}
       onDragOver={(event: DragEvent) => {
-        if (!canMove() || !event.dataTransfer?.types.includes(DRAG_MIME)) {
+        // A drop cannot cross a hidden delivery barrier.
+        if (!canMove() || !queueDragId || !segment().includes(queueDragId)) {
           return;
         }
         event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
+        if (event.dataTransfer) {
+          event.dataTransfer.dropEffect = "move";
+        }
         setDropTarget(event, true);
       }}
       onDragLeave={(event: DragEvent) => {
@@ -457,9 +490,9 @@ function ChatQueueItem(rowProps: {
         if (!canMove()) {
           return;
         }
-        const draggedId = event.dataTransfer?.getData(DRAG_MIME);
+        const draggedId = queueDragId;
+        queueDragId = undefined;
         setDropTarget(event, false);
-        // A drop cannot cross a hidden delivery barrier.
         if (!draggedId || draggedId === item().id || !segment().includes(draggedId)) {
           return;
         }
@@ -471,22 +504,11 @@ function ChatQueueItem(rowProps: {
         <button
           class="chat-queue__leading chat-queue__grip"
           type="button"
-          draggable={canMove() ? "true" : "false"}
           disabled={!canMove()}
           aria-label={
             canMove() ? t("chat.queue.reorderQueuedMessage") : t("chat.queue.reorderUnavailable")
           }
           aria-keyshortcuts={canMove() ? "ArrowUp ArrowDown" : undefined}
-          onDragStart={(event: DragEvent) => {
-            if (!canMove()) {
-              return;
-            }
-            event.dataTransfer?.setData(DRAG_MIME, item().id);
-            if (event.dataTransfer) {
-              event.dataTransfer.effectAllowed = "move";
-            }
-          }}
-          onDragEnd={stopQueueDragAutoScroll}
           onKeyDown={(event) => {
             if (!canMove()) {
               return;
@@ -495,8 +517,8 @@ function ChatQueueItem(rowProps: {
             if (delta === 0) {
               return;
             }
-            // The handle owns reordering for pointer and keyboard alike, so
-            // arrow keys here must not also scroll the transcript.
+            // Arrow keys on the handle reorder, so they must not also scroll
+            // the transcript.
             event.preventDefault();
             const targetId = segment()[moveIndex() + delta];
             if (targetId) {
@@ -515,14 +537,7 @@ function ChatQueueItem(rowProps: {
             }
           }}
         >
-          <span class="chat-queue__grip-state chat-queue__grip-state--idle" aria-hidden="true">
-            <QueueWaitingIcon />
-          </span>
-          {canMove() ? (
-            <span class="chat-queue__grip-state chat-queue__grip-state--active" aria-hidden="true">
-              <Icon name="gripVertical" />
-            </span>
-          ) : null}
+          {canMove() ? <Icon name="gripVertical" /> : <QueueWaitingIcon />}
         </button>
       ) : (
         <span class="chat-queue__leading chat-queue__icon" aria-hidden="true">
