@@ -3,6 +3,7 @@ import {
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
   readSidebarSectionDragData,
@@ -47,6 +48,10 @@ function dropPosition(
 }
 
 export class SessionOrganizer {
+  declare restorePromotionFocus?: (
+    row: SidebarRecentSession,
+    controls: import("./app-sidebar-session-catalogs.ts").CatalogRowControls,
+  ) => void;
   readonly sectionHeaders = new Map<string, HTMLElement>();
   collapsedSessionSections = loadStoredCollapsedSessionSections();
   draggingSession: SidebarRecentSession | null = null;
@@ -73,7 +78,7 @@ export class SessionOrganizer {
     scope: SidebarSessionMutationScope,
   ): Promise<SessionOrganizerOperations | null> {
     try {
-      return await import("./session-organizer-operations.runtime.ts");
+      return await retryControlUiImport(() => import("./session-organizer-operations.runtime.ts"));
     } catch (error) {
       this.deps.sessionData.publishSessionMutationError(scope, error);
       return null;
@@ -116,7 +121,6 @@ export class SessionOrganizer {
     return operations.patchSession(this.deps, session, patch, scope, options);
   };
 
-  /** `exitFrom` is the sidebar row to animate out once the archive is applied. */
   archiveSessionWithUndo(session: SidebarRecentSession, exitFrom?: HTMLElement): Promise<void> {
     return this.runOperation(
       (operations, scope) =>
@@ -219,7 +223,6 @@ export class SessionOrganizer {
     const entry = parseSidebarEntry(
       this.draggingSidebarEntry ?? readSidebarRouteDragData(dataTransfer),
     );
-    // During dragover browsers protect payload reads, so use the source's key.
     const sessionKey =
       entry?.type === "session"
         ? entry.key
@@ -260,7 +263,6 @@ export class SessionOrganizer {
     this.notify();
   }
 
-  /** Insert `entry` into the freshest canonical order at the captured drop slot. */
   writeSidebarEntryAt(entry: string, targetEntry?: string, position?: "before" | "after") {
     const next = this.deps
       .reconciledSidebarZone()
@@ -285,8 +287,6 @@ export class SessionOrganizer {
     if (!entry) {
       return;
     }
-    // Consume before the self-drop bailout: an unhandled drop would bubble to
-    // the zone container and append the entry at the end.
     event.preventDefault();
     event.stopPropagation();
     if (
@@ -429,7 +429,6 @@ export class SessionOrganizer {
     if (!sessionDragActive(data)) {
       return;
     }
-    // Browsers protect the payload during dragover; drop reads the transferred key.
     const key = drop ? readSessionDragData(data) : this.draggingSessionKey;
     const pinned = sectionId === "pinned";
     const fromPinned = Boolean(

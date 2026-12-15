@@ -1,10 +1,3 @@
-// Run unchanged on each revision, alternating base/candidate:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-suppression-resolver.ts
-// --iterations 5000 --warmup 500; add --allocations for a separate allocation pass.
-// Forty plugins, twenty suppression rules, forty configured providers, one stable
-// config/snapshot and an already-materialized matching route. No model/network I/O.
-// Compare untraced main-thread CPU/work and sampled bytes/work; traced timings are
-// diagnostic only. This isolates the owner path, not whole-Gateway throughput.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";

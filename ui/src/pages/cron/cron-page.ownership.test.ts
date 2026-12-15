@@ -36,7 +36,6 @@ it("lets a human owner edit their job but not another person's job", async () =>
   });
   const page = createPage(createContext(gateway), { render: true });
   mounted.push(page);
-  // An automation offers Run now only to someone who may change it.
   const canRun = async (job: CronJob) => {
     page.selectJob(job);
     await page.settle();
@@ -63,7 +62,6 @@ it("lets a human owner edit their job but not another person's job", async () =>
   );
   const owner = page.querySelector<HTMLButtonElement>("#cron-owner-profile-id");
   expect(owner).not.toBeNull();
-  // The model and reasoning pickers are native details, which a disabled fieldset does not reach.
   expect(page.querySelector('[data-chat-model-select="true"]')?.getAttribute("aria-disabled")).toBe(
     "false",
   );

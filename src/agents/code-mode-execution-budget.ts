@@ -21,9 +21,6 @@ export function usableResumeBudgetMs(
   deadlineMs: number,
   config: CodeModeConfig,
 ): number | undefined {
-  // VM restore costs tens of ms and counts against the guest interrupt budget;
-  // resuming with less than this floor converts an otherwise successful run
-  // into an immediate interrupt timeout, so callers park the snapshot instead.
   const minimum = Math.min(
     CODE_MODE_RESUME_MARGIN_MS,
     Math.max(1, Math.floor(config.timeoutMs / 2)),
@@ -44,7 +41,6 @@ export function isCodeModePendingReady(
   );
 }
 
-/** Ordinary input can release a parked shell observer, never the cell or the shell. */
 export async function waitForRequiredCodeModePending(
   pending: readonly PendingBridgeState[],
   mode: CodeModeSettlementMode,
@@ -107,8 +103,6 @@ export async function waitForCodeModePending(
   signal?: AbortSignal,
   registerAwaiting?: CodeModeRunOwner["registerAwaiting"],
 ): Promise<boolean> {
-  // Abort wins even over already-settled requests: callers treat `false` as
-  // "do not resume the guest", which is what a cancelled exec/wait needs.
   if (signal?.aborted) {
     return false;
   }
@@ -129,7 +123,6 @@ export async function waitForCodeModePending(
     };
     approvalWait.onChange = (approvalPending) => {
       if (approvalPending) {
-        // Preserve the unused guest budget while its owning approval remains inline.
         clearTimeout(timer);
         remainingMs = Math.max(1, remainingMs - (performance.now() - resumedAtMs));
       } else {
@@ -143,8 +136,6 @@ export async function waitForCodeModePending(
     return !waitSignal.aborted;
   } finally {
     settlement.abort();
-    // Credit only approval time actually spent blocked here. A live sibling
-    // approval must not refund guest computation, worker restore, or parked time.
     budget.deadlineMs += Math.max(0, approvalWait.pausedMs - pausedAtMs);
     if (timer) {
       clearTimeout(timer);

@@ -2,7 +2,6 @@ import { type Static, type TObject, type TProperties, type TSchema, Type } from 
 import type { SchemaContract } from "../schema-contract.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
-// Versioned metadata-only activity audit query payloads.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const AuditActivitySchemaVersionV1Schema = Type.Integer({ minimum: 1, maximum: 1 });
@@ -136,8 +135,6 @@ function correlatedObject(
   properties: TProperties,
   variants: ReturnType<typeof Type.Union>,
 ): TSchema {
-  // Keep a concrete object for generated clients while JSON Schema `allOf`
-  // closes cross-field terminal invariants at the wire boundary.
   return Type.Object(properties, { additionalProperties: false, allOf: [variants] });
 }
 
@@ -186,7 +183,6 @@ const agentRunProperties = {
   kind: Type.Literal("agent_run"),
 };
 
-/** V1 agent-run activity record. */
 export const AuditActivityAgentRunV1Schema: TSchema = correlatedObject(
   {
     ...agentRunProperties,
@@ -220,7 +216,6 @@ const toolActionProperties = {
   toolName: Type.Optional(NonEmptyString),
 };
 
-/** V1 tool-action activity record. */
 export const AuditActivityToolActionV1Schema: TSchema = correlatedObject(
   {
     ...toolActionProperties,
@@ -273,7 +268,6 @@ const inboundSkippedReasonSchema = stringLiteralUnion([
   "acp_dispatch_aborted",
 ]);
 
-/** V1 inbound-message activity record. */
 const inboundFailureReasonSchema = stringLiteralUnion([
   "acp_dispatch_failed",
   "plugin_bound_error",
@@ -340,7 +334,6 @@ const outboundSuppressedReasonSchema = stringLiteralUnion([
 
 const outboundFailureStageSchema = stringLiteralUnion(["platform_send", "queue", "unknown"]);
 
-/** V1 outbound-message activity record. */
 const outboundFailureErrorSchema = stringLiteralUnion([
   "message_delivery_failed",
   "message_delivery_partial_failure",
@@ -394,7 +387,6 @@ export const AuditActivityOutboundMessageV1Schema: TSchema = correlatedObject(
   ]),
 );
 
-/** Discriminated V1 activity record union. */
 export const AuditActivityEventV1Schema: TSchema = Type.Union([
   AuditActivityAgentRunV1Schema,
   AuditActivityToolActionV1Schema,
@@ -402,7 +394,6 @@ export const AuditActivityEventV1Schema: TSchema = Type.Union([
   AuditActivityOutboundMessageV1Schema,
 ]);
 
-/** Bounded newest-first V1 activity query filters. */
 export const AuditActivityListParamsSchema: TSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -417,15 +408,11 @@ export const AuditActivityListParamsSchema: TSchema = closedObject({
   cursor: Type.Optional(NonEmptyString),
 });
 
-/** Stable sequence-cursor V1 activity page. */
 export const AuditActivityListResultSchema: TSchema = closedObject({
   events: Type.Array(AuditActivityEventV1Schema),
   nextCursor: Type.Optional(NonEmptyString),
 });
 
-/** Metadata-only audit query payloads. */
-// Terminal unions preserve JSON Schema `allOf` correlations that TypeBox cannot
-// infer; ordinary fields derive from the same properties as the runtime schemas.
 type AuditActivityRecordBaseV1 = Omit<Static<TObject<typeof commonProperties>>, "schemaVersion"> & {
   schemaVersion: 1;
 };

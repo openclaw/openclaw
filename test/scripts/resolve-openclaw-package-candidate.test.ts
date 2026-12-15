@@ -1,4 +1,3 @@
-// Resolve Openclaw Package Candidate tests cover resolve openclaw package candidate script behavior.
 import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -53,7 +52,6 @@ beforeEach(() => {
 });
 
 const autoTempDirs = useAutoCleanupTempDirTracker((cleanup) => {
-  // onTestFinished runs in reverse registration order, after process cleanup registered below.
   beforeEach(({ onTestFinished }) => onTestFinished(cleanup));
 });
 let receipts: FixtureReceiptChannel;
@@ -65,8 +63,6 @@ afterAll(async () => {
 });
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // The package runner sends group SIGKILL without always joining extinction. Foreign
-  // descendants have no child handle; only the test lifetime bounds their disappearance.
   while (isProcessAlive(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`process still alive: ${pid}`, { cause: error });
@@ -342,8 +338,6 @@ describe("resolve-openclaw-package-candidate", () => {
       await expect(readFile(path.join(outputDir, "openclaw-2026.8.1.tgz"))).resolves.toEqual(
         tarball,
       );
-      // Same npm configuration still rejects a different fresh package. The
-      // candidate exception must not alter the repository or inherited settings.
       const unrelated = resolveNpmRunner({
         npmArgs: [
           "pack",
@@ -678,7 +672,6 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       (cleanupPending ??= (async () => {
         try {
           if (runner.pid && isProcessAlive(runner.pid)) {
-            // Let the runner clean its detached group even if readiness failed.
             runner.kill("SIGTERM");
             try {
               await closed;

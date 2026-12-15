@@ -12,11 +12,10 @@ import {
 } from "../app-sidebar.ts";
 import { waitForFast } from "../wait-for.ts";
 import "../../components/app-sidebar.tsx";
-// Load the lazy Show more module up front so paging loops see its buttons.
 import "../../components/app-sidebar-session-pagination.tsx";
 
 const localMore = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
-const rosterMore = '.sidebar-session-pagination--roster button[aria-label="Show more"]';
+const rosterMore = '.sidebar-session-pagination--roster button[aria-label="Load more sessions"]';
 
 describe("AppSidebar gateway session pagination", () => {
   it("refreshes the archived sidebar once when another client changes sessions", async () => {

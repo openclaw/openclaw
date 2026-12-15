@@ -1,4 +1,3 @@
-/* Loaded only for the document-start native embed capability. */
 html.openclaw-native-embed .shell--embed {
   --shell-nav-width: 0px;
   --shell-topbar-height: 0px;
@@ -12,15 +11,12 @@ html.openclaw-native-embed .shell--embed {
 .shell--embed.shell--chat openclaw-chat-page[data-native-conversation] {
   --shell-titlebar-inset: 12px;
 
-  /* The native sidebar owns window controls; the shared pane header owns this
-     titlebar band, including when the desktop window becomes narrow. */
   openclaw-app[data-native-titlebar] & {
     --rail-header-height: var(--openclaw-native-titlebar-height, 52px);
     --chat-mobile-pane-header-height: var(--rail-header-height);
   }
 }
 
-/* A narrow desktop window still places its titlebar flush with the window edge. */
 openclaw-app[data-native-titlebar] .shell--embed > .content {
   padding: 0;
 }
@@ -70,7 +66,6 @@ openclaw-app[data-native-titlebar] .shell--embed > .content {
   margin-inline-start: auto;
 }
 
-/* The native Back header supplies an actual h1, unlike the floating browser title. */
 .shell--embed-settings .content-header .page-title,
 .shell--embed openclaw-plugin-page .plugin-page-title,
 .shell--embed .ocid-access .plugin-page-title {
@@ -82,7 +77,6 @@ openclaw-app[data-native-titlebar] .shell--embed > .content {
   padding-inline: 0;
 }
 
-/* The selector's avatar and chevron share the list rows' edges. */
 .settings-embed-list .settings-sidebar__agent {
   padding: 0;
 }
@@ -144,7 +138,6 @@ openclaw-app[data-native-titlebar] .shell--embed > .content {
   }
 }
 
-/* The native apps keep the platform's touch rows. */
 @media (pointer: coarse) {
   .shell--embed {
     --menu-item-height: 44px;

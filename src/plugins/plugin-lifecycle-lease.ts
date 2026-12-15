@@ -27,7 +27,6 @@ import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "./plugin-lifecycle-lease-identi
 const DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS = 5 * 60_000;
 const DEFAULT_PLUGIN_LIFECYCLE_WAIT_MS = 10 * 60_000;
 
-/** Metadata publication can share either the native or awaited worker lease owner. */
 export type PluginMetadataLeaseContext = {
   databasePath: string;
   stateLease: OpenClawStateWorkerLeaseContext;
@@ -37,13 +36,11 @@ export type PluginMetadataLeaseContext = {
 
 export type PluginLifecycleLeaseContext = OpenClawStateLeaseContext & {
   databasePath: string;
-  /** Original state owner; wrapper identity cannot authorize worker writes. */
   stateLease: OpenClawStateLeaseContext;
 };
 
 type PluginLifecycleRefusal = { current?: { error: unknown } };
 
-// Escaped lease capabilities must not capture the operation's cache-owning activation.
 function createPluginLifecycleLeaseContext(
   databasePath: string,
   lease: OpenClawStateLeaseContext,
@@ -76,11 +73,8 @@ type PluginLifecycleLeaseOptions = Pick<
   signal?: AbortSignal;
   leaseMs?: number;
   waitMs?: number;
-  /** Opt in only when protected mutations cannot outlive this process. */
   processBound?: boolean;
-  /** Worker handler required by the work acquiring this lease. */
   prepareCommand?: OpenClawStateLeasePreparedCommand;
-  /** Additional live caller authority; never replaces the plugin lease. */
   assertCurrent?: () => void;
 };
 
@@ -119,7 +113,6 @@ function createPluginLifecycleAuthority(refusal: PluginLifecycleRefusal) {
 }
 
 async function withPluginLifecycleCache<T>(run: () => Promise<T>): Promise<T> {
-  // Capture fresh facts only after ownership: another process may have committed while we waited.
   const cache = createPluginCache();
   const failures: unknown[] = [];
   let result!: T;
@@ -128,7 +121,6 @@ async function withPluginLifecycleCache<T>(run: () => Promise<T>): Promise<T> {
   } catch (error) {
     failures.push(error);
   }
-  // Both owners must settle before releasing the lease, even when the operation or cleanup fails.
   for (const cleanup of [
     () => (cache.kind === "operation" ? retirePluginCache(cache) : undefined),
     waitForPluginCacheRetirement,
@@ -143,7 +135,6 @@ async function withPluginLifecycleCache<T>(run: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Lease holders use this to stop waiting on work that may be queued behind their lease. */
 export function hasPluginLifecycleLeaseDemand(): boolean {
   return [...lifecycleLeaseDemand.values()].some(
     ({ holders, waiters }) => holders > 0 && waiters > 0,
@@ -154,15 +145,10 @@ export function hasPluginLifecycleLease(): boolean {
   return activePluginLifecycleLease.getStore() !== undefined;
 }
 
-/** Detached observers must acquire ownership rather than borrow their writer's lease. */
 export function runOutsidePluginLifecycleLease<T>(run: () => T): T {
   return activePluginLifecycleLease.exit(run);
 }
 
-/**
- * Committed runtime work reads the generation its owner published. Only management
- * reads before the commit need the lease's fresh operation cache.
- */
 export function runAfterPluginLifecycleCommit<T>(run: () => T): T {
   return runOutsidePluginCache(run);
 }
@@ -180,7 +166,6 @@ function resolveLifecycleLeaseEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.Pr
   };
 }
 
-/** Keep reload's deadlock escape aware of both runtime writers and filesystem cleanup. */
 async function withPluginLifecycleLeaseDemand<T>(
   databasePath: string,
   waitMs: number,
@@ -218,7 +203,6 @@ async function withPluginLifecycleLeaseDemand<T>(
   }
 }
 
-/** Standalone retired-file cleanup uses worker-owned acquisition, verification and release. */
 export async function withPluginArtifactCleanupLease<T>(
   options: Pick<PluginLifecycleLeaseOptions, "env" | "signal" | "assertCurrent">,
   run: (assertOwned: () => Promise<void>) => Promise<T>,
@@ -258,14 +242,12 @@ export async function withPluginArtifactCleanupLease<T>(
             assertCurrent();
           };
           await assertOwned();
-          // Deletion owners check each effect; completed cleanup needs no new admission.
           return await run(assertOwned);
         },
       ),
   );
 }
 
-/** Serialize plugin artifact, install-index, and config mutations across processes. */
 export async function withPluginLifecycleLease<T>(
   options: PluginLifecycleLeaseOptions,
   run: (lease: PluginLifecycleLeaseContext) => Promise<T>,
@@ -298,8 +280,6 @@ export async function withPluginLifecycleLease<T>(
     if (assertCurrent) {
       owned.assertOwned();
     }
-    // Package settlement and nested metadata writers share the first refusal.
-    // A recovered read cannot authorize rollback beneath retained inventory.
     return activePluginLifecycleLease.run(
       { kind: "native", databasePath: owned.databasePath, lease: owned, refusal },
       () => run(owned),
@@ -349,7 +329,6 @@ export async function withPluginLifecycleLease<T>(
         },
         leaseMs: options.leaseMs ?? DEFAULT_PLUGIN_LIFECYCLE_LEASE_MS,
         waitMs,
-        // Finalize, Doctor, and installs can block the parent past the lease duration.
         heartbeat: "worker",
         processBound: options.processBound,
         ...(options.signal ? { signal: options.signal } : {}),
@@ -365,7 +344,6 @@ export async function withPluginLifecycleLease<T>(
   );
 }
 
-/** Runtime metadata work awaits durable ownership instead of issuing SQL on the host thread. */
 export async function withPluginLifecycleLeaseAsync<T>(
   options: Omit<PluginLifecycleLeaseOptions, "schemaPolicy">,
   run: (lease: PluginMetadataLeaseContext) => Promise<T>,
@@ -415,7 +393,6 @@ export async function withPluginLifecycleLeaseAsync<T>(
         { code: "OPENCLAW_STATE_LEASE_INVALID_INPUT" },
       );
     }
-    // Retained async resources can still carry a completed lifecycle scope.
     await active.lease.assertOwned();
     return runWithLease(active.lease);
   }

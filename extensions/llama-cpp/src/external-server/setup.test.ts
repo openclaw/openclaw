@@ -462,16 +462,52 @@ it.each(authPolicyCases)(
   },
 );
 
-it("propagates unreachable discovery during setup without changing auth", async () => {
-  discoverMock.mockResolvedValue({
-    kind: "unreachable",
-    endpoint: successfulDiscovery().endpoint,
-    error: new Error("connect ECONNREFUSED"),
-  });
-  const ctx = nonInteractiveContext();
-  await expect(configure(ctx)).rejects.toThrow(
-    "llama-server could not be reached at http://localhost:8080.",
-  );
+it.each([
+  [
+    "llama-server unreachable",
+    undefined,
+    { kind: "unreachable", error: new Error("connect ECONNREFUSED") },
+    "llama-server could not be reached at http://localhost:8080. " +
+      "Start llama-server or check the URL, then retry setup.",
+  ],
+  [
+    "llama-server http-error",
+    undefined,
+    { kind: "http-error", status: 503, path: "/health" },
+    "llama-server returned HTTP 503 for /health at http://localhost:8080.",
+  ],
+  [
+    "llama-server invalid-response",
+    undefined,
+    { kind: "invalid-response", path: "/v1/models" },
+    "llama-server returned an invalid response from /v1/models at http://localhost:8080.",
+  ],
+  [
+    "Llama app unreachable",
+    LLAMA_APP_SERVER,
+    { kind: "unreachable", error: new Error("connect ECONNREFUSED") },
+    "Llama could not be reached at http://localhost:8080. " +
+      "Open the Llama app (https://llama.app/), then retry.",
+  ],
+  [
+    "Llama app http-error",
+    LLAMA_APP_SERVER,
+    { kind: "http-error", status: 503, path: "/health" },
+    "Llama returned HTTP 503 for /health at http://localhost:8080. " +
+      "Open the Llama app (https://llama.app/), then retry.",
+  ],
+  [
+    "Llama app invalid-response",
+    LLAMA_APP_SERVER,
+    { kind: "invalid-response", path: "/v1/models" },
+    "Llama returned an invalid response from /v1/models at http://localhost:8080. " +
+      "Open the Llama app (https://llama.app/), then retry.",
+  ],
+] as const)("reports %s without changing auth", async (_name, server, failure, expected) => {
+  discoverMock.mockResolvedValue({ ...failure, endpoint: successfulDiscovery().endpoint });
+  const ctx = nonInteractiveContext({ customBaseUrl: LOCAL_BASE_URL });
+  ctx.authChoice = server?.id ?? ctx.authChoice;
+  await expect(configure(ctx, server)).rejects.toHaveProperty("message", expected);
   expect(ctx.runtime.error).not.toHaveBeenCalled();
   expect(ctx.runtime.exit).not.toHaveBeenCalled();
   expectAuthUnchanged();

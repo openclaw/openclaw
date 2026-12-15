@@ -60,8 +60,6 @@ function pluginsToolResult(payload: Record<string, unknown>, refreshUnavailable 
           : undefined,
     };
   };
-  // A review token is useful only alongside the complete capability review.
-  // Keep the publication outcome, but omit oversized details as a whole.
   return jsonResult({
     ok: payload.ok !== false,
     restartRequired: typeof restartRequired === "boolean" ? restartRequired : undefined,
@@ -130,7 +128,6 @@ export function createPluginsTool(options?: {
 }): AnyAgentTool {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   let operation = options?.runId ? findSessionControllerOperationByRunId(options.runId) : undefined;
-  // Callers without a run ID capture only a unique current owner, never a later replacement.
   if (options?.runId === undefined && options?.sessionId) {
     const current = resolveReplyRunForCurrentSessionId(options.sessionId);
     operation = current.kind === "one" ? current.operation : undefined;

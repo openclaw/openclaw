@@ -11,7 +11,6 @@ export type ChatTranscriptInput = {
   bindTranscriptViewport: (element: HTMLDivElement) => () => void;
 };
 
-// Must match the fixed height of .chat-pending-inputs--history.
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
 
 export function ChatTranscript(input: ChatTranscriptInput) {

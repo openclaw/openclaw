@@ -13,8 +13,8 @@ import {
 } from "./session-actor-transaction.js";
 import { matchesSessionParticipationRevocation } from "./session-participation-source.js";
 import { markParticipationRevokedMessageJson } from "./session-pending-input-audience.js";
+import { projectSessionPendingInputCustody } from "./session-pending-input-value.js";
 
-/** A committed reduction retires persisted input custody before a re-invitation can occur. */
 export function revokeSessionParticipationQueueInTransaction(
   database: OpenClawAgentDatabase,
   target: { sessionKey: string; sessionId: string; profileId: string },
@@ -71,7 +71,10 @@ export function revokeSessionParticipationQueueInTransaction(
     });
     if (actor) {
       actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
-      actor.pendingInputs.set(row.idempotency_key, { ...row, ...changes });
+      actor.pendingInputs.set(
+        row.idempotency_key,
+        projectSessionPendingInputCustody({ ...row, ...changes }),
+      );
     }
   }
 }

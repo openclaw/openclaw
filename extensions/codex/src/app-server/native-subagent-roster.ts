@@ -8,7 +8,6 @@ import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js
 
 type NativeSubagentsReadParams = Parameters<NonNullable<AgentHarness["readNativeSubagents"]>>[0];
 
-/** Reads only a current binding's already retained monitor; unavailable owners stay unavailable. */
 export async function readCodexNativeSubagents(
   params: NativeSubagentsReadParams,
   options: { bindingStore: CodexAppServerBindingStore },

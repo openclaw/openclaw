@@ -12,18 +12,11 @@ import {
 
 const log = createSubsystemLogger("browser").child("relay-daemon");
 
-/** Default grace before a daemon with no extension and no CDP clients exits. */
 const RELAY_DAEMON_IDLE_EXIT_MS = 10 * 60 * 1000;
 const IDLE_POLL_MS = 30 * 1000;
 
 type RelayDaemonExitReason = "port-in-use" | "no-credential" | "idle" | "superseded" | "stopped";
 
-/**
- * On-disk identity of the file the daemon was launched from. An in-place app or
- * package update keeps the path but installs new files, so the path alone
- * cannot tell this installation from its replacement. Null when the file is
- * gone; undefined when it cannot be read, which is not proof of replacement.
- */
 function readInstallationIdentity(file: string): string | null | undefined {
   try {
     const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -33,33 +26,13 @@ function readInstallationIdentity(file: string): string | null | undefined {
   }
 }
 
-/**
- * Run the standalone extension relay daemon: one loopback relay server with no
- * Gateway. The daemon stays alive while the paired extension holds its relay
- * connection or a CDP client is attached, and exits once both sides have been
- * gone for the idle grace so an idle daemon never outlives Chrome. It also
- * exits, peers or not, once the installation it was launched from is replaced
- * or removed: the extension's reconnect then wakes the native host of the
- * current installation instead of adopting a relay from a retired one.
- * The caller awaits done and owns process.exit.
- * The returned port is null when startup was refused.
- */
 export async function runExtensionRelayDaemon(params: {
   port: number;
-  /**
-   * Accept the legacy one-directional relay auth (Bearer/Basic/token
-   * subprotocol). Defaults to false: the standalone daemon is v2-only, so a
-   * process that squats the relay port cannot harvest the secret from a legacy
-   * client, and an operator's `extensionRelay.allowLegacyAuth=false` is never
-   * silently reverted. The extension and mcporter both speak v2.
-   */
   allowLegacyAuth?: boolean;
-  /** File whose replacement or removal retires this daemon (the daemon entry). */
   installationPath?: string;
 }) {
   const allowLegacyAuth = params.allowLegacyAuth ?? false;
   const now = Date.now;
-  // Snapshot before any await so an update racing startup still reads as a replacement.
   const installationPath = params.installationPath;
   const installation = installationPath ? readInstallationIdentity(installationPath) : null;
   if (installationPath && !installation) {
@@ -84,7 +57,6 @@ export async function runExtensionRelayDaemon(params: {
       const profile = resolveProfile(resolved, name);
       return profile?.driver === "extension" && profile.cdpPort === params.port;
     });
-    // The listener owns this fact. Ambiguous/unconfigured ports never advertise owner access.
     const profileName = profiles.length === 1 ? profiles[0] : undefined;
     handle = await startExtensionRelayServer({
       port: params.port,

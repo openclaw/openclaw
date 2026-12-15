@@ -67,7 +67,6 @@ export async function hasPendingHeartbeatOutcomes(
   return false;
 }
 
-/** The inert source table stays at the current agent schema; transcript idempotency owns import. */
 export async function migrateHeartbeatOutcomes(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -78,8 +77,6 @@ export async function migrateHeartbeatOutcomes(
     if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
       throw error;
     }
-    // Heartbeat retirement runs before the session stage; a legacy alias session
-    // reads only after Doctor's canonical-key repair rekeys it and its outcome.
     const { repairCanonicalSessionKeys } = await import("./doctor-session-canonical-keys.js");
     const report = await withDoctorSqliteMaintenanceLock({
       env,
@@ -135,8 +132,6 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
           channel: deliveryContextFromSession(entry)?.channel,
         }),
       });
-      // The legacy row has no TTL or generation column. Never promote facts from
-      // before the current session, or into a session already due for reset.
       if (
         (entry.sessionStartedAt !== undefined && row.occurred_at < entry.sessionStartedAt) ||
         !evaluateSessionFreshness({ ...entry, now, policy }).fresh
@@ -179,7 +174,6 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
           {
             message: { ...message, idempotencyKey: `doctor:heartbeat-outcome:${digest}` },
             idempotencyLookup: "scan",
-            // Doctor checks its source row in the same native transaction as the append.
             beforeFreshMessageCommit: assertOriginal,
           },
         ],
@@ -187,8 +181,6 @@ async function importHeartbeatOutcomes(cfg: OpenClawConfig, env: NodeJS.ProcessE
       if (result.rejectedReason) {
         throw new Error("Session changed before its migrated heartbeat context could be recorded");
       }
-      // Transcript append is async and owns a different commit. Compare the entire
-      // original row after it settles so an old import never deletes a replacement.
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
           assertOriginal();

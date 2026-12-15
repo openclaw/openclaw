@@ -75,15 +75,14 @@ type ApprovalPageProps = { approvalId: string };
 
 const approvalIdHandlers = new WeakMap<HTMLElement, () => void>();
 
-/** Approval admission stays synchronous; rendering observes the request owner's facts. */
 function createApprovalPage(
   context: ApplicationContext,
   host: SolidBridgeElement<ApprovalPageProps>,
 ) {
-  // The bridge owns this live value; callbacks must see changes before the next render.
   const approvalId = () => host.approvalId;
   const state: {
     approval: ApprovalSnapshot | null;
+    pluginReviewEvidence: string | null;
     systemAgentEvidence: string | null;
     systemAgentEvidenceUnavailable: boolean;
     connected: boolean;
@@ -94,6 +93,7 @@ function createApprovalPage(
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
+    pluginReviewEvidence: null,
     systemAgentEvidence: null,
     systemAgentEvidenceUnavailable: false,
     connected: false,
@@ -103,7 +103,6 @@ function createApprovalPage(
     requestError: null,
     resolutionOrigin: "observed",
   };
-  // Observe admitted foreground reads without starting requests from a computation.
   let completion = Promise.withResolvers<void>();
   const [request, setRequest] = createSignal({ completion: completion.promise });
   function beginRead() {
@@ -128,12 +127,10 @@ function createApprovalPage(
     if (isCurrent() && state.resolvingDecision !== null) {
       setOptimisticDecision(decision);
     }
-    // Retiring the UI does not cancel an already admitted Gateway decision.
     yield Promise.race([pending, retired]);
   });
   let clientOwner: GatewayBrowserClient | null = null;
   let operationGeneration = 0;
-  // Refreshes during an in-flight approval.get queue one follow-up instead of another request.
   let activeLookup:
     | { client: GatewayBrowserClient; id: string; generation: number; followUp: boolean }
     | undefined;
@@ -170,6 +167,7 @@ function createApprovalPage(
       retirePresentation();
       clearPollTimer();
       state.approval = null;
+      state.pluginReviewEvidence = null;
       state.systemAgentEvidence = null;
       state.systemAgentEvidenceUnavailable = false;
       beginRead();
@@ -181,7 +179,6 @@ function createApprovalPage(
       state.resolutionOrigin = "observed";
       if (id && state.connected && clientOwner && hasApprovalAccess()) {
         const generation = operationGeneration;
-        // Retire decisions immediately, but coalesce native ID writes before the lookup.
         queueMicrotask(() => {
           if (operationGeneration === generation) {
             void loadApproval({ id });
@@ -215,12 +212,11 @@ function createApprovalPage(
         completion.resolve();
         clearPollTimer();
         state.resolvingDecision = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
       }
       if (!state.approvalsAccess) {
-        // A revoke can arrive in the same snapshot as disconnect; redact before
-        // the connection branch can preserve the previously visible command.
         state.approval = null;
       }
       if (snapshot.phase !== "connected" || !snapshot.client) {
@@ -289,18 +285,27 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", { id });
+      const result = await client.request<ApprovalGetResult>("approval.get", {
+        id,
+        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+      });
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
       if (!validateApprovalGetResult(result) || result.approval.id !== id) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
         return;
       }
       const previousApproval = state.approval;
+      state.pluginReviewEvidence =
+        result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
+          ? (result.reviewEvidence ??
+            (previousApproval?.id === result.approval.id ? state.pluginReviewEvidence : null))
+          : null;
       const sameSystemAgentProposal =
         previousApproval?.status === "pending" &&
         result.approval.status === "pending" &&
@@ -332,9 +337,7 @@ function createApprovalPage(
             id,
             result.approval.presentation.proposalHash,
           );
-        } catch {
-          // Canonical status remains usable for denial; incomplete evidence is retryable.
-        }
+        } catch {}
         if (!isCurrentOperation(client, generation, id)) {
           return;
         }
@@ -347,6 +350,7 @@ function createApprovalPage(
       }
       if (isUnavailableApprovalError(error)) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
@@ -358,13 +362,11 @@ function createApprovalPage(
         activeLookup = undefined;
       }
       if (isCurrentOperation(client, generation, id)) {
-        // Retry can attach a foreground read receipt to this same lookup.
         completion.resolve();
         schedulePoll();
         notify();
       }
     }
-    // Stale lookups returned above; a queued follow-up replaces the poll just armed.
     if (lookup.followUp && pollTimer !== undefined) {
       void loadApproval({ background: true });
     }
@@ -404,7 +406,6 @@ function createApprovalPage(
     state.requestError = null;
     notify();
     const pending = applyDecision(client);
-    // Publish the owner's admission before opening its optimistic transition.
     await Promise.resolve();
     try {
       await presentDecision(decision, pending, retired, isCurrentDecision);
@@ -439,12 +440,11 @@ function createApprovalPage(
           result.approval.presentation.kind !== kind ||
           !appliedDecisionMatches(result, decision)
         ) {
-          // The write outcome is unknown. Keep every decision disabled until a
-          // fresh, strictly validated read establishes canonical Gateway truth.
           state.requestError = "connection";
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
+          state.pluginReviewEvidence = null;
           state.systemAgentEvidence = null;
           state.systemAgentEvidenceUnavailable = false;
           state.resolutionOrigin = result.applied ? "here" : "elsewhere";
@@ -523,7 +523,6 @@ function createApprovalPage(
   onSettled(() => {
     const stopVisibility = listen(document, "visibilitychange", handleVisibilityChange);
     bindApprovalId(true);
-    // Gateway receipts retire decisions and polls and redact approvals synchronously when access changes.
     const stopGateway = context.gateway.subscribe(applyGatewaySnapshot);
     applyGatewaySnapshot(context.gateway.snapshot);
     approvalIdHandlers.set(host, () => bindApprovalId());

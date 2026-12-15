@@ -221,6 +221,7 @@ struct OnboardingDashboardHandoffTests {
             sessionBox: WebSocketSessionBox(session: session))
         let state = AppState(preview: true)
         state.connectionMode = .local
+        state.onboardingSeen = false
         var handoffs: [OnboardingDashboardHandoff] = []
         let view = OnboardingView(
             state: state,
@@ -237,7 +238,7 @@ struct OnboardingDashboardHandoffTests {
         try await TestWait.observed("verified AI finishes onboarding") { view.finishState.didFinish }
         // A primary model opens its agent chat; a utility-only model cannot run the
         // agent, so OpenClaw help opens instead.
-        let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .chat
+        let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .welcome
         #expect(handoffs == [expected])
         #expect(!view.finish())
         #expect(handoffs == [expected])
@@ -622,6 +623,7 @@ struct OnboardingDashboardHandoffTests {
         appState.connectionMode = .local
         let routeIdentity = OnboardingSystemAgentResumeStore.selectedRouteIdentity(state: appState)
         let route = try #require(await gateway.captureRoute())
+        appState.onboardingSeen = false
         let activationOwner = try OnboardingSystemAgentResumeStore.ActivationOwner(
             id: "completed-before-relaunch",
             routeFingerprint: #require(route.activationOwnershipFingerprint))
@@ -678,7 +680,7 @@ struct OnboardingDashboardHandoffTests {
             let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .chat
             #expect(aiSetup.phase == .connected(expected))
             try await TestWait.observed("cold-launch verification finishes onboarding") { view.finishState.didFinish }
-            #expect(handoffs == [expected])
+            #expect(handoffs == [utility ? .custodianOnboarding : .welcome])
             #expect(OnboardingSystemAgentResumeStore.pendingState(
                 for: routeIdentity,
                 defaults: defaults) == .none)

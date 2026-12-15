@@ -5,7 +5,6 @@ import { errorShapeFromError } from "./error-shape.js";
 import { OperatorRefusalError, type OperatorRefusalCause } from "./operator-refusal.js";
 import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatch.js";
 
-// Each refusal says what was not done, whose access stopped it and why, and one next step.
 const SENTENCES = {
   "access-ended":
     "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
@@ -13,10 +12,14 @@ const SENTENCES = {
     "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "sign-in-ended":
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+  "node-session-read-required":
+    "I did not start this request. This device has no connected operator that can read the session. Reconnect the companion app with session read access, then subscribe again.",
   "role-denies":
     "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
   "owner-only":
     "I did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
+  "session-owner-required":
+    "I did not start this request. Only a trusted agent can do that when its owner asks directly. If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
   "channel-unverified":
     "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
@@ -25,8 +28,14 @@ const SENTENCES = {
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "automation-host-sandbox-required":
     "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
+  "managed-skill-read-only":
+    "I did not start this request. This run is read-only. Present the proposed skill change in your reply for later authorized application.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "gateway-tool-policy-denies":
+    "I did not start this request. This Gateway's tool policy does not allow it. Ask a Gateway admin to change the Gateway-wide tool policy.",
+  "portal-session-required":
+    "I did not start this request. An environment ID does not grant access to its conversation. Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   "channel-access-ended":
     "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.",
   "owner-removed":
@@ -51,10 +60,14 @@ const SENTENCES = {
     "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-agent-admin-only":
     "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
+  "automation-create-agent-scope":
+    "I did not start this request. This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   "automation-account-missing":
     "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-requester-source-required":
+    "I did not start this request. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
   "automation-edit-chat-unrecorded":
     "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
@@ -85,6 +98,16 @@ async function runRefusedTool(failure: () => unknown) {
 }
 
 describe("operator refusals", () => {
+  it("names the automation and its authenticated recovery action", () => {
+    expect(
+      new OperatorRefusalError("automation-requester-source-required", {
+        action: "run this automation",
+      }).message,
+    ).toBe(
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.",
+    );
+  });
+
   it.each(Object.entries(SENTENCES) as [OperatorRefusalCause, string][])(
     "%s tells the person the next step and the model not to retry",
     async (cause, sentence) => {

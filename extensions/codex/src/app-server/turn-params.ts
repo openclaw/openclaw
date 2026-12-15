@@ -63,8 +63,6 @@ export function buildCodexHistoryProvenancePrefix(
   params: CodexRunAttemptParams,
 ): string | undefined {
   const sender = readCodexCurrentSender(params);
-  // A label is not identity. Native thread history must only attach provenance
-  // when OpenClaw supplied a stable sender id, matching generic compaction.
   return sender?.id
     ? neutralizeCodexExplicitMentionSigils(
         `[OpenClaw conversation info: sender=${JSON.stringify(sender)}]\n`,
@@ -105,8 +103,6 @@ export async function buildTurnStartParams(
         agentDir: params.agentDir,
         config: params.config,
       });
-  // Collaboration settings override native effort too. With no requested level,
-  // omit the whole override so the thread keeps its current effort.
   const collaborationMode =
     modelSelection && params.thinkLevel !== undefined
       ? buildTurnCollaborationMode(params, {
@@ -114,18 +110,14 @@ export async function buildTurnStartParams(
         })
       : undefined;
   if (collaborationMode && options.parentLocalEgress) {
-    // Catalog collaboration stays native; parent-local context exists only at inference egress.
     collaborationMode.settings.developer_instructions = null;
   }
   const useThreadPermissionProfile = options.appServer.networkProxy && !options.sandboxPolicy;
   const currentSender = params.trigger === "user" ? readCodexCurrentSender(params) : undefined;
-  // Codex emits only changed values and cannot retract omitted fragments from model history.
-  // Always send the current calendar so warm threads see sender changes, rollover and removed overrides.
   const additionalContext: NonNullable<CodexTurnStartParams["additionalContext"]> = {
     ...buildCodexTemporalAdditionalContext(params, {
       sessionStatusAvailable: options.sessionStatusAvailable === true,
     }),
-    // Codex emits changed context only. Unknown must replace a disconnected Mac's hint.
     openclaw_active_computer: {
       kind: "application",
       value:
@@ -151,7 +143,6 @@ export async function buildTurnStartParams(
       ].join("\n"),
     },
   };
-  // Untrusted context exposes authenticated attribution without promoting human-controlled labels.
   if (currentSender) {
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",
@@ -163,9 +154,6 @@ export async function buildTurnStartParams(
     threadId: options.threadId,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
-    // codex-rs/app-server-protocol/src/protocol/v2/turn.rs:292-324 at 91d6f48992ad defines
-    // UserInput::Skill; skills/src/selection.rs:60-92 blocks those names from duplicate text
-    // selection while leaving unmatched Codex-native-only names scannable.
     input: [
       ...buildCodexUserInput(
         options.promptText ?? params.prompt,
@@ -197,8 +185,6 @@ export async function buildTurnStartParams(
     ...(modelSelection
       ? { model: modelSelection.model, personality: CODEX_NATIVE_PERSONALITY_NONE }
       : {}),
-    // Codex distinguishes an omitted native default from explicitly clearing
-    // an OpenClaw-owned priority override left on this exact warm session.
     ...(options.appServer.serviceTier !== undefined
       ? { serviceTier: options.appServer.serviceTier }
       : options.clearInheritedServiceTier
@@ -258,7 +244,6 @@ export function buildTurnCollaborationMode(
   };
 }
 
-/** Stable shared context rides the cached thread carrier; only the personal overlay stays parent-local. */
 export function buildCodexParentLocalInstructions(
   params: CodexRunAttemptParams,
   personalPersonaInstructions?: string,

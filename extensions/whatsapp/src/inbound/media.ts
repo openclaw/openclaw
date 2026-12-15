@@ -6,9 +6,6 @@ import { extractContextInfo } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
 import { downloadMediaMessage, normalizeMessageContent } from "./runtime-api.js";
 
-// WhatsApp Web and Desktop can put media urls on hosts with no DNS record. Baileys rc14
-// builds the directPath download on the url host, so these use the socket's media host
-// until Baileys falls back on its own.
 const NON_MEDIA_URL_HOSTS = new Set(["a.whatsapp.net", "web.whatsapp.net"]);
 
 export async function downloadInboundMedia(
@@ -65,7 +62,6 @@ export async function downloadQuotedInboundMedia(
   }
   const quotedMessage = contextInfo.quotedMessage;
   const self = sock.user;
-  // Baileys copies fromMe into the media-reupload receipt; own quoted media must retain its author.
   const quotedFromMe = identitiesOverlap(
     { jid: contextInfo.participant },
     { jid: self?.id, lid: self?.lid, e164: self?.phoneNumber },

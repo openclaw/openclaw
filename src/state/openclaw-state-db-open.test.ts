@@ -325,7 +325,6 @@ it.each([false, true])(
       existingSchema,
       ensureSchema(db) {
         db.exec("CREATE INDEX idx_payload ON payload(value)");
-        // Model coarse-clock old Linux hosts without depending on a timer tick.
         ctimeAdvanceNs += 1n;
       },
     });
@@ -350,7 +349,6 @@ it("does not recreate a removed parent during existing database hardening", () =
     fs.renameSync(directory, preservedDirectory);
     return harden(...args);
   });
-  // Refusal must not recreate any path, regardless of the SQLite cleanup diagnostic.
   attemptAcquisition(params);
   expect.soft(fs.existsSync(directory)).toBe(false);
   expectPayload(path.join(preservedDirectory, path.basename(params.pathname)));
@@ -537,7 +535,6 @@ it.each(["maintenance", "native", "both"])(
       ...params,
       ensureSchema: () => {},
     });
-    // Failed close remains discoverable only to disposal, never ordinary acquisition.
     cache.closeOpenClawStateDatabaseByPath(params.pathname);
     expect(db.isOpen).toBe(false);
   },

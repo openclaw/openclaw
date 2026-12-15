@@ -10,7 +10,6 @@ export const NODE_HOST_STATS_INTERVAL_MS = 60_000;
 
 export type NodeHostStats = NodeHostStatsPayload & { updatedAtMs: number };
 
-/** Validate a saved or projected snapshot without replacing its Gateway receipt time. */
 export function isNodeHostStats(value: unknown): value is NodeHostStats {
   if (!isRecord(value)) {
     return false;

@@ -5,7 +5,6 @@ import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 
 const owner = new URL(import.meta.url);
-// Forks can inherit --import; only the owned Gateway main isolate observes output.
 if (
   isMainThread &&
   process.ppid === Number(owner.searchParams.get("parentPid")) &&
@@ -57,8 +56,6 @@ if (
     };
   }
   if (process.versions.bun) {
-    // Bun's native console bypasses stream.write; use the same observed streams
-    // for console methods captured later by the Gateway's logging owner.
     const outputConsole = new Console({ stdout: process.stdout, stderr: process.stderr });
     for (const method of ["log", "info", "warn", "error", "debug"]) {
       console[method] = outputConsole[method];

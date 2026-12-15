@@ -20,7 +20,6 @@ import {
   appendExactAssistantMessageToSessionTranscript,
 } from "./transcript.js";
 
-// Literal v2026.9.4 representation: the current constructor must not seed legacy fixtures.
 function legacyMirrorMessage(text = "Chart") {
   return {
     role: "assistant" as const,
@@ -62,7 +61,6 @@ describe("assistant mirror media identity", () => {
     return openOpenClawAgentDatabase({ agentId: "main", path: target.path });
   }
 
-  // Read serialized payloads, not parsed projections: replay must preserve accepted bytes.
   function readRawEvents(sessionId: string) {
     return database()
       .db.prepare("SELECT event_json FROM transcript_events WHERE session_id = ? ORDER BY seq")
@@ -171,7 +169,6 @@ describe("assistant mirror media identity", () => {
       ).rejects.toThrow("conflicts with the admitted message");
       expect(readRawEvents(scope.sessionId)).toEqual(before);
 
-      // A legacy row cannot relax URL identity for new rows in the same database.
       const fresh = { ...replay, idempotencyKey: "new-media-reply" };
       const [admitted, repeated] = await Promise.all([
         appendAssistantMessageToSessionTranscript(fresh),
@@ -289,7 +286,6 @@ describe("assistant mirror media identity", () => {
     "keeps a stored own mediaUrls field strict: $mediaUrls",
     async ({ mediaUrls }) => {
       const scope = await createScope();
-      // Generic append can seed malformed facts without a type cast or raw SQL write.
       const original = {
         ...legacyMirrorMessage(),
         idempotencyKey: "present-media-identity",

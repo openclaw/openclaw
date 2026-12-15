@@ -16,8 +16,6 @@ const commonEscapes = new Map([
   ["\t", "\\t"],
 ]);
 
-// Execa 10's output rendering (lib/return/message.js and lib/arguments/escape.js).
-// This is only a compression candidate: encoding verifies it against execa's actual message.
 function renderOutput(output: string | Uint8Array | undefined): string {
   let text = typeof output === "string" ? output : decoder.decode(output);
   if (text.endsWith("\n")) {
@@ -34,7 +32,6 @@ function renderOutput(output: string | Uint8Array | undefined): string {
   });
 }
 
-/** Keep the authoritative prefix and replace only exactly matching output suffixes. */
 function encodeExecaMessage(message: string, output: ExecaMessageOutput): EncodedExecaMessage {
   const outputs: OutputStream[] = [];
   let end = message.length;
@@ -112,7 +109,6 @@ export type BrokerExecaOptions = Omit<
     | readonly ["pipe" | "ignore" | "inherit", BrokerOutputOption, BrokerOutputOption];
 };
 
-/** Unsupported native descriptors and independent-lifetime commands remain explicit local paths. */
 export function brokerExecaOptions(
   options: CommandSpawnOptions,
 ): BrokerExecaOptions | "ipc" | "independent" | "descriptor" | "inherit" {
@@ -213,7 +209,6 @@ function restoreError(error: BrokerExecaError, output: ExecaMessageOutput): Erro
   return Object.assign(restored, { name: error.name, code: error.code });
 }
 
-/** Failed reject:false results are still Errors, as they are with local execa. */
 export function restoreExecaResult(result: BrokerExecaResult) {
   const { error, ...received } = result;
   const properties = {
@@ -230,7 +225,6 @@ export function restoreExecaResult(result: BrokerExecaResult) {
   return { ...properties, cause: undefined };
 }
 
-/** Failed admission has no command or native process metadata. */
 export function createBrokerExecaAdmissionFailure(
   error: Error & { code: string },
 ): BrokerExecaResult {

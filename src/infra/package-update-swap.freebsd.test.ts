@@ -91,7 +91,6 @@ describe("system package replacement ownership", () => {
             : kind === "symlink"
               ? historical
               : path.join(historical, "package.json");
-        // Ownership may change after capture and activation.
         query
           .mockClear()
           .mockImplementation(
@@ -194,7 +193,6 @@ describe("system package replacement ownership", () => {
     });
     if (loss === "ownership") {
       expect(beforeActivate).toHaveBeenCalledOnce();
-      // The root and its launcher before the drain, then the root again after it.
       expect(query).toHaveBeenCalledTimes(3);
     }
     expectNoCalls(onLiveMutation, onTransaction);

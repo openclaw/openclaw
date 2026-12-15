@@ -276,7 +276,6 @@ describe("memory wiki source sync state", () => {
       const notes = "durable annotation: Café 🤖 � original";
       let validPage = Buffer.from(renderSourcePage(notes, "x".repeat(generatedBytes)));
       if (generatedBytes > 0) {
-        // A valid code point crosses the bounded recovery header/stream boundary.
         const splitAt = 64 * 1024 - 1;
         validPage = Buffer.concat([
           validPage.subarray(0, splitAt),
@@ -365,7 +364,6 @@ describe("memory wiki source sync state", () => {
       renderSourcePage("must survive", "generated"),
     );
 
-    // A file at the recovery-directory path must fail closed without deleting Notes.
     await fs.writeFile(path.join(vaultRoot, ".salvage"), "block", "utf-8");
 
     await expect(prunePage()).resolves.toBe(0);

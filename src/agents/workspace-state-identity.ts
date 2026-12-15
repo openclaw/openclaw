@@ -1,6 +1,3 @@
-// Pure workspace path-identity helpers shared by the workspace state store and
-// non-store readers (memory-host-sdk, onboarding). Keep this module free of
-// SQLite/kysely imports: plugin doctor-contract closures reach it statically.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,10 +31,7 @@ function canonicalizeWorkspacePath(
         return normalizePath(
           path.join(fs.realpathSync.native(current), ...missingSegments.toReversed()),
         );
-      } catch {
-        // A dangling symlink still carries the stable target identity. Resolve
-        // it lexically so vanished-workspace protection cannot be bypassed.
-      }
+      } catch {}
       try {
         if (fs.lstatSync(current).isSymbolicLink()) {
           const normalizedLink = path.normalize(current);
@@ -52,9 +46,7 @@ function canonicalizeWorkspacePath(
           );
           break;
         }
-      } catch {
-        // Keep walking to a real existing ancestor.
-      }
+      } catch {}
       const parent = path.dirname(current);
       if (parent === current) {
         return fallback;
@@ -82,10 +74,7 @@ async function canonicalizeWorkspacePathAsync(
         return normalizePath(
           path.join(await fs.promises.realpath(current), ...missingSegments.toReversed()),
         );
-      } catch {
-        // A dangling symlink still carries the stable target identity. Resolve
-        // it lexically so vanished-workspace protection cannot be bypassed.
-      }
+      } catch {}
       try {
         if ((await fs.promises.lstat(current)).isSymbolicLink()) {
           const normalizedLink = path.normalize(current);
@@ -100,9 +89,7 @@ async function canonicalizeWorkspacePathAsync(
           );
           break;
         }
-      } catch {
-        // Keep walking to a real existing ancestor.
-      }
+      } catch {}
       const parent = path.dirname(current);
       if (parent === current) {
         return fallback;
@@ -114,8 +101,6 @@ async function canonicalizeWorkspacePathAsync(
   return fallback;
 }
 
-// Filesystem ownership preserves path bytes; NFC state keys are a separate stored
-// contract and can identify distinct directories as equal on Linux.
 export function resolveCanonicalWorkspacePath(workspaceDir: string): string {
   return canonicalizeWorkspacePath(workspaceDir, path.normalize);
 }

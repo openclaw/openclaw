@@ -89,7 +89,6 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
   return selected.map((entry) => entry.path);
 }
 
-/** Materialize immutable prompt inputs; registration and rollback remain with the checkout owner. */
 export async function prepareWorktreePromptFiles(
   options: CheckoutSource & {
     destination: string;
@@ -100,8 +99,6 @@ export async function prepareWorktreePromptFiles(
   if (!(await resolveWorktreeCheckoutKey(options, "prompt"))) {
     return false;
   }
-  // The complete index already serves final checkout. Let Git select only
-  // prompt inputs instead of transferring and parsing every repository path.
   options.onMaterializationStart();
   await options.git.require(
     options.destination,
@@ -134,7 +131,6 @@ export async function prepareWorktreePromptFiles(
     .filter((name) => path.posix.basename(name) === ".gitattributes")
     .toSorted((a, b) => a.split("/").length - b.split("/").length);
   const files = paths.filter((name) => path.posix.basename(name) !== ".gitattributes");
-  // Seed attributes first, then cache file stats so full checkout preserves prompt files.
   for (const batch of [attributeFiles, files]) {
     if (batch.length) {
       await options.git.require(

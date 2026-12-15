@@ -10,7 +10,6 @@ import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import * as fixtures from "./openai-responses-prompt-observer.test-support.js";
 import { normalizeOpenAIResponsesFunctionCallId } from "./openai-responses-tool-call-id-shape.js";
 
-// Proxy backends can return noncanonical IDs; replay must restore their raw wire IDs.
 class ScriptedResponsesServer {
   readonly requests: Array<Record<string, unknown>> = [];
   private server: Server | undefined;
@@ -132,7 +131,6 @@ describe("HTTP continuation across a non-canonical replayed tool-call id (loopba
     assert(toolCall, "Expected a completed tool call");
     expect(toolCall.id).toBe(`${RAW_CALL_ID}|${RAW_ITEM_ID}`);
 
-    // Match the agent's transcript normalization without importing its wrapper.
     const reshapedId = normalizeOpenAIResponsesFunctionCallId(toolCall.id);
     expect(reshapedId).not.toBe(toolCall.id);
     expect(reshapedId.endsWith(`|${RAW_ITEM_ID}`)).toBe(true);

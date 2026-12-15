@@ -157,7 +157,6 @@ export function registerPluginServiceReloadTests() {
   it("keeps sandbox tool-policy writes hot with registered Workboard and node workspace services", async () => {
     const serviceRegistry = createTestRegistry([]);
     const disposals: Array<() => void | Promise<void>> = [];
-    // Registration owns its storage admission, but this test exercises reload policy, not SQLite.
     const storage = vi
       .spyOn(sqliteRuntime, "openSqliteWorkerStore")
       .mockRejectedValue(new Error("Storage is unavailable in the registration-only fixture"));
@@ -305,11 +304,12 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         const instance = getPluginInstance(record);
         assert(instance);
         const releaseWork = instance.retainWork();
+        const stopBackground = createDeferredCore();
+        const polling = instance.lifecycle.runInBackgroundContext(() => stopBackground.promise);
         const cleanup = createDeferredCore();
         let cleanupCall: Promise<void> | undefined;
         const harness = createReloaderHarness(async () => snapshotOf(config, configHash), {
           initialConfig,
-          // Stands in for the reload owner deferring a replacement while work is retained.
           onHotReload: async (plan) => {
             if (plan.reloadPlugins && instance.retainedWorkCount > 0) {
               throw drainFailure(
@@ -334,7 +334,6 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             attachRuntimeConfigWriteApplication(makeWrite(config, configHash), application),
           );
           await flushReload(harness.reloader);
-          // Release a waiting writer so its own admitted plugin work can finish.
           await expect(application.result).resolves.toMatchObject({
             status: "deferred",
             reason: expect.stringContaining("previous plugin generation stays active"),
@@ -377,7 +376,6 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           expect(harness.onConfigAccepted).not.toHaveBeenCalled();
           expect(harness.onHotReload).toHaveBeenCalledTimes(2);
 
-          // The pre-stop drain also joins cleanup calls, so the retry waits for them too.
           cleanupCall = instance.runCleanup(() => cleanup.promise);
           releaseWork();
           await flushReload(harness.reloader);
@@ -385,6 +383,10 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
 
           cleanup.resolve();
           await cleanupCall;
+          await flushReload(harness.reloader);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+          stopBackground.resolve();
+          await polling;
           await flushReload(harness.reloader);
           expectApplied(harness, 3, config);
           expect(harness.onConfigRevisionApplied.mock.lastCall?.[0]).toBe(
@@ -402,6 +404,8 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await harness.reloader.stop();
           releaseWork();
           cleanup.resolve();
+          stopBackground.resolve();
+          await polling;
           await cleanupCall;
           await registryOwner.close();
         }
@@ -591,7 +595,6 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             if (event !== "none") {
               expect(harness.onConfigAccepted.mock.calls[0]?.[2]).toEqual(write.sourceConfig);
             }
-            // A later genuine observation remains admissible after either outcome.
             harness.onConfigAccepted.mockClear();
             harness.watcher.emit("change");
             await flushReload(harness.reloader);

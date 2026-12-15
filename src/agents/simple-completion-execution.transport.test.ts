@@ -80,7 +80,6 @@ it.each([
         const host = getAiTransportHost();
         configureAiTransportHost({
           ...host,
-          // Replace only network I/O; retain endpoint inference and the title's execution path.
           buildModelFetch: () => async (input, init) => {
             const url =
               typeof input === "string" ? input : input instanceof URL ? input.href : input.url;

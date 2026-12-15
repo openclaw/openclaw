@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import * as admission from "../../infra/sqlite-database-admission.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -21,6 +23,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
@@ -106,7 +109,6 @@ it("retains accepted background artifacts across bounded placement and compactio
         );
       }
       if (round === 0) {
-        // An ordinary append refreshes the warm navigation cache before recovery places the result.
         await manager.appendCustomEntryAsync("recovery-checkpoint", {});
       }
     }
@@ -143,8 +145,6 @@ it("retains accepted background artifacts across bounded placement and compactio
       next,
     ]);
     const tail = { maxBytes: 16384, maxEvents: 2 };
-    // The second model-context read reuses the navigation cache after the source's physical row
-    // left its retained suffix.
     for (const read of [
       () => SessionManager.openBoundedAsync(scope, tail),
       () => SessionManager.openModelContextAsync(scope, { limits: tail }),
@@ -261,4 +261,56 @@ it("keeps stored and subsequent model contexts detached from caller mutations", 
       ),
     ).toBe(serialized);
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
+  }));
+
+it("reuses only unchanged model context without page receipts", () =>
+  withOpenClawTestState({ label: "context-without-receipts" }, async (state) => {
+    const scope = await seedScope(state, "receipts");
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "hello", timestamp: 1 },
+    });
+    using _ = vi.spyOn(admission, "readSqliteDatabaseScopedWriteToken").mockReturnValue(undefined);
+    const read = () =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents: 1 });
+    const first = read();
+    expect(first.events.length).toBeGreaterThan(0);
+    const sql = observeHostDataSql();
+    try {
+      expect(read()).toEqual(first);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+      runOpenClawAgentWriteTransaction(
+        (database) => touchTranscriptMutationInTransaction(database, scope.sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(read().version?.updatedAt).not.toBe(first.version?.updatedAt);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(true);
+    } finally {
+      sql.restore();
+    }
+  }));
+
+it("retains model context navigation snapshots across interleaved sessions on one connection", () =>
+  withOpenClawTestState({ label: "interleaved-navigation-lru" }, async (state) => {
+    const scopeA = await seedScope(state, "interleaved-a");
+    const scopeB = await seedScope(state, "interleaved-b");
+    await appendTranscriptMessage(scopeA, {
+      message: { role: "user", content: "hello A", timestamp: 1 },
+    });
+    await appendTranscriptMessage(scopeB, {
+      message: { role: "user", content: "hello B", timestamp: 2 },
+    });
+    const limits = { maxBytes: 4096, maxEvents: 2 };
+    const firstA = readSessionTranscriptModelContext(scopeA, undefined, limits);
+    const firstB = readSessionTranscriptModelContext(scopeB, undefined, limits);
+    expect(firstA.events.length).toBeGreaterThan(1);
+    expect(firstB.events.length).toBeGreaterThan(1);
+
+    const sql = observeHostDataSql();
+    try {
+      expect(readSessionTranscriptModelContext(scopeA, undefined, limits)).toEqual(firstA);
+      expect(readSessionTranscriptModelContext(scopeB, undefined, limits)).toEqual(firstB);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+    } finally {
+      sql.restore();
+    }
   }));

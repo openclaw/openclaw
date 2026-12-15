@@ -25,11 +25,9 @@ describe("summarizeToolGroup", () => {
       summarizeToolGroup([prepared("search", "Find notes", { name: "custom_tool" }), ...launches]),
     ).toBe("Launched subagents");
     expect(summarizeToolGroup(launches.slice(0, 1))).toBe("Launched subagents");
-    // A launch that opened a session in its own right is not a subagent.
     expect(summarizeToolGroup(launches, { ownSessionLaunches: new Set(["story"]) })).toBe(
       "Launched subagents",
     );
-    // A refused launch started no subagent.
     const refused = prepared("tool:refused", "Sub-agent", {
       name: "sessions_spawn",
       toolCallId: "refused",
@@ -194,10 +192,7 @@ describe("summarizeToolGroup", () => {
       kind: "subagent-delivery",
       status: "failed",
     });
-    const second = prepared("delivery:2", "Couldn’t deliver subagent result", {
-      kind: "subagent-delivery",
-      status: "failed",
-    });
+    const second = { ...first, itemId: "delivery:2" };
     expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
     expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
   });

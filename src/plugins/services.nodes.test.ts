@@ -163,7 +163,6 @@ describe("service-owned node invocation", () => {
       new RetiringCaller().stop(invoker);
       return invoker;
     });
-    // Inspect retention before any error matcher can materialize the lazy stack.
     await expectCollected(...references);
     for (const invoker of invokers) {
       const reason: unknown = await invoker.invoke(request).catch((error: unknown) => error);
@@ -326,7 +325,6 @@ async function openServiceDuplex(
   const ctx = await dispatched.promise;
   const stream = ctx.client!.internal!.nodeInvokeStream!;
   stream.onDispatchReady("preflight");
-  // A non-mutating preflight has no receiver and must not open the channel.
   let ready = false;
   void opening.then(() => {
     ready = true;

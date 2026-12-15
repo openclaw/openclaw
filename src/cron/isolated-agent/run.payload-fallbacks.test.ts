@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { FailoverError } from "../../agents/failover-error.js";
 import {
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
@@ -96,6 +97,61 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     for (const persistedRunRow of persistedRunRows) {
       expect(persistedRunRow).toMatchObject({ modelProvider: "openai", model: "gpt-5.4" });
     }
+  });
+
+  it("preserves saved Access when an embedded fallback repairs its own request", async () => {
+    const actual = await vi.importActual<typeof import("../../agents/model-fallback-runner.js")>(
+      "../../agents/model-fallback-runner.js",
+    );
+    harness.runWithModelFallbackMock.mockImplementation(actual.runWithModelFallback);
+    const cronSession = harness.makeCronSession({
+      sessionEntry: harness.makeCronSessionEntry({
+        modelProvider: "openai",
+        model: "gpt-5.4",
+        cyberAccessProgram: "daybreak_blue",
+      }),
+      isNewSession: false,
+    });
+    harness.resolveCronSessionMock.mockReturnValue(cronSession);
+    harness.runEmbeddedAgentMock.mockImplementation(async (params) => {
+      if (params.model === "gpt-5.4") {
+        throw new FailoverError("LLM request timed out.", {
+          reason: "timeout",
+          provider: "openai",
+          model: "gpt-5.4",
+        });
+      }
+      expect(params.modelRoutingProvenance?.stage).toBe("fallback");
+      return {
+        payloads: [{ text: "fallback report" }],
+        meta: {
+          agentMeta: {
+            sessionId: params.sessionId,
+            provider: "openai",
+            model: "gpt-5.2",
+            cyberAccessProgramRepair: { previous: "daybreak_blue", program: "standard" },
+          },
+        },
+      };
+    });
+    const result = await runCronIsolatedAgentTurn(
+      makeIsolatedAgentParamsFixture({
+        cfg: {
+          agents: { defaults: { model: { primary: "openai/gpt-5.4" } } },
+        },
+        job: makeIsolatedAgentJobFixture({
+          payload: { kind: "agentTurn", message: "Report.", fallbacks: ["openai/gpt-5.2"] },
+          delivery: { mode: "none" },
+        }),
+      }),
+    );
+    expect(result.status, result.error).toBe("ok");
+    expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
+    expect(cronSession.sessionEntry).toMatchObject({
+      modelProvider: "openai",
+      model: "gpt-5.2",
+      cyberAccessProgram: "daybreak_blue",
+    });
   });
 
   it("uses default subagent fallbacks ahead of a named agent's primary through the run path", async () => {

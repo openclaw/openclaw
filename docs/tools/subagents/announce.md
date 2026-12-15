@@ -33,6 +33,12 @@ Public completion delivery resolves the requester's current session admission.
 If that turn is still preparing its backend after recovery, delivery waits for
 readiness before steering, rather than queuing the result behind the waiting parent.
 An idle requester receives a fresh completion input.
+Before delivery, OpenClaw waits for the completed child run itself to settle, for
+example a retry after compaction, but not for later work in the child session. A
+follow-up queued to the child with `sessions_send` does not hold the first
+result, and only helpers that the completed run started hold it back. Children
+spawned with `cleanup: "delete"` still wait for the whole child session to go
+idle before their result is delivered and the session is removed.
 Consumption is distinct from sending a reply to the user. A later cancellation
 does not turn a consumed private result into failed delivery; restart recovery
 and the existing completion retention window remain unchanged.
@@ -69,12 +75,18 @@ owes its completion; only the notice is consumed. The parent can answer the
 request with `sessions_send`. The idle notice says the task needs your input and
 prompts you to send a message. It does not repeat internal delivery errors.
 
-If no requester turn is running at that moment, nothing else would wake the
-parent, so the chat also shows one short line: `Child "<label>" finished, but
-its result couldn't reach this chat: <reason>. Send a message to continue.` The
-line is chat-only (the model reads the entry instead) and carries no result. A
-running requester turn reads the entry on its next model call, so it gets no
-line.
+If no requester turn is running at that moment, the Control UI shows a **System**
+row for an undelivered result, a failed child, or a paused child that needs
+input. A successful child without a result leaves no notice. The row does not
+include the result. For recognized AI service failures, it gives a plain reason,
+for example `because the AI service reached its usage limit`, and says the
+status is saved for the next turn. It never repeats the raw delivery error;
+that error is in the Gateway log entry `Subagent status appended to requester
+history`. A running requester reads the history entry on its next model call
+and gets no System row.
+
+A result queued for a busy requester is not a delivery failure. The queue
+delivers it when the requester can accept it, without another user message.
 
 The entry names the child label, session and run, and its status:
 
@@ -159,9 +171,13 @@ parent as soon as it and its descendants settle. Siblings that are still running
 or paused on their own `sessions_yield`, keep their completion wake and wake the
 parent again when they finish; a result is delivered once. The wake names the
 siblings that are still working, so the parent can act on the ready results or
-call `sessions_yield` again to wait for the rest. A still-running child from an
-earlier requester turn does not delay that batch's result; the earlier batch
-retains its own completion wake.
+call `sessions_yield` again to wait for the rest. A parent that is not itself a
+subagent may also end that turn with `NO_REPLY` when nothing needs the user's
+attention yet; the remaining results wake it again. In that turn, a reply whose
+last line is `NO_REPLY` is silent as a whole, and so is a turn that ends at an
+`already_pending` re-yield: text written before either stays in the transcript
+but is not delivered. A still-running child from an earlier requester turn does
+not delay that batch's result; the earlier batch retains its own completion wake.
 
 Private results are addressed to the current requester chat by its recorded agent
 and session key, regardless of the session store path recorded at spawn. If a new
@@ -362,6 +378,33 @@ should be rewritten in normal assistant voice.
 
 Usage is read once after the child settles. If usage has not been recorded yet,
 the stats line says `tokens unknown`; completion delivery does not wait for it.
+
+### Commands left behind
+
+When a hidden sub-agent's task ends, OpenClaw stops every command it still has
+running (see [Background exec](/gateway/background-process)). The completion the
+requester receives, whether a single announce or a batch of child results after
+`sessions_yield`, then adds a short section that OpenClaw writes from its own
+process records, not from the child's reply:
+
+- Commands still running when the task ended: the command label
+  `process list` shows, how long each ran, and whether the stop has finished
+  (`stopped`), is still in progress (`stopping`), or could not be confirmed
+  (`stop not confirmed`).
+- Commands that exited before the task ended but whose result the child never
+  received (never polled or logged, and its exit notice never reached a turn):
+  the label and exit code.
+
+Each list shows at most five commands and says how many more were left out. The
+section is left out when there is nothing to report. It is read when the
+completion is built and does not wait for the stop to finish. Visible spawned
+sessions keep their commands, so they get no such section. A single announce that
+delivers only frozen terminal facts, without reading the child session, leaves it
+out too.
+
+Command labels come from the child's own command text, so the section is marked
+as child-derived data (`Commands left behind`), the same way as the child's
+result, and each label is flattened to one line.
 
 ### Why prefer `sessions_history`
 

@@ -21,6 +21,7 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
@@ -54,9 +55,9 @@ import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
-import android.Manifest
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.Intent
@@ -339,22 +340,31 @@ class MainViewModel internal constructor(
 
   internal class TalkPermissionRequest(
     val assistantRequest: AssistantTalkStartRequest?,
+    val target: SelectedTalkTarget,
     val promptedAt: Long = SystemClock.elapsedRealtime(),
   )
 
   private var talkPermissionRequest: TalkPermissionRequest? = null
 
-  internal fun beginTalkPermissionRequest(assistantRequest: AssistantTalkStartRequest?): Boolean {
-    val alreadyPending = talkPermissionRequest != null
-    talkPermissionRequest = TalkPermissionRequest(assistantRequest)
-    return !alreadyPending
+  /** The open prompt keeps the conversation it was requested for; only that conversation may start Talk. */
+  internal fun beginTalkPermissionRequest(
+    assistantRequest: AssistantTalkStartRequest?,
+    target: SelectedTalkTarget,
+  ): Boolean {
+    val pending = talkPermissionRequest
+    talkPermissionRequest = TalkPermissionRequest(assistantRequest, pending?.target ?: target)
+    return pending == null
   }
 
   internal fun takeTalkPermissionRequest(): TalkPermissionRequest? {
     val taken = talkPermissionRequest ?: return null
     talkPermissionRequest = null
     val promptMillis = SystemClock.elapsedRealtime() - taken.promptedAt
-    return TalkPermissionRequest(taken.assistantRequest?.let { AssistantTalkStartRequest(it.deadline + promptMillis, it.epoch) }, taken.promptedAt)
+    return TalkPermissionRequest(
+      taken.assistantRequest?.let { AssistantTalkStartRequest(it.deadline + promptMillis, it.epoch) },
+      taken.target,
+      taken.promptedAt,
+    )
   }
 
   internal fun assistantTalkStartRefusal(request: AssistantTalkStartRequest): AssistantTalkStartRefusal? =
@@ -714,6 +724,14 @@ class MainViewModel internal constructor(
   val onboardingCompleted: StateFlow<Boolean> = prefs.onboardingCompleted
   val installedAppsSharingEnabled: StateFlow<Boolean> = prefs.installedAppsSharingEnabled
   val accessibilityControlEnabled: StateFlow<Boolean> = prefs.accessibilityControlEnabled
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = prefs.talkChimeEnabled(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = prefs.setTalkChimeEnabled(cue, enabled)
+
   val speakerEnabled: StateFlow<Boolean> = prefs.speakerEnabled
   val assistantStartsTalk: StateFlow<Boolean> = prefs.assistantStartsTalk
   val preferredAudioInputDevice: StateFlow<String?> = prefs.preferredAudioInputDevice
@@ -772,6 +790,8 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
+  val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
   val chatThinkingLevel: StateFlow<String> = runtimeState(initial = "off") { it.chat.thinkingLevel }
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =
@@ -1003,6 +1023,7 @@ class MainViewModel internal constructor(
             token = config.token,
             bootstrapToken = config.bootstrapToken,
             password = config.password,
+            setupTlsFingerprint = config.tlsFingerprintSha256,
           )
         }
         prefs.gatewayRegistry.upsert(
@@ -1098,8 +1119,8 @@ class MainViewModel internal constructor(
       }
       val pending = AssistantTalkStartRequest(SystemClock.elapsedRealtime() + talkStartWindowMillis.coerceAtMost(assistantTalkStartWindowMillis), assistantTalkStartEpoch)
       pendingAssistantTalkStartMutable.value = pending
-      if (talkPermissionRequest?.assistantRequest != null) {
-        talkPermissionRequest = TalkPermissionRequest(pending)
+      talkPermissionRequest?.takeIf { it.assistantRequest != null }?.let { open ->
+        talkPermissionRequest = TalkPermissionRequest(pending, open.target)
       }
       return
     }
@@ -1350,11 +1371,14 @@ class MainViewModel internal constructor(
     pendingTalkSetupMessageMutable.update { if (it === message) null else it }
   }
 
+  internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
+
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)
 
-  internal fun ensureTalkStarted() {
+  /** [expectedTarget] is the conversation a microphone prompt was opened for; Talk starts only while it is still selected. */
+  internal fun ensureTalkStarted(expectedTarget: SelectedTalkTarget? = null) {
     val runtime = ensureRuntime()
     if (runtime.voiceCaptureMode.value == VoiceCaptureMode.TalkMode) return
     if (!runtime.gatewayConnectionDisplay.value.isConnected) {
@@ -1362,13 +1386,13 @@ class MainViewModel internal constructor(
       return
     }
     pendingTalkSetupMessageMutable.value = null
-    runtime.setTalkModeEnabled(true)
+    if (expectedTarget == null) runtime.setTalkModeEnabled(true) else runtime.startTalkAfterPermission(expectedTarget)
   }
 
   internal suspend fun requestRecordAudioPermission(): Boolean {
     val requester = permissionRequester ?: return false
     return runCatchingCancellable {
-      requester.requestIfMissing(listOf(Manifest.permission.RECORD_AUDIO))[Manifest.permission.RECORD_AUDIO] == true
+      requester.requestRecordAudioFromComposer()
     }.getOrDefault(false)
   }
 

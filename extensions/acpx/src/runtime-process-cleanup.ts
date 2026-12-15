@@ -1,4 +1,3 @@
-/** Capture OpenClaw wrapper cleanup ownership before a backend close can yield. */
 import { renderAgentCommand, type AcpxAgentCommand } from "./command-line.js";
 import { readAcpxProcessLeaseIdentity, type AcpxProcessLeaseStore } from "./process-lease.js";
 import {
@@ -16,7 +15,6 @@ export async function prepareAcpxProcessCleanup(params: {
   leaseStore?: AcpxProcessLeaseStore;
 }): Promise<() => Promise<void>> {
   const { leaseStore, gatewayInstanceId, wrapperRoot } = params;
-  // Upstream close may clear the record's PID or replace its command metadata.
   const rootPid = params.record?.pid;
   const rootCommand = params.command ? renderAgentCommand(params.command) : undefined;
   const identity = readAcpxProcessLeaseIdentity(params.command);
@@ -24,8 +22,6 @@ export async function prepareAcpxProcessCleanup(params: {
   const expectedGatewayInstanceId =
     params.record?.openclawGatewayInstanceId ?? identity?.gatewayInstanceId;
   const sessionKeys = [params.sessionKey, params.record?.name ?? ""];
-  // A PID can disambiguate a stale saved lease ID. Without one, only the exact
-  // saved lease is evidence of ownership; the newest logical lease may be a reset successor.
   const openLeases =
     rootPid && gatewayInstanceId && leaseStore ? await leaseStore.listOpen(gatewayInstanceId) : [];
   const selectedLease = rootPid

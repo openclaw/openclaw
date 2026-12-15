@@ -9,7 +9,6 @@ export type SessionTranscriptTerminalModel = {
   model: string;
 };
 
-/** Retain transcript facts independently of the current row's selected model and run. */
 export function readSessionTranscriptTerminalModel(
   event: unknown,
 ): SessionTranscriptTerminalModel | null {

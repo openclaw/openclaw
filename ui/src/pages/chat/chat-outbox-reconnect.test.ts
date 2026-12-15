@@ -5,11 +5,17 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import {
+  flushChatQueueForEvent,
+  resumeStoredChatOutboxes,
+  retryQueuedChatMessage,
+} from "./chat-send-actions.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
@@ -61,6 +67,52 @@ it("holds unbound attempted sends until review has a conversation identity", asy
   });
   await waitForFast(() => expect(host.chatQueue).toEqual([]));
 });
+
+it.each(["idle", "active"] as const)(
+  "retries only the selected stopped message once the session is idle (initially %s)",
+  async (initialState) => {
+    const history = idleChatHistory();
+    const host = makeChatHost({
+      chatRunId: initialState === "active" ? "ongoing-run" : null,
+      chatQueue: [
+        queued("sibling", "Leave this parked", 1, "waiting-idle"),
+        queued("target", "Retry this prompt", 2, "held"),
+      ],
+      requestHandlers: {
+        "sessions.abort": { status: "aborted" },
+        "chat.history": (): typeof history =>
+          host.chatRunId
+            ? {
+                ...history,
+                sessionInfo: { ...history.sessionInfo, hasActiveRun: true, status: "running" },
+              }
+            : history,
+        "chat.send": ack("ok"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    onTestFinished(() => setChatQueuePaused(host, false));
+
+    await handleAbortChat(host, { scope: "session" });
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["sibling", "target"]));
+    await retryQueuedChatMessage(host, "target", { canDispatch: () => true });
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(host.chatQueue.find((row) => row.id === "target")?.sendState).toBe("held");
+    await retryQueuedChatMessage(host, "target");
+    if (initialState === "active") {
+      expect(requestCalls(host.request, "chat.send")).toEqual([]);
+      host.chatRunId = null;
+      await flushChatQueueForEvent(host);
+    }
+
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      { message: "Retry this prompt" },
+    ]);
+    expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([{ id: "sibling" }]);
+    expect(parkedChatQueueRows(host)?.has("sibling")).toBe(true);
+  },
+);
 
 it("replays attempted durable and memory-only sends FIFO with their original keys", async () => {
   const attempted = (id: string, createdAt: number, text = `Attempted ${id}`): ChatQueueItem => ({

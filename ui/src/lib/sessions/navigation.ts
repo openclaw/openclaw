@@ -39,6 +39,10 @@ type SessionNavigationInput = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
+  projectRows?: (
+    rows: readonly GatewaySessionRow[],
+    options: VisibleSessionRowOptions,
+  ) => GatewaySessionRow[];
 };
 
 export type SessionScopeHost = {
@@ -200,7 +204,7 @@ export function filterVisibleSessionRows(
     ) {
       return true;
     }
-    return sessionMatchesVisibleSessionScope(row, options) && !isSubagentSessionKey(row.key);
+    return !isSubagentSessionKey(row.key) && sessionMatchesVisibleSessionScope(row, options);
   });
 }
 
@@ -210,12 +214,9 @@ function compareSessionRowsByTimestamp(
   timestamp: (row: GatewaySessionRow) => number,
 ): number {
   const timeDiff = timestamp(b) - timestamp(a);
-  // Stable key tie-break mirrors the gateway comparator (session-list-order.ts)
-  // so tied rows don't swap when the canonical refresh replaces an event merge.
   return timeDiff !== 0 ? timeDiff : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-/** Gateway list order: metadata writes (rename, pin, settings) also advance updatedAt. */
 export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySessionRow): number {
   const pinnedStateDiff = Number(b.pinned === true) - Number(a.pinned === true);
   if (pinnedStateDiff !== 0) {
@@ -228,11 +229,6 @@ export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySe
   return compareSessionRowsByTimestamp(a, b, (row) => row.updatedAt ?? 0);
 }
 
-/**
- * Sidebar "Last updated": conversation activity (messages and run results), falling back to
- * updatedAt for sessions recorded before the activity clocks existed. Personal pins have
- * their own saved order; shared stored pin metadata must not prioritize ordinary rows.
- */
 export function compareSessionRowsByActivity(a: GatewaySessionRow, b: GatewaySessionRow): number {
   return compareSessionRowsByTimestamp(a, b, sessionActivityTimestamp);
 }
@@ -257,8 +253,6 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     (input.activeSession && matchesCurrentSession(input.activeSession)
       ? input.activeSession
       : undefined);
-  // Catalog sessions select their own sidebar rows; synthesizing a session row
-  // here would surface the raw catalog key as a phantom chat entry.
   const activeSession =
     currentSessionKey &&
     currentSessionKey.toLowerCase() !== "unknown" &&
@@ -267,13 +261,12 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
           ...(selectedSession ?? {
             kind: "direct",
             updatedAt: null,
-            // A route-only dashboard row has no title facts yet. Do not paint a made-up name.
             titlePending: isDashboardSessionKey(currentSessionKey),
           }),
           key: currentSessionKey,
         }
       : undefined;
-  const sortedSessions = filterVisibleSessionRows(input.result?.sessions ?? [], {
+  const visibilityOptions: VisibleSessionRowOptions = {
     currentSessionKey: currentSessionKey || undefined,
     agentId: selectedAgentId,
     defaultAgentId,
@@ -281,10 +274,18 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     showCron: input.showCron,
     showSystem: input.showSystem,
     archivedFilter: input.archivedFilter,
-  }).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
-  // The sidebar is the session list, not a recent-session preview. Keep every
-  // active row in its sorted slot so selecting a session never reshuffles or
-  // hides another one behind a separate route.
+  };
+  if (
+    selectedSession?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
+  ) {
+    visibilityOptions.currentSessionKey = undefined;
+  }
+  const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
+    input.result?.sessions ?? [],
+    visibilityOptions,
+  ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   let visibleSessions = sortedSessions;
   let activeRow = visibleSessions.find(matchesCurrentSession);
   if (
@@ -293,7 +294,6 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     activeSession.isDock !== true &&
     input.archivedFilter !== "archived"
   ) {
-    // Deep-linked and archived sessions still need a visible selected row.
     activeRow = activeSession;
     visibleSessions = [activeRow, ...visibleSessions];
   }

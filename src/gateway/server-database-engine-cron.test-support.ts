@@ -29,7 +29,6 @@ export async function expectStoredCronOneShotComplete(
   expect(state.queuedAtMs).toBeUndefined();
 }
 
-/** Only complete startup records can prove cumulative pool reuse across Gateway boots. */
 function readPostgresBridgeStartupHistory(logs: string) {
   return [
     ...stripVTControlCharacters(logs).matchAll(/worker startup state: (\{[^\r\n]*\})\r?\n/gu),
@@ -56,7 +55,6 @@ export async function observePostgresPoolReuse(gateway: GatewayClient, readLogs:
       expect(readBridgeStarts()).toEqual([bridge]);
     },
     async expectAfterRestart(restarted: GatewayClient) {
-      // Live count alone would also pass if all four services had been replaced.
       await expect.poll(readBridgeStarts).toEqual([bridge, bridge]);
       await expect(restarted.request("diagnostics.lanes", {})).resolves.toMatchObject(census);
     },
@@ -89,7 +87,6 @@ export async function startHeldCronRetryProvider(resources: AsyncDisposableStack
         });
         accepted.resolve();
       } else if (requests.length === 2) {
-        // Hold retry completion until the replacement client's event observer is ready.
         retryResponse.resolve(complete);
       } else {
         complete();

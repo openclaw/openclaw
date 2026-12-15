@@ -5,7 +5,6 @@ import {
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 
-/** Runs core classifier fixtures with the provider generation prepared by agent runs. */
 export function withPreparedFailoverProviders<T>(providerIds: string[], run: () => T): T {
   const pluginRegistry = createEmptyPluginRegistry();
   for (const id of providerIds) {

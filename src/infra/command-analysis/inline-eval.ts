@@ -27,6 +27,10 @@ type InterpreterFlagSpec = {
   joinedFlagDenyExact?: ReadonlySet<string>;
   joinedFlagDenyPrefixes?: readonly string[];
   prefixFlags?: readonly PrefixFlagSpec[];
+  valueFlags?: readonly {
+    flag: string;
+    matches: (value: string) => boolean;
+  }[];
   shortClusterFlags?: readonly ShortClusterFlagSpec[];
   scanPastDoubleDash?: boolean;
 };
@@ -68,8 +72,6 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
   {
     names: ["awk", "gawk", "mawk", "nawk"],
     exactFlags: new Set(["-e", "--source"]),
-    // gawk before 4.0 accepted "--s" for "--source"; modern releases reject it
-    // as ambiguous with "--sandbox", so the older executable case sets the floor.
     abbreviatedFlags: [{ full: "--source", min: "--s" }],
   },
   {
@@ -209,11 +211,17 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     scanPastDoubleDash: true,
   },
   {
+    names: ["git"],
+    exactFlags: new Set(["--upload-pack", "--receive-pack", "--exec"]),
+    valueFlags: [
+      { flag: "-c", matches: (value) => isGitCommandConfig(value, false) },
+      { flag: "--config-env", matches: (value) => isGitCommandConfig(value, true) },
+    ],
+  },
+  {
     names: ["make", "gmake"],
     exactFlags: new Set(["-f", "--file", "--makefile", "--eval"]),
     rawExactFlags: new Set(["-E"]),
-    // GNU make keeps "--e" ambiguous with "--environment-overrides";
-    // "--ev" is the shortest unique spelling of "--eval".
     abbreviatedFlags: [{ full: "--eval", min: "--ev" }],
     prefixFlags: [{ label: "-f", prefix: "-f" }],
   },
@@ -281,8 +289,6 @@ const INTERPRETER_ALLOWLIST_NAMES = new Set(
 
 function interpreterNameVariants(value: string): readonly string[] {
   const stripped = value.replace(VERSION_SUFFIX_PATTERN, "");
-  // Do not synthesize one-letter interpreter names: commands like r2 can use
-  // their own eval flags and must not be mistaken for R inline execution.
   return stripped === value || stripped.length < 2 ? [value] : [value, stripped];
 }
 
@@ -297,6 +303,38 @@ function createInlineEvalHit(
     flag,
     argv,
   };
+}
+
+function isGitCommandConfig(value: string, fromEnv: boolean): boolean {
+  const separator = value.indexOf("=");
+  if (separator < 0) {
+    return false;
+  }
+  const key = normalizeLowercaseStringOrEmpty(value.slice(0, separator));
+  return (
+    /^core\.(?:pager|sshcommand|editor|fsmonitor|hookspath)$/.test(key) ||
+    (key.startsWith("alias.") && key.length > 6 && (fromEnv || value[separator + 1] === "!"))
+  );
+}
+
+function matchValueFlag(
+  spec: InterpreterFlagSpec,
+  token: string,
+  nextToken: string | undefined,
+): string | null {
+  for (const { flag, matches } of spec.valueFlags ?? []) {
+    const prefix = flag.startsWith("--") ? `${flag}=` : flag;
+    const value =
+      token === flag
+        ? nextToken
+        : token.startsWith(prefix)
+          ? token.slice(prefix.length)
+          : undefined;
+    if (value !== undefined && matches(value)) {
+      return flag;
+    }
+  }
+  return null;
 }
 
 function matchAbbreviatedFlag(spec: InterpreterFlagSpec, lower: string): string | null {
@@ -416,6 +454,7 @@ export function detectInterpreterInlineEvalArgv(
       }
       const lower = normalizeLowercaseStringOrEmpty(token);
       const flag =
+        matchValueFlag(spec, token, argv[idx + 1]) ||
         matchAbbreviatedFlag(spec, lower) ||
         (spec.exactFlags.has(lower) ? lower : null) ||
         matchJoinedExactFlag(spec, token, lower) ||
@@ -436,7 +475,6 @@ export function detectInterpreterInlineEvalArgv(
     return null;
   }
 
-  // These tools can execute user-provided programs once the first non-option token is reached.
   for (let idx = 1; idx < argv.length; idx += 1) {
     const token = argv[idx]?.trim();
     if (!token) {

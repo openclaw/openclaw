@@ -119,7 +119,6 @@ it("scrubs every worker identity and workspace before capturing an enrolled leas
   const scrubScript = at("crabbox-workdir/.crabbox/scripts/scrub.sh");
   const tmp = at("tmp");
   const fixedTmp = at("fixed-tmp");
-  // Map the owned Linux /tmp root into the fixture without scanning host temporary files.
   const scrubInput = String(scrub?.options.input).replace('"/tmp"', JSON.stringify(fixedTmp));
   const retained = [
     ".npm/cached-package",
@@ -341,14 +340,12 @@ it.each([
       ...(["azure", "daytona"].includes(backend) ? ["--no-reboot=false"] : []),
       ...(backend === "machine0" ? ["--strategy", "image"] : []),
     ]);
-    // Native capture gets Crabbox's 45m plus command overhead and separate source recovery.
     expect(create?.options.timeoutMs).toBe(48 * 60_000 + sourceLifecycleMs);
     const scrub = calls.find(({ options }) =>
       options.input?.toString().includes("CRABBOX_SCRUB_NODE_SCRIPT"),
     );
     expect(scrub?.options.timeoutMs).toBe(180_000);
     const teardownCalls = calls.slice(calls.indexOf(scrub!));
-    // Include stop after capture: the caller must not time out while either still owns the lease.
     expect(provider.resolveDestroyTimeoutMs?.(profile)).toBeGreaterThanOrEqual(
       teardownCalls.reduce((total, call) => total + call.options.timeoutMs, 0),
     );
@@ -425,7 +422,6 @@ it("verifies an unverified pending image before falling back to cold", async () 
       : undefined,
   );
   await s.capture();
-  // Older captures can retain a pending projection; verify that stored state on reuse.
   updateWarmImage({ state: "pending" });
   s.calls.length = 0;
 

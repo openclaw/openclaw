@@ -496,8 +496,6 @@ describe("session accessor seam", () => {
         source === "default store"
           ? path.join(stateDir, "agents", "main", "sessions", "sessions.json")
           : storePath;
-      // Both implicit default lookup and an empty mirror must resolve persisted
-      // ownership and recheck it after the append predicate.
       const scope = {
         agentId: "main",
         ...(source === "default store"
@@ -541,7 +539,6 @@ describe("session accessor seam", () => {
   );
 
   it("keeps sessionStore-mirrored transcript turns on the legacy append path (#119221)", async () => {
-    // Deliberately seed only the memory mirror: no persisted row can pass the guarded append.
     const sessionStore = {} as Record<string, import("./types.js").SessionEntry>;
     const scope = {
       agentId: "main",
@@ -647,7 +644,6 @@ describe("session accessor seam", () => {
     }
     await replaceEntry(scope, concurrentEntry);
 
-    // Initialization guards session identity; it must retain concurrent metadata.
     const committed = await commitInitialization({
       activeSessionKey: sessionKey,
       agentId: "main",
@@ -1147,7 +1143,6 @@ describe("session accessor seam", () => {
             promptedAt: 20,
           }),
         ).toBe("inserted");
-        // The detached snapshot stays old; participant history has its own writer.
         expect(snapshot.entry).toMatchObject(expectedParticipants);
         return {
           replacements: entries.map(({ entry, sessionKey }) => ({

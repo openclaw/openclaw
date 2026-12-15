@@ -198,7 +198,7 @@ it.each(["pending", "resolved"] as const)(
   },
 );
 
-it("keeps the accepted steer and live tail visible while pane refresh is pending", () => {
+it("keeps the accepted steer and live tail visible while pane refresh is pending", async () => {
   const history = createDeferred<ChatHistoryResult>();
   const request = vi.fn(() => history.promise);
   const client = { request } as unknown as GatewayBrowserClient;
@@ -249,11 +249,11 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
     ),
   );
   const liveExpected = ["Start.", "Steer.", "Saved. Working."];
+  expect(renderedText(state)).toEqual(liveExpected);
+  pane.render();
+  const read = pane.chatProps!.onRefresh();
 
   try {
-    expect(renderedText(state)).toEqual(liveExpected);
-    pane.render();
-    pane.chatProps!.onRefresh();
     expect(renderedText(state)).toEqual(liveExpected);
     expect([...state.toolStreamById.values()]).toMatchObject([
       {
@@ -264,6 +264,7 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   } finally {
     state.connected = false;
     history.resolve({ messages: [] });
+    await read;
   }
 });
 
@@ -412,21 +413,148 @@ it.each(["strictly older", "joined", "empty", "overlapping"])(
   },
 );
 
-it("keeps a retry outcome when a tail refresh retires an earlier-history action", async () => {
+it.each(["boundary", "empty", "overlap"])(
+  "continues pagination while recent history is pending (%s)",
+  async (kind) => {
+    const first = createDeferred<ChatHistoryResult>();
+    const refresh = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = historyPane(
+      first.promise,
+      refresh.promise,
+      historyPage([1, 2], { sessionId: "current", totalMessages: 6 }),
+    );
+    const edge = { ...nativeHistoryMessage(3), __openclaw: { id: "edge", seq: 3 } };
+    state.currentSessionId = "current";
+    state.chatMessages = [edge, nativeHistoryMessage(4)];
+    state.chatHistoryPagination =
+      kind === "boundary"
+        ? { hasMore: true, needsBoundary: true, totalMessages: 6 }
+        : pagination(6, 2);
+    const older = pane.loadOlderMessages();
+    const tail = loadChatHistory(state, { deferBranches: true });
+    pane.evaluateHistoryEdge();
+    first.resolve({
+      sessionId: "current",
+      messages: kind === "empty" ? [] : [edge],
+      ...pagination(6, 4),
+    });
+    await older;
+    expect(state.chatLoading).toBe(true);
+    const loaded = state.chatMessages.map(nativeHistorySeq);
+    refresh.resolve({
+      sessionId: "current",
+      messages: [edge, nativeHistoryMessage(4), nativeHistoryMessage(5)],
+      ...pagination(7, 3),
+    });
+    await tail;
+    expect(loaded).toEqual([1, 2, 3, 4]);
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5]);
+    expect(pane.history.olderError).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expectOlderRequest(request, state.sessionKey, 4);
+  },
+);
+
+it.each(["older", "tail"])(
+  "keeps the requested page when the %s read finishes first",
+  async (first) => {
+    const held = createDeferred<ChatHistoryResult>();
+    const refresh = createDeferred<unknown>();
+    const { pane, state, request } = historyPane(held.promise, refresh.promise);
+    applyChatCacheSnapshot(state, {
+      sessionId: "current",
+      messages: state.chatMessages,
+      pagination: state.chatHistoryPagination,
+      deltaCursor: "recent",
+    });
+    const older = pane.loadOlderMessages();
+    const tail = loadChatHistory(state, { deferBranches: true });
+    pane.evaluateHistoryEdge();
+    const finishOlder = () => held.resolve(historyPage([1, 2], { sessionId: "current" }));
+    const finishTail = () =>
+      refresh.resolve({
+        kind: "delta",
+        deltaCursor: "latest",
+        messages: [{ message: nativeHistoryMessage(5), messageId: "m5", messageSeq: 5 }],
+        sessionInfo: { key: state.sessionKey, kind: "direct", sessionId: "current" },
+      });
+    if (first === "tail") {
+      finishTail();
+      await tail;
+      finishOlder();
+    } else {
+      finishOlder();
+      await older;
+      finishTail();
+    }
+    await Promise.all([older, tail]);
+    expect(pane.history.olderError).toBeNull();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5]);
+    expect(request).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("discards an older page after resetting the same conversation", async () => {
   const held = createDeferred<ChatHistoryResult>();
-  const { pane, state } = historyPane(
+  const { pane, state } = historyPane(held.promise);
+  const loading = pane.loadOlderMessages();
+  resetChatHistoryProjection(state);
+  held.resolve(historyPage());
+  await loading;
+  expect(state.chatMessages).toEqual([]);
+  expect(pane.hasOlderMessages()).toBe(false);
+});
+
+it.each([false, true])("keeps the pending page across a full refresh (more=%s)", async (more) => {
+  const held = createDeferred<ChatHistoryResult>();
+  const { pane, state, request } = historyPane(
     held.promise,
-    historyPage([3, 4], { sessionId: "current", ...pagination(4, 2) }),
+    historyPage([3, 4, 5], { sessionId: "current", ...pagination(5, 3) }),
   );
+  state.currentSessionId = "current";
   const older = pane.loadOlderMessages();
-  const tail = loadChatHistory(state);
+  const tail = loadChatHistory(state, { deferBranches: true });
   pane.evaluateHistoryEdge();
   await tail;
-  held.resolve(historyPage());
+  expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older-2", totalMessages: 5 });
+  held.resolve(
+    historyPage(more ? [2] : [1, 2], {
+      sessionId: "current",
+      ...pagination(4, more ? 3 : undefined),
+    }),
+  );
   await older;
-  expect(pane.history.olderError?.message).toContain("refreshed");
-  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+  expect(pane.history.olderError).toBeNull();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual(more ? [2, 3, 4, 5] : [1, 2, 3, 4, 5]);
+  expect(state.chatHistoryPagination).toEqual(
+    more ? { ...pagination(5, 4), olderCursor: "older-3" } : pagination(5),
+  );
+  expect(request).toHaveBeenCalledTimes(more ? 3 : 2);
 });
+
+it.each([false, true])(
+  "releases a pending page as soon as the window changes (reset=%s)",
+  async (reset) => {
+    const held = createDeferred<ChatHistoryResult>();
+    const { pane, state, request } = historyPane(
+      held.promise,
+      historyPage([7, 8], { sessionId: "current", ...pagination(8, 2), windowReset: reset }),
+      historyPage([5, 6], { sessionId: "current", totalMessages: 8 }),
+    );
+    state.currentSessionId = "current";
+    const older = pane.loadOlderMessages();
+    const signal = request.mock.calls[0]?.[2].signal;
+    await loadChatHistory(state, { deferBranches: true });
+    pane.evaluateHistoryEdge();
+    expect(signal.aborted).toBe(true);
+    expect(pane.history.loadingOlder).toBe(false);
+    await pane.loadOlderMessages();
+    held.resolve(historyPage([1, 2], { sessionId: "current" }));
+    await older;
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([5, 6, 7, 8]);
+    expect(pane.history.olderError).toBeNull();
+  },
+);
 
 it.each(["resolved", "rejected"])(
   "does not apply a %s older read to a replacement session",
@@ -492,8 +620,6 @@ it("starts exactly one load per upward reader intent on a short page", () => {
   pane.transcriptScrollTop = 300;
   scroll(200);
   expect(load).toHaveBeenCalledExactlyOnceWith(true);
-  // The whole page sits inside the prefetch edge. Offsets keep publishing (layout corrections,
-  // the prepend anchor, a commit) without new reader input; none of them is another intent.
   const maintenance = vi.spyOn(pane.transcript, "isMaintenanceScroll", "get");
   maintenance.mockReturnValue(true);
   for (const top of [260, 180, 220]) {
@@ -554,7 +680,6 @@ it.each([
       const initial = new Event("scroll");
       Object.defineProperty(initial, "target", { value: thread });
       pane.handleTranscriptScroll(initial);
-      // End placement can move the root without delivering another native scroll.
       thread.scrollTop = 5500;
     }
     if (readerInput) {
@@ -595,43 +720,73 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   });
   const scroll = scrollTo(pane, thread);
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
-  // The native smooth scroll skips the prefetch band between two frames.
   scroll(1_250);
   expect(request).not.toHaveBeenCalled();
-  // A held row correction writes the rest of the way to the top.
   vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
   scroll(0);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
 });
 
-it.each([false, true])("joins an in-flight prefetch (tail refreshed=%s)", async (refresh) => {
-  const held = createDeferred<unknown>();
-  const pages = stagedPagesRequest({
-    4: () => held.promise,
-    5: () => historyPage([1, 2], { totalMessages: 9, sessionId: "current" }),
+it("reuses a staged page after an incremental refresh", async () => {
+  const request = stagedPagesRequest({
+    4: () => historyPage([1, 2, 3, 4], { totalMessages: 8, sessionId: "current" }),
   });
-  const request = vi.fn((method, params: { cursor?: string }) =>
-    params.cursor === undefined
-      ? Promise.resolve(historyPage([7, 8, 9], { sessionId: "current", ...pagination(9, 5) }))
-      : pages(method, params),
-  );
   const { pane, state } = createStagedPrefetchPane(request);
+  applyChatCacheSnapshot(state, {
+    sessionId: "current",
+    messages: state.chatMessages,
+    pagination: state.chatHistoryPagination,
+    deltaCursor: "recent",
+  });
+  request.mockResolvedValueOnce(historyPage([5, 6], { sessionId: "current", ...pagination(8, 4) }));
   await pane.loadOlderMessages();
-  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  const joined = pane.loadOlderMessages();
-  if (refresh) {
-    await loadChatHistory(state);
-  }
-  held.resolve(historyPage([3, 4], { totalMessages: 8 }));
-  await expect(joined).resolves.toBe(true);
-  expect(request.mock.calls.filter(([, params]) => params.cursor === "older-4")).toHaveLength(1);
-  expect(state.chatMessages.map(nativeHistorySeq)).toEqual(
-    refresh ? [1, 2, 7, 8, 9] : [3, 4, 5, 6, 7, 8],
-  );
-  if (refresh) {
-    expectOlderRequest(request, state.sessionKey, 5);
-  }
+  await vi.waitFor(() => expect(pane.stagedOlder.page).not.toBeNull());
+  request.mockResolvedValueOnce({
+    kind: "delta",
+    deltaCursor: "latest",
+    messages: [],
+    sessionInfo: { key: state.sessionKey, kind: "direct", sessionId: "current" },
+  });
+  const tail = loadChatHistory(state, { deferBranches: true });
+  pane.evaluateHistoryEdge();
+  await tail;
+  await pane.loadOlderMessages();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect(request).toHaveBeenCalledTimes(3);
 });
+
+it.each([false, true])(
+  "joins a prefetch only in its original window (replaced=%s)",
+  async (refresh) => {
+    const held = createDeferred<unknown>();
+    const pages = stagedPagesRequest({
+      4: () => held.promise,
+      5: () => historyPage([1, 2], { totalMessages: 9, sessionId: "current" }),
+    });
+    const request = vi.fn((method, params: { cursor?: string }) =>
+      params.cursor === undefined
+        ? Promise.resolve(historyPage([7, 8, 9], { sessionId: "current", ...pagination(9, 5) }))
+        : pages(method, params),
+    );
+    const { pane, state } = createStagedPrefetchPane(request);
+    await pane.loadOlderMessages();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    const joined = pane.loadOlderMessages();
+    if (refresh) {
+      await loadChatHistory(state);
+      await expect(pane.loadOlderMessages()).resolves.toBe(true);
+    }
+    held.resolve(historyPage([3, 4], { totalMessages: 8 }));
+    await expect(joined).resolves.toBe(!refresh);
+    expect(request.mock.calls.filter(([, params]) => params.cursor === "older-4")).toHaveLength(1);
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual(
+      refresh ? [1, 2, 7, 8, 9] : [3, 4, 5, 6, 7, 8],
+    );
+    if (refresh) {
+      expectOlderRequest(request, state.sessionKey, 5);
+    }
+  },
+);
 
 it.each([
   { change: "cursor moves", offset: 5, total: 9, seqs: [31, 32], reset: false },
@@ -846,9 +1001,7 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   await pane.loadOlderMessages();
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
   expect(pane.historyAutoLoadBlocked).toBe(true);
-  expect(pane.history.olderError?.message).toBe(
-    "History refreshed before this page loaded. Try again.",
-  );
+  expect(pane.history.olderError?.message).toBe("Loading earlier messages was interrupted.");
   await loadChatHistory(state);
 
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
@@ -862,45 +1015,60 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
 });
 
 it.each([
-  { empty: false, exhausted: false },
-  { empty: false, exhausted: true },
-  { empty: true, exhausted: false },
-  { empty: true, exhausted: true },
+  { name: "visible tail", empty: false },
+  { name: "visible tail, exhausted", empty: false, exhausted: true },
+  { name: "empty tail", empty: true },
+  { name: "empty tail, exhausted", empty: true, exhausted: true },
+  { name: "raw gap", empty: true, replacement: { totalMessages: 10 } },
+  { name: "smaller source", empty: true, replacement: { totalMessages: 4 } },
+  { name: "source reset", empty: true, replacement: { totalMessages: 6, windowReset: true } },
+  { name: "full visible tail", empty: false, full: true },
+  { name: "full empty tail", empty: true, full: true },
 ])(
-  "keeps hidden traversal across a tail refresh (empty=$empty, exhausted=$exhausted)",
-  async ({ empty, exhausted }) => {
+  "reconciles hidden traversal after refresh: $name",
+  async ({ empty, exhausted, replacement, full }) => {
     const messages = empty ? [] : [nativeHistoryMessage(5), nativeHistoryMessage(6)];
-    const tail = {
-      messages,
-      sessionId: "current",
-      hasMore: true,
-      olderCursor: "older-A",
-      nextOffset: 2,
-      totalMessages: 6,
-    };
+    const tail = { messages, sessionId: "current", totalMessages: 6 };
+    const opening = { ...tail, hasMore: true, olderCursor: "older-A", nextOffset: 2 };
     const { pane, state } = historyPane(
-      tail,
+      opening,
       { messages: [], sessionId: "current", ...(exhausted ? {} : { olderCursor: "older-B" }) },
-      tail,
+      full ? { ...tail, hasMore: false } : { ...opening, ...replacement },
     );
     await loadChatHistory(state, { deferBranches: true });
     const held = state.chatMessages;
     await pane.loadOlderMessages(false);
     const accepted = state.chatHistoryPagination;
-    expect(accepted).toEqual(
-      exhausted
-        ? { hasMore: false, totalMessages: 6 }
-        : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
-    );
+    if (!replacement && !full) {
+      expect(accepted).toEqual(
+        exhausted
+          ? { hasMore: false, totalMessages: 6 }
+          : { hasMore: true, olderCursor: "older-B", totalMessages: 6 },
+      );
+    }
 
     await loadChatHistory(state, { deferBranches: true });
 
-    expect(state.chatMessages).toEqual(held);
-    expect(state.chatHistoryPagination).toEqual(accepted);
-    expect(
-      readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey: state.sessionKey })
-        ?.pagination,
-    ).toEqual(accepted);
+    if (full) {
+      expect(state.chatMessages).toEqual(messages);
+      expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 6 });
+    } else if (replacement) {
+      expect(state.chatMessages).toEqual([]);
+      expect(state.chatHistoryPagination).toEqual({
+        hasMore: true,
+        olderCursor: "older-A",
+        nextOffset: 2,
+        totalMessages: replacement.totalMessages,
+      });
+    } else {
+      expect(state.chatMessages).toEqual(held);
+      expect(state.chatHistoryPagination).toEqual(accepted);
+      expect(
+        readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })?.pagination,
+      ).toEqual(accepted);
+    }
   },
 );
 
@@ -914,61 +1082,6 @@ it.each([false, true])("silently stops unanchored history (trimmed=%s)", async (
   expect(request).not.toHaveBeenCalled();
   expect(pane.history.olderError).toBeNull();
   expect(pane.hasOlderMessages()).toBe(false);
-});
-
-it.each([
-  { name: "raw gap", totalMessages: 10 },
-  { name: "smaller source", totalMessages: 4 },
-  { name: "source reset", totalMessages: 6, windowReset: true },
-])("replaces all-hidden traversal after $name", async ({ name: _name, ...replacement }) => {
-  const tail = {
-    messages: [],
-    sessionId: "current",
-    hasMore: true,
-    olderCursor: "older-A",
-    nextOffset: 2,
-    totalMessages: 6,
-  };
-  const { pane, state } = historyPane(
-    tail,
-    { messages: [], sessionId: "current", olderCursor: "older-B" },
-    { ...tail, ...replacement },
-  );
-  await loadChatHistory(state, { deferBranches: true });
-  await pane.loadOlderMessages(false);
-
-  await loadChatHistory(state, { deferBranches: true });
-
-  expect(state.chatMessages).toEqual([]);
-  expect(state.chatHistoryPagination).toEqual({
-    hasMore: true,
-    olderCursor: "older-A",
-    nextOffset: 2,
-    totalMessages: replacement.totalMessages,
-  });
-});
-
-it.each([false, true])("adopts authoritative full exhaustion (empty=%s)", async (empty) => {
-  const messages = empty ? [] : [nativeHistoryMessage(5), nativeHistoryMessage(6)];
-  const { pane, state } = historyPane(
-    {
-      messages,
-      sessionId: "current",
-      hasMore: true,
-      olderCursor: "older-A",
-      nextOffset: 2,
-      totalMessages: 6,
-    },
-    { messages: [], sessionId: "current", olderCursor: "older-B" },
-    { messages, sessionId: "current", hasMore: false, totalMessages: 6 },
-  );
-  await loadChatHistory(state, { deferBranches: true });
-  await pane.loadOlderMessages(false);
-
-  await loadChatHistory(state, { deferBranches: true });
-
-  expect(state.chatMessages).toEqual(messages);
-  expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 6 });
 });
 
 it.each([

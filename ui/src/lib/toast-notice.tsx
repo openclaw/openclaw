@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { ErrorDetails } from "../components/config-error.tsx";
 import { Icon, type IconName } from "../components/solid/icon.tsx";
 import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { formatUiExternalText } from "./format-error.ts";
@@ -23,13 +22,11 @@ const SEVERITY_ICONS = {
   progress: "loaderCircle",
 } as const satisfies Record<ToastSeverity, IconName>;
 
-/** Shared presentation; transient and persistent owners keep their own lifetimes. */
 export function ToastNotice(props: {
   toast: ToastOptions;
   class?: string;
   action?: JSX.Element;
-  detailAction?: JSX.Element;
-  detailLabel?: string;
+  bodyContent?: JSX.Element;
   dismissLabel?: string;
   lane?: ToastLane;
   active?: boolean;
@@ -58,8 +55,6 @@ export function ToastNotice(props: {
     const measure = () => {
       const action = hasAction() ? actionElement : undefined;
       const titleHeight = messageElement.offsetHeight;
-      // Measure the contents, not the card: padding must not feed back into the
-      // decision, and collapsed stack cards borrow the newest card's height.
       setSingleRow(
         titleHeight > 0 &&
           titleHeight <= Number.parseFloat(getComputedStyle(messageElement).lineHeight) + 1 &&
@@ -72,7 +67,6 @@ export function ToastNotice(props: {
     measure();
     return () => observer.disconnect();
   });
-  // Two-sentence copy reads as a title and a muted description, without rewording.
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";
@@ -86,7 +80,6 @@ export function ToastNotice(props: {
     if (typeof value === "string") {
       return copy().title;
     }
-    // Snapshot only on message changes: inserting a fragment consumes its children.
     return value instanceof DocumentFragment ? Array.from(value.childNodes) : value;
   });
   return (
@@ -105,7 +98,7 @@ export function ToastNotice(props: {
             "app-toast--progress": toast().severity === "progress",
             "app-toast--avatar": Boolean(toast().avatar),
             "app-toast--action": Boolean(props.action) || hasAction(),
-            "app-toast--single-row": !copy().description && toast().detail == null && singleRow(),
+            "app-toast--single-row": !copy().description && !props.bodyContent && singleRow(),
           },
         ]}
         data-active={props.active === false ? "false" : "true"}
@@ -141,8 +134,6 @@ export function ToastNotice(props: {
           ) {
             return;
           }
-          // Persistent notices use display: contents on the body; the actual
-          // scrollable surface can be an expanded diagnostic farther inside it.
           for (
             let element: Element | null = event.target;
             element && element !== event.currentTarget;
@@ -238,15 +229,7 @@ export function ToastNotice(props: {
             {copy().description ? (
               <span class="app-toast__description">{formatUiExternalText(copy().description)}</span>
             ) : undefined}
-            <Show when={toast()} keyed>
-              {(options) => (
-                <ErrorDetails
-                  error={options.detail}
-                  action={props.detailAction}
-                  label={props.detailLabel}
-                />
-              )}
-            </Show>
+            {props.bodyContent}
           </div>
           {props.action}
           {!props.action && hasAction() ? (

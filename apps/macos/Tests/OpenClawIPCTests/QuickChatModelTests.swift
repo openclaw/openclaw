@@ -79,7 +79,10 @@ struct QuickChatModelTests {
         #expect(await !(model.send()))
         model.endPresentation()
         await self.prepare(model)
-        if retryInRecent { model.selectSessionOverride(recent) }
+        if retryInRecent {
+            model.text = "Unsent draft in main"
+            model.selectSessionOverride(recent)
+        }
         if sentToRecent != retryInRecent {
             #expect(model.text.isEmpty)
             model.text = "hello"

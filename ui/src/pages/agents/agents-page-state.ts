@@ -54,7 +54,6 @@ export function createAgentsPageState(
   const channelCapability = context.acquireChannels(createChannelCapability);
   const channels = projectOwner(channelCapability, (source) => source.state);
   const navigation = projectOwner(context.navigation, (source) => source.snapshot);
-  // The domain helpers mutate then read their state synchronously; Solid only observes it.
   const observation = observeState<AgentsPageData>({
     get agentsList() {
       return context.agents.state.agentsList;
@@ -157,8 +156,6 @@ export function createAgentsPageState(
   let readAccessKey = "";
   const gateway = new GatewayPageBinding(() => publish(), {
     getGateway: () => context.gateway,
-    // A new source or client owns a new set of drafts. A same-client reconnect
-    // only invalidates in-flight requests below and keeps its drafts visible.
     onIdentityChange: () => resetForSourceChange(),
     invalidateRequests: (change) => {
       if (change.identityChanged) {
@@ -216,8 +213,6 @@ export function createAgentsPageState(
 
   function syncGatewayState() {
     if (state.cron.client !== state.client || state.cron.connected !== state.connected) {
-      // In-flight cron loaders mutate their captured state; same-client
-      // snapshots must retain it or loading never clears in the visible state.
       cron.retire();
       state.cron = {
         ...state.cron,
@@ -240,8 +235,6 @@ export function createAgentsPageState(
 
   function syncSettingsSelection() {
     const selection = context.settingsAgentSelection;
-    // Only the collection can fall back to the shared selection. An explicit route
-    // continues to name the same agent across roster refreshes, even while absent.
     const requested =
       routeDataInitialized && !routeSelectionSuperseded ? routeData?.requestedAgentId : null;
     const selectedId = requested
@@ -370,7 +363,6 @@ export function createAgentsPageState(
   }
 
   function loadActivePanelData() {
-    // A reused page can receive a roster before its next route data commits.
     if (!routeData) {
       return;
     }
@@ -437,7 +429,6 @@ export function createAgentsPageState(
           }
         : null,
       statusReadable: hasScope("tools.github.status", "operator.read"),
-      // This panel only reads the account; Profile → GitHub accounts changes it.
       configurable: false,
       authorizable: false,
       clientRevision: state.requestGeneration,
@@ -551,9 +542,6 @@ export function createAgentsPageState(
         modelCatalogGateway: context.gateway.snapshot,
         ...identity.forAgent(selectedAgentId),
         ...configActions.models,
-        // Availability facts (provider keys added/removed, new models) go
-        // stale in the per-agent cache; opening the picker re-reads them,
-        // mirroring the chat composer's on-open refresh.
         onModelCatalogOpen: () => {
           if (settingsAccess().reads.models) {
             modelCatalog.ensure({ refresh: true });
@@ -580,9 +568,7 @@ export function createAgentsPageState(
         rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
-        readEffective: effectiveTools.read,
-        effectivePreview: effectiveTools.cached,
-        effectiveRequest: effectiveTools.request(),
+        effectiveTools: effectiveTools.read(),
         onRetryCatalog: () => {
           if (state.agentsSelectedId) {
             toolsCatalog.ensure(state.agentsSelectedId);
@@ -597,6 +583,7 @@ export function createAgentsPageState(
         ...configActions.tools,
       },
       pinnedAgentIds: navigation.read().pinnedAgentIds,
+      deletingAgent: selectedAgentId !== null && context.agents.isDeleting(selectedAgentId),
       onDeleteAgent: (agentId: string) => {
         const isSelected = () => active && state.agentsSelectedId === agentId;
         const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
@@ -607,7 +594,6 @@ export function createAgentsPageState(
         void deleteAgent(context, { id: agent.id, name }, isSelected);
       },
       onTogglePinnedAgent: (agentId: string) => togglePinnedAgent(context.navigation, agentId),
-      // Refresh is this page's one way to pick up edits made outside it, config included.
       onRefresh: () => {
         if (canCall("agents.list", "operator.read")) {
           void refreshAgents();
@@ -656,7 +642,6 @@ export function createAgentsPageState(
           cron.onRefresh(false);
         }
       }),
-      // Selection receipts transfer draft custody and retire prior-agent work synchronously.
       selection.subscribe(() => {
         const explicitSelection = selection.intentRevision !== intentRevision;
         intentRevision = selection.intentRevision;
@@ -682,19 +667,16 @@ export function createAgentsPageState(
         previewSession.ensure();
         publish();
       }),
-      // Roster and file publications adopt metadata before dependent file reads can settle.
       context.agents.subscribe(() => {
         syncAgentState();
         ensureSelectedIdentity();
         loadActivePanelData();
         publish();
       }),
-      // Config receipts retire obsolete GitHub authorization before the next tool action.
       context.runtimeConfig.subscribe(() => {
         syncGitHubIdentity(state.agentsSelectedId);
         publish();
       }),
-      // Local model receipts change the request key; unrelated roster publications reuse it.
       context.sessions.subscribe(() => {
         effectiveTools.ensure();
         publish();

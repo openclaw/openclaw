@@ -33,7 +33,6 @@ function sanitizeExtraBodyRecord(value: Record<string, unknown>): Record<string,
   return sanitized;
 }
 
-/** Native OpenAI-style speech JSON; auth and endpoint selection remain caller-owned. */
 export function buildOpenAiSpeechRequestBody(params: {
   model: string;
   text: string;

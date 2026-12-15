@@ -102,7 +102,9 @@ corrections do not shorten or extend their deadlines.
 On Windows, Scheduled Task stop and restart first ask the verified Gateway to drain
 and exit. Older or unresponsive Gateways fall back to termination of the captured
 supervisor before its child, so an intentional stop cannot trigger crash recovery.
-A replacement instance is preserved. If first-start database maintenance
+If a captured process exits during shutdown, the command confirms it is gone
+before continuing to verify the task. A replacement instance is preserved.
+If first-start database maintenance
 briefly blocks owner inspection, stop and restart wait within the existing 15-second
 lease-read budget, then verify ownership before stopping the process. Maintenance
 that outlasts that budget still fails without bypassing database custody.
@@ -187,6 +189,12 @@ service environment from the current configuration and installation inputs;
 service-only values must be supplied again. If native service status is itself
 unavailable, uninstall also refuses: restore native manager access first instead
 of deleting state or bypassing inspection.
+
+For a Windows Startup-folder service, uninstall also verifies that the Gateway is
+stopped before removing its Startup entry. If `gateway.cmd` is missing or cannot
+be inspected, uninstall fails and keeps the entry. Restore the launcher from a
+backup, stop the Gateway, and retry uninstall; removing the entry alone does not
+stop an already running Gateway.
 
 ### Lifecycle requests from Gateway chat
 
@@ -336,6 +344,7 @@ openclaw gateway restart
     - On macOS, the LaunchAgent's `Program` key selects the executable. After changing it, run `openclaw gateway restart --preserve-definition` to apply the change with the existing arguments.
     - Node is the primary and recommended managed Gateway runtime and the default for fresh installations; with no explicit runtime, pin, or wrapper, an install running under supported Bun uses that executable without creating a pin if no supported Node is found. Implicit reinstalls retain a supported recorded Node or Bun runtime as described above.
     - For unpinned services, `gateway install` checks the Node executable recorded in the managed service. If it is missing, non-executable, or unsupported, installation refreshes the service without requiring `--force` and reports the replacement path. This also applies when an installer or update refreshes the service. Repair prefers the current CLI's supported Node, retaining stable Homebrew paths, then checks supported system installations. Custom wrappers keep control of their runtime; protected service definitions still require their deployment owner to repair them. A service Node that still exists while its package lives under a different or deleted version-manager version is not that refresh: gateway startup, `openclaw gateway status`, and `openclaw doctor` report it. Doctor keeps a supported recorded Node and any explicit runtime pin, so `openclaw doctor --fix` reinstalls that same Node. After stopping the service, select the Node that owns the install with `openclaw gateway install --runtime-path <path> --force`.
+    - When a Linux Gateway reinstall replaces its Node or Bun runtime, OpenClaw moves the previous runtime directory immediately after the selected directory if both exact directories are already in the generated PATH and the previous one comes first. It adds no directories, does not follow aliases, and leaves all other directories in order. A tool installed in the moved directory can lose precedence to a copy in an earlier directory. Fresh installs and operator-owned systemd drop-ins are unchanged.
     - Bun 1.4.4+ with WAL-reset-safe `node:sqlite` is available as an explicit opt-in with `gateway install --runtime bun`.
 
   </Accordion>

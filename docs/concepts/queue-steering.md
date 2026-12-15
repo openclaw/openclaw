@@ -23,7 +23,7 @@ Steering ends a running wait, not the work behind it: a steer that arrives while
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
 3. A running call finishes. If a steer is waiting afterward, the unstarted sequential tail is skipped.
-4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. Waiting steering never skips a parallel batch.
+4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. If a steer is already waiting when the batch would launch, OpenClaw runs that batch sequentially instead: the first executable call still starts, and the unstarted tail can be skipped as in step 3. A steer the live model response already took does not count as waiting, and neither does a steer queued behind it while that taken steer is still being delivered; both reach the model after the batch. A steer that arrives after a parallel batch launched never skips it.
 5. Every skipped call receives paired tool start/end events and a synthetic result (`Skipped to process an incoming message.`), in assistant source order. The result tells the model that the tool did not run, and the Control UI labels it **Skipped**.
 6. After either kind of batch settles, OpenClaw checks steering before stop hooks or the next model call. It appends the exact drained steering messages after the tool results, before the next LLM call.
 
@@ -81,9 +81,10 @@ place and is delivered once when the run can accept it or the next turn starts.
 The action never targets a later run. Unsupported tools keep the wait explanation.
 
 Queued follow-ups show **Queued behind the current turn** in the Control UI,
-including messages whose steering attempt fell back to the queue. Use **Stop**
-to stop the current turn, or the available **Steer** / **Send now** action to
-redirect it. Slow-send logs distinguish admission waits with
+including messages whose steering attempt fell back to the queue. **Steer** asks
+the active reply to use that message, even if a new turn has started. If the
+reply refuses it or returns it to the queue before using it, the row explains why. **Stop** ends the current turn. **Send now** keeps its original target.
+Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.
 
@@ -108,8 +109,9 @@ OpenClaw tracks whether a tool has actually started across the whole assistant m
 
 - Before any tool in the assistant message has started, steering cannot skip a sequential call. Validation or policy rejection alone does not count as execution starting.
 - A sequential call that is already running completes. Waiting steering can skip the unstarted sequential tail and let the model reconsider with the steer visible.
-- Parallel batches never skip calls for steering. Prepared calls launch together, and steering is checked after the batch settles.
-- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later sequential batch can be skipped after an earlier call started; a later parallel batch still runs.
+- A parallel batch launches its prepared calls together, and steering is checked after the batch settles. A steer that arrives after launch never skips a parallel call.
+- When a steer is already waiting before a parallel batch launches, that batch runs sequentially: the first executable call starts, then the waiting steer skips the unstarted tail.
+- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later batch can be skipped after an earlier call started while a steer is waiting.
 - The transcript stays append-only and structurally paired: assistant tool calls, real or synthetic tool results, then the steering user message.
 
 A tool skipped for steering does not trigger a failure warning. A genuine tool
@@ -132,7 +134,7 @@ Messages with separate durable ingress admission, including Discord and Telegram
 
 If several messages arrive while the agent is executing a tool call:
 
-- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
+- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages, subagent completion reports, and requester-bound same-session system wakes, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
 - For accepted steering, OpenClaw preserves the runtime's configured steering drain mode and FIFO order. One-at-a-time consumers keep later messages for later boundaries; `all` consumers inject the queued FIFO batch together. Codex receives messages collected during its quiet window as one batched `turn/steer`.
 - With `/queue collect`, OpenClaw does not steer. It waits until the active run ends, then creates followup turns after the debounce window, combining only compatible queued messages.
 - With `/queue interrupt`, OpenClaw aborts the active run and starts the newest message instead of steering.
@@ -168,8 +170,8 @@ must be answered without duplicating the announcement. Use `/followup <message>`
 for a separate turn instead.
 
 Visible optional completion turns, including subagent completion and command
-announcements, can accept compatible human input in a supporting embedded runtime.
-Only runtime acceptance promotes that turn to require a visible reply. Hidden
+announcements, can accept compatible human input in the embedded, CLI, and Codex
+runtimes. Only runtime acceptance promotes that turn to require a visible reply. Hidden
 turns, unsupported backends, and input requiring a different execution route leave
 new human messages queued for a followup turn that can provide the required answer.
 When steering is unavailable, the message runs automatically after the announcement
@@ -186,9 +188,9 @@ This does not link identities or identify the human behind a shared credential. 
 
 Authorized cross-transport continuation also retains the active execution's task-suggestion tools and delivery setting. Steering from another transport neither adds nor removes those tools. A queued new execution uses its submitting transport's setting.
 
-This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
+This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. A different workspace, execution policy, or explicitly selected account can still require a followup.
 
-This also applies when a subagent completion resumes the conversation: compatible guidance from the same person joins that completion without changing its capabilities, rather than waiting for a separate turn.
+This also applies when a subagent completion or visible same-session system wake (such as a background command completion or tool handoff) resumes the conversation: compatible guidance from the same person joins that turn without changing its capabilities, rather than waiting for a separate turn. The turn's own requester can guide it from the channel that turn answers on, including Telegram and Discord. Other participants, other channels, private completions or silent wakes, cron or scheduled turns, post-restart recoveries without original requester custody, subagent completions with a restricted tool list, and wakes from a turn that had a narrower tool list than the conversation (such as a group or sender restriction, a run or plugin tool limit, or delegated tools) still wait for a followup turn, which runs with that person's own tools.
 
 An authenticated Gateway owner with `operator.admin` can steer an active automation,
 loop, or visible subagent turn in the same authorized session, even when collaborative
@@ -205,10 +207,12 @@ Configured permissions are resolved when each new execution is admitted and rema
 
 Inter-session messages from `sessions_send` carry no authority: a message that joins an active run is labelled data under that run's owner. When a steering send cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
-Automatic credential rotation and model fallback also retain the active turn.
-New input can steer that turn while the selected model remains unchanged, fallback
-is still allowed, and the applicable steering policy permits it. Selecting or locking a model
-or pinning a different account can require a followup turn. Answers to a pending question still go to the question's original owner.
+Automatic credential rotation and model fallback retain the active turn.
+When the Gateway admits guidance as a continuation, it uses the active reply's model, including a fallback.
+Changing or locking the saved model alone does not block this continuation.
+Steering does not switch the active model or change the selection for a new turn.
+Legacy steering paths still check whether the incoming model selection is compatible.
+Answers to a pending question still go to the question's original owner.
 
 [Personal `USER.md` context](/concepts/user-model#personal-user-files-on-a-shared-gateway)
 follows the session's assigned human owner, otherwise its authenticated human

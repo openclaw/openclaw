@@ -51,7 +51,8 @@ to keep that location.
   <Accordion title="First-run gotchas">
     - If `plugins.allow` is set, it is a restrictive plugin inventory and **must** include `acpx`, or the installed ACP backend is intentionally blocked (`/acp doctor` reports the missing allowlist entry).
     - The Codex ACP adapter ships with the `acpx` plugin and launches locally when possible.
-    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted project trust entries plus safe model, context-window, and provider routing config (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config; auth, notifications, and hooks stay on the host config only.
+    - Codex ACP runs with an isolated `CODEX_HOME`. OpenClaw copies trusted projects and safe model and provider settings (`model`, `model_provider`, `model_reasoning_effort`, `model_context_window`, `sandbox_mode`, and safe `model_providers.<name>` fields) from the host Codex config. Auth, notifications, and hooks stay in the host config.
+    - Codex ACP keeps the host's app and plugin activation settings, including named exceptions to `_default`. Disabled tools, tool filters, and requests for confirmation also carry over. Plugin provisioning, server commands, and automatic approval settings stay in the host config.
     - Other target harness adapters may be fetched on demand with `npx` on first use.
     - Vendor auth must already exist on the host for that harness.
     - If the host has no npm or network access, first-run adapter fetches fail until caches are pre-warmed or the adapter is installed another way.

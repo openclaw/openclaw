@@ -25,7 +25,6 @@ type CompatibleRootReadMethods = {
   >;
 };
 
-// Keep the full vendor Root here; individual SDK owners retain their existing capability limits.
 export type CompatibleFsSafeRoot = Omit<
   FsSafeRoot,
   keyof CompatibleRootReadMethods | "defaults" | "readJson" | "reader"
@@ -69,7 +68,6 @@ export type CompatibleTempWorkspace = Omit<FsSafeTempWorkspace, "store"> & {
   store: CompatibleFileStore;
 };
 
-// Preserve the shipped async workspace options without wrapping native operations.
 export const tempWorkspace: (
   options: Parameters<typeof fsSafeTempWorkspace>[0],
 ) => Promise<CompatibleTempWorkspace & ExactIdentityReceipt> = fsSafeTempWorkspace;

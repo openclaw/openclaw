@@ -8,6 +8,7 @@ import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.voice.TalkChime
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -51,6 +52,8 @@ class ChatRealtimeTalkTest {
   fun setUp() {
     app = RuntimeEnvironment.getApplication() as NodeApp
     prefs = SecurePrefs(app, app.getSharedPreferences("chat-realtime-talk-test", Context.MODE_PRIVATE))
+    // Robolectric's MediaPlayer never completes; chime gating has its own TalkModeManager coverage.
+    TalkChime.entries.forEach { prefs.setTalkChimeEnabled(it, false) }
     runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
     gateway = NodeRuntimeGatewayTestFixture(runtime)
     originalRuntime = app.peekRuntime()
@@ -97,6 +100,50 @@ class ChatRealtimeTalkTest {
   }
 
   @Test
+  fun microphoneGrantAfterOwnerSwitchDoesNotStartTalk() {
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    runtime.switchChatSession("custom", "scout")
+    requestMicrophone()
+    composeRule.runOnUiThread {
+      runtime.switchChatSession("custom", "writer")
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
+    }
+    composeRule.waitForIdle()
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertFalse(gateway.requests.any { it.method == "talk.session.create" })
+  }
+
+  @Test
+  fun microphoneGrantAfterGatewaySwitchDoesNotStartTalk() {
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    runtime.switchChatSession("custom", "scout")
+    requestMicrophone()
+    runBlocking {
+      gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio"), endpoint = gateway.addGateway())
+    }
+    composeRule.runOnUiThread {
+      runtime.switchChatSession("custom", "scout")
+      shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      deliverMicrophoneResult(PackageManager.PERMISSION_GRANTED)
+    }
+    composeRule.waitForIdle()
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertFalse(gateway.requests.any { it.method == "talk.session.create" })
+  }
+
+  @Test
+  fun legacyGlobalExplainsHowToStartTalkWithoutSending() {
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.session.create", "talk.session.appendAudio")) }
+    runtime.switchChatSession("global", "scout")
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    runtime.setTalkModeEnabled(true)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+    assertFalse(gateway.requests.any { it.method == "talk.session.create" || it.method == "chat.send" })
+    assertEquals("Select an agent conversation to start Talk.", runtime.talkFailureNotice.value?.text)
+  }
+
+  @Test
   fun canceledMicrophonePromptLeavesTalkOffWithoutOfferingSettings() {
     requestMicrophone()
     deliverMicrophoneResult(null)
@@ -112,7 +159,7 @@ class ChatRealtimeTalkTest {
     val model = requestMicrophone(shown)
     composeRule.runOnIdle { shown.value = false }
     composeRule.waitForIdle()
-    assertTrue(model.beginTalkPermissionRequest(null))
+    assertTrue(model.beginTalkPermissionRequest(null, model.selectedTalkTarget()))
   }
 
   private fun requestMicrophone(shown: State<Boolean> = mutableStateOf(true)): MainViewModel {

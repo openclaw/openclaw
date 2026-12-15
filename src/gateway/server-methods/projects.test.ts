@@ -268,7 +268,6 @@ test.each(["registered", "cloned"] as const)(
               originUrl: "https://github.com/openclaw/openclaw.git",
             })
           : await registerProjectRegistry({ path: outside });
-      // Session-scoped callers may open public GitHub repositories only.
       mockRepositoryVisibility({ "openclaw/openclaw": "public" });
       using gitReads = vi
         .spyOn(worktreeGit, "runGit")
@@ -347,7 +346,6 @@ test("projects.list exposes a normalized configured default repository", async (
   });
   const readOnly = await listProjects(config, { scopes: ["operator.read"] });
   expect(readOnly?.payload).not.toHaveProperty("defaultRepository");
-  // Opening the default repository uses projectGitUrl, which needs operator.write.
   const creatorOnly = await listProjects(config, {
     scopes: ["operator.read", "operator.sessions.write"],
   });
@@ -543,8 +541,6 @@ test("project responses redact credentials and URL suffixes from registered orig
       payload: { originUrl: "https://github.com/acme/private.git" },
     });
 
-    // A credential-bearing origin has no verifiable public identity, so read-scope
-    // discovery hides it instead of looking it up.
     const fetchImpl = mockRepositoryVisibility({ "acme/private": "public" });
     const read = await listProjects({}, { scopes: ["operator.sessions.read"] });
     expect(read).toMatchObject({ ok: true, payload: { projects: [{ id: "workspace:main" }] } });
@@ -663,7 +659,6 @@ test.each(["unrelated creation", "activity", "visibility", "replacement"])(
         return discoverRepository(checkoutPath);
       });
       const result = await listProjects(cfg, { observed: true, profileId: profile.id });
-      // Disclosure-relevant changes restart the read against the current session facts.
       expect(resolveRepositoryIdentity).toHaveBeenCalledTimes(
         change === "visibility" || change === "replacement" ? 2 : 1,
       );
@@ -771,7 +766,6 @@ test("projects.rename renames a registry project in place and rejects other targ
       },
       error: undefined,
     });
-    // Re-registering keeps the renamed display name and the same ID.
     await expect(registerProjectRegistry({ path: repo, name: "Other" })).resolves.toMatchObject({
       id: project.id,
       displayName: "Handbook",

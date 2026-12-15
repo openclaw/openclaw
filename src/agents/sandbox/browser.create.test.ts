@@ -546,7 +546,6 @@ describe("sandbox browser lifecycle", () => {
         req.resume();
         res.on("close", () => responseClosed.resolve());
         requestReceived.resolve();
-        // Accept the actual CDP request but never send response headers.
       },
       async (baseUrl) => {
         const cdpPort = Number(new URL(baseUrl).port);
@@ -566,9 +565,6 @@ describe("sandbox browser lifecycle", () => {
         const errors: unknown[] = [];
         let startupResult: Promise<unknown> | undefined;
         try {
-          // Keep the production deadline clock still while native HTTP establishes
-          // the fixture's stalled request. Advance that same 250ms deadline only
-          // after real request admission; never replace fetch or its abort signal.
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
           startupResult = ensureTestSandboxBrowser({ cfg })
             .then(
@@ -722,7 +718,6 @@ describe("sandbox browser lifecycle", () => {
           const original = execDocker.getMockImplementation()!;
           execDocker.mockImplementation(async (args, opts) => {
             if (args[0] === (phase === "quota create" ? "create" : "start")) {
-              // The engine awaits idle-container reclamation after its EDQUOT result.
               await waitForRelease();
               opts?.assertCurrent?.();
               retry();

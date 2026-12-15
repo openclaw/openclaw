@@ -49,7 +49,6 @@ async function capture(
     scanStartedAtMs,
     source,
   );
-  // A new memo on every capture models the loss of all in-process stat identities on restart.
   await withWorkspaceHashMemo(
     new Map(),
     () =>
@@ -112,7 +111,6 @@ function mockFileCtime(ctimeNs: bigint) {
 }
 
 async function fixture(ctimeNs = 1n) {
-  // Old timestamps isolate reuse/invalidation from the recent-write safety margin.
   mockFileCtime(ctimeNs);
   const root = await fs.realpath(dirs.make("workspace-fingerprints-"));
   await fs.mkdir(path.join(root, "a"));
@@ -123,7 +121,6 @@ async function fixture(ctimeNs = 1n) {
 }
 
 it("hashes and reports same-size files swapped by ancestor-directory renames after restart", async () => {
-  // Equal old ctimes require the path-to-inode check to detect the directory swap.
   const { root, baseline } = await fixture();
   const before = await fs.stat(path.join(root, "a/file.txt"), { bigint: true });
   await fs.rename(path.join(root, "a"), path.join(root, "temporary"));
@@ -178,7 +175,6 @@ it("keeps snapshot fingerprints usable by the live source after changed-file acc
   mockFileCtime(1n);
   await fs.writeFile(path.join(root, "c.txt"), "CCCC");
   const modified = await capture(root, baseline);
-  // Model the snapshot's dev in both hashed and reused identities; its inodes stay stable.
   const fingerprints = prepareLocalWorkspaceFingerprints(
     modified.records,
     modified.treeRoot,

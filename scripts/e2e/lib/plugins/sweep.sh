@@ -17,7 +17,7 @@ export OPENCLAW_PLUGINS_TMP_DIR
 OPENCLAW_PLUGINS_CLI_TIMEOUT="${OPENCLAW_PLUGINS_CLI_TIMEOUT:-180s}"
 mkdir -p "$OPENCLAW_PLUGINS_TMP_DIR"
 
-# Redact complete stderr before truncation so a split credential can never expose its suffix.
+
 print_plugins_stderr_log() {
   local error_file="$1"
   local redacted_file
@@ -119,7 +119,7 @@ fi
 trap cleanup_openclaw_plugins_sweep EXIT
 
 openclaw_e2e_eval_test_state_from_b64 "${OPENCLAW_TEST_STATE_SCRIPT_B64:?missing OPENCLAW_TEST_STATE_SCRIPT_B64}"
-# Initialize the canonical state schema before fixture trust writes its install record.
+
 run_plugins_openclaw_logged initialize-state config set plugins.enabled true
 BUNDLED_PLUGIN_ROOT_DIR="extensions"
 OPENCLAW_PLUGIN_HOME="$HOME/.openclaw/$BUNDLED_PLUGIN_ROOT_DIR"
@@ -221,7 +221,7 @@ node scripts/e2e/lib/plugins/assertions.mjs plugin-npm-retained
 run_plugins_fixture_logged reinstall-npm plugins install "npm:@openclaw/demo-plugin-npm@0.0.1" --force
 run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-npm-reinstalled.json" plugins list --json
 node scripts/e2e/lib/plugins/assertions.mjs plugin-npm-reinstalled
-# Reinstall preserves the explicit uninstall marker until the operator enables the plugin.
+
 run_plugins_fixture_logged enable-reinstalled-npm plugins enable demo-plugin-npm
 run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-npm.json" plugins list --json
 run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-npm-inspect.json" plugins inspect demo-plugin-npm --runtime --json

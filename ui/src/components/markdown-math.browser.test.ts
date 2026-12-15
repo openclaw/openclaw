@@ -132,7 +132,6 @@ describe("Control UI lazy LaTeX rendering", () => {
     const readingSurface = scroller!;
     readingSurface.focus();
     expect(document.activeElement).toBe(readingSurface);
-    // WebKit can coalesce keyup with a pending keyboard-scroll start.
     await userEvent.keyboard("{ArrowRight>}");
     try {
       await expect.poll(() => readingSurface.scrollLeft).toBeGreaterThan(0);
@@ -201,6 +200,21 @@ describe("Control UI lazy LaTeX rendering", () => {
     await userEvent.tab();
     expect(document.activeElement).toBe(leaf);
     expect(fade()).toBe("none");
+  });
+
+  it.each([
+    ["⟹", String.raw`P \implies Q`],
+    ["≠", String.raw`a \neq b`],
+    ["≠", String.raw`a \ne b`],
+  ])("finds %s rendered by %s", async (symbol, equation) => {
+    const markdown = `\\(${equation}\\)`;
+    const host = mount(markdown);
+    await typeset(host);
+    expect(host.querySelector("math")!.textContent).toContain(symbol);
+    const search = compileTranscriptSearch(symbol);
+    expect(search.matches!({ role: "assistant", content: markdown })).toBe(true);
+    const match = search.highlightMatcher!.firstMatch(host)!;
+    expect(match.range.getBoundingClientRect().width).toBeGreaterThan(0);
   });
 
   it("finds rendered labels and symbols while keeping source-only commands searchable", async () => {

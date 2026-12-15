@@ -48,7 +48,6 @@ function fixtureRoot(videoOnlySeeds = 0) {
           anthropic: {
             defaultModel: "video-only",
             defaultUtilityModel: "video-only",
-            // Retired manifest authoring field: ignored, never published.
             recommendedModels: ["seed-0"],
             models: [
               ...seeds.map((model, index) =>
@@ -81,12 +80,9 @@ function fixtureRoot(videoOnlySeeds = 0) {
       modelPricing: {
         providers: {
           "fixture-native": { openCode: { provider: "upstream" } },
-          // Bills the vendor's rate (like Cloudflare Unified Billing): no list of its own.
           gateway: { modelsDev: { passthroughProviderModel: true }, liteLLM: false },
-          // Publishes its own price list (like Vercel or Kilo).
           mygate: { modelsDev: { provider: "mygate-md", passthroughProviderModel: true } },
           openrouter: { openRouter: { provider: "openrouter" }, modelsDev: false, liteLLM: false },
-          // models.dev names this vendor differently from its OpenClaw provider.
           moonshot: { modelsDev: { provider: "moonshotai" } },
         },
       },
@@ -134,7 +130,6 @@ function fixtureFetch() {
       });
     }
     if (url === "https://openrouter.ai/api/v1/models") {
-      // OpenRouter runs a 50% promotion on OpenAI's model.
       return Response.json({
         data: [
           { id: "vendorx/model-a", pricing: { prompt: "0.000002", completion: "0.000004" } },
@@ -203,7 +198,6 @@ describe("publish model catalog v2", () => {
         if (existing) {
           fs.renameSync(file, target);
         }
-        // A symlink/.. parent must resolve on disk, not collapse lexically.
         if (index === 0) {
           fs.mkdirSync(path.join(path.dirname(target), "nested"));
           fs.symlinkSync(path.join(path.dirname(target), "nested"), `${file}.parent`, "dir");
@@ -539,7 +533,6 @@ describe("publish model catalog v2", () => {
     });
     expect(v1.pricing?.["fixture-native/extra"]).toBeDefined();
     expect(v2.models.some((model) => model.id === "extra")).toBe(false);
-    // Each route is priced from the list of whoever bills it (OpenRouter's 50% promotion).
     expect(
       v2.models.find((model) => model.provider === "openai" && model.id === "seed-1")?.pricing,
     ).toMatchObject({ status: "known", input: 4, output: 20, source: "modelsDev" });
@@ -562,13 +555,11 @@ describe("publish model catalog v2", () => {
     expect(v1.pricing?.["gateway/openai/seed-1"]).toMatchObject({ input: 4, output: 20 });
     expect(v1.pricing?.["mygate/openai/seed-1"]).toMatchObject({ input: 3, output: 9 });
     expect(v1.pricing?.["openrouter/openai/seed-1"]).toMatchObject({ input: 2, output: 10 });
-    // Standalone v2 rates keep v1's resolvable prices without per-gateway copies.
     expect(v2.providerPricing?.["fixture-native/extra"]).toEqual({
       ...v1.pricing?.["fixture-native/extra"],
       source: "openCode",
     });
     expect(v2.upstreamPricing).not.toHaveProperty("vendorx/model-a");
-    // Gateways pass through the vendor's models.dev slug, not its OpenClaw provider ID.
     expect(v2.upstreamPricing?.["moonshotai/kimi-k3"]).toEqual({
       input: 3,
       output: 15,
@@ -688,15 +679,26 @@ describe("publish model catalog v2", () => {
       projectRecommendedModels(
         ["claude-opus-5.5", "claude-opus-5", "gpt-6.1-sol", "kimi-k3"],
         [
-          // A retired newer family member does not hide its served predecessor.
           { id: "claude-opus-5-5", status: "deprecated" },
           { id: "claude-opus-5" },
-          // A retired shorter alias does not win over a served dated id.
           { id: "gpt-6.1-sol", status: "disabled" },
           { id: "gpt-6.1-sol-20261001" },
           { id: "kimi-k3", replacedBy: "kimi-k3.1" },
         ],
       ),
     ).toEqual(["claude-opus-5", "gpt-6.1-sol-20261001"]);
+  });
+
+  it("recommends DeepSeek's canonical Flash id from the curated list", () => {
+    const curated = JSON.parse(
+      fs.readFileSync(path.join("scripts", "lib", "recommended-models.json"), "utf8"),
+    );
+    expect(
+      projectRecommendedModels(curated, [
+        { id: "deepseek-v4-flash", name: "DeepSeek V4.1 Flash (Legacy Alias)" },
+        { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+        { id: "deepseek-flash", name: "DeepSeek V4.1 Flash" },
+      ]),
+    ).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
   });
 });

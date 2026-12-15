@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllMemorySearchManagers, getMemorySearchManager } from "./index.js";
 import { createPostgresIndexFixture } from "./postgres-index.test-support.js";
 
-// Only the external embedding service is replaced; admission, indexing and search stay real.
 vi.mock("./embeddings.js", async (original) => ({
   ...(await original<typeof import("./embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: ({
@@ -93,7 +92,6 @@ describe("PostgreSQL memory search definition rebuild", () => {
         }
         const rebuilt = await index();
         expect(await readMemorySearchManagerStatus(rebuilt)).toMatchObject({ files: 1, chunks: 1 });
-        // A partial word must come from trigram retrieval, without vector fallback.
         const query = change === "tokenizer" ? "uart" : "quartz";
         expect(await rebuilt.search(query, { minScore: 0 })).toMatchObject([
           { path: "memory/quartz.md" },

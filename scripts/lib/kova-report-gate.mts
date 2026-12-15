@@ -23,7 +23,6 @@ const ROLE_VIOLATION = /^resourceByRole\.([^.]+)\.(maxCpuPercent|peakRssMb)$/u;
 type JsonRecord = Record<string, unknown>;
 type KovaReportGateOptions = { requireInstrumentedPerformanceContract?: boolean };
 
-// This gate is copied into standalone report fixtures without workspace packages.
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -197,7 +196,6 @@ function validateRecord(recordValue: unknown) {
     const results = array(phase.results, "phase results");
     check(commands.length === results.length, "phase command/result counts did not match");
     if (phase.id === "pre-cleanup-timeline") {
-      // Historical attribution cannot substitute for scenario work.
       check(commands.length === 0, "historical timeline phase contained commands");
       validateCollectorOnlyPhase(phase);
       continue;
@@ -360,7 +358,6 @@ function validatePerformance(report: JsonRecord, records: ValidatedRecord[], rep
     );
     const rss = sampledMetric(metrics, RSS_METRICS, sampleCount, "group RSS");
     const cpu = sampledMetric(metrics, CPU_METRICS, sampleCount, "group CPU");
-    // Repeated measurements each need a sample; membership alone loses multiplicity.
     exactValues(
       rss.samples.toSorted((a, b) => a - b),
       matching.map((entry) => measured(entry, RSS_METRICS, "record RSS")).toSorted((a, b) => a - b),

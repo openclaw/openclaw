@@ -205,7 +205,7 @@ describe("skills library CLI", () => {
     expect(mocks.writeJson).toHaveBeenLastCalledWith(read);
     const work = new AsyncWorkScope();
     mocks.call.mockImplementationOnce(async () => {
-      work.beginClose(); // the read settles after Ctrl+C
+      work.beginClose();
       return read;
     });
     await work.run(() => parse(["read", skillId, "--session", sessionKey, "--revision", revision]));

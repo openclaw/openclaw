@@ -1,4 +1,3 @@
-// Parses a Gateway dedupe replay into the agent-job terminal snapshot `agent.wait` reads.
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
@@ -42,7 +41,6 @@ export function parseDedupeObservation(
     payload?.terminalReply ?? resultMeta?.terminalReply,
   );
   const startedAt = asFiniteNumber(payload?.startedAt) ?? execution?.startedAt;
-  // Successful publication confirms the execution; a publication failure has its own outcome.
   const completed = terminalStatus === "ok" && execution?.status === "ok" ? execution : undefined;
   const endedAt = asFiniteNumber(payload?.endedAt) ?? completed?.endedAt ?? entry.ts;
   const stopReason =
@@ -61,7 +59,6 @@ export function parseDedupeObservation(
     status: terminalStatus,
     startedAt,
     endedAt,
-    // RPC errors stay native for retry policy; agent.wait is an operator-facing projection.
     error:
       errorMessage === undefined
         ? undefined
@@ -86,7 +83,6 @@ export function parseDedupeObservation(
         ? { providerStarted: terminalOutcome.providerStarted }
         : {}),
       ...(terminalReply ? { terminalReply } : {}),
-      // Only the run's own `ok` replay carries its reply; a sticky timeout keeps none.
       ...(terminalOutcome.status === "ok" && Array.isArray(result?.payloads)
         ? { payloads: result.payloads }
         : {}),

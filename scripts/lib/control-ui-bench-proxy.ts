@@ -25,7 +25,6 @@ function forwardedHeaders(headers: IncomingHttpHeaders): IncomingHttpHeaders {
   );
 }
 
-/** Synthetic benchmark frontend, never a production authentication or WebSocket proxy. */
 export async function startControlUiBenchProxy(upstreamUrl: string) {
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== "http:" || upstream.hostname !== "127.0.0.1") {
@@ -102,7 +101,6 @@ export async function startControlUiBenchProxy(upstreamUrl: string) {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
     });
-    // HTTP/2 client disconnects must not become unhandled benchmark-process errors.
     server.on("sessionError", () => {});
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);

@@ -19,8 +19,6 @@ import {
 import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
-// Params type stays module-local in production; derive it so the test cannot
-// keep a public export alive that no production caller needs.
 type AgentToolSurfacePlanParams = Parameters<typeof resolveAgentToolSurfacePlan>[0];
 
 const controlsEnabledConfig: OpenClawConfig = {
@@ -34,6 +32,18 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it("uses configured selection at standalone intake and preserves authoritative plans", () => {
+    const config: OpenClawConfig = { agents: { defaults: { modelProfile: "unknown/missing" } } };
+    expect(() => resolveAgentToolSurfacePlan({ ...basePlanParams, config })).toThrow();
+    expect(() =>
+      resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        runtimePlan: { modelProfile: undefined },
+      }),
+    ).not.toThrow();
+  });
+
   it("reuses the attempt profile and keeps native host-tool defaults without another selection", () => {
     const modelProfile = modelProfiles.resolveBuiltInModelProfile({
       runtime: "codex",
@@ -492,12 +502,12 @@ describe("applyAgentToolSurfaceCatalog", () => {
     const result = applyAgentToolSurfaceCatalog({
       tools: [
         ...createToolSearchTools({ config, catalogRef, executeTool }),
-        pluginTool("zeta", "zeta_second", 300, 1),
-        pluginTool("zeta", "zeta_first", 300, 0),
-        pluginTool("alpha", "alpha_third", 3_000, 2),
-        pluginTool("alpha", "alpha_second", 1_600, 1),
-        pluginTool("alpha", "alpha_first", 4_000, 0),
-        pluginTool("beta", "beta_big", 3_800),
+        pluginTool("zeta", "zeta_second", 500, 1),
+        pluginTool("zeta", "zeta_first", 500, 0),
+        pluginTool("alpha", "alpha_third", 5_000, 2),
+        pluginTool("alpha", "alpha_second", 2_600, 1),
+        pluginTool("alpha", "alpha_first", 6_500, 0),
+        pluginTool("beta", "beta_big", 6_200),
         createStubTool("plugin_default"),
       ],
       config,

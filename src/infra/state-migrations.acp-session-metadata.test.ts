@@ -23,7 +23,6 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
       const plugin = currentBinding === "plugin";
       const agentId = "ops";
       const sessionId = "session";
-      // Keep configured bindings ineligible for the later free-ACP alias repair.
       const sessionKey = plugin
         ? "agent:ops:acp:session"
         : "agent:ops:acp:binding:discord:default:af00112233445566";
@@ -61,7 +60,6 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
           legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
         });
       if (plugin) {
-        // Custom plugin stores are outside the canonical roster and directory scan.
         expect((await run()).warnings).toEqual([]);
         expect(row()).toMatchObject({
           session_id: sessionId,
@@ -116,7 +114,6 @@ it.each(["plugin", "none", "matching", "different", "unbound"] as const)(
         return;
       }
       expect((await run()).warnings).toEqual([]);
-      // Doctor extracts metadata before repairing sessions and inspecting plugin claims.
       await noteSessionTranscriptHealth({
         cfg,
         env: state.env,

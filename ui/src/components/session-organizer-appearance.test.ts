@@ -10,33 +10,106 @@ it("names the blocked session actions for a read-only connection", () => {
   const h = createHarness({ scopes: ["operator.read"] });
   const row = sessionRow(1);
   expect(sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })).toMatchObject({
-    rename: "You don’t have permission to rename this session.",
-    "set-icon": "You don’t have permission to change this session’s icon.",
-    "toggle-archived": "You don’t have permission to archive this session.",
+    rename: "You need write access to rename this session.",
+    "move-to-top-level": "You need write access to move this session to the top level.",
+    "set-icon": "You need write access to change this session’s appearance.",
+    "toggle-archived": "You need write access to archive this session.",
+    snooze: "You need write access to snooze this session.",
+    wake: "You need write access to wake this session.",
     delete: "You don’t have permission to delete this session.",
   });
   expect(
     sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: { ...row, archived: true } })[
       "toggle-archived"
     ],
-  ).toBe("You don’t have permission to restore this session.");
+  ).toBe("You need write access to restore this session.");
+  expect(
+    [false, true].map((archived) => {
+      const batchRows = [sessionRow(1, { archived }), sessionRow(2, { archived })] as const;
+      return sessionMenuReasons({
+        snapshot: h.scope.gateway.snapshot,
+        session: batchRows[0],
+        batchRows,
+      })["toggle-archived"];
+    }),
+  ).toEqual([
+    "You need write access to archive the selected sessions.",
+    "You need write access to restore the selected sessions.",
+  ]);
 });
 
-it("names the blocked paired-device stop action without calling it a cloud device", () => {
-  const h = createHarness({ methods: ["sessions.reclaim"], scopes: ["operator.read"] });
-  expect(
-    sessionMenuReasons({
-      snapshot: h.scope.gateway.snapshot,
-      session: sessionRow(1),
-      cloudWorkerStopAction: {
-        method: "sessions.reclaim",
-        requiredScope: "operator.write",
-        blocksActiveRun: true,
-        copyKey: "sessionsView.stopWorker",
-      },
-    })["stop-cloud-worker"],
-  ).toBe("You don’t have permission to stop this session on its device.");
+it("names the session write requirement for marking one or more sessions read or unread", () => {
+  const h = createHarness({ scopes: ["operator.read"] });
+  const session = sessionRow(1, { unread: true });
+  const snapshot = h.scope.gateway.snapshot;
+  const batchRows = [session, sessionRow(2, { unread: false })];
+  const reason = "You need session write access to mark sessions as read or unread.";
+  expect([
+    sessionMenuReasons({ snapshot, session })["toggle-unread"],
+    sessionMenuReasons({ snapshot, session, batchRows })["toggle-unread"],
+  ]).toEqual([reason, reason]);
 });
+
+it("names the Gateway write requirement for moving one or more sessions to a group", () => {
+  const h = createHarness({ scopes: ["operator.read", "operator.sessions.write"] });
+  const session = sessionRow(1, { category: "Projects" });
+  const snapshot = h.scope.gateway.snapshot;
+  const batchRows = [session, sessionRow(2, { category: "Projects" })];
+  const reason = "You need Gateway write access to move sessions into or out of groups.";
+  expect(sessionMenuReasons({ snapshot, session })["move-to-group"]).toBe(reason);
+  expect(sessionMenuReasons({ snapshot, session, batchRows })["move-to-group"]).toBe(reason);
+});
+
+const communicationWriteReason =
+  "You need Gateway write access to change how this session exchanges messages with other sessions.";
+
+it.each([
+  ["read-only creator", ["operator.read"], "owner", communicationWriteReason],
+  ["session-scoped creator", ["operator.sessions.write"], "owner", communicationWriteReason],
+  [
+    "Gateway writer who is not the creator",
+    ["operator.write"],
+    "member",
+    "Only the session creator or an admin can make this change.",
+  ],
+  ["Gateway writer who is the creator", ["operator.write"], "owner", undefined],
+  ["Gateway admin who is not the creator", ["operator.admin"], "member", undefined],
+] as const)(
+  "shows the cross-session messaging permission for a %s",
+  (_, scopes, sharingRole, reason) => {
+    const h = createHarness({ scopes: [...scopes] });
+    const session = sessionRow(1, { sharingRole });
+    expect(
+      sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session })["set-communication"],
+    ).toBe(reason);
+  },
+);
+
+const stopWriteReason = "You need Gateway write access to stop this session on its device.";
+
+it.each([
+  ["sessionsView.stopWorker", ["operator.read"], stopWriteReason],
+  ["sessionsView.stopCloudWorker", ["operator.sessions.write"], stopWriteReason],
+  ["sessionsView.stopWorker", ["operator.write"], undefined],
+  ["sessionsView.stopCloudWorker", ["operator.write"], undefined],
+] as const)(
+  "distinguishes missing Gateway write for %s with scopes %j",
+  (copyKey, scopes, reason) => {
+    const h = createHarness({ methods: ["sessions.reclaim"], scopes: [...scopes] });
+    expect(
+      sessionMenuReasons({
+        snapshot: h.scope.gateway.snapshot,
+        session: sessionRow(1),
+        cloudWorkerStopAction: {
+          method: "sessions.reclaim",
+          requiredScope: "operator.write",
+          blocksActiveRun: true,
+          copyKey,
+        },
+      })["stop-cloud-worker"],
+    ).toBe(reason);
+  },
+);
 
 const actions = [
   { kind: "set-icon", icon: "book" },

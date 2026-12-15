@@ -1,4 +1,3 @@
-// Synthetic report-owner proof; run with --expose-gc --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -84,7 +83,6 @@ if (values.mode === "retention") {
   const reports = Array.from({ length: operations }, (_, index) =>
     buildSystemPromptReport(fixture(index)),
   );
-  // Clear RegExp's implicit last-input reference, which is unrelated to report ownership.
   /./.test(" ");
   await collect();
   const retainedHeap = process.memoryUsage().heapUsed - before;

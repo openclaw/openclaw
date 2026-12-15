@@ -22,8 +22,6 @@ type IconGridFinding = {
 const geometry =
   /^(?:display|box-sizing|(?:min-|max-)?(?:width|height)|padding(?:-.+)?|border(?:-.+)?|(?:place|align|justify)-(?:items|content|self)|grid(?:-.+)?|gap|position|transform|margin(?:-.+)?)$/u;
 
-// Takes unknown: narrowing selectorParser.Node (which includes Selector) makes
-// TypeScript 7.1 report TS5115 on the library's self-referential Selector type.
 function isCompoundEdge(node: unknown): boolean {
   return node === undefined || selectorParser.isCombinator(node);
 }
@@ -95,8 +93,6 @@ function geometryRules(root: Root): GeometryRule[] {
                 .walkNesting((node) => {
                   positions.push(node.sourceIndex);
                 });
-              // Replace only parsed nesting tokens, from the end so source offsets stay valid.
-              // Ampersands inside strings, escapes, or comments are not nesting tokens.
               return positions.length
                 ? positions
                     .toReversed()
@@ -350,7 +346,6 @@ function constrainedPx(
 
 function baselineCss(root: Root): string {
   const copy = root.clone();
-  // A static witness cannot prove responsive/container/state conditions. Those need browser proof.
   copy.walkAtRules((rule) => {
     rule.remove();
   });
@@ -359,8 +354,6 @@ function baselineCss(root: Root): string {
       declaration.remove();
       return;
     }
-    // jsdom does not resolve custom-property colors in border shorthands.
-    // Preserve the authored geometric tokens, never its erroneous default width.
     if (/^border(?:-(?:top|right|bottom|left))?$/u.test(declaration.prop)) {
       const border =
         /^(\d+(?:\.\d+)?px|0)\s+(solid|dashed|dotted|double|groove|ridge|inset|outset)\b/u.exec(
@@ -403,7 +396,6 @@ export function scanIconGridFit(
     for (const fixture of fixtures) {
       document.body.innerHTML = fixture.html;
       for (const control of document.querySelectorAll<HTMLElement>("[data-icon-grid-control]")) {
-        // Only the owning sheet participates; a global .btn rule alone is not a target.
         const matched = selectors.filter((selector) => {
           try {
             return control.matches(selector);
@@ -538,7 +530,6 @@ export function selectIconFixtures(css: string, fixtures: IconFixture[]): IconFi
   );
 }
 
-/** Preserve global order and conservatively defer controls with geometry owned by another sheet. */
 export function createIconStyleContext(rootDir: string) {
   const cache = new Map<string, { source: string; rules: GeometryRule[] }>();
   return (target: string) => {

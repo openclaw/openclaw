@@ -482,7 +482,6 @@ describe("WizardSession", () => {
     const prompt = await nextStep(session, { type: "text" });
     const failure = new ProviderAuthFailure("consent_denied");
     progress.update(failure.message, failure.reason);
-    // Same step id: an answer to the prompt still settles it.
     const annotated = await nextStep(session, {
       id: prompt.id,
       type: "text",

@@ -21,6 +21,7 @@ import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
 } from "../session-attention-presentation.ts";
+import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
@@ -42,8 +43,7 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
   const icon = () => sessionAttentionIconName(props.attention);
   return (
     <Show when={props.attention.kind !== "none"}>
-      {/* Sidebar rows sit against the app rail; open inline to the right so the
-          tooltip never clamps over the rail or the row's own title. */}
+      {}
       <openclaw-tooltip
         prop:content={parts().preview ? "" : parts().status}
         prop:placement="right"
@@ -165,6 +165,14 @@ export function SessionGlyph(props: {
         {glyph()}
       </openclaw-tooltip>
     </Show>
+  );
+}
+
+export function SessionMessageWaitIcon() {
+  return (
+    <span role="img" aria-label={t("chat.waitingForMessage")}>
+      {sessionIcon("pause", 15, 1.75)}
+    </span>
   );
 }
 
@@ -436,24 +444,34 @@ export function renderSessionLeadingState(props: {
       (session().subagentSummary?.runningChildCount ?? session().runningChildCount) > 0,
   );
   const ownRunActive = () => session().isRunVisuallyActive ?? session().hasActiveRun;
-  const waitingForProcess = () => session().waitingForBackgroundProcess === true;
-  const running = createMemo(() => ownRunActive() || waitingForProcess() || subagentsWorking());
+  const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(session().yieldWaitReasons));
+  const pausedForMessage = () =>
+    !ownRunActive() &&
+    !props.trailingState &&
+    session().attention.kind === "none" &&
+    session().yieldWaitReasons?.includes("message");
+  const running = createMemo(
+    () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
+  );
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
   );
-  const runningLabel = createMemo(() =>
-    waitingForProcess() && !ownRunActive()
-      ? t("sessionsView.waitingForBackgroundProcess")
+  const runningLabel = createMemo(() => {
+    const label = waitLabel();
+    return !ownRunActive() && label
+      ? t(label)
       : subagentsWorking() && (!ownRunActive() || ownRunQueued())
         ? t("sessionsView.subagentsWorking")
-        : undefined,
-  );
+        : undefined;
+  });
   const icon = createMemo(() => session().icon);
   const attentionIcon = createMemo(
     () => session().attention.kind !== "none" && !props.trailingState,
   );
-  const hasIcon = createMemo(() => attentionIcon() || props.icon != null || Boolean(icon()));
+  const hasIcon = createMemo(
+    () => attentionIcon() || pausedForMessage() || props.icon != null || Boolean(icon()),
+  );
   const hasOwner = createMemo(() => Boolean(props.ownerActor?.id?.trim()));
   const OwnerChip = () => (
     <Show when={hasOwner()}>
@@ -493,6 +511,9 @@ export function renderSessionLeadingState(props: {
       <Match when={attentionIcon()}>
         <SessionAttentionIcon attention={session().attention} size={15} />
       </Match>
+      <Match when={pausedForMessage()}>
+        <SessionMessageWaitIcon />
+      </Match>
       <Match when={props.icon != null}>{props.icon}</Match>
       <Match when={Boolean(icon())}>
         <SessionIcon icon={icon()!} />
@@ -509,7 +530,6 @@ export function renderSessionLeadingState(props: {
     </Switch>
   );
   const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
-  // Keep the glyph mounted while session facts change so its CSS animation keeps its timeline.
   const leadingIndicator = (
     <Show
       when={showGlyph()}

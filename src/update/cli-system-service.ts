@@ -44,9 +44,7 @@ import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
 
-/** Whether the listener answers the Gateway's unauthenticated startup probe as started. */
 async function answersStarted(host: string, port: number): Promise<boolean> {
-  // The service's TLS choice lives in its state; plain HTTP is refused by a TLS listener.
   for (const request of [httpRequest, httpsRequest]) {
     const started = await new Promise<boolean | undefined>((resolve) => {
       const req = request(
@@ -75,7 +73,6 @@ async function answersStarted(host: string, port: number): Promise<boolean> {
   return false;
 }
 
-/** The port on which the unit's main process or a child serves a started Gateway, read from /proc. */
 async function findStartedGatewayPort(mainPid: string): Promise<number | undefined> {
   const listening = new Map<string, { host: string; port: number }>();
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
@@ -84,11 +81,9 @@ async function findStartedGatewayPort(mainPid: string): Promise<number | undefin
       const fields = row.trim().split(/\s+/u);
       const [address = "", port = ""] = (fields[1] ?? "").split(":");
       const inode = fields[9];
-      // State 0A is LISTEN.
       if (fields[3] !== "0A" || !inode) {
         continue;
       }
-      // /proc prints each 32-bit address word little-endian.
       const bytes = Buffer.from(address, "hex");
       for (let word = 0; word < bytes.length; word += 4) {
         bytes.subarray(word, word + 4).reverse();
@@ -118,10 +113,6 @@ async function findStartedGatewayPort(mainPid: string): Promise<number | undefin
   return undefined;
 }
 
-/**
- * Restart the unit, then wait until one of its processes answers /startupz as started
- * without systemd restarting it. Root reads only /proc and the listener, never the state.
- */
 async function restartUntilStarted(
   unitName: string,
   budgetMs: number,
@@ -131,7 +122,6 @@ async function restartUntilStarted(
     execSystemctl(["--system", ...args], process.env, Math.max(1_000, deadline - Date.now())).catch(
       (error: unknown) => ({ code: 1, stdout: "", stderr: formatErrorMessage(error) }),
     );
-  // systemctl waits for the stop/start job; RestartUnit alone only queues it.
   const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
     return {
@@ -166,7 +156,6 @@ async function restartUntilStarted(
   }
 }
 
-/** The identified system unit owns boot and state; root replaces only its package. */
 export async function updateSystemServicePackage(
   opts: UpdateCommandOptions,
   root: string,
@@ -281,7 +270,6 @@ export async function updateSystemServicePackage(
       cause,
     });
   });
-  // Never execute a service-account-owned runtime or its loader environment as root.
   const probe = await runCommandWithTimeout(
     serviceAccountArgv({ runuser, account, argv: [executable, "--version"] }),
     {
@@ -339,7 +327,6 @@ export async function updateSystemServicePackage(
     workTimeoutMs: remaining(),
     env,
     resolveLifecycleNodeRunner: () => process.execPath,
-    // The swap still holds the previous package here and restores it when this step fails.
     postVerifyStep:
       opts.restart === false
         ? undefined
@@ -370,7 +357,6 @@ export async function updateSystemServicePackage(
         `openclaw ${target.version} did not start: ${start.stderrTail} The previous package could not be verified as restored; ${unit.unitName} needs manual recovery. Check: ${checks}`,
       );
     }
-    // Recovery gets its own budget: the forward deadline may already have run out.
     const restored = await restartUntilStarted(unit.unitName, TRIAL_BUDGET_MS);
     throw new Error(
       `openclaw ${target.version} did not start: ${start.stderrTail} Restored openclaw ${VERSION}; ${"port" in restored ? `${unit.unitName} serves a started Gateway on port ${restored.port} again.` : `${unit.unitName} did not restart on it: ${restored.failure}`} State the new version already migrated stays migrated. Check: ${checks}`,
@@ -399,7 +385,6 @@ export async function updateSystemServicePackage(
           { ...process.env, LC_ALL: "C" },
           remaining(),
         );
-        // Linux rename refreshes ctime but preserves mtime.
         const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
         unchanged =
           started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;

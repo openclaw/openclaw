@@ -14,8 +14,6 @@ const models = [
   })),
 ];
 
-// WebKit on iOS does not focus a tapped button; focus moves to the nearest
-// focusable ancestor, which is the tabindex=-1 main region of the app shell.
 const iosButtonFocus = `document.addEventListener("mousedown", (event) => {
   const button = event.target instanceof Element ? event.target.closest("button") : null;
   if (!button) return;
@@ -27,7 +25,6 @@ const iosButtonFocus = `document.addEventListener("mousedown", (event) => {
 
 const touch = { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } };
 
-// Opens the composer model picker by touch and waits for the OpenAI provider toggle.
 async function openPickerByTouch(page: Page) {
   await installMockGateway(page, {
     agentModel: "anthropic/claude-opus",

@@ -16,6 +16,7 @@ import ai.openclaw.app.gateway.StoredGatewayProxyCredentials
 import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.hasGatewayDeviceTokens
 import ai.openclaw.app.node.parseHexColorArgb
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.content.Context
 import android.content.SharedPreferences
@@ -55,12 +56,14 @@ data class GatewayCredentials(
   val token: String? = null,
   val bootstrapToken: String? = null,
   val password: String? = null,
+  val setupTlsFingerprint: String? = null,
 ) {
   internal fun normalized(): GatewayCredentials =
     copy(
       token = token?.trim()?.takeIf { it.isNotEmpty() },
       bootstrapToken = bootstrapToken?.trim()?.takeIf { it.isNotEmpty() },
       password = password?.trim()?.takeIf { it.isNotEmpty() },
+      setupTlsFingerprint = setupTlsFingerprint?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
 
@@ -266,6 +269,14 @@ class SecurePrefs(
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
+  private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = talkChimes.getValue(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = talkChimes.getValue(cue).persistBoolean(cue.key, enabled)
 
   private val _assistantStartsTalk = MutableStateFlow(plainPrefs.getBoolean(assistantStartsTalkKey, false))
   val assistantStartsTalk: StateFlow<Boolean> = _assistantStartsTalk
@@ -486,7 +497,8 @@ class SecurePrefs(
     token: String? = null,
     bootstrapToken: String? = null,
     password: String? = null,
-  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password))
+    setupTlsFingerprint: String? = null,
+  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -512,10 +524,23 @@ class SecurePrefs(
             gatewayCredentialRevisions[key] != revision -> false
             credentials.bootstrapToken == null -> true
             credentials.bootstrapToken != bootstrapToken.trim() -> false
-            else -> commitSecureStrings(mapOf(key to json.encodeToString(credentials.copy(bootstrapToken = null))))
+            else -> commitSecureStrings(mapOf(key to json.encodeToString(loadGatewayCredentials(stableId).copy(bootstrapToken = null))))
           }
         }
       }
+    }
+  }
+
+  internal fun promoteGatewaySetupTlsFingerprint(
+    stableId: String,
+    fingerprint: String,
+  ) {
+    gatewayRegistry
+    synchronized(gatewayCredentialLock) {
+      val credentials = loadGatewayCredentials(stableId)
+      if (credentials.setupTlsFingerprint != fingerprint) return
+      plainPrefs.edit(commit = true) { putString("gateway.tls.$stableId", fingerprint) }
+      commitSecureStrings(mapOf(gatewayCredentialsKey(stableId) to json.encodeToString(credentials.copy(setupTlsFingerprint = null))))
     }
   }
 

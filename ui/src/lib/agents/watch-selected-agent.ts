@@ -10,7 +10,6 @@ export function watchSelectedAgent(
 ): () => void {
   let selectedId = selection.state.selectedId;
   let intentRevision = selection.intentRevision;
-  // Distinguish deliberate navigation from automatic default-agent reconciliation.
   return selection.subscribe(() => {
     const nextId = selection.state.selectedId;
     const foreground =

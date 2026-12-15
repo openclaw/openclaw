@@ -78,7 +78,6 @@ describe("worker inference manager", () => {
         providerEntered.resolve(params);
         return stage === "execute" ? release.promise : Promise.resolve(DONE);
       });
-      // Synthetic controls; the SQLite refusal/reply-loss proof lives in inference-store.test.ts.
       if (stage === "complete") {
         complete.mockImplementation(async (_input, assertCurrent) => {
           operationEntered.resolve();
@@ -168,7 +167,6 @@ describe("worker inference manager", () => {
         invalid = false;
         release.resolve(DONE);
         if (drain) {
-          // Accepted drains must start even when an earlier assertion fails.
           drain.start();
           await Promise.allSettled([cancellation, drain.drained, instance.stop()]);
           drain.release();

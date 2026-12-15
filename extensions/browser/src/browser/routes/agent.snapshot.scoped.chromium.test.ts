@@ -310,7 +310,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCOPED_REFS_E2E === "1")(
           const nativeSend = expectDefined(options.send, "scoped capture CDP session");
           const send: typeof nativeSend = async (method, params) => {
             const response = await nativeSend(method, params);
-            // Hold the real browser's reply before the owner can clear any markers.
             if (method === "DOM.resolveNode") {
               await read.block();
             }

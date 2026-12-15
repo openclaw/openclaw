@@ -1,7 +1,3 @@
-// Two independent source hosts; never import baseline and candidate capture owners together.
-// node --import ./scripts/tsx.mjs scripts/perf/plugin-capture-hourly-measure.mjs
-// --pins <qualified-source-pins.json> --output <fresh-directory> --mode counts|timing|resources
-// --setup selects four setup-only cases; full sampling needs its own operator-approved slot.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -117,7 +113,6 @@ async function runHost(side) {
       const artifacts = [];
       let pin;
       try {
-        // Join empty startup before creating work for the actual installed hourly callback.
         await instance.startMaintenance(scheduler);
         assert.equal(clock.armedAtMs, clock.clock.now() + 3_600_000);
         for (let index = 0; index < entries; index++) {
@@ -279,7 +274,6 @@ async function runHost(side) {
       });
     };
     process.on("message", onMessage);
-    // The borrowed compiler channel is unrefed; this host serves commands until close.
     process.channel.ref();
     process.send({
       channel: "plugin-hourly-measure",
@@ -378,7 +372,6 @@ async function runController() {
       hosts.push(host);
       const env = {
         ...process.env,
-        // Ambient preload/profiling flags must not instrument an unwrapped timing host.
         NODE_OPTIONS: undefined,
         HOME: path.join(directory, "home"),
         TMPDIR: path.join(directory, "tmp"),

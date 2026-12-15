@@ -1,6 +1,3 @@
-/**
- * Gateway node registry tests.
- */
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -29,6 +26,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { buildNodeInvokeRequest } from "./node-invoke-request.js";
 import {
   listConnectedNodePluginTools,
@@ -648,8 +646,6 @@ describe("gateway/node-registry", () => {
         ]).sessionHostNodeIds.has("node-1"),
       ).toBe(true);
 
-      // Catalog host consent uses the supplied generation; capacity still describes
-      // the current connection, including a full host with zero available slots.
       const snapshot = collectNodeCatalogRuntimeState(registry, [
         { nodeId: "node-1", connId: "conn-1", pairingGeneration: "stale-generation" },
       ]);
@@ -841,6 +837,31 @@ describe("gateway/node-registry", () => {
         }),
       ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     }
+    expect(frames).toEqual([]);
+  });
+
+  it("rejects an inspection after its node withdraws the negotiated capability", async () => {
+    const { registry, transport, frames } = privateFixture();
+    const declare = (supported: boolean) =>
+      publishRunner(registry, {
+        enabled: true,
+        capacity: { total: 1, available: 1 },
+        ...(supported ? { workspaceGitInspection: 1 } : {}),
+      });
+    declare(true);
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "inspection proof");
+    expect(proof.workerHost.workspaceGitInspection).toBe(1);
+    declare(false);
+    await expect(
+      transport.invoke({
+        node: proof,
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        params: {
+          argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, "/node/workspace", "a".repeat(40), "head"],
+        },
+        isDispatchAuthorized: () => true,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
     expect(frames).toEqual([]);
   });
 
@@ -1344,7 +1365,6 @@ describe("gateway/node-registry", () => {
     const result = observeSettlement(invoke);
     try {
       expect(request.timeoutMs).toBe(101);
-      // Deliver the timer callback while the elapsed clock is still before expiry.
       clock.now = 1_100.75;
       await vi.advanceTimersByTimeAsync(101);
       expect(result()).toBeUndefined();
@@ -1583,7 +1603,6 @@ describe("gateway/node-registry", () => {
       });
       void invoke.then(onTerminal);
 
-      // Empty ordered chunks are valid node-host liveness heartbeats.
       expect(progress(registry, invokeId, firstSeq, "")).toBe(true);
       expect(chunks).toEqual(deliveredChunks);
 
@@ -1632,7 +1651,6 @@ describe("gateway/node-registry", () => {
       onProgress: () => {},
     });
 
-    // Approval can outlive the idle window; inactivity starts with execution progress.
     await vi.advanceTimersByTimeAsync(200);
     expect(progress(registry, invokeId, 0, "still running")).toBe(true);
     await vi.advanceTimersByTimeAsync(40);

@@ -50,7 +50,6 @@ type SkillSourceRead = {
   confirmedLinks?: ReadonlyMap<string, number>;
 };
 
-/** Cache checked facts, including a failed read, for this source's scan batch. */
 function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
   let record: DeferredRecord | null | undefined;
   let name: string | undefined;
@@ -78,7 +77,6 @@ function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: numb
   };
 }
 
-/** Reads shared only within one synchronous discovery pass and environment. */
 export type SkillSourceReadBatch = Map<string, SkillSourceRead>;
 
 function readSource(
@@ -120,7 +118,6 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
-  // Discovery selected one terminal SKILL.md; retain its parsed facts.
   const record: LoadedSkillRecord = { skill: loaded.skill, frontmatter: loaded.frontmatter };
   if (!params.canonicalSkillDir) {
     return record;
@@ -149,7 +146,6 @@ function loadContainedSkillRecord(
   };
 }
 
-/** Loads one skill root under the configured discovery limits and symlink/hardlink policy. */
 export function loadSkillRootRecords(
   params: {
     dir: string;
@@ -175,8 +171,6 @@ export function loadSkillRootRecords(
   };
   const limits = resolveSkillDiscoveryLimits(params.config);
   if (params.mode === "audit") {
-    // Prompt budgets must not hide installed skills. Keep larger configured
-    // traversal bounds, and use the existing default file cap for audit reads.
     const defaults = resolveSkillDiscoveryLimits();
     limits.maxCandidatesPerRoot = Math.max(
       limits.maxCandidatesPerRoot,
@@ -283,7 +277,6 @@ function loadPublishedPluginSkills(
     }
     const dirName = path.basename(candidate.skillDir);
     const publisher = publishers.get(dirName);
-    // Containment determines file policy. Only the published target identifies its producer.
     const published =
       publisher &&
       (publisher.target === candidate.skillDirRealPath ||
@@ -335,7 +328,6 @@ type RankedPluginFile = {
   linkName?: string;
 } & ({ entry: SourceEntry } | Pick<DeferredSkill, "read">);
 
-/** Budgets determine which names are visible. Resolve those names in one stable file order. */
 function selectPluginEntries(
   files: RankedPluginFile[],
   confirmedLinks?: ReadonlyMap<string, number>,
@@ -351,8 +343,6 @@ function selectPluginEntries(
       knownNames.set(file.dir, file.entry.skill.name);
     }
   }
-  // Preserve the two source orders: generated links sort by basename, while grouped
-  // files keep their position in the direct scan. Last-wins applies within each order.
   const strongestFirst = files.toSorted(
     (a, b) =>
       b.sourceOrder - a.sourceOrder ||
@@ -364,7 +354,6 @@ function selectPluginEntries(
   const entries: SourceEntry[] = [];
   for (const file of strongestFirst) {
     if ("entry" in file) {
-      // Other admitted copies still participate in the ordinary collision diagnostics.
       unresolved.delete(file.entry.skill.name);
       entries.push(file.entry);
       continue;
@@ -388,7 +377,6 @@ function selectPluginEntries(
   return entries.toReversed();
 }
 
-/** Scan selected roots on their owning host, retaining native precedence and file rules. */
 export function loadWorkspaceSkillSourceEntries(
   plan: WorkspaceSkillSourcePlan,
   config?: OpenClawConfig,
@@ -488,7 +476,6 @@ export function loadWorkspaceSkillSourceEntries(
         : plugins,
     );
   }
-  // Custodian and bundled records share a tier and deterministic collision order.
   grouped
     .get("bundled")
     ?.sort(

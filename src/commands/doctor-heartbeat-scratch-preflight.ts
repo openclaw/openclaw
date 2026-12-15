@@ -16,7 +16,6 @@ import {
 import { collectHeartbeatScratchMigrationFindings } from "./doctor-heartbeat-scratch-migration.js";
 import { collectHeartbeatTaskMigrationFindings } from "./doctor-heartbeat-task-migration.js";
 
-/** Validate source safety, task conversion, and monitor ownership without entering repair. */
 export async function assertHeartbeatScratchMigrationUnambiguous(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -35,7 +34,6 @@ export async function assertHeartbeatScratchMigrationUnambiguous(
   if (blocked) {
     throw new Error(blocked.message);
   }
-  // Selection defers cron inspection; genuine source errors above still refuse unsafe migration.
   if (findings.some((finding) => finding.requirement === "heartbeat-migration-deferred")) {
     return;
   }

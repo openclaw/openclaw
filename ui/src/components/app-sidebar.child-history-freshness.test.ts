@@ -234,7 +234,7 @@ it.each([
       pending.push(data.loadActiveSessionLineage(key));
       const children = data.loadChildSessions(parentKey);
       pending.push(children);
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const canonicalRevision = sessions.canonicalListRevision;
       const loaded = refreshPageChat(state, {
         historyLoad: loadChatHistory(state, { deferBranches: true }),
@@ -321,7 +321,7 @@ it.each([
       await sidebar.updateComplete;
       childLoad = data.loadChildSessions(parentKey);
       childToggle(sidebar)!.click();
-      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 100 }, true);
+      await waitForRequest(request, "sessions.list", { spawnedBy: parentKey, limit: 10_000 }, true);
       const primary = sessions.state.result;
       const canonicalRevision = sessions.canonicalListRevision;
       if (firstPageLoaded) {
@@ -451,7 +451,6 @@ it.each([
         expect(data.sessionsLoading).toBe(false);
         expect(data.sessionsResult?.sessions.map((row) => row.key)).toEqual([initial.key]);
       });
-      // Finish the initial filter request before opening the held successor read.
       await data.refreshSidebarSessions();
       holdFiltered = true;
       if (first === "filtered list") {

@@ -1,8 +1,4 @@
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
-/**
- * Shared helpers for clearing assistant usage snapshots invalidated by
- * transcript compaction.
- */
 import type { AgentMessage } from "./runtime/index.js";
 import { makeZeroUsageSnapshot } from "./usage.js";
 
@@ -45,8 +41,6 @@ export function stripStaleAssistantUsageBeforeLatestCompaction<TMessage extends 
       continue;
     }
 
-    // Session runtime expects assistant usage to stay structurally valid during
-    // accounting. Keep stale snapshots present, but zeroed after compaction.
     if (out === messages && !options.mutate) {
       out = [...messages];
     }

@@ -1,19 +1,3 @@
-/**
- * Cold built-Gateway boot comparison, with fresh synthetic 10,800-session state
- * and 40 enabled bundled plugins per arm (provider activation remains lazy).
- * No real state, credentials, or model calls.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/state-read-gateway-boot.ts \
- *   --base /absolute/built-base --candidate /absolute/built-candidate \
- *   --output "$PWD/.local/state-read-boots" --pairs 3
- *
- * Serial AB/BA/AB order; no forced GC. /readyz first success is readiness. The
- * native process maxRSS includes every isolate (KiB on Node, including macOS),
- * equivalent to Linux VmHWM; retain readiness and readiness+5s samples separately.
- * CPU is cumulative main-thread and process CPU since launch, not a percentage.
- * Worker counts are the measured build's existing cumulative lifecycle counters.
- * This boot proof complements, and does not replace, team-shape-stress.ts.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";

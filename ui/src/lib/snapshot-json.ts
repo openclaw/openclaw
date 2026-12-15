@@ -1,5 +1,3 @@
-// Browser snapshot schemas project durable display data, stripping live-only
-// fields unless the owning envelope explicitly requires an exact shape.
 export type SnapshotReader<T> = { parse: (value: unknown) => T; optional?: true };
 export type SnapshotValue<R> = R extends SnapshotReader<infer T> ? T : never;
 

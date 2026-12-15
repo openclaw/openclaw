@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.VoiceCaptureMode
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.gatewayTalkSetupDescriptionText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
@@ -85,11 +86,11 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (MainVi
   val showSetupMessage = {
     viewModel.showTalkSetupMessage(gatewayTalkSetupDescriptionText(currentTalkSetup))
   }
-  val startTalk = {
+  val startTalk = { expectedTarget: SelectedTalkTarget? ->
     if (currentTalkSetup.requiresSetup) {
       showSetupMessage()
     } else {
-      viewModel.ensureTalkStarted()
+      viewModel.ensureTalkStarted(expectedTarget)
     }
   }
   val scope = rememberCoroutineScope()
@@ -105,9 +106,13 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (MainVi
       // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
       when (result[Manifest.permission.RECORD_AUDIO]) {
         true -> {
-          if (request != null && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+          if (
+            request != null &&
+            request.target == viewModel.selectedTalkTarget() &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+          ) {
             val refusal = request.assistantRequest?.let(viewModel::assistantTalkStartRefusal)
-            if (refusal == null) startTalk() else viewModel.showAssistantTalkStartRefusal(refusal)
+            if (refusal == null) startTalk(request.target) else viewModel.showAssistantTalkStartRefusal(refusal)
           }
         }
 
@@ -137,7 +142,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (MainVi
       }
 
       ChatRealtimeTalkLaunch.RequestPermission -> {
-        if (viewModel.beginTalkPermissionRequest(assistantRequest)) {
+        if (viewModel.beginTalkPermissionRequest(assistantRequest, viewModel.selectedTalkTarget())) {
           requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
         }
       }
@@ -147,7 +152,7 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (MainVi
       }
 
       ChatRealtimeTalkLaunch.StartTalk -> {
-        startTalk()
+        startTalk(null)
       }
     }
   }

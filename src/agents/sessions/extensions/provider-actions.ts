@@ -18,7 +18,6 @@ export function bindExtensionProviderActions(
       modelRegistry.registerProvider(name, config);
     }
   };
-  // Flush provider registrations queued during extension loading
   for (const { name, config, extensionPath } of runtime.pendingProviderRegistrations) {
     try {
       registerProvider(name, config);
@@ -33,8 +32,6 @@ export function bindExtensionProviderActions(
   }
   runtime.pendingProviderRegistrations = [];
 
-  // From this point on, provider registration/unregistration takes effect immediately
-  // without requiring a /reload.
   runtime.registerProvider = registerProvider;
   runtime.unregisterProvider = (name) => {
     if (providerActions?.unregisterProvider) {
