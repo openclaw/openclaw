@@ -419,7 +419,6 @@ export async function prepareUpdate(params: {
       ) {
         return await current(target.version);
       }
-      await verifyServingRelease(serving, env);
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
@@ -437,6 +436,7 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
+      await verifyServingRelease(serving, env);
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,

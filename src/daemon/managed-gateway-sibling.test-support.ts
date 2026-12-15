@@ -39,7 +39,7 @@ export function mockSiblingSystemdGateway(params: { prefix: string; unitDir: str
       installed: true,
       loadState: { status: "loaded" },
       running: live(),
-      env: input.env ?? {},
+      env: input?.env ?? {},
       command: {
         programArguments: [process.execPath, entrypoint, "gateway"],
         environment: { OPENCLAW_PROFILE: profile },
