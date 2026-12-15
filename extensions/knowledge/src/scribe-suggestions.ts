@@ -11,7 +11,6 @@ import {
   SCRIBES,
   type ScribeDefinition,
 } from "./scribes-catalog.js";
-import type { ScribeJob } from "./scribes-state.js";
 
 const DRAFTED_SCHEDULE = "0 7 * * *";
 const DRAFTED_PREFIX = "knowledge:";
@@ -266,7 +265,7 @@ export async function suggestScribes(
   return {
     needsConversation,
     drafts: [...sources.values(), ...fromClawHub].map(draftScribe),
-    isRetiredDraft: (id: string, job: ScribeJob): boolean => {
+    isRetiredDraft: (id: string, readers: unknown): boolean => {
       if (id.startsWith(`${DRAFTED_PREFIX}p-`)) {
         return (
           installed !== undefined &&
@@ -300,7 +299,6 @@ export async function suggestScribes(
       if (link.valid !== true) {
         return false;
       }
-      const readers = job.payload?.scribeReaders;
       const saved = isRecord(readers) && readers.clawhub;
       return isRecord(saved) && (link.slug !== saved.slug || link.registry !== saved.registry);
     },

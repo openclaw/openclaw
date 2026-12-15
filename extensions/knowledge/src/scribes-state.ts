@@ -626,7 +626,7 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
   supplied: readonly ScribeDefinition[] = [],
-  isRetiredDraft?: (id: string, job: ScribeJob) => boolean,
+  isRetiredDraft?: (id: string, readers: unknown) => boolean,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
@@ -634,7 +634,7 @@ export async function loadScribes(
   const jobsToPause = new Map<string, ScribeJob[]>();
   for (const [key, keyed] of jobs) {
     const id = key.slice(DECLARATION_PREFIX.length);
-    const replaced = keyed.filter((job) => isRetiredDraft?.(id, job));
+    const replaced = keyed.filter((job) => isRetiredDraft?.(id, job.payload?.scribeReaders));
     if (!replaced.length) {
       continue;
     }
