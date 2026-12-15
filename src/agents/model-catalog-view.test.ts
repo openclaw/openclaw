@@ -405,7 +405,8 @@ describe("prepared native catalog readiness", () => {
       pinnedProfileId: "custom:pinned",
       profileProvider: "custom",
     });
-    expect(pinned(host, "native-test")).toBe(host);
+    const pinnedKey = { ...host, availability: true, selectedAuthMode: "api_key" };
+    expect(pinned(pinnedKey, "native-test")).toEqual({ ...pinnedKey, availability: false });
   });
 
   it("keeps native readiness unknown before the first discovery", () => {

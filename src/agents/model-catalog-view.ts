@@ -373,8 +373,7 @@ export function prepareModelCatalogView(params: {
       const harness = registry?.agentHarnesses.find(
         (registration) => registration.harness.id === runtime,
       )?.harness;
-      const explicitSharedLogin =
-        !(sameProvider && params.pinnedProfileId) &&
+      const sharedLogin =
         observedNative &&
         (runtimeId === runtime ||
           host.requestedRuntimeId === runtime ||
@@ -392,8 +391,11 @@ export function prepareModelCatalogView(params: {
             modelProvider: { preparedAuth: { source: "harness" } },
           }),
         ).supported;
+      if (sharedLogin && sameProvider && params.pinnedProfileId) {
+        return { ...host, availability: false };
+      }
       if (
-        !explicitSharedLogin &&
+        !sharedLogin &&
         (prepared.hostConfigured ||
           (host.selectedAuthMode &&
             (host.selectedCredential?.source !== "harness" || !observedNative)))
@@ -413,7 +415,7 @@ export function prepareModelCatalogView(params: {
         ready =
           isCurrent() &&
           harness?.authBootstrap === "harness" &&
-          (explicitSharedLogin ||
+          (sharedLogin ||
             harness.supports({
               provider,
               modelId: entry.id,

@@ -12,6 +12,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { sessionStoreLane } from "../../../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import * as providerModelRoutes from "../../../plugins/provider-model-routes.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -370,6 +371,50 @@ describe("model chat and native model ownership", () => {
         () => admitted,
       );
     }
+  });
+
+  it("keeps a provider-approved shared native route for a native-owned model", async () => {
+    const fixture = await createFixture();
+    Object.assign(fixture.harness, {
+      modelCatalogProviderIds: ["codex", "openai"],
+      autoSelection: { providerIds: ["codex"] },
+      supports: ({ provider, modelProvider }: Parameters<AgentHarness["supports"]>[0]) => ({
+        supported:
+          provider === "openai" &&
+          modelProvider?.runtimePolicy?.compatibleIds?.includes("codex") === true,
+      }),
+    });
+    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockImplementation(({ baseUrl }) =>
+      baseUrl === ""
+        ? null
+        : {
+            kind: "routes",
+            routes: [
+              {
+                api: "openai-responses",
+                baseUrl: "https://api.openai.com/v1",
+                authRequirement: "api-key",
+                requestTransportOverrides: "none",
+                runtimePolicy: { compatibleIds: ["openclaw", "codex"] },
+              },
+            ],
+          },
+    );
+    const row = { provider: "openai", id: fixture.generation.modelId, name: "Shared model" };
+    const catalog = { entries: [{ ...row, nativeRuntime: "codex" }], routeVariants: [] };
+    const source: PreparedModelRuntimeSnapshot = {
+      ...fixture.generation.preparedModelRuntime,
+      modelCatalog: catalog,
+      readFullModelCatalog: () => catalog,
+    };
+    await fixture.withRuntime(
+      {},
+      (runtime) => {
+        expect(runtime.nativeModelOwned).toBe(true);
+        expect(runtime.snapshot().agentHarness.id).toBe("codex");
+      },
+      capturePreparedModelRuntimeCatalog(source, source),
+    );
   });
 
   it("keeps model and plugin ownership across usage writes and subsequent turns", async () => {
