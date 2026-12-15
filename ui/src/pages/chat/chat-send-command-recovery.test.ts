@@ -154,12 +154,31 @@ it.each(["local", "history first", "unknown target", "late steer", "consumed fir
     expect(reopened.chatMessages).toHaveLength(1);
     expect(readPendingSendStatus(reopened.chatMessages[0])).toBeNull();
     if (mode === "consumed first") {
-      const pane = reopen();
       const next = nativeMessage("user", "Next", 3, { idempotencyKey: "next:user", seq: 3 });
-      adoptStartedChatRun(pane, "next", 3);
-      reduceChatSessionProjection(pane, { type: "messagePersisted", message: next });
-      expect(pane.chatMessages).toEqual([...reopened.chatMessages, next]);
-      pane.sessions.dispose();
+      const older = nativeMessage("user", "Older", 1, { idempotencyKey: "older:user", seq: 1 });
+      for (const delivery of ["live", "snapshot", "late run"]) {
+        const pane = reopen();
+        if (delivery !== "late run") {
+          adoptStartedChatRun(pane, "next", 3);
+        }
+        if (delivery === "live") {
+          reduceChatSessionProjection(pane, { type: "messagePersisted", message: next });
+        } else {
+          reduceChatSessionProjection(pane, {
+            type: "snapshotLoaded",
+            messages: delivery === "snapshot" ? [next] : [older, next],
+          });
+        }
+        if (delivery === "late run") {
+          adoptStartedChatRun(pane, "next", 3);
+        }
+        expect(pane.chatMessages).toEqual([
+          ...(delivery === "late run" ? [older] : []),
+          ...reopened.chatMessages,
+          next,
+        ]);
+        pane.sessions.dispose();
+      }
     }
     if (mode === "local") {
       const items = buildItems({

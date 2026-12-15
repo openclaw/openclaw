@@ -57,6 +57,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
+    chatRunId?: string | null;
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
     currentSessionId?: string | null;
@@ -123,6 +124,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
   return {
     initial: handoff,
+    activeRunId: owner.chatRunId,
     deliveredInScope,
     accept: (runIds: ReadonlySet<string>, awaitTranscriptReceipt = false) => {
       runIds.forEach((runId) => retire(runId, awaitTranscriptReceipt));
@@ -298,11 +300,18 @@ function retainChatInputOrder(
     if (!entry?.pending || !awaitsSteerTranscript(entry.message)) {
       continue;
     }
-    const next = followingChatInput(
+    const targetRunId = steerTargetRunId(entry.message);
+    let next = followingChatInput(
       key,
-      steerTargetRunId(entry.message),
+      targetRunId,
       entry.pendingRunId === incomingId ? position?.afterKey : undefined,
     );
+    if (!next && !targetRunId && submissions?.activeRunId && entry.pendingRunId) {
+      const retained = submissions.deliveredInScope(entry.pendingRunId);
+      if (retained?.pending && retained.message["__openclaw"].state === undefined) {
+        next = `send:${submissions.activeRunId}`;
+      }
+    }
     const anchor = next && inputs.get(next);
     if (!anchor) {
       continue;
@@ -417,10 +426,7 @@ export function getChatRunOwner(owner: object): string | undefined {
   return chatSessionProjections.get(owner)?.runId;
 }
 
-export function setActiveChatRun(
-  owner: ChatSessionProjectionOwner & { chatRunId?: string | null },
-  runId: string,
-): void {
+export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: string): void {
   if (owner.chatRunId === runId) {
     return;
   }
@@ -437,12 +443,11 @@ export function setActiveChatRun(
       continue;
     }
     const submission = submissions?.deliveredInScope(id);
-    if (
-      !submission?.pending ||
-      !submission.requestOrder ||
-      submission.requestOrder.targetRunId ||
-      submission.message["__openclaw"].state !== "sending"
-    ) {
+    if (!submission?.pending || !submission.requestOrder || submission.requestOrder.targetRunId) {
+      continue;
+    }
+    entries ??= current.entries.slice();
+    if (submission.message["__openclaw"].state !== "sending") {
       continue;
     }
     submission.requestOrder.targetRunId = runId;
@@ -451,7 +456,6 @@ export function setActiveChatRun(
       ...message,
       __openclaw: { ...message["__openclaw"], steerTargetRunId: runId },
     };
-    entries ??= current.entries.slice();
     entries[index] = { ...entry, message: submission.message };
   }
   if (entries) {
