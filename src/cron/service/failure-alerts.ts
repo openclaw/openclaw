@@ -318,6 +318,13 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
+  const payloadKind = params.job.payload.kind;
+  const modelTarget =
+    payloadKind === "agentTurn"
+      ? "automation"
+      : payloadKind === "systemEvent"
+        ? "conversation"
+        : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const detailLines =
@@ -334,13 +341,10 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(
-            errorReason,
-            params.failureNotificationDetail,
-            params.consecutiveErrors > 1 &&
-              (params.job.payload.kind === "agentTurn" ||
-                params.job.payload.kind === "systemEvent"),
-          );
+        : cronFailureDetailLines(errorReason, params.failureNotificationDetail, {
+            modelTarget,
+            latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+          });
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined

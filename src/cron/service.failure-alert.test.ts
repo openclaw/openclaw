@@ -98,6 +98,114 @@ describe("CronService failure alerts", () => {
       }),
   );
 
+  it.each([
+    [
+      "model_not_found",
+      "OpenClaw couldn’t find the model this automation uses.",
+      "choose an available model",
+    ],
+    [
+      "context_overflow",
+      "The input was too large for the model.",
+      "choose a model that supports larger inputs",
+    ],
+    [
+      "route_unavailable",
+      "The configured connection couldn’t serve this model.",
+      "choose another model",
+    ],
+  ] as const)(
+    "points to the conversation model for a main-session %s failure",
+    (reason, explanation, action) =>
+      withAlerts(
+        async ({ cron, addJob, runSessionEvent, runIsolatedAgentJob, sendCronFailureAlert }) => {
+          const job = await addJob("Main conversation report", {
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "Run the report." },
+            delivery: { mode: "none" },
+            failureAlert: telegramRoute,
+          });
+          runSessionEvent.mockResolvedValue({
+            status: "error",
+            error: "Synthetic provider diagnostic",
+            errorClassification: { kind: "reason", reason },
+          });
+          await cron.run(job.id, "force");
+          expect(runSessionEvent).toHaveBeenCalledOnce();
+          expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+          expect(cron.getJob(job.id)?.state.lastErrorReason).toBe(reason);
+          expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+          expect(alertCallArg(sendCronFailureAlert).text).toBe(
+            [
+              'Automation "Main conversation report" failed',
+              explanation,
+              `In the conversation this automation uses, ${action}.`,
+            ].join("\n"),
+          );
+        },
+      ),
+  );
+
+  it("offers a provider status check for a terminal one-shot without scheduling another run", () =>
+    withAlerts(async ({ cron, addJob, runIsolatedAgentJob, sendCronFailureAlert }) => {
+      const job = await addJob("One-shot model request", {
+        schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+        failureAlert: { ...telegramRoute, after: 9 },
+      });
+      runIsolatedAgentJob.mockResolvedValue({
+        status: "error",
+        error: "Synthetic model service error",
+        errorClassification: { kind: "reason", reason: "server_error" },
+      });
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        vi.setSystemTime(cron.getJob(job.id)!.state.nextRunAtMs!);
+        await expect(cron.run(job.id, "due")).resolves.toEqual({ ok: true, ran: true });
+        expect(sendCronFailureAlert).toHaveBeenCalledTimes(attempt === 4 ? 1 : 0);
+      }
+      const saved = cron.getJob(job.id);
+      expect(saved).toMatchObject({
+        enabled: false,
+        state: { lastErrorReason: "server_error", consecutiveErrors: 4 },
+      });
+      expect(saved?.state.nextRunAtMs).toBeUndefined();
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "One-shot model request" failed 4 times in a row',
+          "Latest run: The model provider reported a service error.",
+          "Check the model provider’s status page for an outage.",
+        ].join("\n"),
+      );
+    }));
+
+  it("clears model recovery guidance when execution succeeds but delivery fails", () =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Completed report", {
+        delivery: {
+          ...createTelegramDelivery(),
+          failureDestination: { channel: "telegram", to: "19098681" },
+        },
+        failureAlert: { after: 8 },
+      });
+      await runJob(job, 0, {
+        status: "error",
+        error: "Synthetic earlier model service error",
+        errorClassification: { kind: "reason", reason: "server_error" },
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("server_error");
+      await runJob(job, 1, {
+        status: "ok",
+        deliveryAttempted: true,
+        delivered: false,
+        deliveryError: "Primary target rejected the message",
+      });
+      expect(cron.getJob(job.id)?.state.lastErrorReason).toBeUndefined();
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        "Automation “Completed report” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details.",
+      );
+    }));
+
   it.each(["announce", "webhook"] as const)(
     "describes the latest failure in a mixed-cause streak on %s",
     (mode) =>

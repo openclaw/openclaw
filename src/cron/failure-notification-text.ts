@@ -38,6 +38,13 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
   unknown: undefined,
 };
 
+const CONVERSATION_MODEL_GUIDANCE: Partial<Record<FailoverReason, string>> = {
+  route_unavailable: "In the conversation this automation uses, choose another model.",
+  context_overflow:
+    "In the conversation this automation uses, choose a model that supports larger inputs.",
+  model_not_found: "In the conversation this automation uses, choose an available model.",
+};
+
 const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
   blocked_tool_call: [
     "The agent was blocked waiting on a tool call that made no progress.",
@@ -76,18 +83,26 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
-  latestRun = false,
+  options: { latestRun?: boolean; modelTarget?: "automation" | "conversation" } = {},
 ): readonly string[] {
   if (errorReason) {
     const detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
     if (!detail) {
       return [GENERIC_FAILURE_DETAIL];
     }
-    if (latestRun && !failureNotificationDetail) {
-      const [cause, ...guidance] = detail;
-      return [`Latest run: ${cause}`, ...guidance];
+    if (failureNotificationDetail || (!options.latestRun && !options.modelTarget)) {
+      return detail;
     }
-    return detail;
+    const [cause, ...guidance] = detail;
+    const conversationGuidance =
+      options.modelTarget === "conversation" ? CONVERSATION_MODEL_GUIDANCE[errorReason] : undefined;
+    if (options.modelTarget && errorReason === "server_error") {
+      guidance.push("Check the model provider’s status page for an outage.");
+    }
+    return [
+      options.latestRun ? `Latest run: ${cause}` : cause,
+      ...(conversationGuidance ? [conversationGuidance] : guidance),
+    ];
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];

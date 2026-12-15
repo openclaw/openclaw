@@ -247,9 +247,7 @@ A required completion-delivery failure is distinct from an execution failure: a 
 Chat failure notifications include the run start time in the agent's configured user timezone. When `gateway.publicOrigin` is configured and the Control UI is enabled, they also include an `Inspect` link to the automation run. Webhook message text stays stable; integrations can read the same instant from the structured `runAtMs` field and construct their own links.
 Chat notifications show normalized failure causes or allowlisted producer facts for known command and script failures. Arbitrary commands, paths, provider bodies, secrets, delivery errors, skip reasons, diagnostics, and stack/error text remain in automation history. Failure webhooks retain the structured raw error for diagnostic integrations.
 
-Billing and upstream-service failure notifications also explain the next step:
-resolve billing with the provider account owner, retry after a service failure,
-or choose another provider for the automation.
+For billing failures, chat notices ask the provider account owner to check billing. For model service errors, they point you to the model provider’s status page to check for an outage. The notice does not promise another attempt.
 
 #### Owner-conversation repair
 
@@ -271,7 +269,7 @@ While a provider network failure, request timeout, overload, rate limit, or serv
 
 Script setup refreshes retired tools after a plugin reload before execution begins. If that recovery fails, the alert explains that tools could not be refreshed and the script did not run, then points to automation history and plugin status. A monitor that could not run has no new evidence about the system it monitors.
 
-When OpenClaw can't find the model an automation uses, it records `model_not_found` in the job state and run history. The chat failure notice asks you to check the model in Automations and choose an available one.
+When OpenClaw can't find the model an automation uses, it records `model_not_found` in the job state and run history. For jobs with an editable model picker, the chat notice points to the model in Automations. For a system-event job that uses the main conversation, it points to that conversation’s model instead. The same distinction applies when the model can’t serve the request through its configured connection or the input is too large.
 
 Known retired automation model routes fail before another inference request. For provider-declared retirements, `openclaw doctor --fix` replaces an override with the provider's declared successor when the agent's model policy allows it. Without a declared successor, it clears the override so the job inherits the agent default. If a pinned override's successor is disallowed, Doctor retains the reference and reports the required policy change. A missing account catalog entry or a discovery outage alone does not authorize a migration.
 

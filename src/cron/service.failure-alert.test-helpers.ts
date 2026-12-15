@@ -39,6 +39,7 @@ export function setupFailureAlertSuite() {
       requestHeartbeat: vi.fn(),
       runCronFailureRepair: vi.fn<NonNullable<Deps["runCronFailureRepair"]>>(async () => undefined),
       runIsolatedAgentJob: vi.fn<JobRunner>(async () => runResult),
+      runSessionEvent: vi.fn<NonNullable<Deps["runSessionEvent"]>>(async () => runResult),
       runScriptJob: vi.fn<NonNullable<Deps["runScriptJob"]>>(async () => runResult),
     };
     const { sendCronFailureAlert, ...deps } = mocks;
