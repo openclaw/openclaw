@@ -485,7 +485,9 @@ export function isConfigSchemaStructuredValueMismatch(
   const current = root && resolveStructuredShapeSchema(root, parts);
   const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   return Boolean(
-    current && schemaRequiresStructuredValue(current) && schemaExcludesValueType(current, type),
+    current &&
+    (type === "object" || type === "array" || schemaRequiresStructuredValue(current)) &&
+    schemaExcludesValueType(current, type),
   );
 }
 

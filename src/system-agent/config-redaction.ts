@@ -318,14 +318,11 @@ function configArgvTemplateFlagKind(arg: string): "inline" | "separate" | undefi
 
 function redactConfigArgv(argv: readonly string[]): string[] {
   const redacted = redactSensitiveArgv(argv, "<redacted>");
-  let consumesNext = false;
   for (const [index, arg] of argv.entries()) {
-    if (consumesNext) {
-      consumesNext = false;
-      continue;
-    }
     if (isSensitiveArgvFlag(arg)) {
-      consumesNext = !arg.includes("=");
+      if (!arg.includes("=") && index + 1 < redacted.length) {
+        redacted[index + 1] = "<redacted>";
+      }
       continue;
     }
     const kind = configArgvTemplateFlagKind(arg);
@@ -525,6 +522,9 @@ export function describeSystemAgentConfigApproval(
         );
       });
     }
+    if (isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value)) {
+      return "<redacted>";
+    }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const secretRef = recordDestination ? null : configObjectSecretRef(value);
     if (secretRef) {
@@ -536,9 +536,6 @@ export function describeSystemAgentConfigApproval(
     }
     if (!recordDestination && typeof value === "string" && parseEnvTemplateSecretRef(value)) {
       return value;
-    }
-    if (isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value)) {
-      return "<redacted>";
     }
     if (classifyConfigPath(parts, metadata) === "url" && typeof value !== "string") {
       return "<redacted>";

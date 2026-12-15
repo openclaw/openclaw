@@ -483,6 +483,13 @@ describe("config schema", () => {
     expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], null)).toBe(false);
     expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], [])).toBe(true);
     expect(isConfigSchemaStructuredValueMismatch(response, ["union"], "ordinary")).toBe(false);
+    expect(
+      isConfigSchemaStructuredValueMismatch(baseSchema, ["messages", "responsePrefix"], {
+        source: "exec",
+        provider: "default",
+        id: "synthetic",
+      }),
+    ).toBe(true);
   });
 
   it("retains every reachable structural-shape alternative", () => {

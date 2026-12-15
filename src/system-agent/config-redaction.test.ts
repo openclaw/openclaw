@@ -100,6 +100,23 @@ describe("configuration approval evidence", () => {
     },
   );
 
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "redacts values introduced by adjacent credential flags at %s",
+    (path) => {
+      for (const flag of ["--password", "${SYNTHETIC_FLAG:---password}"]) {
+        const result = configSet(`${path}.args`, [
+          "--token",
+          flag,
+          "synthetic-adjacent-credential",
+          "visible-argument",
+        ]);
+        expect(result).toHaveProperty("description");
+        expect(JSON.stringify(result)).not.toContain("synthetic-adjacent-credential");
+        expect(JSON.stringify(result)).toContain("visible-argument");
+      }
+    },
+  );
+
   it.each(["mcp", "nodeHost.mcp"])(
     "redacts malformed %s argv and leaves validation to the writer",
     (root) => {
@@ -689,15 +706,16 @@ describe("configuration approval evidence", () => {
   ])("requires privileged inspection of $source identity", (ref) => {
     expect(configSet("models.providers.openai.apiKey", ref)).toEqual({ unavailable: true });
     expect(configSet("models.providers.openai", { apiKey: ref })).toEqual({ unavailable: true });
-    expect(configSet("messages.responsePrefix", ref)).toEqual({ unavailable: true });
+    const invalid = { description: 'set config messages.responsePrefix to "<redacted>"' };
+    expect(configSet("messages.responsePrefix", ref)).toEqual(invalid);
     expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", ref)).toBe(true);
     expect(isSystemAgentSensitiveConfigValueImpl("messages", { responsePrefix: ref })).toBe(true);
     const legacy = { source: ref.source, id: ref.id };
-    expect(configSet("messages.responsePrefix", legacy)).toEqual({ unavailable: true });
+    expect(configSet("messages.responsePrefix", legacy)).toEqual(invalid);
     expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", legacy)).toBe(true);
-    expect(configSet("messages.responsePrefix", { ...legacy, extra: "synthetic" })).toEqual({
-      unavailable: true,
-    });
+    expect(configSet("messages.responsePrefix", { ...legacy, extra: "synthetic" })).toEqual(
+      invalid,
+    );
     expect(
       describeSystemAgentConfigApproval({
         kind: "config-set-ref",

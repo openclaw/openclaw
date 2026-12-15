@@ -208,7 +208,7 @@ it("renders complete plugin evidence from the same canonical request and retains
   const { page } = await createPage(request, operator(), id);
   await waitForSolid(() =>
     expect(text(page, "[data-plugin-review-evidence]")).toBe(
-      "  " + "x".repeat(20_000) + "\\u{202E}\\u202e\\u000d\nEND  ",
+      "  " + "x".repeat(20_000) + "\\\\u{202E}\\u{202E}\\u{D}\nEND  ",
     ),
   );
   expect(decision(page).disabled).toBe(false);
