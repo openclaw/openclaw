@@ -224,6 +224,7 @@ export function createGatewayConnectionState(params: {
               sessionKeys: opts.sessionKeys,
               notificationRun: opts.notificationRun,
               questionPending: opts.questionPending,
+              ordinaryQuestionNotice: opts.ordinaryQuestionNotice,
             }
           : undefined,
       ),
