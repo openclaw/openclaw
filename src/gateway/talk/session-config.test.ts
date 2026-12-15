@@ -61,7 +61,7 @@ it("tells a transcription provider it is named, and not during automatic selecti
 vi.mock("../server-model-catalog.js", () => ({
   readPreparedGatewayModelCatalogOwnerSnapshot: async ({ agentId }: { agentId: string }) =>
     mocks.warming
-      ? undefined
+      ? Promise.reject(new Error("Models unavailable"))
       : {
           agentId,
           agentDir: "/test/" + agentId,
@@ -85,7 +85,7 @@ vi.mock("../server-model-catalog.js", () => ({
 vi.mock("../../agents/auth-profiles/store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/auth-profiles/store.js")>()),
   getPreparedRuntimeAuthProfileStoreSnapshot: (dir: string) =>
-    dir.endsWith("/voice/agent")
+    mocks.warming && dir.endsWith("/voice/agent")
       ? {
           version: 1,
           profiles: {
@@ -138,13 +138,32 @@ function selectHosted(config: OpenClawConfig, agentId?: string, baseUrl = "wss:/
   });
 }
 
-it("keeps the selected agent's saved profile usable before Models publication", async () => {
+it("keeps the selected agent's saved profile usable when Models is unavailable", async () => {
   mocks.warming = true;
   try {
     const selection = await selectHosted(hostedConfig("models-key"));
     await expect(selection.auth?.resolveKey()).resolves.toBe("startup-key");
   } finally {
     mocks.warming = false;
+  }
+});
+
+it("checks environment overrides before granting access to the Models key", async () => {
+  const select = () =>
+    resolveConfiguredRealtimeTranscriptionProvider({
+      config: hostedConfig("model-key"),
+      configuredProviderId: "mistral",
+      providerConfigs: {},
+    });
+  try {
+    vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "not-a-url");
+    await expect(select()).rejects.toThrow("not configured");
+    vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "https://proxy.example/v1");
+    await expect(select()).rejects.toThrow("not configured");
+    vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
+    await expect((await select()).auth?.resolveKey()).resolves.toBe("model-key");
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 

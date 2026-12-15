@@ -460,7 +460,6 @@ class WebSocketRealtimeTranscriptionSession<Event> implements RealtimeTranscript
       }
       auth.assertCurrent();
       const key = await auth.resolveKey();
-      auth.assertCurrent();
       if (!key) {
         throw new Error("Transcription API key unavailable");
       }

@@ -154,8 +154,14 @@ it("uses host authentication only while the relay is current", async () => {
 });
 
 it("does not open a socket if the relay expires during key resolution", async () => {
-  const { session, url, connections } = await setup();
   let active = true;
+  const onError = vi.fn();
+  const assertCurrent = () => {
+    if (!active) {
+      throw new Error("expired relay");
+    }
+  };
+  const { session, url, connections } = await setup({ callbacks: { assertCurrent, onError } });
   bindTranscriptionWebSocketAuth(
     session,
     {
@@ -165,13 +171,10 @@ it("does not open a socket if the relay expires during key resolution", async ()
         return "synthetic";
       },
     },
-    () => {
-      if (!active) {
-        throw new Error("expired relay");
-      }
-    },
+    assertCurrent,
   );
-  await expect(session.connect()).rejects.toThrow("expired relay");
+  await session.connect();
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "expired relay" }));
   expect(connections).toHaveLength(0);
 });
 

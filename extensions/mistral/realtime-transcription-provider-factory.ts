@@ -151,10 +151,7 @@ export function buildMistralRealtimeTranscriptionProvider({
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,
-    resolveConfig: ({ rawConfig }) => {
-      const config = normalizeProviderConfig(rawConfig);
-      return { ...config, baseUrl: normalizeMistralRealtimeBaseUrl(config.baseUrl) };
-    },
+    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||

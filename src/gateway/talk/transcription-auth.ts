@@ -17,10 +17,14 @@ export function talkTranscriptionAuth(
   config: RealtimeTranscriptionProviderConfig,
   agentId?: string,
 ) {
+  if (provider !== "mistral" || !usesTranscriptionModelKey(cfg)) {
+    return undefined;
+  }
+  const baseUrl = config.baseUrl ?? process.env.MISTRAL_REALTIME_BASE_URL;
   if (
-    provider !== "mistral" ||
-    config.baseUrl !== hostedOrigin ||
-    !usesTranscriptionModelKey(cfg)
+    baseUrl &&
+    (typeof baseUrl !== "string" ||
+      !/^(?:https|wss):\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(baseUrl.trim()))
   ) {
     return undefined;
   }

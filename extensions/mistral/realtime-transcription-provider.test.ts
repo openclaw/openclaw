@@ -109,10 +109,12 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("reports the effective streaming endpoint including an environment override", () => {
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "https://proxy.example/v1");
-  expect(provider.resolveConfig?.({ cfg: {}, rawConfig: {} })?.baseUrl).toBe("wss://proxy.example");
-});
+it.each(["not-a-url", "https://proxy.example/proxy/v1/v1"])(
+  "leaves %s untouched during provider discovery",
+  (baseUrl) => {
+    expect(provider.resolveConfig?.({ cfg: {}, rawConfig: { baseUrl } })?.baseUrl).toBe(baseUrl);
+  },
+);
 
 it("normalizes nested provider config and connects with its URL parameters", async () => {
   const mistral = {
@@ -129,7 +131,7 @@ it("normalizes nested provider config and connects with its URL parameters", asy
 
   expect(resolved).toEqual({
     apiKey: "sk-mistral",
-    baseUrl: "wss://api.mistral.ai",
+    baseUrl: undefined,
     model: "fixture-model",
     encoding: "pcm_mulaw",
     sampleRate: 8000,

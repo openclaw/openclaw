@@ -108,7 +108,7 @@ describe("talk.catalog handler", () => {
       {
         id: "mistral",
         label: "Stream",
-        isConfigured: () => false,
+        isConfigured: () => available,
         isConfiguredAsync: async () => available,
         createSession: () => {
           throw new Error("Unexpected session");
