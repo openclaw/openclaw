@@ -27,6 +27,13 @@ function expectOutput(...fragments: string[]) {
   }
 }
 
+async function runApprovalsCommand(args: string[]) {
+  const program = new Command();
+  program.exitOverride();
+  registerExecApprovalsCli(program);
+  await program.parseAsync(args, { from: "user" });
+}
+
 async function runWidePendingCommand() {
   const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
   Object.defineProperty(process.stdout, "columns", { configurable: true, value: 240 });
@@ -123,13 +130,6 @@ function mockResolution(
 }
 
 describe("exec approvals pending and resolve CLI", () => {
-  const runApprovalsCommand = async (args: string[]) => {
-    const program = new Command();
-    program.exitOverride();
-    registerExecApprovalsCli(program);
-    await program.parseAsync(args, { from: "user" });
-  };
-
   beforeEach(() => {
     runtimeLogs.length = 0;
     runtimeErrors.length = 0;
