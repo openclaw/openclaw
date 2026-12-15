@@ -74,6 +74,7 @@ import {
   materializeV21WorkerAgentDatabase,
   OPENCLAW_AGENT_SCHEMA_V21_SQL,
 } from "./openclaw-agent-schema-v21.test-support.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "./openclaw-agent-session-transcript-archive-schema.js";
 import { createOpenClawDatabaseMaintenanceScope as createMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseForTest as closeStateDb,
@@ -1931,6 +1932,7 @@ it("repairs every missing or drifted canonical agent-state named index", () => {
 it("repairs schema-19 additive session-key surfaces before upgrading schema validation", async () => {
   const { options, dbPath } = createDatabaseFixture(materializeV21WorkerAgentDatabase);
   const expectedShape = createCurrentAgentSqliteSchemaShape();
+  delete expectedShape[SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE];
   const shippedSchema = openRawDatabase(dbPath);
   const historicalChunks = collectSqliteSchemaShape(shippedSchema).memory_index_chunks;
   const expectedChunks = expectedShape.memory_index_chunks;
