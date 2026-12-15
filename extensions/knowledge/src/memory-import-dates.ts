@@ -190,14 +190,15 @@ export function memoryImportDates(
     ) {
       return item;
     }
+    const supportsEvent = (line: string) => {
+      const entry = datedEntry(line);
+      return entry !== undefined && entry.text === text && matchesDate(entry.date, value);
+    };
     const structured =
       key === "occurred_at" &&
       item.kind === "event" &&
-      Array.from(segmenter.segment(item.text)).length === 1 &&
-      entries.some((line) => {
-        const entry = datedEntry(line);
-        return entry !== undefined && entry.text === item.text && matchesDate(entry.date, value);
-      });
+      Array.from(segmenter.segment(text)).length === 1 &&
+      (entries.some(supportsEvent) || sentences.some(supportsEvent));
     if (
       dates.length === 0
         ? structured

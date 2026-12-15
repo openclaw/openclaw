@@ -271,7 +271,8 @@ it.each(["event", "commitment", "mixed", "dashes"])(
     const left = scenario === "dashes" ? "- 2025-04-01 — " : "2025-04-01: ";
     const dash = scenario === "mixed" || scenario === "dashes";
     const right = dash ? "- 2025-04-02 — " : "2025-04-02: ";
-    const excerpt = [left + text, right + text, extra.text].join("\n");
+    const entry = scenario === "mixed" ? "The gallery\nopened." : text;
+    const excerpt = [left + text, right + entry, extra.text].join("\n");
     const { f, file, workspace } = await openImport(excerpt);
     const save = (items: { kind: string; text: string }[]) =>
       f.tool(progress, {
