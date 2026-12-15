@@ -229,7 +229,7 @@ describe("tailscale helpers", () => {
   it.runIf(process.platform !== "win32").each([
     ["password", 18791, /sudo: a password is required[\s\S]*sudo tailscale set --operator=\$USER/],
     ["conflict", 18789, "ownership OpenClaw cannot prove; it was not modified"],
-    ["must-be-root", 18791, /sudo: a password is required/],
+    ["must-be-root", 18791, /sudo: a password is required[\s\S]*path or Unix socket handlers/],
   ] as const)("preserves %s diagnostics", async (mode, port, diagnostic) => {
     useTailscaleSudoFixture(mode);
     await expect(claimTailscaleRoute("serve", port, port, vi.fn())).rejects.toThrow(diagnostic);
