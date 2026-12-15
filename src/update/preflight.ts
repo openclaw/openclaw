@@ -49,6 +49,7 @@ export async function systemdPinRefusal(prefix: string, env: NodeJS.ProcessEnv) 
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
+    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
     if (
       path.dirname(current) === current ||
       (await fs.access(current).then(() => true, ignoreMissingPath))

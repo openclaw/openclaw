@@ -556,6 +556,10 @@ truncated. Metadata trimming preserves the completion's new notification and pro
 discarding older history as needed. If those records cannot fit, completion fails
 without saving the card.
 
+A `running` card already counts toward its assigned agent's [active card limit](#worker-selection).
+That agent can use `workboard_claim` to claim the card without taking another slot
+if it has no claim. Claiming new work still requires a free slot.
+
 Claimed cards reject agent-tool mutations from other agents unless the caller
 holds the claim token returned by `workboard_claim`. Every card returned by an
 agent tool or Gateway RPC call redacts `metadata.claim.token` to `[redacted]`

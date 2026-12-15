@@ -29,7 +29,7 @@ const system: ToolsGitHubStatusResult["effective"] = {
 };
 const disconnected = disconnectedGitHub.personal;
 const personalStatus = { personal: disconnected, system };
-const unavailable = "Couldn’t load account status. Try again.";
+const unavailable = "Couldn’t load GitHub account status.";
 type Scope = "system" | "agent";
 type StatusParams = { agentId?: string; selectedScope?: Scope };
 const statusParams = (agentId: string, selectedScope: Scope = "system") => ({
