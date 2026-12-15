@@ -2553,10 +2553,10 @@ describe("keep-warm eligibility", () => {
         }
         if ("persists" in row) {
           // The held summary is stored on the row, so a Gateway restart holds it again.
-          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const stored = await readSessionEntryReadOnlyInWorker(target);
-          expect(stored?.idleSummary?.source.entryId).toBe(held.source.entryId);
-          expect(stored?.idleSummary?.result.summary).toBe(held.result.summary);
+          expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
           clearPromptCacheKeepWarmState();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
@@ -2570,8 +2570,8 @@ describe("keep-warm eligibility", () => {
             }),
             "restored",
           );
-          expect(restored.source.entryId).toBe(held.source.entryId);
-          expect(restored.result.summary).toBe(held.result.summary);
+          expect(restored.source.entryId).toBe(stillHeld.source.entryId);
+          expect(restored.result.summary).toBe(stillHeld.result.summary);
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
           // Discarding it leaves the row too.
           promptCacheKeepWarmState.held.discard(key, restored);
