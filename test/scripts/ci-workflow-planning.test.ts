@@ -3836,13 +3836,15 @@ describe("ci workflow guards", () => {
   });
 
   it.each([false, true])(
-    "keeps Node checks for update test changes (production=%s)",
+    "keeps Node checks for update and state test changes (production=%s)",
     (production) => {
       const result = runCiManifestFixture({
         bundledPlanner: true,
         eventName: "pull_request",
         changedPaths: [
           "src/update/prepare-iroh.test-support.ts",
+          "src/state/state-upgrade-startup.test.ts",
+          "src/cli/update-cli/update-command-original-service.test.ts",
           ...(production ? ["src/update/prepare-git.ts"] : []),
         ],
       });
