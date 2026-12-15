@@ -307,7 +307,7 @@ it("checks the declared speed range independently of the selected speed", async 
   const invalidRanges = [
     [0, 2],
     [2, 1],
-    [NaN, 2],
+    [Number.NaN, 2],
     [0.5, Infinity],
   ] as const;
   for (const speed of invalidRanges) {
