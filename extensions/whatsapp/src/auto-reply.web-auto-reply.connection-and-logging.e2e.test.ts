@@ -506,21 +506,35 @@ it("forces reconnect when watchdog closes without onClose", async () => {
   ).toBe(false);
 });
 
-it("attributes the watchdog recovery line to its account on a multi-account gateway", async () => {
-  const { runtime } = await withWatchdog(
-    { seedInbound: true, cleanupWithoutError: true, accountId: "valentina" },
-    async ({ scripted }) => {
-      await vi.advanceTimersByTimeAsync(200);
-      await Promise.resolve();
-      await waitForScriptedListeners(scripted, 2, true);
-    },
-  );
-  const recoveries = mockStringMessages(runtime.log).filter((line) =>
-    line.includes("WhatsApp Web watchdog is recovering a stale connection"),
-  );
-  expect(recoveries).not.toHaveLength(0);
-  for (const line of recoveries) {
+it("attributes watchdog recovery lines per account on a multi-account gateway", async () => {
+  const driveWatchdogRecovery = async (accountId: string) =>
+    withWatchdog(
+      { seedInbound: true, cleanupWithoutError: true, accountId },
+      async ({ scripted }) => {
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+        await waitForScriptedListeners(scripted, 2, true);
+      },
+    );
+  const recoveriesFor = (monitor: Awaited<ReturnType<typeof driveWatchdogRecovery>>) =>
+    mockStringMessages(monitor.runtime.log).filter((line) =>
+      line.includes("WhatsApp Web watchdog is recovering a stale connection"),
+    );
+
+  const enzo = await driveWatchdogRecovery("enzo");
+  const valentina = await driveWatchdogRecovery("valentina");
+  const enzoLines = recoveriesFor(enzo);
+  const valentinaLines = recoveriesFor(valentina);
+
+  expect(enzoLines.length).toBeGreaterThan(0);
+  expect(valentinaLines.length).toBeGreaterThan(0);
+  for (const line of enzoLines) {
+    expect(line).toContain("[enzo]");
+    expect(line).not.toContain("[valentina]");
+  }
+  for (const line of valentinaLines) {
     expect(line).toContain("[valentina]");
+    expect(line).not.toContain("[enzo]");
   }
 });
 
