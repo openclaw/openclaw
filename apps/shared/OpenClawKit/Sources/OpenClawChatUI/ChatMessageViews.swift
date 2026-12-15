@@ -411,6 +411,8 @@ struct ChatGatewayResources: Equatable {
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
 
+    var allowsYouTubePlayback: @MainActor @Sendable () async -> Bool = { false }
+
     var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -837,8 +839,20 @@ extension ChatMessageBubble {
                 let preview = self.inlineWidgets[idx]
                 let widgetID = ChatInlineWidgetID(
                     scope: self.inlineWidgetScope, row: self.message.presentationID, index: idx, viewID: preview.viewId)
-                ChatInlineWidgetView(preview: preview, widgetID: widgetID)
-                    .id(widgetID)
+                #if os(iOS)
+                if let video = preview.youTubeVideo {
+                    ChatYouTubeCard(
+                        video: video,
+                        title: preview.title,
+                        sandbox: preview.sandbox,
+                        playbackAllowed: self.mediaPlaybackAllowed)
+                        .id(video)
+                } else {
+                    ChatInlineWidgetView(preview: preview, widgetID: widgetID).id(widgetID)
+                }
+                #else
+                ChatInlineWidgetView(preview: preview, widgetID: widgetID).id(widgetID)
+                #endif
             }
 
             #if !os(iOS)
@@ -1008,7 +1022,7 @@ extension ChatMessageBubble {
         else { return [] }
         return self.message.content.compactMap { content in
             guard (content.type ?? "").lowercased() == "canvas",
-                  content.preview?.inlineWidgetPath != nil
+                  content.preview?.isInlinePreview == true
             else { return nil }
             return content.preview
         }

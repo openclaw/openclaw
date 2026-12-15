@@ -2718,7 +2718,6 @@
 ["src/cli/send-runtime/channel-outbound-send.test.ts","../../channels/plugins/outbound/load.js","bfcf290679ec6879e0699f200db29ff3d996b4969a8a75c2863f0a7754207b7a",1]
 ["src/cli/sessions-import.test.ts","./session-target.js","937055911e3547d1ef319e7d8ca66eb3c245e7e6bacf8a9c76dc3a595c2a0635",1]
 ["src/cli/skills-cli.commands.test.ts","./one-shot-exit.js","0f90b817161cda63805e4c2a6ef3b6156f4d91039c01232f7e05f16bfd004af1",1]
-["src/cli/skills-cli.test.ts","openclaw/plugin-sdk/agent-sessions","548c67ecfcd1d666c41ef827b824edf897f6d8eb3464f76f6bf9ae23dffbded3",1]
 ["src/cli/skills-cli.verify.test.ts","../infra/clawhub-artifacts.js","dcf44a95b02a5787330c7f0aa6c09f6e44928be0f89400757dfd835f0c2fe93a",1]
 ["src/cli/skills-cli.verify.test.ts","../infra/clawhub-skills.js","22650f746cf121c1465529e0ada287c7fa52815bcabe992bb0e6abea3d9ccab1",1]
 ["src/cli/skills-library-cli.test.ts","./gateway-rpc.runtime.js","dc9d2411497017aa35e2a7a3413a1e40c968980097ab7f6e347d940b8da0399e",1]

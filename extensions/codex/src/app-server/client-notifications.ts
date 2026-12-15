@@ -12,6 +12,9 @@ const LOG_ONLY_CODEX_WARNING_PATTERNS = [
   /^Configured service tier `[^`\r\n]+` is not advertised as supported for model `[^`\r\n]+` and will be omitted from requests\.$/,
   /^Code Mode is enabled in configuration, but model `[^`\r\n]+` does not advertise Code Mode support\. This may degrade model performance\. Disable `features\.code_mode` and `features\.code_mode_only`, or select a model whose metadata enables Code Mode\.$/,
 ];
+// Codex v2 WarningNotification has no reason code; match the exact turn_context.rs template.
+const CODEX_MODEL_METADATA_FALLBACK_WARNING =
+  /^Model metadata for `[^`\s]+` not found\. Defaulting to fallback metadata; this can degrade performance and cause issues\.$/;
 const CODEX_LOG_WRITE_WARNINGS = new Set([
   "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics.",
   "Codex couldn't save diagnostic logs to its local database. Run `codex doctor` for diagnostics.",
@@ -24,19 +27,24 @@ export function readCodexAppServerWarningMessage(params: JsonObject): string {
 }
 
 function logCodexAppServerManagedWarning(notification: CodexServerNotification): boolean {
-  if (
-    (notification.method !== "warning" && notification.method !== "configWarning") ||
-    !isJsonObject(notification.params)
-  ) {
+  const { method, params } = notification;
+  if ((method !== "warning" && method !== "configWarning") || !isJsonObject(params)) {
     return false;
   }
-  const message = readCodexAppServerWarningMessage(notification.params);
+  const message = readCodexAppServerWarningMessage(params);
   const logWriteFailure =
-    notification.method === "warning" &&
-    notification.params.threadId === null &&
-    CODEX_LOG_WRITE_WARNINGS.has(message);
+    method === "warning" && params.threadId === null && CODEX_LOG_WRITE_WARNINGS.has(message);
+  const modelMetadataFallback =
+    method === "warning" &&
+    typeof params.threadId === "string" &&
+    params.threadId.length > 0 &&
+    params.summary === undefined &&
+    params.details === undefined &&
+    typeof params.message === "string" &&
+    CODEX_MODEL_METADATA_FALLBACK_WARNING.test(params.message);
   if (
     !logWriteFailure &&
+    !modelMetadataFallback &&
     !LOG_ONLY_CODEX_WARNING_PATTERNS.some((pattern) => pattern.test(message))
   ) {
     return false;

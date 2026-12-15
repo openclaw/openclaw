@@ -813,6 +813,11 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
         return await self.sourceResourceLoader?.loadContext(ifCurrentRoute: route)
     }
 
+    func loadEmbedScriptsPermission() async -> Bool {
+        guard let route = await currentSessionMutationRoute() else { return false }
+        return await self.sourceResourceLoader?.loadEmbedScriptsPermission(ifCurrentRoute: route) ?? false
+    }
+
     func loadSourceFavicon(host: String) async -> CGImage? {
         guard let route = await currentSessionMutationRoute() else { return nil }
         return await self.sourceResourceLoader?.loadFavicon(host: host, ifCurrentRoute: route)
