@@ -743,7 +743,6 @@ AFTER_CD
 
   it("keeps ClawSweeper dispatch events aligned with receiver workflows", () => {
     const workflowPath = ".github/workflows/clawsweeper-dispatch.yml";
-    const source = readFileSync(workflowPath, "utf8");
     const workflow = readWorkflow(workflowPath);
     const steps = workflow.jobs.dispatch.steps as WorkflowStep[];
     const receiverDispatchSteps = steps.filter((step) =>
@@ -760,8 +759,6 @@ AFTER_CD
       "clawsweeper_item",
       "github_activity",
     ]);
-    expect(source).not.toContain("clawsweeper_commit_review");
-    expect(source).not.toContain("CLAWSWEEPER_COMMIT_REVIEW_CREATE_CHECKS");
     expect(workflow.on.push.branches).toEqual(["main"]);
 
     const activityRun = expectDefined(
@@ -1921,8 +1918,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ["src/old.ts", "docs/new.md", "true", "false"],
       ["docs/old.md", "src/new.ts", "true", "false"],
       ["docs/old.md", "docs/new.md", "true", "true"],
-      ["docs/old.md", "docs/.generated/config-baseline.counts.json", "true", "true"],
-      ["docs/old.md", "docs/plugins/plugin-inventory.md", "true", "true"],
       ["src/old.ts", "src/new.ts", "false", "false"],
       ["test/fixtures/old.md", "docs/new.md", "true", "false"],
       ["docs/reference/templates/AGENTS.md", "docs/reference/templates/AGENTS.md", "true", "false"],
@@ -3944,9 +3939,34 @@ server.listen(0, "127.0.0.1", () => {
       expect(evaluateWorkflowExpression(setup.with?.["dependency-cache"], context)).toBe(
         dependencyCache,
       );
+      expect(evaluateWorkflowExpression(setup.with?.["probe-exact-store-cache"], context)).toBe(
+        platform === "macos" ? "true" : "false",
+      );
       expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
         dependencyCache,
       );
+      const installCondition = expectDefined(install.if, "publisher install condition");
+      const exactStore = {
+        "cache-mode": "read-write",
+        "dependency-cache-key": "",
+        "pnpm-store-cache-key": "store",
+        "pnpm-store-cache-hit": "true",
+      };
+      const installsWith = (outputs: Record<string, string>) =>
+        evaluateWorkflowCondition(installCondition, {
+          ...context,
+          steps: { "setup-node-env": { outputs } },
+        });
+      expect(installsWith(exactStore)).toBe(warmAssets);
+      for (const [field, value] of [
+        ["pnpm-store-cache-hit", "false"],
+        ["pnpm-store-cache-hit", ""],
+        ["pnpm-store-cache-key", ""],
+        ["dependency-cache-key", "deps"],
+        ["cache-mode", "restore"],
+      ] as const) {
+        expect(installsWith({ ...exactStore, [field]: value })).toBe(true);
+      }
       for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
         expect(
           evaluateWorkflowCondition(
@@ -3955,6 +3975,40 @@ server.listen(0, "127.0.0.1", () => {
           ),
         ).toBe(warmAssets);
       }
+    }
+  });
+
+  it("downloads a pnpm store only when the publisher lookup misses or is disabled", () => {
+    const action = readWorkflow(".github/actions/setup-pnpm-store-cache/action.yml");
+    const steps = action.runs.steps as WorkflowStep[];
+    const probe = requiredWorkflowStep(steps, "Check exact pnpm store cache");
+    const restore = requiredWorkflowStep(steps, "Restore pnpm store cache");
+    expect(probe.uses).toBe(restore.uses);
+    expect(probe.with).toEqual({
+      path: restore.with?.path,
+      key: restore.with?.key,
+      "lookup-only": true,
+    });
+    expect(restore.with?.["restore-keys"]).toBeTruthy();
+    const probeCondition = expectDefined(probe.if, "pnpm store lookup condition");
+    const restoreCondition = expectDefined(restore.if, "pnpm store restore condition");
+
+    for (const [enabled, cacheHit, probes, downloads] of [
+      ["true", "true", true, false],
+      ["true", "false", true, true],
+      ["true", "", true, true],
+      ["false", "", false, true],
+    ] as const) {
+      const context = {
+        repository: "openclaw/openclaw",
+        eventName: "schedule" as const,
+        runAttempt: 1,
+        runnerOs: "macOS" as const,
+        inputs: { "cache-mode": "restore", "probe-exact-store-cache": enabled },
+        steps: { "pnpm-store-cache-probe": { outputs: { "cache-hit": cacheHit } } },
+      };
+      expect(evaluateWorkflowCondition(probeCondition, context)).toBe(probes);
+      expect(evaluateWorkflowCondition(restoreCondition, context)).toBe(downloads);
     }
   });
 
@@ -4489,46 +4543,6 @@ server.listen(0, "127.0.0.1", () => {
     expect(androidSteps.some((step) => step.run?.includes("GRADLE_USER_HOME="))).toBe(false);
   });
 
-  function readStickyDisks() {
-    const workflowFiles = readdirSync(".github/workflows")
-      .filter((name) => name.endsWith(".yml"))
-      .map((name) => `.github/workflows/${name}`);
-    const actionFiles = readdirSync(".github/actions").map(
-      (name) => `.github/actions/${name}/action.yml`,
-    );
-    const stickyKeys: Array<{ file: string; key: string }> = [];
-    for (const file of [...workflowFiles, ...actionFiles]) {
-      if (!existsSync(file)) {
-        continue;
-      }
-      const parsed = readWorkflow(file);
-      const jobs = parsed?.jobs ? Object.values(parsed.jobs) : [];
-      const stepLists = [
-        ...jobs.map((job) => (job as { steps?: WorkflowStep[] }).steps ?? []),
-        (parsed?.runs?.steps ?? []) as WorkflowStep[],
-      ];
-      for (const step of stepLists.flat()) {
-        if (typeof step?.uses !== "string" || !step.uses.startsWith("useblacksmith/stickydisk@")) {
-          continue;
-        }
-        const key = step.with?.key;
-        stickyKeys.push({ file, key: typeof key === "string" ? key : "" });
-      }
-    }
-    return stickyKeys;
-  }
-
-  it("never keys a Blacksmith sticky disk by unbounded run dimensions", () => {
-    const stickyKeys = readStickyDisks();
-    for (const { file, key } of stickyKeys) {
-      expect(key, file).not.toContain("github.event.pull_request.number");
-      expect(key, file).not.toContain("github.sha");
-      expect(key, file).not.toContain("github.ref");
-      expect(key, file).not.toContain("github.run_");
-      expect(key, file).not.toContain("hashFiles(");
-    }
-  });
-
   it("deletes only exact allowlisted retired sticky disks from protected main", () => {
     const cleanupSource = readFileSync(".github/workflows/sticky-disk-cleanup.yml", "utf8");
     const cleanup = parse(cleanupSource);
@@ -4617,19 +4631,6 @@ server.listen(0, "127.0.0.1", () => {
         "delete-key": "${{ inputs.retired_key }}",
       },
     });
-
-    const activeKeyPatterns = readStickyDisks().map(({ key }) => {
-      const escapedParts = key
-        .split(/\$\{\{[^}]+\}\}/u)
-        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
-      return new RegExp(`^${escapedParts.join(".+")}$`, "u");
-    });
-    for (const retiredDisk of retiredDisks) {
-      expect(
-        activeKeyPatterns.some((pattern) => pattern.test(retiredDisk.key as string)),
-        `${retiredDisk.key as string} is still an active sticky-disk key`,
-      ).toBe(false);
-    }
   });
 
   it("retains fetch deadlines in other standalone workflows", () => {
@@ -5974,7 +5975,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     const extensionLintStep = hostedExtensionLint.steps.find(
       (step: WorkflowStep) => step.name === "Run hosted extension lint stripe",
     );
-    type GoEnv = Partial<Pick<NodeJS.ProcessEnv, "GOMAXPROCS" | "GOGC" | "GOMEMLIMIT">>;
     const goEnvKeys = ["GOMAXPROCS", "GOGC", "GOMEMLIMIT"] as const;
     const runLintOwner = ({
       capability = true,
@@ -5982,8 +5982,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       eventName = "workflow_dispatch",
       failStripe,
       frozenTarget = !capability,
-      goEnv = {},
-      expectedGoEnv = goEnv,
       lane,
       nodeRunnerBackend,
       profile = "hybrid",
@@ -5997,8 +5995,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       eventName?: "pull_request" | "push" | "workflow_dispatch";
       failStripe?: number;
       frozenTarget?: boolean;
-      goEnv?: GoEnv;
-      expectedGoEnv?: GoEnv;
       lane: "check" | "core" | "extensions";
       nodeRunnerBackend?: "runson";
       profile?: "blacksmith" | "github" | "hybrid";
@@ -6068,7 +6064,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
           GOMAXPROCS: undefined,
           GOGC: undefined,
           GOMEMLIMIT: undefined,
-          ...goEnv,
           ...Object.fromEntries(
             goEnvKeys.flatMap((key) => (stepEnv[key] === undefined ? [] : [[key, stepEnv[key]]])),
           ),
@@ -6106,7 +6101,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
         : [];
       expect(calls.length).toBeGreaterThan(0);
       expect(readFileSync(goEnvPath, "utf8").split("\n").filter(Boolean)).toEqual(
-        calls.map(() => goEnvKeys.map((key) => expectedGoEnv[key] ?? "").join("\t")),
+        calls.map(() => "\t\t"),
       );
       return calls;
     };

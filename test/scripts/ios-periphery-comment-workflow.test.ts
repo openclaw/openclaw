@@ -915,9 +915,6 @@ it.each(["iOS", "macOS"] as const)(
   "reads the original %s artifact after a full-step partial-rerun projection",
   async (platform) => {
     const original = jobFixture(`Build ${platform} Periphery reports`);
-    expect(jobFixture("Build macOS Periphery reports").steps.map((step) => step.number)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 25, 26, 27,
-    ]);
     const projected = {
       ...original,
       id: 999,

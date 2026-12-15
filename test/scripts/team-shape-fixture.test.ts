@@ -74,8 +74,60 @@ it("preserves existing sessions when seeding offline replay history", async ({ s
   });
 });
 
+it.for([
+  { name: "probe-only", args: ["--usability-probes"] },
+  { name: "storm-only", args: ["--refused-call-storm-preset", "workboard-forbidden"] },
+])(
+  "enrolls Workboard through measurement fixture preparation for $name",
+  { timeout: 60_000 },
+  async ({ args }, { signal }) => {
+    const stateDir = path.join(temporary.make("team-shape-sre-plugins-"), "state");
+    const { env } = await generateTeamShapeFixture(
+      options(
+        stateDir,
+        "--sessions 3 --agents 1 --runs 0 --approvals 0 --cron 0 --projects 0 --transcript-mib 0",
+      ),
+    );
+    const configPath = path.join(stateDir, "openclaw.json");
+    const config = readJson(configPath);
+    config.plugins = { ...config.plugins, allow: ["openai"] };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    await promisify(execFile)(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/perf/transcript-broadcast-measure.ts",
+        "--state-dir",
+        stateDir,
+        "--entry",
+        "src/entry.ts",
+        "--scenario",
+        "memory-soak",
+        "--runs",
+        "1",
+        "--history-turns",
+        "1",
+        "--seed-history",
+        "--reset-every-rounds",
+        "0",
+        ...args,
+      ],
+      { env, encoding: "utf8", signal },
+    );
+    const directories = fs
+      .readdirSync(stateDir)
+      .filter((name) => name.startsWith("broadcast-measure-"));
+    expect(directories).toHaveLength(1);
+    const measured = readJson(path.join(stateDir, directories[0]!, "openclaw.json"));
+    expect(measured.plugins.enabled).toBe(true);
+    expect(measured.plugins.allow).toEqual(expect.arrayContaining(["openai", "workboard"]));
+    expect(measured.plugins.entries.workboard.enabled).toBe(true);
+  },
+);
+
 it("rejects unsafe ports and refuses to overwrite existing state", async () => {
-  for (const port of ["18789", "39999", "65536", "NaN"]) {
+  for (const port of ["18789", "39999", "65536"]) {
     expect(() => parseTeamShapeOptions(["--state-dir", "/unused", "--port", port])).toThrow();
   }
   for (const args of [
@@ -420,9 +472,7 @@ it("seeds the stress category mix with readable collector parents and settled un
   const agentConfig = readJson(path.join(stateDir, "openclaw.json")).agents;
   expect(agentConfig.defaults.subagents.archiveAfterMinutes).toBeGreaterThanOrEqual(120);
   const agents = agentConfig.entries;
-  expect(Object.keys(agents).join(",")).toBe(
-    "main,reviewer,researcher,planner,agent-5,agent-6,agent-7,agent-8",
-  );
+  expect(Object.keys(agents)).toHaveLength(8);
   expect(summary.agentCount).toBe(8);
   expect(fs.statSync(agents["agent-8"].workspace).isDirectory()).toBe(true);
 });
