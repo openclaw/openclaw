@@ -123,7 +123,6 @@ async function dispatch(
       toolResultAggregateMaxChars: 128_000,
       toolResultPromptProjectionState: promptStateLease.state.toolResults,
       trajectoryRecorder: null,
-      transcriptLeafId: null,
       onFinalPromptText: () => {},
       persistToolResultProjections: async () => {},
       promptActiveSession: async () => {

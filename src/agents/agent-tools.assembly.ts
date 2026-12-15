@@ -60,7 +60,7 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
-import { filterParticipationTools } from "./participation-ceiling.js";
+import { filterParticipationTools, gateParticipationTool } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
@@ -204,6 +204,7 @@ export function* assembleOpenClawCodingTools(
   const includePluginTools = toolConstructionPlan.includePluginTools;
   const fsPolicy = {
     workspaceOnly: coreToolPolicy.workspaceOnly,
+    readOnly: coreToolPolicy.readOnly,
     ...(sessionPermissionPolicy ? { root: sessionPermissionPolicy.root } : {}),
     ...(attachmentReadRoot ? { readOnlyRoots: [attachmentReadRoot] } : {}),
   };
@@ -637,16 +638,25 @@ export function* assembleOpenClawCodingTools(
       (tool) => tool.name !== "message" || options?.disableMessageTool !== true,
     ),
     sessionTools:
-      !participationCeiling && (handoff || fixedListing)
+      participationCeiling || handoff || fixedListing
         ? completeTurnTools(
             messageInvocationPolicy.filter(
               capabilityProfile,
               undefined,
               handoff ? "session" : "turn",
               fixedListing,
+              participationCeiling === undefined,
             ),
           )
         : undefined,
+    participation: participationCeiling
+      ? {
+          toolsBeforeParticipation: completeTurnTools(
+            messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
+          ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
+          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+        }
+      : undefined,
     outsideTurnReason: handoff
       ? undefined
       : (name) =>
@@ -736,6 +746,7 @@ export function* assembleOpenClawCodingTools(
       sessionKey: executionSessionKey,
       accountId: gatewayCaller.accountId,
       capabilityProfile,
+      readOnly: coreToolPolicy.readOnly,
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
         toolsAllow: [

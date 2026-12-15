@@ -426,7 +426,6 @@ async function fixture(
       toolResultMaxChars: 80_000,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       trajectoryRecorder: null,
-      transcriptLeafId: sessionManager.getLeafId(),
       promptActiveSession: (text, promptOptions) => {
         const promptSession = () => session.prompt(text, promptOptions);
         return options.recorder?.withPendingInput
@@ -960,7 +959,7 @@ describe("warm text compaction at the request boundary", () => {
         .getEntries()
         .slice(before)
         .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+    ).toEqual(["user", "custom", "custom", "custom", "assistant"]);
     expect(hookCalls).toEqual(["hooks:before"]);
   });
 
@@ -979,7 +978,7 @@ describe("warm text compaction at the request boundary", () => {
         .getEntries()
         .slice(before)
         .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
+    ).toEqual(["user", "custom", "assistant"]);
   });
 
   it("keeps a summary that streams past the compaction timeout while output arrives", async () => {

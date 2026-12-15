@@ -10,6 +10,12 @@ import {
   baselineProofContinuationRequest,
 } from "./correction-continuation.mjs";
 import { validateCorrectionReview } from "./correction-review-policy.mjs";
+import {
+  inspectGitObjects,
+  objectBatchBytes,
+  objectBatchCount,
+  readGitBlobs,
+} from "./git-object-batch.mjs";
 import { incomingReview } from "./incoming-review.mjs";
 import {
   evidenceReplay,
@@ -234,7 +240,7 @@ function tree(commit) {
 
 const same = (left, right) => left?.mode === right?.mode && left?.oid === right?.oid;
 
-function entry(value) {
+function entry(value, objects) {
   if (value === null) {
     return;
   }
@@ -242,7 +248,7 @@ function entry(value) {
   if (
     !modes.has(value.mode) ||
     !oidPattern.test(value.oid) ||
-    text("cat-file", "-t", value.oid) !== "blob"
+    objects.get(value.oid)?.type !== "blob"
   ) {
     throw new Error("Invalid baseline blob or mode.");
   }
@@ -250,8 +256,15 @@ function entry(value) {
 
 async function resolveConflict(conflict, supplied, manifestPath) {
   exactKeys(supplied, ["path", "base", "source", "baseline", "resolved"]);
+  const values = [supplied.base, supplied.source, supplied.baseline];
+  if (!manifestPath) {
+    values.push(supplied.resolved);
+  }
+  const objects = await inspectGitObjects(gitWithInput, [
+    ...new Set(values.map((value) => value?.oid).filter((oid) => oidPattern.test(oid))),
+  ]);
   for (const name of ["base", "source", "baseline"]) {
-    entry(supplied[name]);
+    entry(supplied[name], objects);
     if (!same(supplied[name], conflict[name])) {
       throw new Error(`Stale ${name} resolution for ${conflict.path}.`);
     }
@@ -260,7 +273,7 @@ async function resolveConflict(conflict, supplied, manifestPath) {
     return { ...conflict, resolved: null };
   }
   if (!manifestPath) {
-    entry(supplied.resolved);
+    entry(supplied.resolved, objects);
     return { ...conflict, resolved: supplied.resolved };
   }
   exactKeys(supplied.resolved, ["mode", "file", "sha256"]);
@@ -281,6 +294,100 @@ async function resolveConflict(conflict, supplied, manifestPath) {
     throw new Error(`Resolution bytes changed for ${conflict.path}.`);
   }
   return { ...conflict, resolved: { mode, oid: await hash(bytes, true) } };
+}
+
+function planPath(path, base, candidate, main) {
+  const input = { path, base, source: candidate, baseline: main };
+  if (same(main, base) || same(main, candidate)) {
+    return { ...input, kind: "resolved", resolved: candidate };
+  }
+  if (
+    !base ||
+    !candidate ||
+    !main ||
+    [base, candidate, main].some((value) => value.mode === "120000")
+  ) {
+    return { ...input, kind: "conflict" };
+  }
+  const mode =
+    candidate.mode === base.mode
+      ? main.mode
+      : main.mode === base.mode || main.mode === candidate.mode
+        ? candidate.mode
+        : null;
+  if (mode === null) {
+    return { ...input, kind: "conflict" };
+  }
+  const oid =
+    candidate.oid === base.oid
+      ? main.oid
+      : main.oid === base.oid || main.oid === candidate.oid
+        ? candidate.oid
+        : null;
+  return oid
+    ? { ...input, kind: "resolved", resolved: { mode, oid } }
+    : { ...input, kind: "merge", mode };
+}
+
+function mergeInputReader(plans, supplied) {
+  const window = new Map();
+  return async (index) => {
+    if (!window.has(index)) {
+      const pending = [];
+      for (let next = index; next < plans.length; next++) {
+        const plan = plans[next];
+        if (next !== index && supplied.has(plan.path)) {
+          break;
+        }
+        if (plan.kind === "merge") {
+          if ((pending.length + 1) * 3 > objectBatchCount) {
+            break;
+          }
+          pending.push({ index: next, entries: [plan.baseline, plan.base, plan.source] });
+        }
+        if (supplied.has(plan.path)) {
+          break;
+        }
+      }
+      const objects = await inspectGitObjects(
+        gitWithInput,
+        pending.flatMap(({ entries }) => entries.map(({ oid }) => oid)),
+      );
+      const selected = [];
+      let bytes = 0;
+      for (const item of pending) {
+        const infos = item.entries.map(({ oid }) => objects.get(oid));
+        if (infos.some((info) => info?.type !== "blob")) {
+          if (!selected.length) {
+            return readGitBlobs(
+              gitWithInput,
+              item.entries.map(({ oid }) => objects.get(oid) ?? { oid, type: "missing", size: 0 }),
+            );
+          }
+          break;
+        }
+        const size = infos.reduce((total, info) => total + info.size, 0);
+        if (selected.length && bytes + size > objectBatchBytes) {
+          break;
+        }
+        selected.push({ index: item.index, infos });
+        bytes += size;
+        if (bytes >= objectBatchBytes) {
+          break;
+        }
+      }
+      const inputs = await readGitBlobs(
+        gitWithInput,
+        selected.flatMap(({ infos }) => infos),
+      );
+      for (const [position, item] of selected.entries()) {
+        window.set(item.index, inputs.slice(position * 3, position * 3 + 3));
+      }
+    }
+    const inputs = window.get(index);
+    window.delete(index);
+    return inputs;
+  };
 }
 
 async function materialize(source, baseline, resolutions, manifestPath) {
@@ -315,6 +422,15 @@ async function materialize(source, baseline, resolutions, manifestPath) {
     throw new Error("Duplicate or invalid conflict resolutions.");
   }
   const supplied = new Map(resolutions.map((item) => [item.path, item]));
+  const plans = changed.map((path) =>
+    planPath(
+      path,
+      baseTree.get(path) ?? null,
+      sourceTree.get(path) ?? null,
+      baselineTree.get(path) ?? null,
+    ),
+  );
+  const readInputs = mergeInputReader(plans, supplied);
   const retained = [];
   const directory = fs.mkdtempSync(join(tmpdir(), "openclaw-pr-baseline-"));
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, "index") };
@@ -327,68 +443,45 @@ async function materialize(source, baseline, resolutions, manifestPath) {
   try {
     indexGit(["read-tree", baseline]);
     const conflicts = [];
-    for (const path of changed) {
-      const base = baseTree.get(path) ?? null;
-      const candidate = sourceTree.get(path) ?? null;
-      const main = baselineTree.get(path) ?? null;
-      if (same(main, base) || same(main, candidate)) {
-        setEntry(path, candidate);
+    for (const [planIndex, plan] of plans.entries()) {
+      const { path, base, source: candidate, baseline: main } = plan;
+      if (plan.kind === "resolved") {
+        setEntry(path, plan.resolved);
         continue;
       }
-      // Absence and type changes are tree conflicts; no worktree content can
-      // decide them. Executable bits follow the same three-way equality rule.
-      let conflict =
-        !base ||
-        !candidate ||
-        !main ||
-        [base, candidate, main].some((value) => value?.mode === "120000");
-      if (!conflict) {
-        const mode =
-          candidate.mode === base.mode
-            ? main.mode
-            : main.mode === base.mode || main.mode === candidate.mode
-              ? candidate.mode
-              : null;
-        conflict = mode === null;
+      let conflict = plan.kind === "conflict";
+      if (plan.kind === "merge") {
+        const inputs = await readInputs(planIndex);
         let oid;
-        if (candidate.oid === base.oid) {
-          oid = main.oid;
-        } else if (main.oid === base.oid || main.oid === candidate.oid) {
-          oid = candidate.oid;
-        } else if (!conflict) {
-          const inputs = [main, base, candidate].map((value) =>
-            git(["cat-file", "blob", value.oid]),
-          );
-          // NUL-containing competing edits require an explicit blob resolution.
-          conflict = inputs.some((bytes) => bytes.includes(0));
+        // NUL-containing competing edits require an explicit blob resolution.
+        conflict = inputs.some((bytes) => bytes.includes(0));
+        if (!conflict) {
+          const files = ["baseline", "base", "source"].map((name, index) => {
+            const file = join(directory, name);
+            fs.writeFileSync(file, inputs[index], { mode: 0o600 });
+            return file;
+          });
+          // merge-file uses built-in Myers, without attributes/custom drivers.
+          // Explicit style also makes reconstruction independent of config.
+          const result = spawnSync(executable, ["merge-file", "--stdout", "--diff3", ...files], {
+            env,
+            maxBuffer: Infinity,
+          });
+          if (result.error) {
+            throw result.error;
+          }
+          conflict = result.status >= 1 && result.status <= 127;
+          if (result.status !== 0 && !conflict) {
+            throw new Error(
+              `Cannot replay ${path}: ${result.signal ?? decoder.decode(result.stderr)}`,
+            );
+          }
           if (!conflict) {
-            const files = ["baseline", "base", "source"].map((name, index) => {
-              const file = join(directory, name);
-              fs.writeFileSync(file, inputs[index], { mode: 0o600 });
-              return file;
-            });
-            // merge-file uses built-in Myers, without attributes/custom drivers.
-            // Explicit style also makes reconstruction independent of config.
-            const result = spawnSync(executable, ["merge-file", "--stdout", "--diff3", ...files], {
-              env,
-              maxBuffer: Infinity,
-            });
-            if (result.error) {
-              throw result.error;
-            }
-            conflict = result.status >= 1 && result.status <= 127;
-            if (result.status !== 0 && !conflict) {
-              throw new Error(
-                `Cannot replay ${path}: ${result.signal ?? decoder.decode(result.stderr)}`,
-              );
-            }
-            if (!conflict) {
-              oid = await hash(result.stdout, true);
-            }
+            oid = await hash(result.stdout, true);
           }
         }
         if (!conflict) {
-          setEntry(path, { mode, oid });
+          setEntry(path, { mode: plan.mode, oid });
         }
       }
       if (!conflict) {

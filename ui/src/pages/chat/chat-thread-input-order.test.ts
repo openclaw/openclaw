@@ -38,6 +38,14 @@ function createInput(overrides: Partial<BuildChatItemsProps>): BuildChatItemsPro
   });
 }
 
+function liveTool(index: number) {
+  return { role: "assistant", content: `Tool ${index}`, runId: "live", timestamp: 100 + index };
+}
+
+function cachedRows(overrides: Partial<BuildChatItemsProps>) {
+  return visibleRows(overrides, buildCachedChatItems);
+}
+
 function visibleRows(
   overrides: Partial<BuildChatItemsProps>,
   build: (input: BuildChatItemsProps) => ReturnType<typeof buildChatItems> = buildChatItems,
@@ -184,10 +192,7 @@ describe("transcript input order", () => {
         nativeMessage("user", "Second input", 2, { idempotencyKey: "second:user", seq: 2 }),
       ],
       toolMessages: Array.from({ length: 4 }, (_, index) => ({
-        role: "assistant",
-        content: `Tool ${index}`,
-        runId: "live",
-        timestamp: 100 + index,
+        ...liveTool(index),
         openclawToolStreamAfterSendId: index % 2 ? "second" : "first",
       })),
     });
@@ -200,12 +205,7 @@ describe("transcript input order", () => {
       const rows = visibleRows({
         runId: "live",
         messages: [nativeMessage("user", "Current input", 1, { seq: 1 })],
-        toolMessages: Array.from({ length: 40 }, (_, index) => ({
-          role: "assistant",
-          content: `Tool ${index}`,
-          runId: "live",
-          timestamp: 100 + index,
-        })),
+        toolMessages: Array.from({ length: 40 }, (_, index) => liveTool(index)),
       });
       expect(rows).toEqual(["Current input", ...Array.from({ length: 40 }, (_, i) => `Tool ${i}`)]);
       expect(lookup.mock.calls.length).toBeLessThanOrEqual(3);
@@ -219,10 +219,7 @@ describe("transcript input order", () => {
       runId: "live",
       messages: [nativeMessage("user", "Current input", 1, { seq: 1 })],
       toolMessages: Array.from({ length: 4 }, (_, index) => ({
-        role: "assistant",
-        content: `Tool ${index}`,
-        runId: "live",
-        timestamp: 100 + index,
+        ...liveTool(index),
         ...(index % 2 ? { openclawToolStreamAfterSendId: "paged-input" } : {}),
       })),
     });
@@ -366,7 +363,7 @@ describe("transcript input order", () => {
           : null,
       });
       for (const stream of ["Live continuation", "Live continuation grows"]) {
-        expect(visibleRows({ ...input, stream }, buildCachedChatItems)).toEqual([
+        expect(cachedRows({ ...input, stream })).toEqual([
           ...(includeOriginal ? ["Original"] : []),
           "Before",
           "Steer one",
@@ -417,17 +414,11 @@ describe("transcript input order", () => {
     (queueMode) => {
       const first = { ...queuedInput("First input", 10, "sending"), queueMode };
       const second = { ...queuedInput("Second input", 20, "sending"), queueMode };
-      expect(visibleRows({ queue: [first] }, buildCachedChatItems)).toEqual([
-        "Existing conversation",
-        "First input",
-      ]);
+      expect(cachedRows({ queue: [first] })).toEqual(["Existing conversation", "First input"]);
       const expected = ["Existing conversation", "First input", "Second input"];
-      expect(visibleRows({ queue: [first, second] }, buildCachedChatItems)).toEqual(expected);
+      expect(cachedRows({ queue: [first, second] })).toEqual(expected);
       expect(
-        visibleRows(
-          { queue: [first], pendingInputs: [acceptedInput("Second input", 30)] },
-          buildCachedChatItems,
-        ),
+        cachedRows({ queue: [first], pendingInputs: [acceptedInput("Second input", 30)] }),
       ).toEqual(expected);
       const canonical = [first, second].map((input, index) =>
         nativeMessage("user", input.text, input.createdAt, {
@@ -436,15 +427,12 @@ describe("transcript input order", () => {
           idempotencyKey: input.sendRunId,
         }),
       );
+      const partiallyConfirmed = () => ({ messages: [canonical[1]], queue: [first] });
+      expect(cachedRows(partiallyConfirmed())).toEqual(["First input", "Second input"]);
       expect(
-        visibleRows({ messages: [canonical[1]], queue: [first] }, buildCachedChatItems),
+        visibleRows(partiallyConfirmed(), (input) => buildCachedChatItems(input, "unfiltered")),
       ).toEqual(["First input", "Second input"]);
-      expect(
-        visibleRows({ messages: [canonical[1]], queue: [first] }, (input) =>
-          buildCachedChatItems(input, "unfiltered"),
-        ),
-      ).toEqual(["First input", "Second input"]);
-      expect(visibleRows({ messages: canonical, queue: [] }, buildCachedChatItems)).toEqual([
+      expect(cachedRows({ messages: canonical, queue: [] })).toEqual([
         "First input",
         "Second input",
       ]);
@@ -563,22 +551,17 @@ describe("transcript input order", () => {
     const pendingInputs = [acceptedInput("Later input", 30)];
     const expected = ["Existing conversation", "Earlier input", "Later input"];
     for (const queue of [[earlier, later], [earlier], [{ ...earlier }]]) {
-      expect(visibleRows({ queue, pendingInputs }, buildCachedChatItems)).toEqual(expected);
+      expect(cachedRows({ queue, pendingInputs })).toEqual(expected);
     }
     expect(
-      visibleRows(
-        {
-          queue: [earlier],
-          pendingInputs,
-          searchOpen: true,
-          searchQuery: compileTranscriptSearch("Earlier input"),
-        },
-        buildCachedChatItems,
-      ),
+      cachedRows({
+        queue: [earlier],
+        pendingInputs,
+        searchOpen: true,
+        searchQuery: compileTranscriptSearch("Earlier input"),
+      }),
     ).toEqual(["Earlier input"]);
-    expect(visibleRows({ queue: [earlier], pendingInputs }, buildCachedChatItems)).toEqual(
-      expected,
-    );
+    expect(cachedRows({ queue: [earlier], pendingInputs })).toEqual(expected);
   });
 
   it.each(["followup", "steer"] as const)(
@@ -600,12 +583,8 @@ describe("transcript input order", () => {
         queueMode === "steer"
           ? ["Later input", "Recovered reply", "Earlier input"]
           : ["Earlier input", "Later input", "Recovered reply"];
-      expect(
-        visibleRows({ messages: [reply], queue: [earlier, later] }, buildCachedChatItems),
-      ).toEqual(expected);
-      expect(
-        visibleRows({ messages: [canonical, reply], queue: [earlier] }, buildCachedChatItems),
-      ).toEqual(expected);
+      expect(cachedRows({ messages: [reply], queue: [earlier, later] })).toEqual(expected);
+      expect(cachedRows({ messages: [canonical, reply], queue: [earlier] })).toEqual(expected);
     },
   );
 

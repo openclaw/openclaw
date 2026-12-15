@@ -38,6 +38,7 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
+import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
 import {
   withLegacyAgentStorageSchema,
   withoutAgentOptionalReferencesIndex,
@@ -326,8 +327,11 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX =
-  withoutAgentOptionalReferencesIndex(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS =
+  withoutAgentColdCleanupMarks(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = withoutAgentOptionalReferencesIndex(
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
+);
 const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
