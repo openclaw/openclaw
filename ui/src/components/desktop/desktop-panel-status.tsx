@@ -7,7 +7,6 @@ import { PanelEmptyState } from "../solid/panel-empty-state.tsx";
 import { desktopCanvas } from "./desktop-client.ts";
 import { hostDesktopSetupCopy, type DesktopHostSetup } from "./host-desktop-setup.ts";
 
-// Systems hints sit under the selected machine's row; the panel names the Gateway host instead.
 const HOST_SETUP_HINTS: Record<string, string> = {
   "systems.desktopSetupEnableHint": "desktop.hostDesktopEnableHint",
   "systems.screenSharingSetupHint": "desktop.hostScreenSharingSetupHint",
@@ -59,7 +58,7 @@ export function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading
           </div>
         </>
       ) : null}
-      {/* Systems polls; the panel retests on request whenever it cannot enable here. */}
+      {}
       {!ready() || !props.setup.canEnable ? (
         <button
           class="desktop-button"
@@ -74,7 +73,6 @@ export function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading
   );
 }
 
-/** Status chrome is a sibling of the retained remote surface, never its owner. */
 export function DesktopStatusSurface(props: {
   heading: string;
   description?: string | null;
@@ -123,7 +121,6 @@ export function DesktopViewerHint(props: {
 }) {
   let hint!: HTMLSpanElement;
   const followsPointer = createMemo(() => props.active && props.fullscreen);
-  // Pointer position belongs to the current active fullscreen presentation.
   const [point, setPoint] = createSignal<{ x: number; y: number } | null>(() => {
     followsPointer();
     return null;

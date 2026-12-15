@@ -85,7 +85,6 @@ describe("QA Gateway auth profile staging", () => {
       await mkdir(path.dirname(configPath));
       await writeFile(
         configPath,
-        // Comments, single quotes, unquoted keys and a trailing comma exercise JSON5.
         "// JSON5 provider config\n{models:{providers:{'custom-openai':{baseUrl:'https://proxy.example.test/v1'," +
           "api:'openai-responses',apiKey:'qa-json5-key',models:[]}," +
           "ignored:{baseUrl:'https://ignored.example.test',models:[]},}}}",
@@ -296,7 +295,6 @@ describe("QA Gateway SecretRef provider policy", () => {
       };
       const fixtureEnv: NodeJS.ProcessEnv =
         source === "file" ? {} : { QA_FIXTURE_API_KEY: fixtureKey };
-      // The real resolver establishes valid source input without using live credentials.
       const sourceValues = await resolveSecretRefValues([ref], {
         config: sourceConfig,
         env: fixtureEnv,

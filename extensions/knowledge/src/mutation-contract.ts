@@ -104,7 +104,6 @@ const CreateClaim = Type.Object(
   },
   { additionalProperties: false },
 );
-// Remove Optional markers inherited from the portable (multi-kind) envelope.
 export const ClaimInput = CreateClaim;
 export type ClaimInput = Static<typeof ClaimInput>;
 export const RelationshipInput = Type.Object(
@@ -118,7 +117,6 @@ export const RelationshipInput = Type.Object(
   { additionalProperties: false },
 );
 export type RelationshipInput = Static<typeof RelationshipInput>;
-/** Lifecycle changes are explicit, revision-fenced operations, not editable fields. */
 const target = {
   requestId,
   id,
@@ -359,7 +357,6 @@ export const CorrectInput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
 export const CorrectToolInput = Type.Object(
   {
     ...correctFields,
@@ -375,7 +372,6 @@ export const CorrectToolInput = Type.Object(
   },
   { additionalProperties: false },
 );
-/** Validation failures for a correction, checking the replacement against its own kind. */
 export function correctInputErrors(input: unknown): string[] {
   const replacement = isObject(input) ? input.replacement : undefined;
   const kind = isObject(replacement) ? replacement.kind : undefined;

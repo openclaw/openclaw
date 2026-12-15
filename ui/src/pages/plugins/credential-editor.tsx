@@ -62,7 +62,6 @@ export type PluginCredentialEditorContext = {
   canInspect: boolean;
   configState: Readonly<RuntimeConfigState>;
   getPresentationLifetime: () => Promise<void>;
-  /** Adapter stages through field.onPatch and awaits that exact config-owner write. */
   onCommit: (
     path: Array<string | number>,
     value: unknown,
@@ -96,7 +95,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   const secretProviders = createMemo(() =>
     resolveCredentialProviders(currentConfigObject(props.context.configState)),
   );
-  // Keep revealed values clearable; async computations retain completion, never the payload.
   const [inspection, setInspection] = createSignal<PluginCredentialInspection | null>(null);
   const [inspectionRequest, setInspectionRequest] = createSignal<{ promise: Promise<void> }>();
   const inspectionComplete = createMemo(
@@ -139,7 +137,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   let literalSubmittedWithEnter = false;
   let referenceSourceSelect: HTMLSelectElement | undefined;
 
-  // Reinspect the Gateway credential when its field, revision, or connection changes.
   createEffect(
     () => {
       const { pluginId, baseHash, gateway, canInspect } = props.context;
@@ -168,15 +165,12 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
         next.client !== previous?.client ||
         next.field !== previous?.field ||
         (next.connected && !next.canInspect);
-      // Snapshot this revision's editing intent and error copy; neither retriggers inspection.
       const [wasOpen, wasSaving, staleMessage] = [
         dialogOpen(),
         pending?.kind === "save",
         t("pluginsPage.credentials.stale"),
       ] as const;
       setRevealed(false);
-      // Other settings can advance the revision before this field's blur commit.
-      // Only retiring the field's identity or access may discard its uncommitted key.
       if (sourceChanged) {
         literalSubmittedWithEnter = false;
         setLiteral("");
@@ -244,7 +238,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       }
     })();
     setInspectionRequest({ promise: completed });
-    // The boundary presents admitted failures; callers only await inspection settlement.
     return completed.catch(() => undefined);
   }
 
@@ -278,7 +271,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   }
 
   function enteredLiteral(input: HTMLInputElement) {
-    // Native blur can precede Solid's signal commit. Revealing a stored key is not an edit.
     return literal() || input.value !== literalValue() ? input.value : "";
   }
 
@@ -292,7 +284,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     ) {
       return;
     }
-    // An uncertain Enter save keeps the draft, but leaving the field is not a retry.
     literalSubmittedWithEnter ||= trigger === "enter";
     setInspectionRequest(undefined);
     return commitOrDiscardReference(value);
@@ -303,7 +294,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       return;
     }
     if (!referenceSubmitted || recoveryBlocked()) {
-      // Recovery belongs to Settings. Closing exposes its recovery notice without discarding.
       referenceSubmitted = false;
       setDialogOpen(false);
       return;
@@ -328,7 +318,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       kind: value === undefined ? "discard" : "save",
       current,
     };
-    // Admission is synchronous; Solid publishes the pending presentation after this task.
     pending = admitted;
     setDialogFailure(undefined);
     if (value !== undefined) {
@@ -355,7 +344,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       });
       return true;
     };
-    // Start the authoritative write before holding the presentation transaction.
     const completed = (async () => {
       let acknowledged: boolean;
       try {
@@ -363,7 +351,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
           ? props.context.onDiscard(reportFailure)
           : props.context.onCommit(props.field.path, value, reportFailure));
       } catch {
-        // Only the config owner knows if anything was sent. Never echo adapter errors.
         return;
       }
       if (!current() || !acknowledged) {
@@ -377,7 +364,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       }
       await inspect();
     })();
-    // InspectionFeedback presents inspection errors, including a refresh after an acknowledged save.
     return Promise.resolve()
       .then(() => presentOperation(admitted, completed, retired))
       .catch(() => undefined);

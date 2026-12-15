@@ -8,15 +8,12 @@ import type { AgentEventPayload } from "../../src/infra/agent-events.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import { extractFirstTextBlock } from "../../src/shared/chat-message-content.js";
-// Native live fixture setup and capture shared with its offline boundary regressions.
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
 export async function readCodexHarnessSessionId(params: {
   client: GatewayClient;
   sessionKey: string;
 }): Promise<string> {
-  // The live reset proof must distinguish logical generation rollover from
-  // physical session-id rotation, so read the persisted row through Gateway.
   const result: {
     sessions?: Array<{ key?: string; sessionId?: string }>;
   } = await params.client.request("sessions.list", {
@@ -34,7 +31,6 @@ export function createCodexHarnessLiveInstance(
 ) {
   return createOpenClawTestInstance({
     name: "live-codex-harness",
-    // test-env already staged native Codex auth/config in the caller home.
     state: { layout: "state-only" },
     gatewayToken: token,
     env: {
@@ -44,7 +40,6 @@ export function createCodexHarnessLiveInstance(
       OPENCLAW_AGENT_RUNTIME: "codex",
       OPENCLAW_GATEWAY_TOKEN: token,
       OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1",
-      // Admission and completion must share the normal, built Gateway lifecycle.
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
       OPENCLAW_SKIP_PROVIDERS: undefined,
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
@@ -58,7 +53,6 @@ export function createCodexHarnessLiveInstance(
   });
 }
 
-// Full-context assertions consume native usage separately from lifecycle/compaction.
 export const CODEX_HARNESS_CONTEXT_EVENT_PREFIXES = [
   "codex_app_server.",
   "compaction",
@@ -153,8 +147,6 @@ export function createCodexHarnessEventCapture(params: {
       ) {
         return;
       }
-      // Separate from assertion capture: retain ordinary streams even when the
-      // caller selects only native events. Never retain payload content here.
       const data = event.data;
       const summary: Record<string, unknown> & { runId: string } = {
         runId: event.runId,
@@ -236,7 +228,6 @@ export function createCodexHarnessEventCapture(params: {
       if (event.stream === "assistant" && requestStartedAt > 0 && firstAssistantMs === undefined) {
         firstAssistantMs = Math.max(0, event.ts - requestStartedAt);
       }
-      // Diagnostic events belong only to the bounded evidence tail, not assertion capture.
       if (
         event.stream === "codex_app_server.diagnostic" ||
         !eventPrefixes.some((prefix) => event.stream.startsWith(prefix))
@@ -265,7 +256,6 @@ export function assertCodexHarnessReply(
   try {
     assertion();
   } catch (error) {
-    // Each probe keeps its own exact, substring, or structured reply contract.
     (params.report ?? console.error)(
       redactSensitiveText(JSON.stringify(params.capture.failureEvidence(params.runId))),
     );
@@ -501,7 +491,6 @@ export function buildCodexCompactionAppServerArgs(
       : mode.kind === "reduced"
         ? [
             "model_auto_compact_token_limit_scope=body_after_prefix",
-            // Raw nested CodeMode output is not necessarily emitted to model context.
             `model_auto_compact_token_limit=${CODEX_REDUCED_CONTEXT_AUTO_COMPACT_LIMIT}`,
             "tool_output_token_limit=10000",
           ]

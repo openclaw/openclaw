@@ -1,10 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { LLAMA_CPP_PROVIDER_ID } from "./src/defaults.js";
-import {
-  applyBundledLlamaServerOriginDefault,
-  findManagedLlamaServerAsset,
-} from "./src/llama-server-assets.js";
+import { findManagedLlamaServerAsset } from "./src/llama-server-assets.js";
 import {
   MANAGED_LLAMA_CPP_CONFIG_REQUIRED_MESSAGE,
   resolveManagedLlamaCppProviderConfig,
@@ -40,29 +35,30 @@ export function inspectEmbeddingProviderSetup(params: {
   return null;
 }
 
-export function normalizeConfig({
-  provider,
-  providerConfig,
+export function resolveLocalServiceArgs({
+  command,
+  args,
+  env,
 }: {
-  provider: string;
-  providerConfig: ModelProviderConfig;
-}): ModelProviderConfig {
-  const service = providerConfig.localService;
-  if (
-    provider !== LLAMA_CPP_PROVIDER_ID ||
-    !service?.args ||
-    !findManagedLlamaServerAsset(service.command)
-  ) {
-    return providerConfig;
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+}): string[] {
+  if (!findManagedLlamaServerAsset(command) || env.LLAMA_ARG_CORS_ORIGINS !== undefined) {
+    return args;
   }
-  const hosts = service.args.flatMap((arg, index, args) =>
-    arg === "--host" ? [args[index + 1]] : arg.startsWith("--host=") ? [arg.slice(7)] : [],
-  );
-  if (hosts.length !== 1 || hosts[0] !== "127.0.0.1") {
-    return providerConfig;
+  let host = env.LLAMA_ARG_HOST ?? "127.0.0.1";
+  for (const [i, arg] of args.entries()) {
+    if (/^--cors[-_]origins(?:=|$)/u.test(arg)) {
+      return args;
+    }
+    if (arg === "--host") {
+      host = args[i + 1] ?? "";
+    } else if (arg.startsWith("--host=")) {
+      host = arg.slice(7);
+    }
   }
-  const args = applyBundledLlamaServerOriginDefault(service.args, service.env);
-  return args === service.args
-    ? providerConfig
-    : { ...providerConfig, localService: { ...service, args } };
+  return ["127.0.0.1", "localhost", "::1"].includes(host)
+    ? [...args, "--cors-origins", "localhost"]
+    : args;
 }

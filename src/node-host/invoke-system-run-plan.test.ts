@@ -1,4 +1,3 @@
-/** Tests system.run approval plans, cwd snapshots, and mutable script operand binding. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -477,7 +476,6 @@ describe("hardenApprovedExecutionPaths", () => {
     const openSpy = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
       const handle = await openFile(...args);
       const read = handle.read.bind(handle);
-      // The owner uses the positional-buffer overload; fragment only the magic header.
       vi.spyOn(handle, "read").mockImplementation((async (
         buffer: NodeJS.ArrayBufferView,
         offset: number,

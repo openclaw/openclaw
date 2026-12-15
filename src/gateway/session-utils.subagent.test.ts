@@ -190,8 +190,6 @@ describe("session list subagent metadata", () => {
       expect((await read(navigation)).childSessions).toBeUndefined();
     }, true));
 
-  // A sessions_yield wake adopts the paused run under a new run id, so between
-  // wakes the run has ended but still owes its parent a result.
   const pausedChildRun = (
     childSessionKey: string,
     requesterSessionKey: string,
@@ -464,7 +462,6 @@ describe("session list subagent metadata", () => {
       }),
     );
     const list = (spawnedBy?: string) => listSubagentSessions(store, { spawnedBy });
-    // Retained collector snapshots alone do not grant a relationship.
     expect((await list(parentKey)).sessions).toEqual([]);
     store[childKey]!.spawnedBy = parentKey;
     const before = await list();

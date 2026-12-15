@@ -4,7 +4,6 @@ import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import { refreshControlUiServiceWorker } from "./sw-refresh.ts";
 
-/** Revalidates suspended tabs and lost transports through the application owner. */
 export function startGatewayPageActivation(
   gateway: {
     readonly snapshot: Pick<
@@ -44,8 +43,6 @@ export function startGatewayPageActivation(
   const shouldProbe = () =>
     recoveryAllowed() &&
     ["connecting", "reconnecting"].includes(gateway.snapshot.phase) &&
-    // A failed upgrade's health probe can straddle link restoration and infer
-    // busy from the now-live endpoint. Prior unreachable evidence allows one retry.
     (gateway.snapshot.lastErrorCode !== "GATEWAY_BUSY" || failedProbes > 0) &&
     gateway.snapshot.client !== null;
   const clearProbe = () => {
@@ -54,8 +51,6 @@ export function startGatewayPageActivation(
     probe?.abort();
     probe = null;
   };
-  // Short interruptions get a fast recovery window. Sustained failures back off
-  // to one health check per 4–5 seconds without resetting transport backoff.
   const probeDelay = () =>
     failedProbes < 8
       ? 750 + Math.random() * 250
@@ -67,7 +62,6 @@ export function startGatewayPageActivation(
     if (!shouldProbe()) {
       clearProbe();
     } else if (probeTimer === undefined && !probe) {
-      // Independent tabs and each retry draw a new interval; no shared restore edge.
       probeTimer = setTimeout(() => void checkReachability(), delayMs);
     }
   };
@@ -96,7 +90,6 @@ export function startGatewayPageActivation(
           gateway.snapshot.client === client &&
           client.needsReachabilityReconnect
         ) {
-          // A stale opening can recover; only restored reachability may cut short backoff.
           failedProbes = 0;
           gateway.connect();
         }
@@ -107,7 +100,6 @@ export function startGatewayPageActivation(
         }
       }
     }
-    // Fetch time belongs inside the interval, including an outage's abort timeout.
     syncProbe(Math.max(0, probeDelay() - (Date.now() - checkedAtMs)));
   };
 
@@ -136,11 +128,8 @@ export function startGatewayPageActivation(
       probeTimer = undefined;
       if (client && recoveryAllowed()) {
         if (forceQueuedRecovery || client.needsWakeReconnect) {
-          // Replacing the client retires Safari's ghost socket synchronously. A
-          // socket close would depend on the suspended transport firing `close`.
           gateway.connect();
         } else {
-          // A socket that died while the app was away still looks open until it fails to answer.
           client.checkInboundSilence(true);
         }
       }
@@ -170,8 +159,6 @@ export function startGatewayPageActivation(
     }
   };
   const onOnline = () => schedule(false);
-  // Returning from another app leaves the window "visible", so focus is the
-  // only return signal. Skip the service-worker update fetch on app switches.
   const onFocus = () => schedule(false, false);
 
   const stops = [

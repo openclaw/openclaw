@@ -923,7 +923,8 @@ public protocol OpenClawChatTransport: Sendable {
     var supportsComposerCapabilities: Bool { get }
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft: Bool) async -> OpenClawChatComposerCapabilityCatalog
     func isSwarmEnabled(sessionKey: String) async throws -> Bool
     var supportsSlashCommandCatalog: Bool { get }
     func listCommands(sessionKey: String) async throws -> [OpenClawChatCommandChoice]
@@ -1038,6 +1039,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
+    func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
@@ -1070,6 +1072,10 @@ extension OpenClawChatTransport {
         nil
     }
 
+    public func loadEmbedScriptsPermission() async -> Bool {
+        false
+    }
+
     public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
@@ -1084,7 +1090,8 @@ extension OpenClawChatTransport {
 
     public func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         OpenClawChatComposerCapabilityCatalog()
     }

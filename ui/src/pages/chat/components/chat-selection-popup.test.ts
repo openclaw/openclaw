@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { showChatAnnotationEditor } from "./chat-annotation-editor.tsx";
 import { handleChatSelectionPointerUp, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
-// JSDOM ranges have no layout; give the popup a fixed anchor.
 beforeAll(() => {
   Object.defineProperty(Range.prototype, "getBoundingClientRect", {
     configurable: true,
@@ -171,7 +170,6 @@ describe("chat selection popup", () => {
     const thread = selection("route this passage", 5);
     await pointerUp(thread);
     const buttons = [...popup()!.querySelectorAll("button")];
-    // This fixture has no composer, so Add to chat is not offered.
     expect(buttons.map((button) => button.textContent)).toEqual([
       "Ask in side chat",
       "New session",

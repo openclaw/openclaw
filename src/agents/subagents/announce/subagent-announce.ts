@@ -1,4 +1,5 @@
-import { isSilentReplyText } from "../../../auto-reply/tokens.js";
+import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -26,11 +27,13 @@ import {
   formatAgentInternalEventsForPrompt,
   type AgentInternalEvent,
 } from "../../internal-events.js";
+import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
+import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -93,6 +96,7 @@ function buildAnnounceReplyInstruction(params: {
   completionTarget?: "parent";
   modelRouteChange?: string;
   preserveModelRouteNotice: boolean;
+  completedOk: boolean;
 }): string {
   const modelRouteInstruction = !params.modelRouteChange
     ? ""
@@ -105,7 +109,10 @@ function buildAnnounceReplyInstruction(params: {
   if (params.requesterIsSubagent) {
     return `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise internal orchestration update for your parent agent in your own words.${modelRouteInstruction} Keep this internal context private (don't mention system/log/stats/session details or announce type).`;
   }
-  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+  const quietEnding = params.completedOk
+    ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
+    : "";
+  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
 }
 
 type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDisplayKey"> & {
@@ -116,18 +123,12 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   timeoutMs: number;
   cleanup: "delete" | "keep";
   roundOneReply?: string;
-  /** Cached pre-wake result for legacy runs without terminal facts. */
   fallbackReply?: string;
-  /** Deliver only frozen terminal facts; never inspect or mutate the child session. */
   suppressChildSessionEffects?: boolean;
-  /** Refresh database currency before child-session reads or effects. */
   prepareChildSessionEffects?: () => Promise<boolean>;
-  /** Synchronous host-owner check immediately before child-session effects. */
   isChildSessionEffectsAllowed?: () => boolean;
-  /** Live owner check for requester delivery after awaited phases. */
   isCompletionDeliveryAllowed?: () => boolean;
   isCompletionOwnedByRequesterYield?: () => boolean;
-  /** Exact source reserved synchronously by the durable registry handoff. */
   controllerInput?: SessionControllerInput;
   signal?: AbortSignal;
   onAccepted?: () => void;
@@ -135,7 +136,6 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
   onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
-  /** A killed child produces no further output, so its notice never waits for one. */
   endedReason?: SubagentRunRecord["endedReason"];
 };
 
@@ -195,6 +195,8 @@ async function runSubagentAnnounceFlowBound(
           ? undefined
           : params.roundOneReply;
     const outcome: SubagentRunOutcome = params.outcome ?? { status: "unknown" };
+    let followUpActive = false;
+    const runScoped = params.cleanup !== "delete" && params.wakeOnDescendantSettle !== true;
     if (
       childSessionId &&
       (await prepareChildSessionEffects()) &&
@@ -202,10 +204,17 @@ async function runSubagentAnnounceFlowBound(
       isSessionRunActive(childSessionId)
     ) {
       const settled =
-        !reviewedFinal && (await waitForSessionRunEnd(childSessionId, settleTimeoutMs));
-      if (!settled && isSessionRunActive(childSessionId)) {
+        !reviewedFinal &&
+        (await waitForSessionRunEnd(
+          childSessionId,
+          settleTimeoutMs,
+          runScoped ? params.childRunId : undefined,
+        ));
+      if (settled && isSessionRunActive(childSessionId)) {
+        followUpActive = true;
         shouldDeleteChildSession = false;
-        // Keep the child session until the active child can be removed.
+      } else if (!settled && isSessionRunActive(childSessionId)) {
+        shouldDeleteChildSession = false;
         if (!reviewedFinal && (outcome.status !== "timeout" || params.cleanup === "delete")) {
           return "undelivered";
         }
@@ -257,12 +266,16 @@ async function runSubagentAnnounceFlowBound(
         (!reviewedFinal || shouldDeleteChildSession) &&
         (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent)) > 0
       ) {
-        // Settled descendant delivery may retain cleanup but cannot hold this completion.
         shouldDeleteChildSession = false;
         if (
           !reviewedFinal &&
           (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent, {
             excludeSettledDelivery: true,
+            childSessionKeys: runScoped
+              ? listSubagentRunsForRequester(params.childSessionKey, {
+                  requesterRunId: params.childRunId,
+                }).map((entry) => entry.childSessionKey)
+              : undefined,
           })) > 0
         ) {
           return "undelivered";
@@ -289,9 +302,7 @@ async function runSubagentAnnounceFlowBound(
           );
         }
       }
-    } catch {
-      // Best-effort only.
-    }
+    } catch {}
 
     if (
       childCompletionRows &&
@@ -341,6 +352,7 @@ async function runSubagentAnnounceFlowBound(
       completionDeliveryAllowed,
       prepareChildSessionEffects,
       childSessionEffectsAllowed,
+      followUpActive,
     });
     if (preparedReply.silent) {
       return "delivered";
@@ -362,7 +374,6 @@ async function runSubagentAnnounceFlowBound(
 
     const announceSessionId =
       childSessionCurrent && childSessionEffectsAllowed() ? childSessionId || "unknown" : "unknown";
-    // Descendant findings are wake input; only this child's own answer travels onward.
     const childResultText = reply;
     const findings = childResultText || "(no output)";
     if (ownResult?.turnTainted && childResultText === ownResult.text && params.controllerInput) {
@@ -424,16 +435,23 @@ async function runSubagentAnnounceFlowBound(
             startedAt: params.startedAt,
             endedAt: params.endedAt,
           });
+    const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
+    const leftoverCommands = childStatsAllowed
+      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      : undefined;
     const statsLine =
-      (await prepareChildSessionEffects()) && childSessionEffectsAllowed()
-        ? candidateStatsLine
-        : undefined;
+      [
+        childStatsAllowed ? candidateStatsLine : undefined,
+        leftoverCommands
+          ? wrapPromptDataBlock({ label: "Commands left behind", text: leftoverCommands })
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined;
     await withSubagentRequesterSource(
       targetRequesterSessionKey,
       targetRequesterAgentId,
       async (isRequesterCurrent) => {
-        // Send to the requester session. For nested subagents this is an internal
-        // follow-up injection (deliver=false) so the orchestrator receives it.
         let directOrigin = targetRequesterOrigin;
         if (!requesterIsSubagent) {
           const { entry } = await loadRequesterSessionEntry(
@@ -469,12 +487,11 @@ async function runSubagentAnnounceFlowBound(
           requesterOrigin: directOrigin,
           completionTarget: params.completionTarget,
           modelRouteChange,
-          // Nested and local operator parents may report the route fact. External
-          // channel parents receive it only as private orchestration context.
           preserveModelRouteNotice:
             requesterIsSubagent ||
             !completionChannel ||
             !isDeliverableMessageChannel(completionChannel),
+          completedOk: workerStatus === "ok",
         });
         const internalEvents: AgentInternalEvent[] = [
           {
@@ -484,8 +501,6 @@ async function runSubagentAnnounceFlowBound(
             childSessionKey: params.childSessionKey,
             childSessionId: announceSessionId,
             taskLabel,
-            // The internal event contract has no killed or interrupted status: keep the
-            // recorded producer status for a stop, unknown for a restart, as before.
             status: killed
               ? outcome.status
               : workerStatus === "interrupted"
@@ -503,7 +518,7 @@ async function runSubagentAnnounceFlowBound(
           formatAgentInternalEventsForPrompt(internalEvents) ||
           "A background task finished. Process the completion update now.";
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);
-        const delivery = await deliverSubagentAnnouncement({
+        const announcement: Parameters<typeof deliverSubagentAnnouncement>[0] = {
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
           triggerMessage,
@@ -537,7 +552,18 @@ async function runSubagentAnnounceFlowBound(
           onExecutionStarted: params.onExecutionStarted,
           resolveGatewayContext: params.resolveGatewayContext,
           controllerInput: params.controllerInput,
-        });
+        };
+        const deliver = () => deliverSubagentAnnouncement(announcement);
+        const delivery = params.controllerInput
+          ? await deliverGoalCommandResult(
+              {
+                sessionKey: targetRequesterSessionKey,
+                runId: directIdempotencyKey,
+                input: params.controllerInput,
+              },
+              deliver,
+            )
+          : await deliver();
         await reportDeliveryResult(delivery);
       },
       () => params.controllerInput,
@@ -580,7 +606,6 @@ async function runSubagentAnnounceFlowBound(
   return obligation.outcome;
 }
 
-/** A stall notice is not a completion: it never reserves, steers or records the result. */
 export async function deliverSubagentStallNotice(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -620,7 +645,6 @@ export async function deliverSubagentStallNotice(params: {
   });
 }
 
-/** Read one authoritative child result; legacy transcript recovery stays confined here. */
 async function prepareChildAnnounceReply(
   params: SubagentAnnounceFlowParams,
   context: {
@@ -631,6 +655,7 @@ async function prepareChildAnnounceReply(
     completionDeliveryAllowed: () => boolean;
     prepareChildSessionEffects: () => Promise<boolean>;
     childSessionEffectsAllowed: () => boolean;
+    followUpActive: boolean;
   },
 ) {
   let { reply } = context;
@@ -641,7 +666,9 @@ async function prepareChildAnnounceReply(
     completionDeliveryAllowed,
     prepareChildSessionEffects,
     childSessionEffectsAllowed,
+    followUpActive,
   } = context;
+  const transcriptReadAllowed = () => !followUpActive && childSessionEffectsAllowed();
   const failedTerminalOutcome = outcome.status === "error";
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
   let ownResult: PreparedAnnounceResult | undefined;
@@ -666,7 +693,7 @@ async function prepareChildAnnounceReply(
     params.terminalReply?.disposition === "empty" &&
     outcome.status === "timeout" &&
     (await prepareChildSessionEffects()) &&
-    childSessionEffectsAllowed()
+    transcriptReadAllowed()
   ) {
     const timeoutProgress = await readSubagentTimeoutProgress(
       params.childSessionKey,
@@ -674,8 +701,6 @@ async function prepareChildAnnounceReply(
       outcome,
       params.childAgentId,
     );
-    // Empty remains the authoritative terminal fact. Transcript text is a
-    // timeout-only progress hint and must never reclassify silence as output.
     if (timeoutProgress) {
       reply = timeoutProgress;
     }
@@ -689,7 +714,7 @@ async function prepareChildAnnounceReply(
       !reply &&
       allowFailedOutputCapture &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed()
+      transcriptReadAllowed()
     ) {
       reply = await readSubagentOutput(params.childSessionKey, outcome, {
         childAgentId: params.childAgentId,
@@ -700,7 +725,7 @@ async function prepareChildAnnounceReply(
       !reply?.trim() &&
       allowFailedOutputCapture &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed()
+      transcriptReadAllowed()
     ) {
       reply = await readLatestSubagentOutputWithRetry({
         sessionKey: params.childSessionKey,

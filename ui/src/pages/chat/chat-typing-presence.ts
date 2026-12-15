@@ -18,12 +18,9 @@ export type ChatTypingActorView = Omit<ChatTypingActorState, "retireAt"> & {
 };
 
 export type ChatTypingOverflow = {
-  // More than five active overflow collaborators share the bounded avatar sample.
   several: true;
 };
 
-// Keep the caret inside the bounded preview, without trimming whitespace or
-// splitting a Unicode code point. The wire offset uses textarea UTF-16 units.
 export function typingDraftPreview(text: string, cursor = text.length) {
   if (!text.trim()) {
     return undefined;

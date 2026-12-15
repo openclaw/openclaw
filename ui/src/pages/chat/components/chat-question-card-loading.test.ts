@@ -100,7 +100,6 @@ it("defers controls, retries loading, and mounts only the current connected requ
   const expectError = (message: string) =>
     waitForSolid(() => expect(alert()?.textContent).toContain(message));
   await Promise.all([card.updateComplete, loadStarted.promise]);
-  // The deferred panel reserves no loading placeholder in the transcript.
   expect(status()).toBeNull();
   expect(card.querySelector("openclaw-chat-question-panel")).toBeNull();
   initialLoad.reject(new Error("Synthetic load failure"));

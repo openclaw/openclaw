@@ -1,4 +1,3 @@
-// Account action gate tests cover channel account action visibility and enablement checks.
 import { describe, expect, it } from "vitest";
 import { createAccountActionGate } from "./account-action-gate.js";
 
@@ -10,7 +9,7 @@ type TestActions = {
 describe("createAccountActionGate", () => {
   it("prefers account action values over base values", () => {
     const gate = createAccountActionGate<TestActions>({
-      baseActions: { send: false, reactions: true },
+      baseActions: { send: false },
       accountActions: { send: true },
     });
     expect(gate("send")).toBe(true);

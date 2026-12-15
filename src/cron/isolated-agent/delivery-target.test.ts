@@ -205,7 +205,6 @@ describe("resolveDeliveryTarget", () => {
   );
 
   it.each([
-    // The shared main bucket can belong to another conversation.
     ["shared recipient", undefined, "alpha", "wrong room"],
     ["missing target", undefined, "alpha", "requires target"],
     ["empty recipient", "telegram:", "telegram", "Target is required"],

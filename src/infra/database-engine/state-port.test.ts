@@ -197,7 +197,6 @@ it("retains the exact predecessor credential tables for PostgreSQL update recove
 });
 
 it("keeps receipt migration and predecessor backups aligned with native column positions", async () => {
-  // v36 renamed Template tables but preserved this released worker table verbatim.
   const released = readFileSync(
     new URL("../../../test/fixtures/sqlite/openclaw-state-schema-v35.sql", import.meta.url),
     "utf8",
@@ -325,7 +324,6 @@ it("preserves schema 33/34 workspace inputs and ports shared digests and fingerp
         version === 35,
       );
     }
-    // The online converter still needs its retained source at both versions.
     expect(source.prepare("PRAGMA table_info(local_workspace_manifest_nodes)").all()).toHaveLength(
       3,
     );

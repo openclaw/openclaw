@@ -292,6 +292,7 @@ describe("runMessageAction plugin dispatch", () => {
 
       await gatewaySend(
         {
+          forceDocument: true,
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
           fileUrl: "/sandbox/chart.txt",
@@ -318,6 +319,10 @@ describe("runMessageAction plugin dispatch", () => {
       );
 
       const messageParams = gatewayMessageParams();
+      expect(mocks.loadWebMedia).toHaveBeenCalledWith(
+        "/host-mirror/chart.txt",
+        expect.objectContaining({ optimizeImages: false }),
+      );
       const stagedPath = String(messageParams.media);
       expect(stagedPath).not.toBe("/sandbox/chart.txt");
       expect(messageParams.mediaUrl).toBe(stagedPath);
@@ -343,6 +348,43 @@ describe("runMessageAction plugin dispatch", () => {
         "remote chart",
       );
       expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/preview.txt");
+    });
+
+    it("reads host media under the turn's access before gateway dispatch", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-host-media" });
+      mocks.loadWebMedia.mockImplementationOnce(async (_mediaUrl, options) => {
+        expect(options).toMatchObject({ localRoots: ["/managed-media"] });
+        throw Object.assign(new Error("Local media path is not under an allowed directory"), {
+          code: "path-not-allowed",
+        });
+      });
+
+      await expect(
+        gatewaySend(
+          { media: "/workspace/plans.txt" },
+          {
+            mediaAccess: { localRoots: ["/managed-media"] },
+            requesterOrigin: {
+              sessionKey: "agent:main:main",
+              messageProvider: "gatewaychat",
+              chatType: "group",
+              groupId: "ops",
+            },
+          },
+        ),
+      ).rejects.toThrow("not under an allowed directory");
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    });
+
+    it("leaves operator media for the Gateway to read", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-operator" });
+
+      await gatewaySend({ media: "/workspace/plans.txt" });
+
+      expect(gatewayMessageParams().media).toBe("/workspace/plans.txt");
+      expect(mocks.loadWebMedia).not.toHaveBeenCalled();
     });
 
     it("applies TTS before gateway-executed plugin sends", async () => {

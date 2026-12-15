@@ -1,13 +1,3 @@
-/**
- * Real tool-call normalization with cumulative provider snapshots and small deltas.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-call-markdown-measure.ts --kind inline
- * --owner points at a pinned package source tree; preserve its relative imports.
- * --incremental uses the per-stream ownership checkpoint; --compare-owner remains stateless.
- * Run base/candidate alternately at least five times, plus unchanged A/A controls.
- * Repeat with --mode allocation; sampled CPU is not timing evidence.
- * Acceptance: identical replay, lower parsed characters/allocation, no >20% CPU regression.
- * Owner-only synthetic proof: no Gateway, provider, filesystem inventory, or database IO.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";
@@ -38,8 +28,6 @@ const count = (label: "turns" | "paragraphs" | "chunk-size", fallback: number) =
 const turns = count("turns", 5);
 const paragraphs = count("paragraphs", 128);
 const chunkSize = count("chunk-size", 16);
-// Observe the parser boundary, not the growing resolver input: checkpointed scans parse suffixes.
-// The wrapper delegates unchanged to the installed dependency in every measured variant.
 const parseWork = { calls: 0, characters: 0, largest: 0 };
 const counterKey = "openclaw.tool-call-markdown-measure";
 Reflect.set(globalThis, Symbol.for(counterKey), (length: number) => {

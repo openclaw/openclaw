@@ -143,7 +143,6 @@ suite.define(() => {
           exact: true,
         });
         await error.waitFor({ state: "visible" });
-        // Errors stay 10 s, then fade out.
         await page.clock.runFor(10_200);
         await error.waitFor({ state: "hidden" });
         expect(requestedVariants.filter((variant) => variant === "full")).toHaveLength(attempt + 1);
@@ -167,7 +166,6 @@ suite.define(() => {
         .evaluate(finishElementAnimations);
       const viewer = await page.locator("openclaw-image-lightbox .lightbox").boundingBox();
       expect(viewer).toMatchObject({ x: 0, y: 0, ...page.viewportSize() });
-      // Mobile opens the viewer before downloading, so it first loads a larger preview.
       const previews = failures === 0 ? ["thumbnail", "thumbnail"] : ["thumbnail"];
       expect(requestedVariants).toEqual([...previews, ...Array(failures + 1).fill("full")]);
       expect(await gateway.getRequests("artifacts.download")).toHaveLength(

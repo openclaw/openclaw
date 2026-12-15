@@ -32,21 +32,13 @@ import type { CapturedSessionEntryReadSource } from "./session-entry-read-source
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryPatchOptions = SessionEntryPatchOptions & {
-  /** Cancel waiting admission; a started writer still owns its complete settlement. */
   signal?: AbortSignal;
-  /** Closed operations can acknowledge completion without returning the entry. */
   result?: "none";
-  /** Exact captured writer under its caller's foreground reservation; never a new owner. */
   retainedExecution?: OpenClawAgentDatabaseExecution;
-  /** Audited internal updaters: no nested writer admission; guards retain only host authority. */
   workerGuard?: SessionEntryPatchGuard;
-  /** A negative current-row selection ends this internal operation before callback preparation. */
   prepareIf?: { kind: "live-model-switch-pending" };
-  /** Recheck owner cancellation after async preparation, immediately before committing. */
   shouldCommit?: () => boolean;
-  /** Synchronous owner bookkeeping after COMMIT, before identity observers can cancel the caller. */
   onCommitted?: SessionEntryPatchCommitObserver;
-  /** Exact source acknowledged by the writer; never discover it after the operation yields. */
   onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
 };
 
@@ -69,11 +61,9 @@ export type SqliteSessionEntrySnapshotPatchParams = {
   sessionKey: string;
   sharedWriteReserved?: boolean;
   storePath: string;
-  // Callback preparation precedes BEGIN; fixed operations evaluate the transaction's current rows.
   update: SessionEntryUpdater | SessionEntryPatchOperation;
 };
 
-/** Bind entry preparation and commit checks to the original physical store before yielding. */
 export function captureSessionEntryPatchSource(params: SqliteSessionEntrySnapshotPatchParams) {
   const { resolved: scope, capturedSource: captured, options } = params;
   const { retainedExecution } = options;

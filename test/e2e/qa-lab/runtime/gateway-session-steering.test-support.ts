@@ -44,10 +44,8 @@ type ProviderInputItem = {
   content?: unknown;
 };
 export type ProviderRequest = { instructions?: string; input: ProviderInputItem[] };
-/** Returning "repeat" keeps the same turn at the head of the script for the next request. */
 type ModelTurn = (request: ProviderRequest, response: ServerResponse) => Promise<void | "repeat">;
 
-/** User-authored text the model actually received, in input order. */
 export function userTexts(request: ProviderRequest): string[] {
   return request.input
     .filter((item) => item.role === "user")
@@ -98,11 +96,6 @@ export function writeToolCall(
   ]);
 }
 
-/**
- * Keeps the run working through real tool boundaries until the model receives
- * `marker`, then answers. This waits on what the runtime delivered to the model
- * rather than on time; `maxBoundaries` bounds a run that never delivers it.
- */
 export function workUntilSeen(marker: string, answer: string, maxBoundaries = 200) {
   let boundaries = 0;
   const seen = createDeferred<number>();
@@ -136,14 +129,9 @@ export function writeContextOverflow(response: ServerResponse): void {
   );
 }
 
-/**
- * A scripted OpenAI Responses model. Each agent request takes the next scripted
- * turn; title and compaction-summary requests are answered separately.
- */
 async function startScriptedModel() {
   const requests: ProviderRequest[] = [];
   const turns: ModelTurn[] = [];
-  // Concurrent conversations route by a marker in their user input instead of arrival order.
   const routes: Array<{ marker: string; turns: ModelTurn[] }> = [];
   const watchers = new Set<() => void>();
   const failures: Error[] = [];
@@ -162,8 +150,6 @@ async function startScriptedModel() {
         replyText(response, "Session steering proof");
         return;
       }
-      // Warm and cold checkpoint requests carry the session's own prompt and end with the one
-      // checkpoint instruction as a user item.
       if (userTexts(body).at(-1)?.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
         summaryRequests += 1;
         await (
@@ -198,14 +184,12 @@ async function startScriptedModel() {
     get summaryRequests() {
       return summaryRequests;
     },
-    /** Queue the next agent-request responses, in order. */
     script(...next: ModelTurn[]) {
       turns.push(...next);
     },
     onSummary(turn: ModelTurn) {
       summaryTurn = turn;
     },
-    /** Resolves with the first value `select` finds, checking again on each request. */
     whenRequest(select: () => ProviderRequest | undefined) {
       return new Promise<ProviderRequest>((resolve) => {
         const check = () => {
@@ -219,23 +203,17 @@ async function startScriptedModel() {
         check();
       });
     },
-    /** Scripts responses for requests whose user input contains `marker`. */
     route(marker: string, ...next: ModelTurn[]) {
       routes.push({ marker, turns: next });
     },
     pendingTurns: () => turns.length + routes.reduce((sum, route) => sum + route.turns.length, 0),
-    /** Drops unrequested turns so one scenario's leftovers cannot answer the next. */
     clearTurns: () =>
-      turns.splice(0).length +
-      // Routes stay registered: a late request from a finished conversation must fail as
-      // unscripted rather than consume another scenario's turns.
-      routes.reduce((sum, route) => sum + route.turns.splice(0).length, 0),
+      turns.splice(0).length + routes.reduce((sum, route) => sum + route.turns.splice(0).length, 0),
     close: server.close,
   };
 }
 type ScriptedModel = Awaited<ReturnType<typeof startScriptedModel>>;
 
-/** A turn that holds the response open until `release` resolves, then replies. */
 function heldReply(text: string) {
   const entered = createDeferred();
   const release = createDeferred();
@@ -268,10 +246,6 @@ function agentEvents(events: GatewayEvent[]): AgentEventPayload[] {
   );
 }
 
-/**
- * Run ids that executed in this session, in first-seen order. Followup runs skip the
- * lifecycle "start" phase, so any lifecycle event counts as execution.
- */
 function executedRunIds(events: GatewayEvent[], sessionKey: string): string[] {
   return [
     ...new Set(
@@ -304,7 +278,6 @@ type ChatEventPayload = {
   message?: { content?: unknown };
 };
 
-/** Configuration every steering Gateway shares: the scripted model and prompt queue admission. */
 function applySteeringConfig(config: OpenClawConfig, model: ScriptedModel): OpenClawConfig {
   const scripted = createOpenAiResponsesModelConfig({
     baseUrl: model.baseUrl,
@@ -329,19 +302,16 @@ function applySteeringConfig(config: OpenClawConfig, model: ScriptedModel): Open
             params: { transport: "sse", openaiWsWarmup: false },
           },
         },
-        // Recovery compaction must find older history to summarize in a short conversation.
         compaction: { memoryFlush: { enabled: false }, keepRecentTokens: 1_000 },
       },
     },
     messages: {
       ...config.messages,
-      // Steering admits input after the queue debounce; zero keeps admission prompt.
       queue: { ...config.messages?.queue, debounceMsByChannel: { webchat: 0 } },
     },
   };
 }
 
-/** Observes Gateway events and resolves waits on the state they report. */
 function createEventLog() {
   const events: GatewayEvent[] = [];
   const listeners = new Set<(event: GatewayEvent) => void>();
@@ -353,7 +323,6 @@ function createEventLog() {
         listener(event);
       }
     },
-    /** Resolves when a matching Gateway event has been received. */
     waitFor(matches: (event: GatewayEvent) => boolean) {
       return new Promise<GatewayEvent>((resolve) => {
         const found = events.find(matches);
@@ -373,10 +342,6 @@ function createEventLog() {
   };
 }
 
-/**
- * The scenario-facing API both fixtures share: conversations, held model turns and
- * script accounting over one Control UI operator connection.
- */
 function createSteeringApi(params: {
   agentId: string;
   model: ScriptedModel;
@@ -387,11 +352,8 @@ function createSteeringApi(params: {
   const heldTurns: Array<ReturnType<typeof heldReply>> = [];
   const sentMessages = new Set<string>();
 
-  /** One conversation per scenario. */
   const session = () => {
     const sessionKey = `agent:${agentId}:dashboard:${randomUUID()}`;
-    // A conversation's requests carry at least one message it sent, even after compaction
-    // summarizes older ones, which attributes concurrent conversations without arrival order.
     const sent: string[] = [];
     const ownRequests = () =>
       model.requests.filter((request) =>
@@ -401,9 +363,7 @@ function createSteeringApi(params: {
       operator.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
     return {
       sessionKey,
-      /** Agent requests the model received for this conversation. */
       requests: ownRequests,
-      /** Resolves when this conversation's zero-based agent request reaches the model. */
       request: (index: number) => model.whenRequest(() => ownRequests()[index]),
       send: (message: string, client: GatewayClient = operator): Promise<ChatSendResult> => {
         if (sentMessages.has(message)) {
@@ -418,16 +378,11 @@ function createSteeringApi(params: {
           idempotencyKey: randomUUID(),
         });
       },
-      /**
-       * The run's terminal result. agent.wait answers "pending" at once while a source is
-       * still queued or awaiting its steered consumption, so those wait for settlement first.
-       */
       wait: async (runId: string): Promise<RunResult> => {
         const result = await agentWait(runId);
         if (result.status !== "pending") {
           return result;
         }
-        // Queued runs end with their own lifecycle; steered input settles with its chat final.
         await log.waitFor(
           (event) => isTerminalLifecycle(event, runId) || isFinalChat(event, runId),
         );
@@ -436,16 +391,12 @@ function createSteeringApi(params: {
       history: (): Promise<ChatHistory> =>
         operator.request("chat.history", { sessionKey, limit: 100 }),
       executedRuns: () => executedRunIds(log.events, sessionKey),
-      /** Chat states published for `runId`, in order. */
       chatStates: (runId: string) =>
         log.events
           .filter((event) => isChat(event, runId))
           .map((event) => (event.payload as ChatEventPayload).state),
-      /** Resolves with the first chat event of `runId`, such as an acknowledgement. */
       chat: (runId: string) => log.waitFor((event) => isChat(event, runId)),
-      /** Resolves with the final chat event of `runId`. */
       final: (runId: string) => log.waitFor((event) => isFinalChat(event, runId)),
-      /** Resolves with the run that produced a final reply of `text` in this conversation. */
       finalReply: async (text: string) => {
         const event = await log.waitFor((candidate) => {
           const payload = candidate.payload as
@@ -460,7 +411,6 @@ function createSteeringApi(params: {
         });
         return (event.payload as ChatEventPayload).runId!;
       },
-      /** Compaction progress published for `runId`. */
       compaction: (runId: string) =>
         agentEvents(log.events)
           .filter((event) => event.runId === runId && event.stream === "compaction")
@@ -473,13 +423,11 @@ function createSteeringApi(params: {
     events: log.events,
     operator,
     session,
-    /** A held reply that scenario cleanup releases even when the scenario fails. */
     held(text: string) {
       const turn = heldReply(text);
       heldTurns.push(turn);
       return turn;
     },
-    /** Fails the scenario if the model saw requests it was not scripted for. */
     assertScriptConsumed() {
       for (const turn of heldTurns.splice(0)) {
         turn.release();
@@ -497,11 +445,6 @@ function createSteeringApi(params: {
 type SteeringApi = ReturnType<typeof createSteeringApi>;
 export type SteeringSession = ReturnType<SteeringApi["session"]>;
 
-/**
- * A real Gateway process for a whole suite, with one Control UI operator. Admission, the
- * session controller, the runtime and SQLite transcripts are production code; only the
- * model is scripted. Out of process, it is unaffected by per-test in-process resets.
- */
 export async function startSteeringGateway() {
   const model = await startScriptedModel();
   const owner = createQaGatewayChild();
@@ -571,13 +514,11 @@ export async function startSteeringGateway() {
 const LOOPBACK_ORIGIN = "http://127.0.0.1";
 export type SteeringGateway = Awaited<ReturnType<typeof startSteeringGateway>>;
 
-// Edge identity headers require TLS, so people mode serves wss with a test certificate.
 const PEOPLE_ORIGIN = "https://control.example.test";
 const TLS_FINGERPRINT = new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256;
 const ALICE = "alice@example.test";
 export const BOB = "bob@example.test";
 
-/** Trusted-proxy headers that identify one signed-in person to the Gateway. */
 function personHeaders(email: string) {
   return {
     "x-forwarded-for": "203.0.113.50",
@@ -586,11 +527,6 @@ function personHeaders(email: string) {
   };
 }
 
-/**
- * Runs one scenario on an in-process Gateway where Alice and Bob sign in through a
- * trusted proxy, so the Gateway attributes each message to a distinct requester.
- * Shared-token Gateways have one owner identity, so these scenarios need their own.
- */
 export async function withPeopleGateway(
   options: Pick<QueueConfig, "allowCollaborativeSteering" | "collaborativeSteeringFallback">,
   run: (
@@ -615,7 +551,6 @@ export async function withPeopleGateway(
     ...isolatedGatewayEnv,
     HOME: home,
     OPENCLAW_STATE_DIR: stateDir,
-    // Trusted-proxy and shared-token authentication are mutually exclusive.
     OPENCLAW_GATEWAY_TOKEN: undefined,
     OPENCLAW_BUNDLED_PLUGINS_DIR: bundledPluginsDir,
     OPENCLAW_CONFIG_PATH: undefined,
@@ -653,7 +588,6 @@ export async function withPeopleGateway(
               allowLoopback: true,
               deviceAutoApprove: { enabled: true, scopes: [...OPERATOR_SCOPES] },
             },
-            // Identical permissions: only the person differs.
             identityScopes: { [ALICE]: [...OPERATOR_SCOPES], [BOB]: [...OPERATOR_SCOPES] },
           },
           controlUi: { allowedOrigins: [PEOPLE_ORIGIN] },
@@ -680,7 +614,6 @@ export async function withPeopleGateway(
             origin: PEOPLE_ORIGIN,
             tlsFingerprint: TLS_FINGERPRINT,
             edgeAuthHeaders: personHeaders(email),
-            // A distinct device per person; the Gateway identifies people, not sockets.
             deviceFamily: email,
           });
           clients.push(client);
@@ -723,19 +656,16 @@ function isFinalChat(event: GatewayEvent, runId: string): boolean {
   return isChat(event, runId) && (event.payload as ChatEventPayload).state === "final";
 }
 
-/** Text of each message with `role`, in transcript order. */
 export function roleTexts(history: ChatHistory, role: string): string[] {
   return history.messages.filter((message) => message.role === role).map(messageText);
 }
 
-/** How many times each of the conversation's model requests carried `text` as user input. */
 export function deliveries(session: SteeringSession, text: string): number[] {
   return session
     .requests()
     .map((request) => userTexts(request).filter((input) => input.includes(text)).length);
 }
 
-/** The message text of a chat event. */
 export function finalText(event: GatewayEvent): string {
   return messageText((event.payload as ChatEventPayload).message ?? {});
 }

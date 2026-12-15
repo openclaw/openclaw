@@ -70,7 +70,6 @@ const createStateDatabase = useUpdateStatusStateFixture({
 
 it("copies the state database once while a live writer commits between status sections", async () => {
   const databasePath = await createStateDatabase();
-  // Stands in for the running Gateway: every completed copy is followed by a commit.
   const writer = new DatabaseSync(databasePath);
   const commit = writer.prepare(
     "INSERT OR REPLACE INTO plugin_state_entries(plugin_id,namespace,entry_key,value_json,created_at,expires_at) VALUES('status-test','writer','tick',?,?,NULL)",
@@ -89,7 +88,6 @@ it("copies the state database once while a live writer commits between status se
   expect(report).not.toHaveProperty("runStatusError");
   expect(report).not.toHaveProperty("recoverySetsError");
   expect(report).not.toHaveProperty("migrationWarningsError");
-  // Every state section read the one image; update status no longer probes channels.
   expect(report).not.toHaveProperty("inspectionErrors");
   expect(copies.count).toBe(1);
 });

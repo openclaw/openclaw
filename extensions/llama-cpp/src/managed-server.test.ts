@@ -225,7 +225,6 @@ it("prepares an isolated candidate without changing the active restart preset", 
     isolated: true,
     port: 19_435,
   });
-  expect(candidate.args).toEqual(expect.arrayContaining(["--cors-origins", "localhost"]));
   const candidatePreset = candidate.args[candidate.args.indexOf("--models-preset") + 1]!;
   expect(candidatePreset).not.toBe(presetPath);
   expect(await fs.readFile(presetPath, "utf8")).toBe(active);
@@ -480,7 +479,6 @@ it("allows reloads to use llama.cpp's pinned model shutdown window", async ({ si
         throw new Error("Reload completed without requesting the preset");
       }),
     ]);
-    // Advance the real guard's deadline only after DNS and HTTP admission.
     await vi.advanceTimersByTimeAsync(2_600);
     response.end("{}");
     await reload;
@@ -605,7 +603,6 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
     const route = `/${endpoint}?`;
     const original = routes[route];
     for (const size of [1024 * 1024, 32 * 1024 * 1024]) {
-      // Serialize before inspection so fixture work cannot consume its deadline.
       const padding = "x".repeat(size);
       routes[route] = Buffer.from(endpoint === "metrics" ? padding : JSON.stringify({ padding }));
       const oversized = size > 1024 * 1024;

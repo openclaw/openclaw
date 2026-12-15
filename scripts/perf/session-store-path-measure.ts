@@ -1,13 +1,3 @@
-/**
- * Warm session-store path work for 10.8k session identities across 40 agents.
- * Run on each revision in alternating order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-store-path-measure.ts
- *   --iterations 10800 --rounds 5
- * Each iteration makes three calls to model repeated watcher admission checks.
- * CPU is untraced; allocation uses a separate sampling pass.
- * MiB/min is normalized to 10,800 iterations/min, not a measured Gateway rate.
- * Acceptance: identical paths/checks and lower allocation and CPU across pairs.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";

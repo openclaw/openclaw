@@ -80,7 +80,6 @@ it("retains released synchronous visibility contracts beside awaited companions"
   >().toExtend<Event>();
 });
 it("still accepts the deprecated suppressToolErrorWarnings option as a no-op", () => {
-  // Removal window: first stable release after 2026.10 (see GetReplyOptions).
   expectTypeOf<Options["suppressToolErrorWarnings"]>().toEqualTypeOf<boolean | undefined>();
 });
 

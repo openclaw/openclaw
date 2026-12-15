@@ -1,13 +1,3 @@
-/**
- * Rank SELF bytes in a V8 sampling heap profile, never inclusive stack totals:
- * node scripts/perf/survivor-leaf-rank.mjs capture.heapprofile --minutes 10 \
- *   --source-root /path/to/matching/built/repo [--top 30] [--format json|markdown]
- *
- * Use a survivor/major-collected capture; this tool cannot recover object generations
- * or types. The duration is the sampling window, excluding setup/snapshot work.
- * Source maps provide exact locations; tsdown regions plus unique declaration
- * names provide inferred function locations. Unmapped frames remain in the rank.
- */
 import { existsSync, readFileSync } from "node:fs";
 import { SourceMap } from "node:module";
 import path from "node:path";

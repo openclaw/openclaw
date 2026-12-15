@@ -29,14 +29,13 @@ const system: ToolsGitHubStatusResult["effective"] = {
 };
 const disconnected = disconnectedGitHub.personal;
 const personalStatus = { personal: disconnected, system };
-const unavailable = "Couldn’t load account status. Try again.";
+const unavailable = "Couldn’t load GitHub account status.";
 type Scope = "system" | "agent";
 type StatusParams = { agentId?: string; selectedScope?: Scope };
 const statusParams = (agentId: string, selectedScope: Scope = "system") => ({
   agentId,
   selectedScope,
 });
-/** The Gateway answers for the scope asked; agents without an override report the shared account. */
 const status = (
   agentId = "main",
   effective = system,
@@ -58,7 +57,6 @@ const statusRequest = (effective = system) =>
     method === "users.github.status" ? personalStatus : statusFor(params, effective),
   );
 function expectText(element: Element | null, present: string[], absent: string[] = []) {
-  // Row buttons show a short verb; their full name is what tells them apart.
   const names = [...(element?.querySelectorAll("button[aria-label]") ?? [])].map((button) =>
     button.getAttribute("aria-label"),
   );
@@ -210,7 +208,6 @@ it("shows the shared and agent accounts to an admin without a personal profile",
   await waitText(["@system-account"]);
   await waitForFast(() => expectText(query('[data-agent-id="research"]'), ["@system-account"]));
   text(["Personal sign-in required"], ["Connect My GitHub"]);
-  // The shared account's row names everything it serves, not only agents.
   expectText(row("system"), [
     "Shared agent account",
     "Agents without their own account, including their dashboards and Publish PR",
@@ -243,7 +240,6 @@ it("lists every agent's account and opens setup under only the chosen agent", as
   await waitForFast(() => expectText(agentRow("research"), ["@research-bot"]));
   await waitForFast(() => expectText(agentRow("main"), ["@system-account"]));
   expectText(ui.row("system"), ["Shared agent account", "@system-account", "Change for 1 agent"]);
-  // The same login can serve both connections, so the source is always spelled out.
   expectText(
     agentRow("main"),
     ["Clawd", "Uses the shared agent account", "Give Clawd its own GitHub account"],
@@ -301,7 +297,7 @@ it("shows one status failure during setup and retries without reconnecting the a
 });
 
 it.each(["available", "unavailable"] as const)("loads native %s", async (credentialState) => {
-  const label = credentialState === "available" ? "Verified" : "No account";
+  const label = credentialState === "available" ? "Verified" : "Status unknown";
   const pending = createDeferredCore<typeof personalStatus>();
   const request = vi.fn(() => pending.promise);
   const { text, waitText, context, row } = mount(["operator.read"], "profile-a", request);
@@ -322,7 +318,7 @@ it.each(["available", "unavailable"] as const)("loads native %s", async (credent
   await waitForFast(() => expectText(row("system"), [label]));
   expectText(row("system"), [], ["OS account running the Gateway"]);
   if (credentialState !== "unavailable") {
-    expectText(row("system"), [], ["No account"]);
+    expectText(row("system"), [], ["Status unknown"]);
   }
   text(
     ["Connect My GitHub", "Managed by admins"],

@@ -1,4 +1,3 @@
-/** Bounds cumulative stream bytes without waiting for reader cleanup after overflow. */
 export type SseStreamOverflow = {
   size: number;
   maxBytes: number;
@@ -32,7 +31,6 @@ export function createSseByteGuard(
   let overflowedFlag = false;
   let cancelledFlag = false;
   const cancelReaderBestEffort = (reason?: unknown): void => {
-    // Upstream cancellation may never settle; cleanup cannot gate the primary outcome.
     void reader.cancel(reason).catch(() => undefined);
   };
   return {
@@ -58,7 +56,6 @@ export function createSseByteGuard(
     },
     cancel: async (reason?: unknown) => {
       if (overflowedFlag) {
-        // overflow already set cancelledFlag; do not overwrite
         return;
       }
       cancelledFlag = true;
@@ -70,7 +67,6 @@ export function createSseByteGuard(
   };
 }
 
-/** Lazily bound an SDK response while preserving upstream cancellation. */
 export function boundResponseBody(
   response: Response,
   options: ReadSseStreamWithLimitOptions,

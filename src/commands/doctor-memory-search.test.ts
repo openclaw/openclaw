@@ -746,8 +746,6 @@ it("does not warn for Bedrock aws-sdk provider auth when lint skips profile reso
 });
 
 it("warns for key-optional provider (lmstudio) when gateway probe timed out", async () => {
-  // A gateway timeout sets checked: false but skipped: false/absent. This is a
-  // real diagnostic signal — embeddings may be unavailable — so we should warn.
   await runMemorySearchHealth("lmstudio", {
     gatewayMemoryProbe: {
       checked: false,

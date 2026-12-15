@@ -80,8 +80,6 @@ function legacyLocaleScopeHash(workspaceDir: string, extraPaths: string[]) {
       const normalizedPath = entry.path.replaceAll("\\", "/");
       return entry.pattern ? { path: normalizedPath, pattern: entry.pattern } : normalizedPath;
     })
-    // v2026.11.5 used the process locale; zh-CN recreates the persisted ordering
-    // that differs from the canonical en-US ordering for these CJK paths.
     .toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right), "zh-CN"));
   return hashText(
     JSON.stringify({
@@ -353,7 +351,6 @@ it.each([
       vectorEnabled: false,
     });
     const dbPath = await publishIndex(cfg);
-    // Reopen the unchanged fixture cache under the identity used before task prefixes.
     const legacyProviderKey = withDatabase(dbPath, (db) => {
       const meta = readMeta(db);
       const providerKey = hashText(JSON.stringify({ provider: meta.provider, model: meta.model }));
@@ -481,7 +478,6 @@ it.each(["chunking upgrade", "content change", "orphan cache"] as const)(
         dbPath = candidate;
         await closeManager(empty);
         const text = await fs.readFile(path.join(fixture.paths.memory, "2026-01-12.md"), "utf8");
-        // An embedding request can finish before the first index publication.
         withDatabase(dbPath, (db) => {
           db.prepare(`INSERT INTO memory_embedding_cache
             (provider, model, provider_key, hash, embedding, dims, updated_at)

@@ -1,4 +1,3 @@
-// Codex tests cover native hook relay plugin behavior.
 import { setImmediate as flushDiagnosticEvents } from "node:timers/promises";
 import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {

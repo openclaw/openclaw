@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it, vi } from "vitest";
-import { inspectEmbeddingProviderSetup, normalizeConfig } from "./provider-policy-api.js";
+import { describe, expect, it } from "vitest";
+import { inspectEmbeddingProviderSetup, resolveLocalServiceArgs } from "./provider-policy-api.js";
 import { buildLlamaCppProviderConfig } from "./src/defaults.js";
 import { resolveManagedLlamaServerPaths } from "./src/llama-server-assets.js";
 
@@ -49,63 +49,46 @@ describe("saved managed server launch policy", () => {
     args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/fixture/models.ini"],
     env: { FLAG: "1" },
   });
-  const normalize = (localService: ReturnType<typeof managed>) => {
-    const providerConfig = {
-      baseUrl: "http://127.0.0.1:19432/v1",
-      models: [],
-      localService,
-    };
-    return { providerConfig, result: normalizeConfig({ provider: "llama-cpp", providerConfig }) };
-  };
-
-  it("adds the default once to saved launcher configuration without changing the provider endpoint", () => {
-    const localService = managed();
-    const { providerConfig, result } = normalize(localService);
-    expect(result).toEqual({
-      ...providerConfig,
-      localService: {
-        ...localService,
-        args: [...localService.args, "--cors-origins", "localhost"],
-      },
+  it("reloads saved models without persisting a launch default across Gateway environments", () => {
+    const saved = JSON.stringify({
+      models: [{ id: "custom", params: { modelPath: "/fixture/model.gguf" } }],
+      localService: managed(),
     });
-    expect(providerConfig.localService.args).not.toContain("--cors-origins");
-    expect(normalizeConfig({ provider: "llama-cpp", providerConfig: result })).toBe(result);
+    const row = JSON.parse(saved) as {
+      models: unknown[];
+      localService: ReturnType<typeof managed>;
+    };
+    const service = row.localService;
+    expect(resolveLocalServiceArgs(service)).toEqual([
+      ...service.args,
+      "--cors-origins",
+      "localhost",
+    ]);
+    expect(JSON.stringify(row)).toBe(saved);
+    expect(
+      resolveLocalServiceArgs({
+        ...service,
+        env: { ...service.env, LLAMA_ARG_CORS_ORIGINS: "http://localhost:4000" },
+      }),
+    ).toBe(service.args);
   });
-
-  it("preserves a saved service with an origin policy inherited from the Gateway", () => {
-    vi.stubEnv("LLAMA_ARG_CORS_ORIGINS", "http://localhost:4000");
-    try {
-      const { providerConfig, result } = normalize(managed());
-      expect(result).toBe(providerConfig);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("preserves external executables, retired runtimes, authored policy and non-default bindings", () => {
-    const localService = managed();
-    for (const service of [
-      { ...localService, command: path.resolve("/custom/llama-server") },
-      {
-        ...localService,
-        command: path.resolve(
-          path.dirname(localService.command),
-          "..",
-          "..",
-          "b10809",
-          path.basename(path.dirname(localService.command)),
-          path.basename(localService.command),
-        ),
-      },
-      { ...localService, args: [...localService.args, "--cors-origins=http://localhost:4000"] },
-      {
-        ...localService,
-        env: { ...localService.env, LLAMA_ARG_CORS_ORIGINS: "http://localhost:4000" },
-      },
-      { ...localService, args: ["--host=0.0.0.0"] },
+  it("uses the effective binding and preserves explicit policy and custom commands", () => {
+    const service = managed();
+    const args = service.args.slice(2);
+    expect(resolveLocalServiceArgs({ ...service, args })).toEqual([
+      ...args,
+      "--cors-origins",
+      "localhost",
+    ]);
+    for (const candidate of [
+      { ...service, command: path.resolve("/custom/llama-server") },
+      { ...service, command: service.command.replace("b12774", "b10809") },
+      { ...service, args, env: { LLAMA_ARG_HOST: "0.0.0.0" } },
+      { ...service, args: ["--host=0.0.0.0"] },
+      { ...service, args: [...args, "--cors_origins", "http://localhost:4000"] },
+      { ...service, args: [...args, "--cors-origins=http://localhost:4000"] },
     ]) {
-      const { providerConfig, result } = normalize(service);
-      expect(result).toBe(providerConfig);
+      expect(resolveLocalServiceArgs(candidate)).toBe(candidate.args);
     }
   });
 });

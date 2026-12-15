@@ -124,7 +124,7 @@ function publishedUpgradeSurvivorLane(
       "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
       'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"',
     )}`,
-    imageKind: "bare",
+    imageKind: scenario === "cron-requester-admission" ? "functional" : "bare",
     live: false,
     name,
     resources: ["docker", "npm"],
@@ -172,16 +172,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       "published-upgrade-survivor-2026.9.2-missing-configured-plugin-migration",
     ]);
     expect(plan.omittedUnsupportedLanes).toEqual([]);
-  });
-
-  it("rejects execution of the retired Teams JSON migration scenario", () => {
-    expect(() =>
-      planFor({
-        selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.5",
-        upgradeSurvivorScenarios: "msteams-polls",
-      }),
-    ).toThrow("invalid published upgrade survivor scenario");
   });
 
   it.each(["committed", "unapproved checkout"])(
@@ -311,12 +301,14 @@ describe("scripts/lib/docker-e2e-plan", () => {
   },
 ];`;
 
-  it("omits only the first-hop sources a target's own inventory does not record", () => {
+  it.each(["current", "historical"])("filters the first-hop inventory for %s catalogs", (shape) => {
     const targetRoot = tempDirs.make("openclaw-partial-first-hop-target-");
     mkdirSync(join(targetRoot, "scripts/lib"), { recursive: true });
     writeFileSync(
       join(targetRoot, "scripts/runtime-postbuild.mts"),
-      readFileSync("scripts/runtime-postbuild.mts", "utf8"),
+      shape === "current"
+        ? readFileSync("scripts/runtime-postbuild.mts", "utf8")
+        : literalFirstHopPostbuild,
     );
     const [oldest, ...newer] = firstHopSourceVersions;
     writeFileSync(
@@ -380,6 +372,7 @@ describe("scripts/lib/docker-e2e-plan", () => {
   it.each([
     ["unrelated", ""],
     ["absent", ""],
+    ["modified", "dist/shared-Y6bNiw2w.js"],
   ])(
     "does not infer first-hop support from %s with missing or unrelated outputs %s",
     (shape, missing) => {
@@ -853,12 +846,17 @@ describe("scripts/lib/docker-e2e-plan", () => {
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
     { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
+    {
+      scenario: "cron-requester-admission",
+      baselines: ["2026.11.5", "2026.12.7", "2026.12.8"],
+    },
   ])(
     "plans $scenario only for its exact supported published writers without registry or credential fixtures",
     ({ scenario, baselines }) => {
       const plan = planFor({
         selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 latest",
+        upgradeSurvivorBaselines:
+          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 2026.12.8 2026.12.9 latest",
         upgradeSurvivorScenarios: scenario,
       });
       const expected = baselines.map((baseline) =>

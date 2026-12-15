@@ -141,7 +141,6 @@ it.each([
     expect(runtime.warmBoot).toBe(warm);
     expect(startRead).toHaveBeenCalledTimes(warm ? 1 : 0);
     expect(runtime.context.agents.state.agentsList).toBeNull();
-    // Non-admission preserves a valid peer record; malformed records still retire.
     expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBe(retained ? savedRecord : null);
   },
 );

@@ -56,6 +56,7 @@ vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
         mtimeMs: file.mtimeMs,
         generation: file.generation ?? null,
       })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
   }),
   usageRefreshInputs: vi.fn(),
 }));
@@ -72,10 +73,12 @@ afterEach(() => vi.resetAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const timestamp = Date.UTC(2026, 8, 18);
-// The usage tables index the agent schema's session rows.
 const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
   session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
   entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+) STRICT`;
+const SESSION_WINDOWS_SQL = `CREATE TABLE session_windows (
+  session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
 ) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
@@ -85,11 +88,8 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
-  // The refresh finds lagging usage rows through the agent schema's windows and events.
-  db.exec(`CREATE TABLE session_windows (
-    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
-  ) STRICT;
-  CREATE TABLE transcript_events (
+  db.exec(SESSION_WINDOWS_SQL);
+  db.exec(`CREATE TABLE transcript_events (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
   ) STRICT;
   CREATE TABLE transcript_rewrite_watermarks (
@@ -136,7 +136,6 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
   });
 }
 
-/** Commit one rollup with its month partitions and quarter rows, as the cache host does. */
 function writeRollup(
   db: DatabaseSync,
   key: string,
@@ -196,7 +195,6 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      // The synthetic SQLite markers name a store outside the cache database.
       databases: [
         { agentId: "main", path: ":memory:" },
         { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
@@ -221,13 +219,41 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      disappearedDuringScan: [file],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none", replayBytes: 12 * 1024 * 1024 },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss, bytes: $replayBytes)",
+  async ({ selected, scanMs, loss, replayBytes }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -235,6 +261,9 @@ it.for([
     const files: UsageCostTranscriptFile[] = ["a", "b"].map((name) => {
       const filePath = path.join(root, `${name}.jsonl`);
       fs.writeFileSync(filePath, text);
+      if (replayBytes) {
+        fs.truncateSync(filePath, replayBytes);
+      }
       const stats = fs.statSync(filePath);
       return {
         kind: "jsonl",
@@ -246,6 +275,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -265,6 +304,7 @@ it.for([
           kind: "refresh",
           pricingFingerprint,
           maxFiles: 50,
+          ...(replayBytes ? { background: true } : {}),
           sessionFiles: selected ? requested.map((file) => file.sourcePath) : undefined,
         },
         async (value) => {
@@ -278,6 +318,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loss === "scan" && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -285,12 +328,16 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      const deferred = scanMs > 0 || replayBytes !== undefined;
+      const committed = files.slice(loss === "none" ? 0 : 1, deferred ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
-        ...(scanMs
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
+        ...(deferred
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
                 sessionFile: file.sourcePath,
@@ -310,7 +357,6 @@ it("spends the shared decoded budget on complete reports after preparing the sna
   const entries = [17, 23].map((tokens) => {
     const file = reportFile(`/synthetic/report-${tokens}.jsonl`, tokens);
     const entry = reportEntry(file, tokens);
-    // Untimestamped tool counts remain in the body, not its dated partitions.
     appendSessionUsageRollupContribution(entry.rollup, {
       toolNames: Array.from({ length: 32 }, (_, index) => `synthetic-unattributed-tool-${index}`),
       toolResultCounts: { total: 0, errors: 0 },
@@ -371,7 +417,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const file = reportFile("/synthetic/report.jsonl", 2);
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
-  // Borrow one native connection so an independent job can use it while discovery waits.
   borrowDatabase(db);
   const discovering = createDeferredCore();
   const resume = createDeferredCore();
@@ -414,7 +459,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  // The rewrite rotated the generation and left fewer events than the cached checkpoint.
   const file: UsageCostTranscriptFile = {
     kind: "sqlite",
     filePath,
@@ -459,10 +503,6 @@ it("refreshes a usage.cost cache written before a shorter SQLite transcript rewr
   }
 });
 
-// Accounting semantics changed with the canonical-navigation repair, so a rollup an
-// older build published must not survive on an unchanged transcript: this side-cursor
-// history billed 0 tokens before, and the displaced reply's 10 tokens return only if
-// the semantic version retires the cached row.
 it("rebuilds a usage rollup published by an older accounting version", async () => {
   const at = (second: number) => new Date(timestamp + second * 1_000).toISOString();
   const filePath = path.join(tempDirs.make("usage-cache-version-"), "side-cursor.jsonl");
@@ -492,10 +532,8 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     inode: stats.ino,
   };
   const db = cacheDatabase();
-  // The cached checkpoint still matches the file exactly, so only the version retires it.
   writeReport(db, file, {
     ...reportEntry(file, 0),
-    // Version 11 shipped before the canonical-navigation accounting repair.
     version: 11,
     checkpoint: {
       ...createUsageCheckpoint(stats.size, stats.mtimeMs, stats.ino),
@@ -513,7 +551,6 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
   } as const;
   try {
-    // The retired row is reported stale, then republished with the spend it really made.
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 0 }, cacheStatus: { staleFiles: 1 } },
     });
@@ -545,12 +582,12 @@ it("adds rollup facts to report tables created before them, again after a rollba
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
     db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
         .all()
         .map((column) => column.name);
-    // A usage write that fails after the install rolls the column back with it.
     db.exec("BEGIN");
     ensureSessionUsageTables(db);
     db.exec("ROLLBACK");

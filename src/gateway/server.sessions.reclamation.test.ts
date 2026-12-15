@@ -48,8 +48,6 @@ function seedTranscriptState(storePath: string): void {
   const now = Date.now();
   const message = { content: "phase3 e2e transcript message", role: "user" };
   const eventJson = JSON.stringify({ type: "message", message });
-  // The fixture is already projected; NULL eligibility would schedule an
-  // unrelated background index rebuild during the deletion measurement.
   const insertActive = database.db.prepare(
     `INSERT INTO session_transcript_active_events
      (session_id, active_position, event_seq, message_position, context_eligible) VALUES (?, ?, ?, ?, 1)`,
@@ -111,7 +109,6 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
   });
   seedTranscriptState(storePath);
 
-  // Client setup prepares reply runtime before the deletion responsiveness window.
   const { ws } = await openClient();
   const diagnostics = channel("openclaw.session.write");
   const reclamations: Record<string, unknown>[] = [];
@@ -127,7 +124,6 @@ test("sessions.delete reclaims a large session off the Gateway thread", async ()
     }
   };
   diagnostics.subscribe(recordReclamation);
-  // Allow slow hosts; worker facts below independently prove off-thread execution.
   const deleted = await rpcReq<{ archived: string[] }>(
     ws,
     "sessions.delete",

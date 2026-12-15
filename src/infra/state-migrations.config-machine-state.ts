@@ -1,4 +1,3 @@
-// Imports machine-owned openclaw.json values into the shared SQLite state store.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compareOpenClawVersions } from "../config/version.js";
@@ -11,7 +10,6 @@ import { readConfigMachineState } from "../state/config-machine-state.js";
 
 const BUNDLED_DISCOVERY_STATE_CUTOVER_VERSION = "2026.7.2";
 
-/** The retired machine-owned config fields still present in a config. */
 function collectLegacyConfigMachineState(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -36,19 +34,11 @@ function collectLegacyConfigMachineState(params: {
       compareOpenClawVersions(meta.lastTouchedVersion, BUNDLED_DISCOVERY_STATE_CUTOVER_VERSION) ===
         -1)
   ) {
-    // Only infer compat when the canonical SQLite row does not already exist.
-    // Beta versions (e.g. 2026.7.2-beta.5) are treated by SemVer as older than
-    // the cutover release (2026.7.2), so the inference re-fires on every new
-    // CLI process.  Checking for an existing canonical value here avoids
-    // re-reporting the already-preserved state as a Doctor change.
     let hasCanonicalState = false;
     try {
       hasCanonicalState =
         readConfigMachineState("plugins.bundledDiscovery", { env: params.env }) !== undefined;
-    } catch {
-      // SQLite temporarily unavailable — fall through to infer compat;
-      // importConfigMachineState below will handle it.
-    }
+    } catch {}
     if (!hasCanonicalState) {
       entries.push(["plugins.bundledDiscovery", "compat"]);
     }
@@ -68,10 +58,6 @@ function collectLegacyConfigMachineState(params: {
   return { entries, installs, hasInstalls };
 }
 
-/**
- * Whether a config still holds machine-owned fields to preserve. The bundled-discovery inference
- * reads the canonical row through the shared read-only state reader.
- */
 export function hasLegacyConfigMachineState(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -80,7 +66,6 @@ export function hasLegacyConfigMachineState(params: {
   return entries.length > 0 || hasInstalls;
 }
 
-/** Preserve retired machine-owned config fields before Doctor strips them. */
 export function migrateLegacyConfigMachineState(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -91,8 +76,6 @@ export function migrateLegacyConfigMachineState(params: {
   }
   const result = importConfigMachineState(entries, { env: params.env });
   if (entries.some(([key]) => key === "plugins.bundledDiscovery")) {
-    // Same-process readers must not keep the pre-migration absent mode cached,
-    // or doctor rebuilds plugin indexes against stale strict-gate decisions.
     clearBundledDiscoveryModeMemo();
   }
   const changes = result.imported.map((key) => `Migrated ${key} → shared SQLite state`);

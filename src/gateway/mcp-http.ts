@@ -1,15 +1,24 @@
 import crypto from "node:crypto";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { validateToolExecutionParams } from "../agents/agent-tools.execution-validation.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
+import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
   formatToolExecutionGatedMessage,
   isToolExecutionAllowed,
 } from "../agents/tool-policy-shared.js";
+import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../agents/tool-search-protocol.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -25,6 +34,7 @@ import {
   sendHttpRequestRejection,
 } from "../infra/http-request-lifecycle.js";
 import { logDebug, logWarn } from "../logger.js";
+import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -36,10 +46,7 @@ import {
 } from "../sessions/agent-harness-session-key.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import {
-  registerMcpLoopbackClientGrantRevocationListener,
-  revokeMcpLoopbackClientGrantsForRuntime,
-} from "./mcp-grant-store.js";
+import { revokeMcpLoopbackClientGrantsForRuntime } from "./mcp-grant-store.js";
 import {
   resolveInMcpGrantRequestScope,
   runInMcpGrantRequestScope,
@@ -65,11 +72,8 @@ import {
   resolveMcpRequestContext,
   validateMcpLoopbackRequest,
 } from "./mcp-http.request.js";
+import type { McpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
-
-// Loopback MCP server exposes gateway-scoped tools to local MCP clients over a
-// bearer-token HTTP endpoint bound to 127.0.0.1. Only one active server/runtime
-// is registered per process.
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
@@ -144,22 +148,28 @@ function jsonRpcInternalError(parsed: unknown) {
   return isBatch ? responses : responses[0];
 }
 
-/** Starts a new MCP loopback HTTP server and registers its bearer tokens. */
 async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() => Promise<void>> {
-  // Shutdown preloads this module even when no MCP listener is needed.
   const [
-    { handleMcpJsonRpc },
-    { McpLoopbackToolCache },
+    { executeMcpLoopbackToolCall, handleMcpJsonRpc },
+    { resolveMcpLoopbackScopedTools },
     { assertCompletionGrantLineage, createCompletionGrantLineageAdmission },
+    { createMcpLoopbackToolSearchSurface },
   ] = await Promise.all([
     import("./mcp-http.handlers.js"),
     import("./mcp-http.runtime.js"),
     import("./tool-resolution-completion.js"),
+    import("./mcp-http.tool-search.js"),
   ]);
   const ownerToken = crypto.randomBytes(32).toString("hex");
-  const toolCache = new McpLoopbackToolCache();
-  // GET notification streams are intentionally long-lived; shutdown must end
-  // them itself before waiting for httpServer.close() to drain active responses.
+  const grantTools = new WeakMap<
+    object,
+    {
+      cfg: object;
+      registry: ReturnType<typeof getActivePluginRegistry>;
+      mixedInput: boolean;
+      tools: McpLoopbackScopedTools;
+    }
+  >();
   const activeSseResponses = new Set<ServerResponse>();
 
   const trackSseResponse = (res: ServerResponse): void => {
@@ -183,8 +193,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   };
 
   const httpServer = createHttpServer((req, res) => {
-    // Close after the complete response so pooled clients cannot race an idle timeout.
-    // Active JSON/SSE streams remain open until res.end().
     res.setHeader("Connection", "close");
     const auth = validateMcpLoopbackRequest({
       req,
@@ -196,8 +204,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       return;
     }
 
-    // Bind the request before body parsing/tool resolution. A CLI may exit while
-    // an accepted request is still uploading, and retries must not outrun it.
     const cliCaptureKey = resolveMcpCliCaptureKey(req, auth);
     const cliRequestCaptureHandle = markMcpLoopbackRequestStarted(cliCaptureKey);
     const requestAbort = createHttpRequestAbortSignal(req, res);
@@ -230,6 +236,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             isRecord(message.params) && typeof message.params.name === "string"
               ? message.params.name
               : "";
+          if (
+            auth.boundClientGrant?.context.toolSurfacePresentation &&
+            TOOL_SEARCH_CONTROL_TOOL_NAMES.has(admittedToolName)
+          ) {
+            return undefined;
+          }
           const toolArgs =
             isRecord(message.params) && isRecord(message.params.arguments)
               ? message.params.arguments
@@ -241,7 +253,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           });
         });
         markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
-        const { boundGrantToken, boundClientGrant } = auth;
+        const { boundClientGrant } = auth;
+        const grantRow = boundClientGrant?.row;
         if (boundClientGrant && !boundClientGrant.isCurrent()) {
           writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
           return;
@@ -256,9 +269,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           { retain: true },
         );
         async function handlePreparedRequest() {
-          // A completion grant is current only while its grant row and requester lineage
-          // verify. Each tool call checks both at dispatch; a started call finishes, and
-          // Stop reaches it through the grant's abort signal.
           const lineage = createCompletionGrantLineageAdmission({ cfg, context: requestContext });
           const authorizeToolCall = () =>
             !work.isClosing &&
@@ -300,12 +310,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   admittedRunContext: boundClientGrant.admittedRunContext,
                   receiptAdmission: lineage.admission,
                   approvalSignals: boundClientGrant.abortSignal && [boundClientGrant.abortSignal],
-                  // Management binding needs the admitted identity, not execution's issuer.
                   mintCronRequesterGrant:
                     phase === "execution" ? boundClientGrant.mintCronRequesterGrant : undefined,
                   agentId,
                   sessionKey: requestContext.sessionKey,
-                  // Same run model the coding tools carry; spawn completions wake on it.
                   sessionEventModel: requestContext.requesterModel,
                   requesterOrigin: requestContext.requesterOrigin,
                   turnSourceChannel: requestContext.messageProvider,
@@ -325,35 +333,41 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }
+            if (callerIdentity && boundClientGrant?.sessionEventSteerNarrowed) {
+              callerIdentity.sessionEventSteerNarrowed = true;
+            }
             return callerIdentity;
           };
-          // Tools capture their creator at construction, not the later HTTP execution scope.
-          let scopedTools: Awaited<ReturnType<typeof toolCache.resolve>>;
+          const toolCfg = boundClientGrant?.toolPolicyConfig ?? cfg;
+          const registry = getActivePluginRegistry();
+          const mixedInput = hasMixedCliInput(
+            boundClientGrant?.admittedRunContext.operationalRunInstance,
+          );
+          const frozen = grantRow && grantTools.get(grantRow);
+          let scopedTools: McpLoopbackScopedTools;
           try {
             const restoreExecRequest = boundClientGrant?.withExecRequestTurn;
             const resolveTools = () =>
               restoreExecRequest ? restoreExecRequest(resolveToolsInScope) : resolveToolsInScope();
             const resolveToolsInScope = () =>
               withAgentQuestionAnswerAuthority(boundClientGrant?.questionAnswerAuthority, () =>
-                toolCache.resolve({
+                resolveMcpLoopbackScopedTools({
                   context: requestContext,
                   admittedRunContext: boundClientGrant?.admittedRunContext,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
+                  sessionEventSteerEligible: boundClientGrant?.sessionEventSteerEligible,
+                  sessionEventSteerNarrowed: boundClientGrant?.sessionEventSteerNarrowed,
+                  preparedSandbox: boundClientGrant?.preparedSandbox,
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
-                  // Only a run-bound CLI grant carries a verified turn sender's audience.
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
                   observeMemoryImport: boundClientGrant?.observeMemoryImport,
-                  cfg: boundClientGrant?.toolPolicyConfig ?? cfg,
+                  getCurrentUserMessages: boundClientGrant?.getCurrentUserMessages,
+                  cfg: toolCfg,
                   signal: requestAbort.signal,
                   authProfileStore: boundClientGrant?.toolAuth?.store,
                   authProfileStoreAgentDir: boundClientGrant?.toolAuth?.agentDir || undefined,
-                  ...(boundGrantToken ? { grantToken: boundGrantToken } : {}),
-                  // Same liveness check `authorizeToolCall` applies after the hook,
-                  // handed to run-contract tools so a revocation that lands while a
-                  // call is in flight also fails the durable write.
                   isGrantCurrent: authorizeToolCall,
-                  yieldContextCacheKey: yieldContext?.cacheKey,
                   onYield: yieldContext?.onYield,
                   ...(boundClientGrant?.skillLibraryAuthoring
                     ? { skillLibraryAuthoring: boundClientGrant.skillLibraryAuthoring }
@@ -364,7 +378,13 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 }),
               );
             const withManagementScope = boundClientGrant?.withCronManagementToolConstruction;
-            if (boundClientGrant && withManagementScope) {
+            if (
+              frozen?.cfg === toolCfg &&
+              frozen.registry === registry &&
+              frozen.mixedInput === mixedInput
+            ) {
+              scopedTools = frozen.tools;
+            } else if (boundClientGrant && withManagementScope) {
               const agentId = resolveSessionAgentIds({
                 config: boundClientGrant.toolPolicyConfig,
                 sessionKey: requestContext.sessionKey,
@@ -393,11 +413,13 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             throw error;
           }
 
-          // Discovery may outlive the requesting connection or grant.
           requestAbort.signal.throwIfAborted();
           if (boundClientGrant && !boundClientGrant.isCurrent()) {
             writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
             return;
+          }
+          if (grantRow && scopedTools.reusable) {
+            grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
           }
 
           logMcpLoopbackTraffic("request", {
@@ -411,17 +433,92 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             toolCount: scopedTools.toolSchema.length,
             cronVisible: scopedTools.toolSchema.some((tool) => isAutomationsToolName(tool.name)),
           });
-          // Keep the existing single JSON response: leading whitespace prevents
-          // HTTP header/body idle timeouts without completing or replaying the tool.
-          // Notifications still receive an empty 202, so they must not start a body.
           if (messages.some(shouldSendJsonRpcResponse)) {
             stopKeepalive = keepMcpResponseAlive(res, "application/json", "\n");
           }
           const responses: object[] = [];
+          const servedToolNames = new Set(
+            scopedTools.tools
+              .filter(isAgentToolExecutionAvailable)
+              .flatMap((tool) => toolPolicyNames(tool).map(normalizeConcreteToolName)),
+          );
           const serverInstructions = resolveBundleMcpServerInstructions(
             boundClientGrant?.bundledTools,
             new Set(scopedTools.toolSchema.map((entry) => entry.name)),
           );
+          const executionAllow = requestContext.toolExecutionAllow;
+          const hookContext = {
+            agentId: scopedTools.agentId,
+            config: cfg,
+            ...(scopedTools.workspaceDir ? { workspaceDir: scopedTools.workspaceDir } : {}),
+            sessionKey: requestContext.sessionKey,
+            sessionId: requestContext.sessionId,
+            runId: requestContext.runId,
+            ...(requestContext.requester ? { requester: requestContext.requester } : {}),
+            ...(requestContext.trigger ? { trigger: requestContext.trigger } : {}),
+            approvalReviewerDeviceId: requestContext.approvalReviewerDeviceId,
+            channelId: requestContext.currentChannelId,
+            turnSourceChannel: requestContext.messageProvider,
+            turnSourceTo: requestContext.currentChannelId,
+            turnSourceAccountId: requestContext.accountId,
+            turnSourceThreadId: requestContext.currentThreadTs,
+          };
+          const catalog = requestContext.toolSurfacePresentation
+            ? createMcpLoopbackToolSearchSurface({
+                presentation: requestContext.toolSurfacePresentation,
+                tools: scopedTools.tools,
+                toolSchema: scopedTools.toolSchema,
+                config: toolCfg,
+                context: requestContext,
+                signal: requestAbort.signal,
+                execute: async (tool, { toolName, toolCallId, input, signal }) => {
+                  if (executionAllow && !isToolExecutionAllowed(executionAllow, toolName)) {
+                    throw new Error(formatToolExecutionGatedMessage(toolName, executionAllow));
+                  }
+                  const toolArgs = isRecord(input) ? input : {};
+                  const captureHandle = markMcpLoopbackToolCallStarted({
+                    requestCaptureHandle: cliRequestCaptureHandle,
+                    toolName,
+                    args: toolArgs,
+                  });
+                  try {
+                    const execution = await executeMcpLoopbackToolCall({
+                      tool,
+                      toolName,
+                      toolArgs,
+                      toolCallId,
+                      hookContext,
+                      signal,
+                      authorizeToolCall,
+                      onToolCallPrepared: captureHandle
+                        ? (call) => updateMcpLoopbackToolCallCapture(captureHandle, call)
+                        : undefined,
+                      onToolCallResult: captureHandle
+                        ? (result) => recordMcpLoopbackToolCallResult({ captureHandle, ...result })
+                        : undefined,
+                      validateFinalArgs: (args) => validateToolExecutionParams(toolCallId, args),
+                      present: (result, isError) => ({ result, isError }),
+                    });
+                    if ("message" in execution) {
+                      throw new Error(execution.message);
+                    }
+                    const { result, isError } = execution.value;
+                    if (isError && !resolveToolResultFailureKind(result)) {
+                      throw new Error(
+                        readToolExecutionRefusal(result)?.reason ??
+                          extractToolErrorMessage(result) ??
+                          `${toolName} was refused`,
+                      );
+                    }
+                    return result;
+                  } finally {
+                    markMcpLoopbackToolCallFinished(captureHandle);
+                  }
+                },
+              })
+            : undefined;
+          const instructions =
+            [serverInstructions, catalog?.instructions].filter(Boolean).join("\n\n") || undefined;
           for (const [messageIndex, message] of messages.entries()) {
             if (!isJsonRpcRequest(message)) {
               responses.push(
@@ -448,10 +545,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               message.method === "tools/call" && isRecord(message.params)
                 ? String(message.params.name)
                 : undefined;
-            const executionAllow = requestContext.toolExecutionAllow;
             if (
               calledTool !== undefined &&
               executionAllow &&
+              !(catalog && TOOL_SEARCH_CONTROL_TOOL_NAMES.has(calledTool)) &&
               !isToolExecutionAllowed(executionAllow, calledTool)
             ) {
               if (shouldSendJsonRpcResponse(message)) {
@@ -475,25 +572,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               const handleRequest = async (signal: AbortSignal) =>
                 await handleMcpJsonRpc({
                   message,
-                  tools: scopedTools.tools,
-                  toolSchema: scopedTools.toolSchema,
-                  ...(serverInstructions ? { serverInstructions } : {}),
-                  hookContext: {
-                    agentId: scopedTools.agentId,
-                    config: cfg,
-                    ...(scopedTools.workspaceDir ? { workspaceDir: scopedTools.workspaceDir } : {}),
-                    sessionKey: requestContext.sessionKey,
-                    sessionId: requestContext.sessionId,
-                    runId: requestContext.runId,
-                    ...(requestContext.requester ? { requester: requestContext.requester } : {}),
-                    ...(requestContext.trigger ? { trigger: requestContext.trigger } : {}),
-                    approvalReviewerDeviceId: requestContext.approvalReviewerDeviceId,
-                    channelId: requestContext.currentChannelId,
-                    turnSourceChannel: requestContext.messageProvider,
-                    turnSourceTo: requestContext.currentChannelId,
-                    turnSourceAccountId: requestContext.accountId,
-                    turnSourceThreadId: requestContext.currentThreadTs,
-                  },
+                  tools: catalog?.tools ?? scopedTools.tools,
+                  toolSchema: catalog?.toolSchema ?? scopedTools.toolSchema,
+                  ...(instructions ? { serverInstructions: instructions } : {}),
+                  hookContext,
                   signal,
                   authorizeToolCall,
                   onToolCallPrepared: cliCaptureHandle
@@ -514,13 +596,19 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     : undefined,
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
-              // The grant's caller supplies the permission ceiling and live connection check.
+              if (callerIdentity) {
+                callerIdentity.assertToolAllowed = (toolName: string) => {
+                  if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
+                    throw new Error(
+                      `${toolName} is not allowed by this conversation's tool policy`,
+                    );
+                  }
+                };
+              }
               const runRequestScope = boundClientGrant?.requestScope;
               const handleAsCaller = () =>
                 withGatewayToolCallerIdentity(callerIdentity, () =>
                   runWithTrackedCancellation(
-                    // Runtime shutdown must reach a cooperating tool while it still holds the
-                    // response open; the request signal alone waits for the socket to close.
                     AbortSignal.any([
                       requestAbort.signal,
                       work.signal,
@@ -554,6 +642,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               responses.push(response);
             }
           }
+          catalog?.cleanup();
 
           if (responses.length === 0) {
             res.writeHead(202);
@@ -566,7 +655,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             res.writeHead(200, { "Content-Type": "application/json" });
           }
           res.end(payload, () => {
-            // Ending queues bytes; only a completed write owns result delivery.
             if (res.writableFinished) {
               responses.forEach(acknowledgeInternalToolResult);
             }
@@ -585,7 +673,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
         if (res.headersSent && !res.destroyed && !res.writableEnded) {
           res.end(JSON.stringify(jsonRpcInternalError(parsed)));
         } else if (!res.headersSent) {
-          // Capture settles when rejection is queued; the transport owner joins socket cleanup.
           if (
             isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
             isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")
@@ -633,13 +720,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   if (!address || typeof address === "string") {
     throw new Error("mcp loopback did not bind to a TCP port");
   }
-  const unregisterGrantRevocation = registerMcpLoopbackClientGrantRevocationListener((event) => {
-    if (event.runtimeOwnerToken === ownerToken) {
-      toolCache.evictGrant(event.token);
-    }
-  });
-  // Register tokens only after the TCP listener is live so clients never learn
-  // a bearer token for a server that failed to bind.
   setActiveMcpLoopbackRuntime({ port: address.port, ownerToken });
   logDebug(`mcp loopback listening on 127.0.0.1:${address.port}`);
 
@@ -651,16 +731,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     cleanupDone = true;
     clearActiveMcpLoopbackRuntimeByOwnerToken(ownerToken);
     revokeMcpLoopbackClientGrantsForRuntime(ownerToken);
-    unregisterGrantRevocation();
-    toolCache.clear();
   };
 
   const close = async () => {
-    // Stop admitting this runtime's child grants before draining accepted
-    // requests. A delayed old-server close cannot revoke a successor runtime.
     cleanup();
-    // Abort in-flight request work as soon as shutdown starts; do not wait on
-    // the socket layer to finish draining before signaling cancellation.
     work.beginClose();
     try {
       await new Promise<void>((resolve, reject) => {
@@ -685,13 +759,11 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   return close;
 }
 
-/** Waits for the process-owned MCP loopback server, starting one if needed. */
 export async function ensureMcpLoopbackServer(): Promise<void> {
   if (closeActiveMcpLoopbackServer) {
     return;
   }
   if (!activeMcpLoopbackServerPromise) {
-    // Retain Gateway workers through the work owner; HTTP callbacks must not inherit the turn.
     const work = new GatewayConnectionWork();
     const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
     activeMcpLoopbackServerPromise = runInDetachedAsyncContext(() =>
@@ -715,13 +787,10 @@ export async function ensureMcpLoopbackServer(): Promise<void> {
   return activeMcpLoopbackServerPromise;
 }
 
-/** Closes the active MCP loopback server if one has been started. */
 export async function closeMcpLoopbackServer(): Promise<void> {
   if (activeMcpLoopbackServerPromise) {
     await activeMcpLoopbackServerPromise;
   }
-  // Claim after startup so concurrent shutdown waiters cannot close the same
-  // listener twice. A later call owns only the then-current server, not drains.
   const close = closeActiveMcpLoopbackServer;
   closeActiveMcpLoopbackServer = undefined;
   await close?.();

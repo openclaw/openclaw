@@ -136,7 +136,6 @@ it("preserves July keyed dreaming state when retired JSON files remain", async (
     [state.SHORT_TERM_RECALL_NAMESPACE, key, recall],
     [state.SHORT_TERM_PHASE_SIGNAL_NAMESPACE, key, phase],
   ] satisfies Array<[string, string, object]>;
-  // Persist the v2026.7.1-beta.1 envelope independently of today's workspace writer.
   const normalizedWorkspace = path.resolve(workspaceDir).replace(/\\/g, "/");
   const workspaceKey = createHash("sha256")
     .update(process.platform === "win32" ? normalizedWorkspace.toLowerCase() : normalizedWorkspace)

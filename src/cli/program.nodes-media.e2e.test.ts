@@ -100,7 +100,6 @@ describe("cli program (nodes media)", () => {
   });
 
   it.each([false, true])("lists legacy Windows cameras (JSON: %s)", async (json) => {
-    // Response captured in #181348, with a shortened device ID.
     mockNodeGateway("camera.list", {
       cameras: [{ DeviceId: "windows-camera", Name: "EasyCamera", IsDefault: true }],
     });

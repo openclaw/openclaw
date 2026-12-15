@@ -81,7 +81,6 @@ beforeEach(async () => {
 
 function useSmallMediaArtifacts(projectorPayload = "GGUF") {
   const resolveArtifact = mediaCatalog.resolveLlamaCppMediaArtifact;
-  // Keep real curated identities and replace only bytes/digests at the artifact boundary.
   vi.spyOn(mediaCatalog, "resolveLlamaCppMediaArtifact").mockImplementation((source) => {
     const artifact = resolveArtifact(source);
     const payload = source === recipe.projector.source ? projectorPayload : "GGUF";
@@ -140,8 +139,6 @@ it("isolates media verification and pins both model and projector to none", asyn
     candidatePreset,
     "--models-max",
     "1",
-    "--cors-origins",
-    "localhost",
   ]);
   expect(await fs.readFile(presetPath, "utf8")).toBe(active);
   const prepared = await fs.readFile(candidatePreset, "utf8");

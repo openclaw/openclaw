@@ -1,5 +1,3 @@
-/** Captured destination identity and live generation facts for ordinary session events. */
-
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -9,8 +7,11 @@ import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-regist
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
+  captureRequesterOrigin,
+  hasSameRequesterOrigin,
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
@@ -21,6 +22,8 @@ import {
 } from "../../agents/tool-policy-shared.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
+  resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -43,13 +46,14 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
-import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import {
+  normalizeAccountId,
   normalizeAgentId,
   parseAgentSessionKey,
   toAgentStoreSessionKey,
@@ -58,6 +62,7 @@ import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
@@ -77,15 +82,14 @@ const targetScopes = resolveGlobalSingleton(
         operatorSource?: RestartRecoveryOperatorSource;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
-        /** The producing run's model; the event turn uses it in place of the agent default. */
         producingRunModel?: ModelRef;
+        requesterOrigin?: RequesterOrigin;
+        requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
-        /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
           requester: CommandOwnerRequester;
         };
-        /** A scheduled job's recorded requester; see `scheduledRequester` on capture. */
         scheduledRequester?: SessionEventScheduledRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
@@ -119,7 +123,6 @@ export function resolveSessionEventKey(agentId: string, sessionKey: string) {
   });
 }
 
-/** Capture at the producer's admission, before asynchronous work can outlive its session. */
 export async function captureSessionEventTargetForHost(
   requestedAgentId: string,
   requestedSessionKey: string,
@@ -127,23 +130,13 @@ export async function captureSessionEventTargetForHost(
     env?: NodeJS.ProcessEnv;
     runtimePolicySessionKey?: string;
     assertCurrent?: () => void;
-    /** Submitting invocation authority ends after capture/acceptance, not event settlement. */
     assertCaptureCurrent?: () => void;
     requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
-    /** Prepared host policy survives adapters that translate or clear the original tool cap. */
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
-    /** Original host-issued source; the producer owns its lifetime until enqueue. */
     operatorAuthority?: AdmittedRunOperatorAuthority;
-    /** Deferred requester reference, admitted by the event's start owner. */
     operatorSource?: RestartRecoveryOperatorSource;
-    /**
-     * Continue the producing turn's requester as command owner while they remain one.
-     * The identity comes from the host-owned caller, never from the producer.
-     */
     retainRequesterOwner?: true;
-    /** Retain the producing run's scheduling provenance for a detached exec completion. */
     retainScheduledOrigin?: true;
-    /** A source-less scheduled job's requester, admitted when the event starts; a known caller. */
     scheduledRequester?: SessionEventScheduledRequester["requester"];
   } = {},
 ): Promise<SessionEventTarget> {
@@ -164,22 +157,17 @@ export async function captureSessionEventTargetForHost(
   const callerRunId = callerAgentMatches ? caller.operationalRunInstance?.runId : undefined;
   const callerRun = callerRunId ? getAgentRunContext(callerRunId) : undefined;
   if (callerAgentMatches) {
-    // Validate producer ownership even when routing selects another session of this agent.
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
-  // Routing can remap a completion without widening its originating delivery policy.
   const deliver =
     callerAgentMatches &&
     (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
       ? false
       : undefined;
-  const scheduledOrigin =
-    options.retainScheduledOrigin &&
-    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
-      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
-      ? true
-      : undefined;
-  // In memory only: after a Gateway restart a pending wake runs on the agent default.
+  const scheduledCaller =
+    (callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+    Boolean(callerRunId && lookupCronRunExecSource(callerRunId)?.agentId === agentId);
+  const scheduledOrigin = options.retainScheduledOrigin && scheduledCaller ? true : undefined;
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
@@ -219,13 +207,10 @@ export async function captureSessionEventTargetForHost(
     let toolsAllow: string[] | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
-      // A session-scoped surface is this session's own policy, so its follow-ups need no ceiling.
       const sessionScopedSurface =
         caller.sessionEventToolsAllowSessionScoped === true &&
         resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey;
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
-        // A host-prepared capture keeps its full ceiling even for large catalogs, mirroring the
-        // producer-policy channel; the bound only guards adapter-supplied surfaces.
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
           (caller.sessionEventToolsAllow.length > 512 ||
@@ -260,10 +245,6 @@ export async function captureSessionEventTargetForHost(
             { env },
           )
         : undefined;
-    // A hidden subagent reports to its requester through the completion handoff, so its event
-    // turns (an exec wake after sessions_yield) stay out of the chat. A session bound to its own
-    // conversation (a thread-bound spawn, a persistent ACP session) still replies there.
-    // Loaded lazily: subagent capabilities import this module's graph (runtime import cycle).
     const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
       await import("../../agents/subagents/spawn/subagent-capabilities.js");
     const hiddenSubagent =
@@ -282,7 +263,6 @@ export async function captureSessionEventTargetForHost(
       deliver: hiddenSubagent ? false : deliver,
       assertCurrent: options.assertCurrent,
       requiredQueuedStartScope: options.requiredQueuedStartScope,
-      // Empty identity pins absence until normal admission creates the first session.
       sessionId: entry?.sessionId ?? "",
       lifecycleRevision: entry?.lifecycleRevision,
       generation,
@@ -293,12 +273,50 @@ export async function captureSessionEventTargetForHost(
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),
     };
+    const inheritedOrigin =
+      !caller?.requesterOrigin?.conversationId?.trim() &&
+      callerRun?.agentId === agentId &&
+      callerRun.sessionEventRequesterOrigin &&
+      caller?.requesterOrigin &&
+      hasSameRequesterOrigin(caller.requesterOrigin, callerRun.sessionEventRequesterOrigin)
+        ? callerRun.sessionEventRequesterOrigin
+        : undefined;
+    const origin = caller?.requesterOrigin?.conversationId?.trim()
+      ? caller.requesterOrigin
+      : inheritedOrigin;
+    const originSessionKey = origin?.sessionKey?.trim();
+    const originAgentId = originSessionKey
+      ? parseAgentSessionKey(originSessionKey)?.agentId
+      : undefined;
+    const requesterOrigin =
+      callerAgentMatches &&
+      origin &&
+      originSessionKey &&
+      target.deliver !== false &&
+      !scheduledCaller &&
+      !options.scheduledRequester &&
+      (!originAgentId || originAgentId === agentId) &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
+      resolveSessionEventKey(agentId, originSessionKey) === sessionKey
+        ? captureRequesterOrigin({ requesterOrigin: origin })
+        : undefined;
+    const requesterSteerEligible =
+      requesterOrigin &&
+      !options.producerPolicy &&
+      (inheritedOrigin
+        ? callerRun?.sessionEventRequesterSteerEligible &&
+          !resolveGatewayToolCallerSteerNarrowed(caller)
+        : resolveGatewayToolCallerSteerEligible(caller))
+        ? (true as const)
+        : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
       scheduledOrigin,
       producingRunModel,
+      requesterOrigin,
+      requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
       ...(options.scheduledRequester ||
       options.operatorSource ||
@@ -334,7 +352,6 @@ export async function captureSessionEventTargetForHost(
   }
 }
 
-/** Validate the original destination; callers still own the live execution/delivery claim. */
 export function assertSessionEventTargetCurrent(target: SessionEventTarget): void {
   target.assertCurrent?.();
   if (!target.agentId || !target.sessionKey) {
@@ -356,7 +373,6 @@ export function assertSessionEventTargetCurrent(target: SessionEventTarget): voi
   }
 }
 
-/** Deferred producers retain snapshots; only admitted consumption holds live generation facts. */
 export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
   options: { createIfMissing?: true; assertAcceptanceCurrent?: () => void } = {},
@@ -416,7 +432,6 @@ export async function prepareSessionEventTargetForHost(
     }
     assertAcceptance();
     lease.assertCurrent();
-    // The lease follows the key; later admission pins the chat's current transcript.
     const current = lease.readSessionSettings();
     if (current) {
       target.sessionId = current.sessionId;
@@ -427,7 +442,6 @@ export async function prepareSessionEventTargetForHost(
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      // Only cron supplies a deferred operator source: the event is a scheduled automation start.
       restored = await restoreScheduledAutomationOperator({
         agentId: target.agentId,
         source: { kind: "gateway", snapshot: scope.operatorSource.snapshot },
@@ -439,7 +453,6 @@ export async function prepareSessionEventTargetForHost(
     if (scope?.scheduledRequester) {
       scope.scheduledRequester = {
         requester: scope.scheduledRequester.requester,
-        // Job notices keep "refused = no grant"; only a scheduled occurrence fails on a refusal.
         grant: await admitScheduledRequesterGrant(
           getSessionEventRuntimeConfig(),
           target.agentId,
@@ -502,7 +515,6 @@ export async function prepareSessionEventTargetForHost(
       ): SessionSourceAssertion => {
         assertTargetCurrent();
         const assertCreationCurrent = retained.bindCreation(operation, (binding) => {
-          // Retain the committed origin even if this attempt stops before model start.
           target.sessionId = binding.sessionId;
           target.lifecycleRevision = binding.lifecycleRevision;
         });
@@ -542,7 +554,6 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
-/** The recorded schedule requester survives a durable event handoff without borrowing its receiver. */
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
 ): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
@@ -564,13 +575,24 @@ export function readSessionEventTargetProducingRunModel(
   return targetScopes.get(target)?.producingRunModel;
 }
 
+export function readSessionEventTargetRequesterOrigin(
+  target: SessionEventTarget,
+): RequesterOrigin | undefined {
+  return targetScopes.get(target)?.requesterOrigin;
+}
+
+export function readSessionEventTargetRequesterSteerEligible(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.requesterSteerEligible;
+}
+
 export function readSessionEventTargetRuntimePolicySessionKey(
   target: SessionEventTarget,
 ): string | undefined {
   return targetScopes.get(target)?.runtimePolicySessionKey;
 }
 
-/** A host-recorded requester and the grant the event's start admitted it with. */
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
   grant?: TurnGrant;
@@ -582,7 +604,6 @@ export function readSessionEventTargetScheduledRequester(
   return targetScopes.get(target)?.scheduledRequester;
 }
 
-/** A captured channel guest still has a caller even without a profile grant. */
 export function hasSessionEventOriginatingCaller(target: SessionEventTarget): boolean {
   return Boolean(
     targetScopes.get(target)?.hasOriginatingCaller ||
@@ -597,7 +618,6 @@ export type CommandOwnerRequester = Readonly<{
   senderE164?: string;
 }>;
 
-/** The retained owner authority and the host-captured requester it belongs to. */
 export function readSessionEventTargetCommandOwner(
   target: SessionEventTarget,
 ): { authority: PreparedCommandOwnerAuthority; requester: CommandOwnerRequester } | undefined {
@@ -616,7 +636,6 @@ function commandOwnerRequesterKey(target: SessionEventTarget): string | undefine
     : undefined;
 }
 
-/** Coalesced work retains every producer's original destination and permission bound. */
 export function combineSessionEventTargetsForHost(
   targets: readonly SessionEventTarget[],
 ): SessionEventTarget {
@@ -669,12 +688,38 @@ export function combineSessionEventTargetsForHost(
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
   };
-  targetScopes.set(combined, targetScopes.get(first) ?? {});
+  const firstOrigin = readSessionEventTargetRequesterOrigin(first);
+  const requesterOrigin =
+    combined.deliver !== false &&
+    firstOrigin &&
+    retained.every((t) => {
+      const next = readSessionEventTargetRequesterOrigin(t);
+      return (
+        next !== undefined &&
+        hasSameRequesterOrigin(firstOrigin, next) &&
+        normalizeMessageChannel(firstOrigin.messageProvider) ===
+          normalizeMessageChannel(next.messageProvider) &&
+        normalizeAccountId(firstOrigin.accountId) === normalizeAccountId(next.accountId) &&
+        firstOrigin.conversationId?.trim() === next.conversationId?.trim() &&
+        stringifyRouteThreadId(firstOrigin.messageThreadId) ===
+          stringifyRouteThreadId(next.messageThreadId)
+      );
+    })
+      ? firstOrigin
+      : undefined;
+  targetScopes.set(combined, {
+    ...targetScopes.get(first),
+    requesterOrigin,
+    requesterSteerEligible:
+      requesterOrigin &&
+      retained.every((target) => targetScopes.get(target)?.requesterSteerEligible === true)
+        ? true
+        : undefined,
+  });
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
 }
 
-/** Retain each canonical cap independently; overlapping globs cannot be flattened safely. */
 export function intersectSessionEventToolsAllow(
   ...allowlists: Array<readonly string[] | undefined>
 ): string[] | undefined {
@@ -699,7 +744,6 @@ export function intersectSessionEventToolsAllow(
   return attachToolAllowlistIntersection(candidates, restrictions);
 }
 
-/** Frozen tools may continue only while the current session still covers their admitted policy. */
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],
   current: SessionEventTarget["settings"],

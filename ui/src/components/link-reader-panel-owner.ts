@@ -40,7 +40,6 @@ registerLinkReaderEnglish();
 
 export const LINK_READER_TAB_LIMIT = 10;
 
-/** Browser-style, memory-only tabs and connection-scoped document authority. */
 export function createLinkReaderPanel(
   host: HTMLElement & LinkReaderPanelProps,
   scheduleAfterRender: (callback: () => void) => void,
@@ -52,7 +51,6 @@ export function createLinkReaderPanel(
   const publish = lifecycle.publish;
   let hostedSignature = "";
 
-  // Request admission and tab identity are synchronous; the projection only observes them.
   const state: LinkReaderPanelState = {
     urlDraft: "",
     invalidUrl: false,
@@ -75,7 +73,6 @@ export function createLinkReaderPanel(
     layout: linkReaderPanelLayout,
     reservationPrefix: "link-reader",
     isAvailable: () => state.tabs.length > 0 && !props.suppressed && !props.embedded,
-    // Embedded geometry belongs to the region, never the standalone dock store.
     isFullscreen: () => props.embedded,
   });
 
@@ -157,7 +154,6 @@ export function createLinkReaderPanel(
     if (readersChanged && (props.available || recoveryRetired)) {
       abortRequest();
       const previousTarget = currentTarget();
-      // Disabled or replaced contributions cannot retain old data or request authority.
       state.tabs = state.tabs.flatMap((tab) => {
         const current = tabTarget(tab);
         if (!current) {
@@ -191,8 +187,6 @@ export function createLinkReaderPanel(
       dockLayout.restoreOpenState();
       dockLayout.syncReservation();
     }
-    // A menu-opened slot starts with an address draft. Closing its last tab
-    // lets the region remove the slot instead of recreating it on every update.
     if (
       props.embedded &&
       panelPresented() &&
@@ -283,7 +277,6 @@ export function createLinkReaderPanel(
   function abortRequest(): void {
     const active = activeTab();
     if (active?.view.status === "ready" && active.view.refreshing) {
-      // An interrupted silent refresh still owes this tab fresh data.
       active.reloadPending = true;
     }
     requestAbort?.abort();
@@ -599,7 +592,6 @@ export function createLinkReaderPanel(
             previous.sections[section] = "error";
             previous.message = t("linkReader.revisionChanged");
           } else if (
-            // Optional upstream failures can arrive as successful, empty partial documents.
             (section === "checks" &&
               previous.detail.checks &&
               detail.checks?.truncated &&
@@ -671,7 +663,6 @@ export function createLinkReaderPanel(
       }
     } catch (error) {
       if (isCurrent()) {
-        // Access/identity failures remove retained content and retire sibling reads.
         const retryable =
           !(error instanceof GatewayRequestError) ||
           error.retryable ||

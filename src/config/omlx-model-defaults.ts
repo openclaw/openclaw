@@ -5,11 +5,8 @@ import type { ModelDefinitionConfig } from "./types.models.js";
 
 type Fields = Pick<ModelDefinitionConfig, "input" | "reasoning" | "maxTokens">;
 type DefaultFields = Partial<Fields>;
-// Runtime readers keep their complete model definitions. Only the catalog view omits
-// the fallback fields that the matching oMLX listing can supply.
 const defaultFields = new WeakMap<object, DefaultFields>();
 
-/** Record the selected canonical row before runtime fallbacks erase its omissions. */
 export function recordSelectedOmlxDefaults(
   source: ModelDefinitionConfig,
   row: ModelDefinitionConfig,
@@ -34,7 +31,6 @@ function modelProviders(value: unknown) {
   return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
 }
 
-// Only transfer facts across an exact structured clone, not an arbitrary rewrite.
 export function copyOmlxModelDefaults(source: unknown, clone: unknown) {
   const providers = modelProviders(source);
   const copies = modelProviders(clone);

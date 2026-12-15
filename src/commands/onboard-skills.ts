@@ -55,7 +55,6 @@ const SKIP_REASON_LABELS = {
   uv: "uv",
 } satisfies Record<SkillInstallSkipReason, string>;
 
-/** Runs the interactive skills setup step and returns the updated config. */
 export async function setupSkills(
   cfg: OpenClawConfig,
   workspaceDir: string,
@@ -86,8 +85,6 @@ export async function setupSkills(
     t("wizard.skills.statusTitle"),
   );
 
-  // Only bundled recipes belong in onboarding's explicit consent prompt;
-  // workspace skill metadata is mutable project input.
   const baseInstallable = missing.filter(
     (skill) =>
       skill.install.length > 0 &&
@@ -97,8 +94,6 @@ export async function setupSkills(
   );
   const readinessByKind = new Map<string, SkillInstallReadiness>();
   const resolveKindReadinessOnce = async (kind: string) => {
-    // The lifecycle preflight can shell out (go version, sudo probe); resolve
-    // each recipe kind once per onboarding run.
     const cached = readinessByKind.get(kind);
     if (cached) {
       return cached;
@@ -115,8 +110,6 @@ export async function setupSkills(
     !(await detectBinary("brew")) &&
     resolveBrewExecutable() === undefined
   ) {
-    // Linux containers without brew cannot use brew-only recipes reliably; hide
-    // them from install selection and leave manual instructions in the note.
     installable = baseInstallable.filter((skill) =>
       skill.install.some((option) => option.kind !== "brew"),
     );
@@ -155,7 +148,6 @@ export async function setupSkills(
           hint: formatSkillHint(skill),
         })),
       ],
-      // The prompt rejects an empty selection; start on Skip so Enter skips, as in other steps.
       initialValues: ["__skip__"],
     });
     const selectedNames = selected.filter((name) => name !== "__skip__");
@@ -181,8 +173,6 @@ export async function setupSkills(
       skill.install.some((option) => option.kind === "node"),
     );
     if (needsNodeManagerPrompt) {
-      // Persist the package manager before invoking installers so node recipes
-      // and later skill lifecycle commands agree on the selected tool.
       const nodeManager = options.nodeManager ?? next.skills?.install?.nodeManager ?? "npm";
       next = {
         ...next,
@@ -201,8 +191,6 @@ export async function setupSkills(
       if (!installId) {
         continue;
       }
-      // Onboarding installs the primary recipe only; alternative recipes remain
-      // visible through `openclaw skills list --verbose`.
       await options.beforePersistentEffect?.();
       const spin = prompter.progress(
         t("wizard.skills.installing", { name: terminalText`${target.name}` }),
