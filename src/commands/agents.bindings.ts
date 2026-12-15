@@ -206,7 +206,13 @@ function buildChannelBinding(params: {
     } else if (plugin) {
       const accountConfig = { ...params.config, bindings: undefined };
       const accountIds = plugin.config.listAccountIds(accountConfig);
-      if (accountIds.length > 1) {
+      const hasWildcardTarget = params.unbindTargets?.has(
+        bindingTargetKey({ agentId: params.agentId, match: { ...match, accountId: "*" } }),
+      );
+      if (
+        accountIds.length > 1 ||
+        (hasWildcardTarget && plugin.config.listAccountIds(params.config).length > 1)
+      ) {
         accountId = "*";
       } else if (plugin.meta.forceAccountBinding) {
         accountId = resolveChannelDefaultAccountId({ plugin, cfg: accountConfig, accountIds });

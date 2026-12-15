@@ -152,6 +152,41 @@ describe("agents bind/unbind commands", () => {
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
   });
 
+  it("removes a legacy wildcard inferred from the full inventory without removing other routes", async () => {
+    const config = { agents: explicitAgents, channels: workChannel };
+    const old = route("telegram", "old");
+    const wildcard = route("telegram", "*", "ops");
+    setConfig({ ...config, bindings: [old, wildcard] });
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: [old] });
+  });
+
+  it.each([
+    { keep: [route("telegram", "*", "ops")] },
+    { keep: [route("telegram", "old"), route("telegram", "*")] },
+    {
+      keep: [
+        route("telegram", "old"),
+        {
+          agentId: "ops",
+          match: {
+            channel: "telegram",
+            accountId: "*",
+            peer: { kind: "direct" as const, id: "42" },
+          },
+        },
+      ],
+    },
+  ])(
+    "leaves unrelated wildcards intact when removing the sole account with $keep",
+    async ({ keep }) => {
+      const config = { agents: explicitAgents, channels: workChannel };
+      setConfig({ ...config, bindings: [...keep, route("telegram", "work", "ops")] });
+      await update("unbind", { agent: "ops", bind: ["telegram"] });
+      expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
+    },
+  );
+
   it("ignores another agent's and peer-specific routes when unbinding the sole account", async () => {
     const keep = [
       route("telegram"),
