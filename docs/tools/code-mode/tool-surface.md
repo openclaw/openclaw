@@ -135,10 +135,15 @@ return their process handle so the guest can resume inline.
 `exec` returns `completed` only when the guest VM has no pending work and the
 final value is JSON-compatible after OpenClaw's output adapter runs.
 
-New `exec` and `wait` result text uses compact JSON to leave more of the context
-budget for tool data. Status, continuation, replay safety, telemetry, and
-structured `details` fields are preserved. Text inside JSON strings keeps its
-original whitespace. The TUI displays these results as literal text so Markdown
+Completed `exec` and `wait` results reach the model as plain output text. A
+failed result is plain text too:
+`exec failed (<code>, <phase> phase, no tools ran|tools may have run): <error>`,
+followed by any output produced before the failure. Syntax errors name the line
+and column, show a short excerpt with a caret, and say when the program ends
+mid-statement. Only `waiting` results use compact JSON, so the model can read
+the `runId`. The full structured result, including `failurePhase`,
+`bridgeDispatchStarted`, and telemetry, stays in the tool result `details`.
+Text inside JSON strings keeps its original whitespace. The TUI displays these results as literal text so Markdown
 syntax and long-token formatting cannot change their values. URLs remain visible
 as text rather than becoming Markdown links.
 

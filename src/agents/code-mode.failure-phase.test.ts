@@ -54,6 +54,38 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
+it("returns failed exec results to the model as plain text", async () => {
+  const exec = createCatalogCodeModeHarness().tools[0]!;
+  const truncated = await exec.execute("truncated", { code: "return await exec({command:" });
+  expect(truncated.details).toMatchObject({
+    status: "failed",
+    code: "invalid_input",
+    failurePhase: "input",
+    bridgeDispatchStarted: false,
+  });
+  expect(truncated.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(invalid_input, input phase, no tools ran\): SyntaxError at openclaw-code-mode:user\.js:1:28: the program ends unexpectedly after line 1, mid-statement:\n/u,
+      ),
+    },
+  ]);
+
+  const thrown = await exec.execute("thrown", {
+    code: 'text("partial line"); throw new Error("guest boom");',
+  });
+  expect(thrown.details).toMatchObject({ status: "failed", bridgeDispatchStarted: false });
+  expect(thrown.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(\w+, \w+ phase, no tools ran\): [\s\S]*guest boom[\s\S]*\nOutput before the failure:\npartial line$/u,
+      ),
+    },
+  ]);
+});
+
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {

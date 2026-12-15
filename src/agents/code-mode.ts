@@ -310,6 +310,22 @@ function renderCompletedText(
   return parts.join("\n") || "(no output)";
 }
 
+function renderFailedText(
+  result: {
+    code: string;
+    failurePhase: string;
+    bridgeDispatchStarted: boolean;
+    error?: string;
+    output?: unknown[];
+  },
+  runtime: ToolSearchRuntime | undefined,
+): string {
+  const header = `exec failed (${result.code}, ${result.failurePhase} phase, ${result.bridgeDispatchStarted ? "tools may have run" : "no tools ran"}): ${result.error ?? "no error message"}`;
+  return result.output?.length
+    ? `${header}\nOutput before the failure:\n${renderCompletedText({ output: result.output }, runtime)}`
+    : header;
+}
+
 export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
   const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
@@ -327,16 +343,19 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(result.status === "completed"
-          ? {
+        ...(result.status === "waiting"
+          ? { modelPayload: result }
+          : {
               modelContent: [
                 {
                   type: "text" as const,
-                  text: renderCompletedText(result, runtime),
+                  text:
+                    result.status === "completed"
+                      ? renderCompletedText(result, runtime)
+                      : renderFailedText(result, runtime),
                 },
               ],
-            }
-          : { modelPayload: result }),
+            }),
       },
     );
     if (result.status === "completed") {
