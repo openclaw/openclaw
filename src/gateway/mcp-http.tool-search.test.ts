@@ -414,4 +414,7 @@ it("names only callable targets behind the controls while refusals stay discover
 
   const gated = surfaceFor(gateToolsByClientCaps(tools, ["inline-widgets"]), ["message"]);
   expect(gated.targetToolNames).toEqual(["message"]);
+  expect(gated.instructions).not.toContain("show_widget");
+  const restored = surfaceFor(gateToolsByClientCaps(tools, ["inline-widgets"]));
+  expect(restored.instructions).toContain("show_widget");
 });

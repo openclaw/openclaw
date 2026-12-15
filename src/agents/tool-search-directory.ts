@@ -3,6 +3,8 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { isCoreCodingSurfaceToolName, isRunGrantedCoreToolId } from "./core-tool-facts.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
+import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import { compactCompleteToolInputHint } from "./tool-schema-hints.js";
 import {
   applyToolCatalogCompaction,
@@ -107,10 +109,14 @@ export function buildToolSchemaDirectoryPrompt(
   if (config.mode === "tools" && !controls.has(TOOL_CALL_RAW_TOOL_NAME)) {
     return "";
   }
+  const matches = ctx.toolExecutionAllow && createToolExecutionMatcher(ctx.toolExecutionAllow);
+  const canRecommend = (entry: ToolSearchCatalogEntry) =>
+    isAgentToolExecutionAvailable(entry.tool) &&
+    (!matches || toolPolicyNames(entry.tool).some(matches));
   const restricted =
     options?.allowedIds ||
     [...TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES].some((name) => !controls.has(name)) ||
-    catalog.entries.some((entry) => !isAgentToolExecutionAvailable(entry.tool));
+    catalog.entries.some((entry) => !canRecommend(entry));
   const cachedPrompt = restricted ? undefined : cachedPrompts.get(cacheKey);
   if (cachedPrompt !== undefined) {
     return cachedPrompt;
@@ -118,6 +124,7 @@ export function buildToolSchemaDirectoryPrompt(
   const native = formatToolSearchCatalogDirectory(
     visibleCatalogEntries(catalog, options),
     config.mode,
+    canRecommend,
     controls,
     maxChars,
     usageRanking,
@@ -125,7 +132,7 @@ export function buildToolSchemaDirectoryPrompt(
   const mcp =
     config.mode === "tools" && options?.includeMcp !== false && !options?.allowedIds
       ? restricted
-        ? formatMcpToolDirectory(catalog.entries, usageRanking, controls)
+        ? formatMcpToolDirectory(catalog.entries.filter(canRecommend), usageRanking, controls)
         : buildMcpToolSearchDirectory(catalog, usageRanking)
       : "";
   const prompt = mcp ? `${native}\n\n${mcp}` : native;
@@ -252,15 +259,13 @@ function formatToolDirectoryRow(row: ToolDirectoryRow, descriptionMaxChars: numb
 function formatToolSearchCatalogDirectory(
   entries: ToolSearchCatalogEntry[],
   mode: ToolSearchMode,
+  canRecommend: (entry: ToolSearchCatalogEntry) => boolean,
   controls: ReadonlySet<string>,
   maxChars: number,
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const deferredEntries = entries.filter(
-    (entry) =>
-      !entry.directVisible &&
-      !isRunGrantedDirectoryEntry(entry) &&
-      isAgentToolExecutionAvailable(entry.tool),
+    (entry) => !entry.directVisible && !isRunGrantedDirectoryEntry(entry) && canRecommend(entry),
   );
   if (deferredEntries.length === 0) {
     return "Deferred tools: none.";

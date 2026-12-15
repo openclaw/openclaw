@@ -240,6 +240,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
                 toolSearchConfig,
+                toolExecutionAllow: prepared?.toolExecutionAllow,
               }
             : undefined,
       }),
