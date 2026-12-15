@@ -398,6 +398,26 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("does not restore a closed tab from a list requested between retries", async () => {
+    const stale = createDeferred<unknown>();
+    const lists = [both, { running: false, tabs: [] }, stale.promise, remaining];
+    const { controller } = setup(async ({ method, path }) => {
+      if (method === "DELETE") {
+        throw new Error("Close not acknowledged");
+      }
+      return path === "/tabs" ? lists.shift() : undefined;
+    });
+    await start(controller);
+    const closing = controller.closeTab("tab-b");
+    await flush();
+    const passive = controller.refreshAll();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await closing;
+    stale.resolve(both);
+    await passive;
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  });
+
   it("keeps the tab when the first check confirms the close did not take effect", async () => {
     const { controller, calls } = setup(async ({ method }) => {
       if (method === "DELETE") {

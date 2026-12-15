@@ -198,7 +198,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!client || (afterClose && afterClose !== client)) {
         return;
       }
-      const invocation = operations.beginSnapshot(client);
+      let invocation = operations.beginSnapshot(client);
       const current = () => invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
       const duringClose = !afterClose && pendingCloses.size > 0;
       if (!errorFromAction) {
@@ -208,9 +208,27 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("loading", true);
       }
       try {
-        const snapshot = afterClose
-          ? await recheckTabs(client, current)
-          : await snapshots.listTabs(client);
+        let snapshot: Awaited<ReturnType<typeof snapshots.listTabs>> | null;
+        for (let attempt = 0; ; attempt++) {
+          let failure: unknown;
+          try {
+            snapshot = await snapshots.listTabs(client);
+          } catch (error) {
+            if (!afterClose) {
+              throw error;
+            }
+            failure = error;
+            snapshot = null;
+          }
+          if (!afterClose || snapshot?.running || attempt === 2 || !current()) {
+            break;
+          }
+          await createPageRequestDelay(resolveGatewayReadRetryDelayMs(failure, attempt)).ready;
+          if (!current()) {
+            return;
+          }
+          invocation = operations.beginSnapshot(client);
+        }
         if (!snapshot) {
           if (current() && !errorFromAction) {
             panel.setState("running", null);
@@ -755,22 +773,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const native = createBrowserPanelNative(panel);
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
-
-  async function recheckTabs(client: BrowserRequestClient, current: () => boolean) {
-    for (let attempt = 0; current(); attempt++) {
-      let failure: unknown;
-      const snapshot = await snapshots.listTabs(client).catch((error: unknown) => {
-        failure = error;
-        return null;
-      });
-      if (snapshot?.running || attempt === 2 || !current()) {
-        return snapshot;
-      }
-      const delay = resolveGatewayReadRetryDelayMs(failure, attempt);
-      await createPageRequestDelay(delay).ready;
-    }
-    return null;
-  }
 
   function invalidateViewOperations(): void {
     download.cancel();
