@@ -3,6 +3,19 @@ import {
   hasNativeApprovalPromptRuntimeCapability,
   isKnownNativeApprovalPromptChannel,
 } from "../channels/plugins/native-approval-prompt.js";
+import type { ExecMode } from "../infra/exec-approvals-core.js";
+
+export type ExecPermissionFact = ExecMode | "sandbox";
+
+const EXEC_PERMISSION_FACTS = {
+  full: "Commands run without approval prompts. Install what a task needs in workspace or user scope, not host-wide.",
+  auto: "A reviewer checks unlisted commands and may ask a person.",
+  ask: "A person approves unlisted commands.",
+  allowlist: "Only allowlisted commands run; others are denied.",
+  deny: "Commands are denied in this session.",
+  sandbox: "Commands run in the sandbox without approval prompts.",
+} as const satisfies Record<ExecPermissionFact, string>;
+const NO_APPROVAL_FACTS = new Set<ExecPermissionFact>(["full", "allowlist", "deny"]);
 
 export function buildOpenClawControlSection({
   hasOpenClaw,
@@ -53,13 +66,19 @@ export function buildExecApprovalPromptGuidance(params: {
   runtimeChannel?: string;
   inlineButtonsEnabled?: boolean;
   runtimeCapabilities?: readonly string[];
+  execPermission?: ExecPermissionFact;
 }) {
+  const policyGuidance = params.execPermission
+    ? EXEC_PERMISSION_FACTS[params.execPermission]
+    : "Let policy decide approval.";
+  if (params.execPermission && NO_APPROVAL_FACTS.has(params.execPermission)) {
+    return policyGuidance;
+  }
   const runtimeChannel = normalizeOptionalLowercaseString(params.runtimeChannel);
   const usesNativeApprovalUi =
     params.inlineButtonsEnabled ||
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
-  const policyGuidance = "Submit authorized commands through the tool. Let policy decide approval.";
   if (usesNativeApprovalUi) {
     return `${policyGuidance} When a result says approval is pending, rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
   }

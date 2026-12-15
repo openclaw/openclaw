@@ -40,6 +40,7 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ExecPermissionFact } from "../system-prompt-control.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
@@ -121,6 +122,7 @@ export async function buildCliAgentSystemPrompt(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  execPermission?: ExecPermissionFact;
 }) {
   const runtimeCwd = params.cwd?.trim() || params.workspaceDir;
   const defaultModelRef = resolveDefaultModelForAgent({
@@ -193,6 +195,7 @@ export async function buildCliAgentSystemPrompt(params: {
     bootstrapMode: params.bootstrap?.bootstrapMode,
     bootstrapCompleted: params.bootstrap?.bootstrapCompleted,
     bootstrapTruncationNotice: params.bootstrapTruncationNotice,
+    execPermission: params.execPermission,
   });
 }
 

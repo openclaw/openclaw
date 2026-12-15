@@ -49,6 +49,7 @@ import type {
 import {
   buildExecApprovalPromptGuidance,
   buildOpenClawControlSection,
+  type ExecPermissionFact,
 } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
@@ -194,6 +195,7 @@ export type AgentSystemPromptParams = {
   mcpServerInstructions?: readonly McpServerInstruction[];
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
+  execPermission?: ExecPermissionFact;
   fsWorkspaceOnly?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
@@ -503,8 +505,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     sandbox: () =>
       params.sandboxInfo?.enabled && [
         "## Sandbox",
-        "This runtime is sandboxed: tools run in Docker, and policy may hide some.",
-        "Subagents stay sandboxed, without elevated or host access. Host read/write depends on this session's tools and permissions.",
+        `This runtime is sandboxed: tools run in Docker, and policy may hide some.${params.sandboxInfo.networkDisabled ? " Network is off." : ""}`,
+        "Subagents stay sandboxed, without elevated or host access.",
         hasSessionsSpawn && acpEnabled
           ? 'The sandbox blocks ACP spawn. Use `sessions_spawn(runtime:"subagent")`.'
           : "",
@@ -581,6 +583,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
           runtimeChannel: params.runtimeInfo?.channel,
           inlineButtonsEnabled,
           runtimeCapabilities,
+          execPermission:
+            params.execPermission === "sandbox" &&
+            elevated?.allowed &&
+            elevated.defaultLevel !== "off"
+              ? undefined
+              : params.execPermission,
         }),
       ],
     authorized_senders: () => ownerLine && ["## Authorized Senders", ownerLine],

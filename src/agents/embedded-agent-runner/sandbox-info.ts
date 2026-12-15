@@ -1,8 +1,18 @@
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveExecModePolicy } from "../../infra/exec-approvals-core.js";
 import type { ExecElevatedDefaults, ExecToolDefaults } from "../bash-tools.js";
 import { withPreparedExecDefaults } from "../exec-defaults.preparation.js";
+import { resolveExecToolConfig, resolveModelExecCeilings } from "../lazy-exec-tool.js";
+import type { ParticipationCeiling } from "../participation-ceiling.js";
 import type { resolveSandboxContext } from "../sandbox/context.js";
+import { normalizeNetworkMode } from "../sandbox/network-mode.js";
+import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import {
+  projectEffectiveExecPolicy,
+  resolveCanonicalExecMode,
+} from "../session-permission-exec-mode.js";
+import type { ExecPermissionFact } from "../system-prompt-control.js";
 import {
   withPreparedToolConstruction,
   type ToolConstructionPreparationOptions,
@@ -73,6 +83,75 @@ export async function resolveEmbeddedSandboxInfoExecPolicy(
   );
 }
 
+export async function resolveEmbeddedExecPermission(
+  params: {
+    config?: OpenClawConfig;
+    agentId?: string;
+    sessionKey?: string;
+    permissionMode?: SessionEntry["permissionMode"];
+    sandboxAvailable: boolean;
+    execOverrides?: Pick<
+      ExecToolDefaults,
+      "host" | "mode" | "security" | "ask" | "node" | "strictInlineEval"
+    >;
+    participationCeiling?: ParticipationCeiling;
+    scheduledExecTarget?: ScheduledToolPolicyContext["execTarget"];
+    model: { provider?: string; id?: string };
+  },
+  source: ToolConstructionPreparationOptions,
+): Promise<ExecPermissionFact | undefined> {
+  const execConfig = resolveExecToolConfig({ cfg: params.config, agentId: params.agentId });
+  const projected = projectEffectiveExecPolicy({
+    base: execConfig,
+    overrides: params.execOverrides,
+    permissionPolicy: params.permissionMode ? { mode: params.permissionMode } : undefined,
+    participationCeiling: params.participationCeiling,
+    scheduledExecTarget: params.scheduledExecTarget,
+    modelExecCeilings: resolveModelExecCeilings({
+      cfg: params.config,
+      agentId: params.agentId,
+      modelProvider: params.model.provider,
+      modelId: params.model.id,
+    }),
+  });
+  const defaults = await withPreparedToolConstruction(params.config, source, async (shared) =>
+    withPreparedExecDefaults(
+      {
+        cfg: shared.config,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        sessionEntry: projected.bypassHostApprovalFloors ? { permissionMode: "full" } : undefined,
+        sandboxAvailable: params.sandboxAvailable,
+        execOverrides: projected,
+        participationCeiling: params.participationCeiling,
+      },
+      shared,
+      async (resolved) => resolved,
+    ),
+  );
+  if (defaults.effectiveHost === "sandbox") {
+    if (!params.sandboxAvailable) {
+      return undefined;
+    }
+    if (projected.mode === "deny" || projected.security === "deny") {
+      return "deny";
+    }
+    const { ask } = resolveExecModePolicy({
+      mode: projected.mode,
+      security: projected.security ?? "deny",
+      ask: projected.ask ?? "off",
+    });
+    return ask === "off" ? "sandbox" : undefined;
+  }
+  if (
+    defaults.effectiveHost !== "gateway" ||
+    (params.execOverrides?.strictInlineEval ?? execConfig.strictInlineEval)
+  ) {
+    return undefined;
+  }
+  return resolveCanonicalExecMode(defaults);
+}
+
 export function buildEmbeddedSandboxInfo(
   sandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>,
   execElevated?: ExecElevatedDefaults,
@@ -100,6 +179,10 @@ export function buildEmbeddedSandboxInfo(
     agentWorkspaceMount: sandbox.workspaceAccess === "ro" ? "/agent" : undefined,
     browserBridgeUrl: sandbox.browser?.bridgeUrl,
     hostBrowserAllowed: sandbox.browserAllowHostControl,
+    ...((sandbox.backendId === "docker" || sandbox.backendId === "podman") &&
+    normalizeNetworkMode(sandbox.docker.network) === "none"
+      ? { networkDisabled: true as const }
+      : {}),
     ...(elevatedConfigured
       ? {
           elevated: {

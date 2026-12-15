@@ -30,6 +30,7 @@ import {
 import { resolveSandboxRuntimeSettings } from "../agents/sandbox/config.js";
 import {
   projectEffectiveExecPolicy,
+  resolveCanonicalExecMode,
   SESSION_PERMISSION_BY_EXEC_MODE,
 } from "../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../agents/tool-fs-policy.js";
@@ -48,11 +49,7 @@ import type {
   SessionEntryReadScope,
 } from "../config/sessions/session-accessor.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolveExecModeFromPolicy,
-  resolveExecPolicyForMode,
-  type ExecApprovalsFile,
-} from "../infra/exec-approvals-core.js";
+import { resolveExecModeFromPolicy, type ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import {
   isIncognitoSessionKey,
@@ -354,13 +351,8 @@ function resolveGatewayAgentModel(
 function resolvedPermissionLabel(
   policy: Pick<ReturnType<typeof resolveExecDefaults>, "mode" | "security" | "ask">,
 ): GatewayAgentRow["defaultPermissionMode"] {
-  const { mode } = policy;
-  const canonical = resolveExecPolicyForMode(mode);
-  return mode !== "allowlist" &&
-    policy.security === canonical.security &&
-    policy.ask === canonical.ask
-    ? SESSION_PERMISSION_BY_EXEC_MODE[mode]
-    : undefined;
+  const mode = resolveCanonicalExecMode(policy);
+  return mode && mode !== "allowlist" ? SESSION_PERMISSION_BY_EXEC_MODE[mode] : undefined;
 }
 
 function resolveAgentDefaultPermissionLabel(params: {

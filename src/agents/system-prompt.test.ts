@@ -1046,3 +1046,76 @@ describe("system prompt memory and runtime cache boundary", () => {
     },
   );
 });
+
+describe("exec permission facts", () => {
+  const legacy = "Let policy decide approval.";
+  const pending = "When a result says approval is pending";
+  const execApprovals = (params: Partial<PromptParams>) =>
+    renderPrompt({ toolNames: ["exec"], ...params })
+      .split("## Exec Approvals\n")[1]
+      ?.split("\n## ")[0];
+
+  it.each([
+    ["unknown", {}, [legacy, pending], []],
+    [
+      "full",
+      { execPermission: "full" },
+      [
+        "Commands run without approval prompts. Install what a task needs in workspace or user scope, not host-wide.",
+      ],
+      [legacy, pending],
+    ],
+    [
+      "auto",
+      { execPermission: "auto" },
+      ["A reviewer checks unlisted commands and may ask a person.", pending],
+      [legacy],
+    ],
+    ["ask", { execPermission: "ask" }, ["A person approves unlisted commands.", pending], [legacy]],
+    [
+      "allowlist",
+      { execPermission: "allowlist" },
+      ["Only allowlisted commands run; others are denied."],
+      [legacy, pending],
+    ],
+    [
+      "deny",
+      { execPermission: "deny" },
+      ["Commands are denied in this session."],
+      [legacy, pending],
+    ],
+    [
+      "sandbox",
+      { execPermission: "sandbox", sandboxInfo: { enabled: true } },
+      ["Commands run in the sandbox without approval prompts.", pending],
+      [legacy],
+    ],
+    [
+      "sandbox with elevated exec on by default",
+      {
+        execPermission: "sandbox",
+        sandboxInfo: {
+          enabled: true,
+          elevated: { allowed: true, fullAccessAvailable: true, defaultLevel: "ask" },
+        },
+      },
+      [legacy, pending],
+      ["Commands run in the sandbox"],
+    ],
+  ] satisfies [string, Partial<PromptParams>, string[], string[]][])(
+    "states the %s exec permission",
+    (_name, params, included, excluded) => {
+      expectPromptText(execApprovals(params), included, excluded);
+    },
+  );
+
+  it("states network only when the sandbox has it off", () => {
+    const off = renderPrompt({ sandboxInfo: { enabled: true, networkDisabled: true } });
+    const unknown = renderPrompt({ sandboxInfo: { enabled: true } });
+    expect(off).toContain(
+      "This runtime is sandboxed: tools run in Docker, and policy may hide some. Network is off.",
+    );
+    expect(unknown).not.toContain("Network is off.");
+    expect(unknown).not.toContain("Host read/write depends");
+  });
+});

@@ -87,6 +87,7 @@ export type EmbeddedSandboxInfo = {
   agentWorkspaceMount?: string;
   browserBridgeUrl?: string;
   hostBrowserAllowed?: boolean;
+  networkDisabled?: true;
   elevated?: {
     allowed: boolean;
     defaultLevel: "on" | "off" | "ask" | "full";

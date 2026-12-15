@@ -48,7 +48,11 @@ import {
   prepareWatchedSessionsPromptAsync,
   WATCHED_SESSIONS_HEADING,
 } from "../../watched-sessions-prompt.js";
-import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "../sandbox-info.js";
+import {
+  buildEmbeddedSandboxInfo,
+  resolveEmbeddedExecPermission,
+  resolveEmbeddedSandboxInfoExecPolicy,
+} from "../sandbox-info.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { resolvePromptModeForSession } from "./attempt-prompt-helpers.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
@@ -162,8 +166,33 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       sandboxInfoExecPolicy,
     );
   };
+  const resolveExecPermission = async (tools: PromptTools, capabilities: Iterable<string>) => {
+    const execAvailable =
+      tools.some((tool) => tool.name === "exec") || [...capabilities].includes("exec");
+    if (!execAvailable) {
+      return undefined;
+    }
+    assertPreparationCurrent();
+    return await resolveEmbeddedExecPermission(
+      {
+        config: attempt.config,
+        agentId: params.setup.sessionAgentId,
+        sessionKey: attempt.sessionKey,
+        permissionMode: attempt.permissionMode,
+        sandboxAvailable: params.setup.sandbox?.enabled === true,
+        execOverrides: attempt.execOverrides,
+        participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
+        scheduledExecTarget: attempt.scheduledToolPolicy?.execTarget,
+        model: { provider: attempt.provider, id: attempt.modelId },
+      },
+      policyPreparation,
+    );
+  };
   using phases = observeDiagnosticsTimelinePhases("attempt.system-prompt.sandbox");
-  const sandboxInfo = await resolveSandboxInfo();
+  const [sandboxInfo, execPermission] = await Promise.all([
+    resolveSandboxInfo(),
+    resolveExecPermission(params.effectiveTools, params.capabilityToolNames),
+  ]);
   phases.mark("attempt.system-prompt.catalog");
   const reasoningTagHint = isReasoningTagProvider(attempt.provider, {
     config: attempt.config,
@@ -430,6 +459,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       workerPlacement: params.workerPlacement,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
+      execPermission,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
       capabilityToolNames: [...params.capabilityToolNames].sort(),
       tools: params.effectiveTools,
@@ -549,9 +579,12 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       const tools = [...effectiveTools];
       const refreshedToolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
-      const sandboxInfoPreparation = resolveSandboxInfo();
+      const sandboxInfoPreparation = Promise.all([
+        resolveSandboxInfo(),
+        resolveExecPermission(tools, capabilities),
+      ]);
       const promise = (async () => {
-        const refreshedSandboxInfo = await sandboxInfoPreparation;
+        const [refreshedSandboxInfo, refreshedExecPermission] = await sandboxInfoPreparation;
         const { preparedWatchedSessions: refreshedWatchedSessions, ...refreshedToolContext } =
           await prepareToolContextSections(
             tools,
@@ -565,6 +598,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           capabilityToolNames: capabilities,
           toolSchemaDirectoryPrompt: refreshedToolSchemaDirectoryPrompt,
           sandboxInfo: refreshedSandboxInfo,
+          execPermission: refreshedExecPermission,
           ...refreshedToolContext,
         };
         const nextSystemPrompt = await buildAttemptSystemPrompt({

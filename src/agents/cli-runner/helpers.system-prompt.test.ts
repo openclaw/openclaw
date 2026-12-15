@@ -124,6 +124,17 @@ describe("buildCliAgentSystemPrompt", () => {
     expect(prompt).not.toContain("## Exec Approvals");
   });
 
+  it("states the exec permission for OpenClaw exec over MCP", async () => {
+    const prompt = await buildCliAgentSystemPrompt({
+      workspaceDir: "/tmp/openclaw",
+      tools: [createStubTool("exec")],
+      modelDisplay: "test/model",
+      execPermission: "deny",
+    });
+
+    expect(prompt).toContain("## Exec Approvals\nCommands are denied in this session.");
+  });
+
   it("distinguishes the CLI working directory from the agent workspace", async () => {
     const prompt = await buildCliAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw-agent",
