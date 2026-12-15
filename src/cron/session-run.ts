@@ -9,6 +9,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { scheduledNoticePreparations } from "../infra/scheduled-notice.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
@@ -238,6 +239,23 @@ export async function runCronSessionTurn(
       resolveHookExternalContentSource(baseSessionKey);
     const promptTimeMs = Date.now();
     let sessionId: string | undefined;
+    if (markExposure) {
+      scheduledNoticePreparations.set(
+        assertCurrent,
+        (assertInputCurrent, source) =>
+          (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
+            if (
+              error instanceof PluginStateStoreError &&
+              error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+              isSqliteLockError(error.cause) &&
+              !hasSqliteWorkerOutcomeUnknown(error)
+            ) {
+              noticePreflightFailure = { kind: "transient-preflight" };
+            }
+            throw error;
+          })),
+      );
+    }
     const receipt = enqueueSessionEvent(params.text, {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -247,20 +265,6 @@ export async function runCronSessionTurn(
       createIfMissing: true,
       deliveryContext: route,
       abortSignal: params.abortSignal,
-      beforeNoticeExposure: markExposure
-        ? (assertInputCurrent, source) =>
-            (exposure ??= markExposure(assertInputCurrent, source).catch((error: unknown) => {
-              if (
-                error instanceof PluginStateStoreError &&
-                error.code === "PLUGIN_STATE_WRITE_FAILED" &&
-                isSqliteLockError(error.cause) &&
-                !hasSqliteWorkerOutcomeUnknown(error)
-              ) {
-                noticePreflightFailure = { kind: "transient-preflight" };
-              }
-              throw error;
-            }))
-        : undefined,
       scheduledAutomation: {
         job,
         occurrence: params.occurrence,
@@ -455,6 +459,9 @@ export async function runCronSessionTurn(
       executionStarted: false,
     };
   } finally {
+    if (markExposure) {
+      scheduledNoticePreparations.delete(assertCurrent);
+    }
     if (!params.sessionPreparation) {
       notices.release();
     }

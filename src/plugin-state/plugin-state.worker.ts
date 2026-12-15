@@ -300,26 +300,31 @@ export function executePluginStateCommand(
     try {
       const operationInput = command.input;
       const handler: PluginStateOperationHandler<PluginStateOperationDefinitions> | undefined =
-        "deleteKeys" in operationInput
-          ? (_command, tx) => {
+        "module" in operationInput
+          ? operationHandlers.get(operationHandlerKey(operationInput))
+          : ({ type, input }, tx) => {
+              if (type === "patchEntries") {
+                if (!isRecord(input) || !Array.isArray(input.keys) || !isRecord(input.fields)) {
+                  throw new Error("Invalid plugin state patch");
+                }
+                for (const key of input.keys) {
+                  if (typeof key !== "string") {
+                    throw new Error("Invalid plugin state key");
+                  }
+                  const row = tx.lookup(0, key);
+                  if (!isRecord(row)) {
+                    throw new Error("Plugin state entry to patch is missing or is not an object");
+                  }
+                  tx.set(0, key, { ...row, ...input.fields });
+                }
+                return;
+              }
               for (const key of operationInput.deleteKeys) {
                 for (const index of operationInput.writeStores) {
                   tx.delete(index, key);
                 }
               }
-            }
-          : "patchEntries" in operationInput
-            ? (_command, tx) => {
-                const { keys, fields } = operationInput.patchEntries;
-                for (const key of keys) {
-                  const row = tx.lookup(0, key);
-                  if (!isRecord(row)) {
-                    throw new Error("Plugin state entry to patch is missing or is not an object");
-                  }
-                  tx.set(0, key, { ...row, ...fields });
-                }
-              }
-            : operationHandlers.get(operationHandlerKey(operationInput));
+            };
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }

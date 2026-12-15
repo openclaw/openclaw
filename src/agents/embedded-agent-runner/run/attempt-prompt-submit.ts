@@ -37,7 +37,6 @@ import {
   stripSessionsYieldArtifacts,
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
@@ -75,7 +74,7 @@ type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecor
 
 export async function submitEmbeddedAttemptPrompt(input: {
   attempt: Pick<
-    EmbeddedRunAttemptInternalParams,
+    EmbeddedRunAttemptParams,
     | "promptCacheKey"
     | "replayCurrentTranscript"
     | "sessionId"
@@ -85,9 +84,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
-    | "beforePrompt"
     | "abortSignal"
   >;
+  beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -317,7 +316,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
       activeSession[agentSessionQueuePromptContext](message),
     );
     try {
-      await attempt.beforePrompt?.();
+      await input.beforePrompt?.();
       attempt.abortSignal?.throwIfAborted();
       input.assertHostActive?.();
       input.onFinalPromptText(transcriptPrompt);

@@ -32,6 +32,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activeCronJobNoticeIds, isCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
+import { readNoticeRefusal } from "../cron/notice-refusal.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps, DeferredNoticePickup } from "../cron/service/state.js";
 import {
@@ -122,7 +123,7 @@ function interruptedNotice(job: CronStoredJob, notice: Notice) {
   const { transportAtMs, pendingHandoff } = notice.custody;
   if (transportAtMs !== undefined) {
     return (
-      transportAtMs !== job.state.runningAtMs && transportAtMs !== job.state.unsubmittedNoticeAtMs
+      transportAtMs !== job.state.runningAtMs && transportAtMs !== readNoticeRefusal(job.state)
     );
   }
   return !pendingHandoff && (noticeExposureThroughMs(job) ?? -1) >= notice.notBeforeRunAtMs;

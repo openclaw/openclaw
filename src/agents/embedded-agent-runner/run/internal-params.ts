@@ -48,7 +48,6 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
-  beforePrompt?: () => Promise<void>;
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
@@ -110,7 +109,6 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
-    | "beforePrompt"
     | "beforeRecoveryCompaction"
   > & {
     resumeAfterEngineCompaction?: true;

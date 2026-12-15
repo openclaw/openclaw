@@ -5,6 +5,7 @@ import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
+import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
@@ -18,6 +19,7 @@ import { applyDefaultCronToolsAllow, cronJobUsesToolRuntime } from "../tools-all
 import type {
   CronJobCreate,
   CronJobPatch,
+  CronJobState,
   CronSchedule,
   CronStoredJob,
   CronToolsAllowExecTarget,
@@ -228,13 +230,13 @@ export function createJob(
   const ownerAgentId = normalizeOptionalAgentId(input.owner?.agentId);
   const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
   const ownerAccountId = normalizeOptionalAccountId(input.owner?.accountId);
-  const initialState = { ...input.state } as Partial<CronStoredJob["state"]>;
+  const initialState = { ...input.state } as Partial<CronJobState>;
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
   delete initialState.unreadNoticeThroughMs;
   delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
-  delete initialState.unsubmittedNoticeAtMs;
+  clearNoticeRefusal(initialState);
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
@@ -479,13 +481,13 @@ export function applyJobPatch(
         "This script manages its own state; an automation update cannot replace it.",
       );
     }
-    const statePatch = { ...patch.state } as Partial<CronStoredJob["state"]>;
+    const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
     delete statePatch.unreadNoticeThroughMs;
     delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
-    delete statePatch.unsubmittedNoticeAtMs;
+    clearNoticeRefusal(statePatch);
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;

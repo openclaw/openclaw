@@ -118,11 +118,8 @@ describe("submitEmbeddedAttemptPrompt", () => {
     await expect(
       submitEmbeddedAttemptPrompt({
         ...input,
-        attempt: {
-          ...input.attempt,
-          beforePrompt: async () => {
-            throw failure;
-          },
+        beforePrompt: async () => {
+          throw failure;
         },
         activeSession: createSession().activeSession,
         promptActiveSession,

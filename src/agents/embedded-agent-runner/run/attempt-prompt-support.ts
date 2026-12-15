@@ -5,6 +5,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookLlmInputEvent } from "../../../plugins/hook-types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
 import {
@@ -32,7 +33,7 @@ import { log } from "../logger.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import { summarizeSessionContext } from "./attempt-context-summary.js";
 import { resolvePromptSubmissionSkipReason } from "./attempt-prompt-submit.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type NamedTool = { name: string };
 type PromptBuildToolPolicyBaseline = {
@@ -204,8 +205,7 @@ export function applyPromptBuildToolsAllow<
 }
 
 type AttemptPromptObservabilityParams = Pick<
-  EmbeddedRunAttemptInternalParams,
-  | "beforePrompt"
+  EmbeddedRunAttemptParams,
   | "channelContext"
   | "chatId"
   | "currentChannelId"
@@ -364,7 +364,7 @@ export async function observeEmbeddedAttemptPrompt(input: {
     !input.isRawModelRun &&
     input.hookRunner?.hasHooks("llm_input")
   ) {
-    await attempt.beforePrompt?.();
+    await scheduledNoticePrompt(attempt.runId)?.();
     void input.hookRunner
       .runLlmInput(
         {

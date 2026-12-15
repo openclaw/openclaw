@@ -644,7 +644,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
-    beforePrompt: params.beforePrompt,
     onExecutionPhase: params.onExecutionPhase,
     ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,

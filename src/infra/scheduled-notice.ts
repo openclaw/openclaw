@@ -1,0 +1,25 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+type PrepareNotice = (assertCurrent: () => void, source?: "transport") => Promise<void>;
+
+export const scheduledNoticePreparations = new WeakMap<() => void, PrepareNotice>();
+
+export const scheduledNoticeStarts = new WeakMap<
+  (runId: string) => void,
+  (runId: string, source?: "transport") => Promise<void>
+>();
+
+const prompts = new AsyncLocalStorage<{ runId: string; prepare: () => Promise<void> }>();
+
+export function withScheduledNoticePrompt<T>(
+  runId: string,
+  prepare: (() => Promise<void>) | undefined,
+  run: () => T,
+): T {
+  return prepare ? prompts.run({ runId, prepare }, run) : run();
+}
+
+export function scheduledNoticePrompt(runId: string) {
+  const active = prompts.getStore();
+  return active?.runId === runId ? active.prepare : undefined;
+}

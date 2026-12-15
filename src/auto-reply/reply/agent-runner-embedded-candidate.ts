@@ -10,6 +10,7 @@ import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { markReplyOperationGlobalLaneWaitProgress } from "../../sessions/session-controller.js";
 import {
@@ -230,7 +231,6 @@ export async function runEmbeddedFallbackCandidate(
         onDeferredLifecycleOwner: params.deferredLifecycle.adopt,
         onDeferredLifecycleAbort: params.deferredLifecycle.abort,
         onRetryWait: params.deferredLifecycle.beginRetryWait,
-        beforePrompt: params.beforePrompt,
         onExecutionStarted: async (info) => {
           if (info?.lifecycleGeneration) {
             params.onLifecycleGeneration(info.lifecycleGeneration);
@@ -379,7 +379,9 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      return runEmbeddedAgent(embeddedRunParams);
+      return withScheduledNoticePrompt(params.runId, params.beforePrompt, () =>
+        runEmbeddedAgent(embeddedRunParams),
+      );
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);
     attemptCompactionCount = Math.max(attemptCompactionCount, resultCompactionCount);

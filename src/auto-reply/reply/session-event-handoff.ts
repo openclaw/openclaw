@@ -22,6 +22,10 @@ import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import {
+  scheduledNoticePreparations,
+  scheduledNoticeStarts,
+} from "../../infra/scheduled-notice.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
@@ -53,11 +57,10 @@ import {
   prepareSessionEventOccurrence,
   stageSessionEventInput,
 } from "./session-event-context.js";
-import {
-  prepareScheduledNotice,
-  type SessionEventOptions,
-  type SessionEventOutcome,
-  type SessionEventReceipt,
+import type {
+  SessionEventOptions,
+  SessionEventOutcome,
+  SessionEventReceipt,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -138,11 +141,12 @@ const loadTurnReadmission = createLazyRuntimeNamedExport(
 
 export function enqueueSessionEventForHost(
   text: string,
-  options: SessionEventOptions & {
-    beforeNoticeExposure?: (assertCurrent: () => void, source?: "transport") => Promise<void>;
-  },
+  options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const beforeNoticeExposure = options.scheduledAutomation
+    ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
+    : undefined;
   const input = prepareSessionEventOccurrence(text, options);
   const {
     cfg,
@@ -351,7 +355,7 @@ export function enqueueSessionEventForHost(
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
-    const handoff = runId ? options.beforeNoticeExposure : undefined;
+    const handoff = runId ? beforeNoticeExposure : undefined;
     const bootstrapStart =
       runId && hasInternalHookListeners("agent", "bootstrap") ? () => start(runId) : undefined;
     await prepareScheduledAutomationStart({
@@ -370,6 +374,14 @@ export function enqueueSessionEventForHost(
         : bootstrapStart,
     });
   };
+  const onStarted = (runId: string) => {
+    if (!beforeNoticeExposure) {
+      start(runId);
+    }
+  };
+  if (beforeNoticeExposure) {
+    scheduledNoticeStarts.set(onStarted, prepareStart);
+  }
   const finish = () => {
     if (settlement) {
       return;
@@ -652,7 +664,7 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
               if (
                 selection.cliExecution &&
-                options.beforeNoticeExposure &&
+                beforeNoticeExposure &&
                 hasInternalHookListeners("agent", "bootstrap")
               ) {
                 input.configPolicy.start();
@@ -714,15 +726,16 @@ export function enqueueSessionEventForHost(
               assertCurrent();
             };
             try {
-              const handoff = options.beforeNoticeExposure;
               const beforePrepareMessage = () =>
-                hasGlobalHooks("before_message_write") ? handoff?.(assertInputCurrent) : undefined;
+                hasGlobalHooks("before_message_write")
+                  ? beforeNoticeExposure?.(assertInputCurrent)
+                  : undefined;
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
-                handoff ? beforePrepareMessage : undefined,
+                beforeNoticeExposure ? beforePrepareMessage : undefined,
               );
               assertInputCurrent();
               inputRecorder = recorder;
@@ -774,17 +787,9 @@ export function enqueueSessionEventForHost(
           },
           beforeStart: () => prepareStart(),
           ...(options.scheduledAutomation
-            ? {
-                beforeScheduledStart: prepareStart,
-                [prepareScheduledNotice]: options.beforeNoticeExposure ? prepareStart : undefined,
-                onCliLaunch: () => start(undefined, "cli"),
-              }
+            ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
-          onStarted: (runId) => {
-            if (!options.beforeNoticeExposure) {
-              start(runId);
-            }
-          },
+          onStarted,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =

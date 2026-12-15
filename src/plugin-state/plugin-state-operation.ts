@@ -46,13 +46,10 @@ export async function patchCorePluginStateEntries<T extends object>(
   fields: Partial<T>,
   assertCurrent: () => void,
 ): Promise<void> {
-  const operation = preparePluginStateOperation(
-    store,
-    [store],
-    () => ({ patchEntries: { keys, fields } }),
-    { assertCurrent },
-  );
-  await operation.execute({ type: "patchEntries", input: undefined }, { writeStores: [0] });
+  const operation = preparePluginStateOperation(store, [store], () => ({ deleteKeys: [] }), {
+    assertCurrent,
+  });
+  await operation.execute({ type: "patchEntries", input: { keys, fields } }, { writeStores: [0] });
 }
 
 export async function deletePluginStateKeys(

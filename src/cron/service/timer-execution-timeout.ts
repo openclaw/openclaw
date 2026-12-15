@@ -46,7 +46,6 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
 export type CronJobRunResult = CronRunOutcome &
   Pick<CronRunTelemetry, "provider"> &
   CronRunDeliveryResult & {
-    unsubmittedNoticeAtMs?: number;
     completionStatus?: CronCompletionStatus;
     startedAt: number;
     endedAt: number;

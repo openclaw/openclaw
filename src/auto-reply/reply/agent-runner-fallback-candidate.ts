@@ -11,6 +11,7 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { scheduledNoticeStarts } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -44,10 +45,6 @@ import {
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
-import {
-  prepareScheduledNotice,
-  type HostSessionEventExecution,
-} from "./session-event-contract.js";
 import {
   bindSourceReplyDeliveryRuntime,
   createSourceReplyDeliveryRuntime,
@@ -123,8 +120,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
   const queuedRun = turn.followupRun.run;
-  const eventExecution: HostSessionEventExecution | undefined = queuedRun.internalEventExecution;
-  const beforePrompt = eventExecution?.[prepareScheduledNotice]?.bind(undefined, params.runId);
+  const eventExecution = queuedRun.internalEventExecution;
+  const beforePrompt =
+    eventExecution &&
+    scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({

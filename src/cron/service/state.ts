@@ -264,7 +264,7 @@ export type CronServiceDeps = {
   }) => Promise<
     CronRunOutcome &
       CronRunTelemetry &
-      CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal; unsubmittedNoticeAtMs?: number }
+      CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal }
   >;
   runCommandJob?: (params: {
     occurrence: ScheduledOccurrence;

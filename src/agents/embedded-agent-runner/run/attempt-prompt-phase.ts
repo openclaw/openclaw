@@ -1,4 +1,5 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -223,7 +224,7 @@ export async function runEmbeddedAttemptPromptPhase(
     promptAssembly.assertHostActive?.();
     if (!skipPromptSubmission && attempt.operation !== "settled-tool-finalization") {
       if (hookRunner?.hasHooks("before_agent_run", hookCtx)) {
-        await attempt.beforePrompt?.();
+        await scheduledNoticePrompt(attempt.runId)?.();
       }
       const block = await runBeforeAgentRunGate(
         hookRunner,
@@ -426,6 +427,7 @@ export async function runEmbeddedAttemptPromptPhase(
           )
         : undefined;
       await submitEmbeddedAttemptPrompt({
+        beforePrompt: scheduledNoticePrompt(attempt.runId),
         ...(promptBuildAppendContext ? { appendContext: promptBuildAppendContext } : {}),
         attempt,
         registration: preparedStreamRuntime.stream.registration,

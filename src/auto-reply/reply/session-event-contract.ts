@@ -201,12 +201,6 @@ export type ScheduledSessionAutomation = {
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 
-export const prepareScheduledNotice = Symbol("prepareScheduledNotice");
-
-export type HostSessionEventExecution = SessionEventExecution & {
-  [prepareScheduledNotice]?: (runId: string, source?: "transport") => Promise<void>;
-};
-
 export type SessionEventExecution = {
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];

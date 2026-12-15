@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   bindTurnObjectScope,
   registerTurnObject,
@@ -356,7 +357,7 @@ export async function runAgentHarnessAttempt(
             );
           }
           if (!selection.builtIn) {
-            await internalParams.beforePrompt?.();
+            await scheduledNoticePrompt(internalParams.runId)?.();
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
@@ -678,7 +679,6 @@ function withoutPluginHarnessPrivateState(
   },
 ) {
   const {
-    beforePrompt: _beforePrompt,
     admittedRunContext: _admittedRunContext,
     thinkingExplicit: _thinkingExplicit,
     runtimePluginToolGrant: _runtimePluginToolGrant,

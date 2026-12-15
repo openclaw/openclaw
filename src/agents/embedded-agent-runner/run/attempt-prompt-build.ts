@@ -9,6 +9,7 @@ import {
   type DiagnosticTraceContext,
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { PluginHookToolRoute } from "../../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
@@ -61,7 +62,6 @@ import {
 } from "./attempt-prompt-helpers.js";
 import { applyResolvedToolPromptFinalizer } from "./attempt-prompt-support.js";
 import { composeSystemPromptWithHookContext } from "./attempt-thread-helpers.js";
-import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { buildMcpDiagnosticPromptFragments } from "./mcp-diagnostic-prompt.js";
 import {
   buildRuntimeContextCustomMessage,
@@ -75,7 +75,7 @@ type OrphanRepairPlan = ReturnType<typeof resolveOrphanRepairPlan>;
 
 export async function prepareEmbeddedAttemptPromptAssembly(input: {
   attempt: Omit<
-    EmbeddedRunAttemptInternalParams,
+    EmbeddedRunAttemptParams,
     | "authStorage"
     | "authProfileStore"
     | "modelRegistry"
@@ -157,11 +157,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     messages: promptBuildMessages,
   };
   const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
+  const beforePrompt = scheduledNoticePrompt(attempt.runId);
   const beforePromptHooks =
     !preserveExactPrompt &&
     (input.hookRunner?.hasBeforePromptBuildHooks(hookCtx) ||
       (!refreshContinuation && input.hookRunner?.hasHooks("agent_turn_prepare", hookCtx)))
-      ? attempt.beforePrompt
+      ? beforePrompt
       : undefined;
   if (refreshContinuation) {
     await beforePromptHooks?.();
@@ -249,7 +250,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     attempt.toolAuthorityFingerprint &&
     assertHostActive
   ) {
-    await attempt.beforePrompt?.();
+    await beforePrompt?.();
   }
   const authorizedHookResult =
     preserveExactPrompt || !hookRunner || !attempt.toolAuthorityFingerprint || !assertHostActive
