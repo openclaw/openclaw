@@ -147,6 +147,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
     shouldStripResponsesPromptCache,
     supportsResponsesStoreField,
     usesKnownNativeOpenAIRoute,
+    usesVerifiedNativeOpenAIRoute,
     usesVerifiedInstructionsEndpoint,
   };
 }
@@ -174,6 +175,18 @@ export function readOpenAIRequestServiceTier(
 ): OpenAIWireServiceTier | undefined {
   const json = typeof body === "string" ? body : new TextDecoder().decode(body);
   return normalizeOpenAIWireServiceTier(readSerializedModelRequestProperty(json, "service_tier"));
+}
+
+export function resolveOpenAIRequestTierForPricing(
+  tier: OpenAIWireServiceTier | undefined,
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): OpenAIWireServiceTier | undefined {
+  if (tier !== "fast") {
+    return tier;
+  }
+  const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
+  return capabilities.usesVerifiedNativeOpenAIRoute ? tier : undefined;
 }
 
 function resolveOpenAIRequestedServiceTier(

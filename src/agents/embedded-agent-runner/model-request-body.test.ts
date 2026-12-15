@@ -12,7 +12,6 @@ import {
   readSerializedModelRequestProperty,
 } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
-import { readOpenAIRequestServiceTier } from "../../../packages/ai/src/transports/openai-responses-payload-policy.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   onInternalDiagnosticEvent,
@@ -95,25 +94,33 @@ it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async 
   expect(onBytes).not.toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "selects serialized metadata without decoding standard request bytes (custom=%s)",
-  async (custom) => {
+it.each(["standard", "custom bytes", "embedded"])(
+  "selects serialized metadata without redundant decoding (%s)",
+  async (encoder) => {
     const options = {};
-    if (custom) {
+    if (encoder === "custom bytes") {
       modelRequestBodyState(options).encode = async (payload) => serializeModelRequestBody(payload);
+    } else if (encoder === "embedded") {
+      modelRequestBodyState(options).encode = async (payload) => {
+        const prepared = prepareProviderPrompt({ payload, encode: true });
+        if (!prepared.encoded) {
+          throw new Error("Missing encoded fixture body");
+        }
+        return prepared.encoded;
+      };
     }
     const decode = vi.spyOn(TextDecoder.prototype, "decode");
     const encoded = await prepareModelRequestBody(
       options,
       undefined,
-      readOpenAIRequestServiceTier,
+      "service_tier",
     )({
       input: "synthetic prompt",
       service_tier: "fast",
       stream: true,
     });
     expect(encoded.serializedValue).toBe("fast");
-    expect(decode).toHaveBeenCalledTimes(custom ? 1 : 0);
+    expect(decode).toHaveBeenCalledTimes(encoder === "custom bytes" ? 1 : 0);
     expect(JSON.parse(Buffer.from(encoded.body).toString("utf8"))).toEqual({
       input: "synthetic prompt",
       service_tier: "fast",
@@ -121,6 +128,18 @@ it.each([false, true])(
     });
   },
 );
+
+it("derives embedded tier metadata and telemetry from serialized fields", () => {
+  const prepared = prepareProviderPrompt({
+    payload: {
+      service_tier: "ultrafast",
+      toJSON: () => ({ service_tier: "default", stream: true }),
+    },
+    encode: true,
+  });
+  expect(prepared.encoded?.serializedFields).toEqual({ service_tier: "default" });
+  expect(prepared.wire?.serviceTier).toBe("default");
+});
 
 it.each([undefined, Object.freeze({ failure: "synthetic-finalizer" })])(
   "rejects an encoder swallowing finalizer failure %s",

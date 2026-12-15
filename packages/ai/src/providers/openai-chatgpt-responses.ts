@@ -15,7 +15,11 @@ import {
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
-import { readOpenAIRequestServiceTier } from "../transports/openai-responses-payload-policy.js";
+import {
+  readOpenAIRequestServiceTier,
+  resolveOpenAIRequestTierForPricing,
+  type OpenAIWireServiceTier,
+} from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
   isInvalidEncryptedContentError,
@@ -126,7 +130,7 @@ type ObserveResponsesPromptEgress = NonNullable<
 >;
 type ProcessCodexStream = (
   events: AsyncIterable<unknown>,
-  requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
+  requestServiceTier: OpenAIWireServiceTier | undefined,
   options?: OpenAICodexResponsesOptions,
   activitySignal?: AbortSignal,
 ) => ReturnType<typeof processResponsesStream>;
@@ -247,7 +251,7 @@ export const streamOpenAICodexResponses: StreamFunction<
         activitySignal,
       ) =>
         processResponsesStream(events, output, stream, model, {
-          serviceTier: requestServiceTier,
+          serviceTier: resolveOpenAIRequestTierForPricing(requestServiceTier, model),
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
           onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
@@ -393,7 +397,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       }
 
       let response: Response | undefined;
-      let dispatchedServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined;
+      let dispatchedServiceTier: OpenAIWireServiceTier | undefined;
       while (true) {
         const activeAttempt = semanticAttempt;
         response = undefined;

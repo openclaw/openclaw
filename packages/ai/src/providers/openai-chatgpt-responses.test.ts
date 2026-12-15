@@ -269,6 +269,20 @@ describe("streamOpenAICodexResponses transport", () => {
     { transport: "websocket", configured: "fast", dispatched: "fast", expected: 0.024 },
     {
       transport: "sse",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
       configured: "default",
       dispatched: "ultrafast",
       serializeWithoutTier: true,
@@ -340,7 +354,9 @@ describe("streamOpenAICodexResponses transport", () => {
         {
           ...model,
           id: "gpt-6.1-sol",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
+          baseUrl:
+            ("baseUrl" in scenario ? scenario.baseUrl : undefined) ??
+            "https://chatgpt.com/backend-api/codex",
           cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
         },
       );

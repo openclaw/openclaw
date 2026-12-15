@@ -47,8 +47,8 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   readCompatPayloadBoolean,
-  readOpenAIRequestServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
+  resolveOpenAIRequestTierForPricing,
   type OpenAIWireServiceTier,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -151,7 +151,7 @@ function createResponsesTransportExecutor(config: {
         const encodeBody = prepareModelRequestBody(
           websocketMode ? undefined : options,
           undefined,
-          readOpenAIRequestServiceTier,
+          "service_tier",
         );
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
@@ -409,7 +409,7 @@ function createResponsesTransportExecutor(config: {
               ? prepareModelRequestBody(
                   options,
                   preserveCompactedTransition(request, "wire"),
-                  readOpenAIRequestServiceTier,
+                  "service_tier",
                 )
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
@@ -579,7 +579,9 @@ function createResponsesTransportExecutor(config: {
                 ),
               ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
-              resolveServiceTier: (responseTier) => responseTier ?? getRequestedTier(),
+              resolveServiceTier: (responseTier) =>
+                responseTier ??
+                resolveOpenAIRequestTierForPricing(getRequestedTier(), model, client.baseURL),
               onServiceTier: (tier, response) =>
                 responsesServiceTierObserver.observe(options, getRequestedTier(), tier, response),
               firstEventTimeoutMs:

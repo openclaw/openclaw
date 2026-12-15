@@ -20,7 +20,12 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
   );
 }
 
-export type EncodedModelRequestBody = { body: Uint8Array<ArrayBuffer>; stream: boolean };
+export type EncodedModelRequestBody = {
+  body: Uint8Array<ArrayBuffer>;
+  stream: boolean;
+  // Values from these exact bytes, when the encoder already decoded them.
+  serializedFields?: Readonly<Record<string, unknown>>;
+};
 
 class ModelRequestJson {
   readonly json: string;
@@ -207,7 +212,7 @@ export function prepareFinalModelRequestJson(
 export function prepareModelRequestBody(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
-  selectSerializedValue?: (body: string | Uint8Array) => unknown,
+  selectedProperty?: string,
 ) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
@@ -248,7 +253,17 @@ export function prepareModelRequestBody(
       if (finalize && calls !== 1) {
         throw new Error("Model request encoder did not apply its finalizer");
       }
-      serializedValue = selectSerializedValue?.(serializedBody);
+      if (selectedProperty) {
+        serializedValue =
+          encoded.serializedFields && Object.hasOwn(encoded.serializedFields, selectedProperty)
+            ? encoded.serializedFields[selectedProperty]
+            : readSerializedModelRequestProperty(
+                typeof serializedBody === "string"
+                  ? serializedBody
+                  : new TextDecoder().decode(serializedBody),
+                selectedProperty,
+              );
+      }
     } finally {
       active = false;
     }
@@ -258,7 +273,7 @@ export function prepareModelRequestBody(
     return {
       body,
       headers: { "content-type": "application/json" },
-      ...(selectSerializedValue ? { serializedValue } : {}),
+      ...(selectedProperty ? { serializedValue } : {}),
     };
   };
 }

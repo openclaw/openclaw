@@ -347,8 +347,7 @@ export async function createResponsesStreamWithRecovery(params: {
   }
 
   const encodeBody =
-    params.encodeBody ??
-    prepareModelRequestBody(undefined, undefined, readOpenAIRequestServiceTier);
+    params.encodeBody ?? prepareModelRequestBody(undefined, undefined, "service_tier");
   let tierCeiling: "priority" | "default" | undefined;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&

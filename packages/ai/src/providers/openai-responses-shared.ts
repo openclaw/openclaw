@@ -20,7 +20,7 @@ import {
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
 import {
-  readOpenAIRequestServiceTier,
+  resolveOpenAIRequestTierForPricing,
   type OpenAIWireServiceTier,
 } from "../transports/openai-responses-payload-policy.js";
 import {
@@ -253,7 +253,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
-    const encodeBody = prepareModelRequestBody(options, undefined, readOpenAIRequestServiceTier);
+    const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(
@@ -337,7 +337,8 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier) => responseTier ?? requestedTier,
+      resolveServiceTier: (responseTier) =>
+        responseTier ?? resolveOpenAIRequestTierForPricing(requestedTier, model, client.baseURL),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),
