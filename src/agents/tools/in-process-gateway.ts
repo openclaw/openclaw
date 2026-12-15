@@ -52,6 +52,7 @@ import { runWithGatewaySessionSpawnContext } from "./gateway-session-spawn-conte
 import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
+  scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
   sessionMutationCommitGuard?: () => void;
@@ -461,6 +462,7 @@ async function callInProcessGatewayToolBound<T>(
     {
       method,
       params,
+      scopes: options.scopes,
       agentToolCaller,
       sessionMutationCommitGuard: options.sessionMutationCommitGuard,
       signal: options.signal,

@@ -772,6 +772,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      answerTokenBudget: 240,
+      streamParams: { temperature: 0.2 },
+      streamParamsMode: "preferred",
     });
     const [firstPrompt, secondPrompt] = [first, second].map((request) =>
       JSON.parse(request!.prompt),

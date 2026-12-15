@@ -181,6 +181,14 @@ export const WorktreesGcResultSchema = closedObject({
   packsRemoved: Type.Optional(Type.Integer({ minimum: 0 })),
   orphansRetired: Type.Optional(Type.Integer({ minimum: 0 })),
   retiredCheckoutPaths: Type.Optional(Type.Array(NonEmptyString)),
+  retiredCheckoutBacklog: Type.Optional(
+    closedObject({
+      directories: Type.Integer({ minimum: 0 }),
+      directoriesComplete: Type.Boolean(),
+      bytes: Type.Integer({ minimum: 0 }),
+      bytesComplete: Type.Boolean(),
+    }),
+  ),
   outcome: Type.Optional(Type.String({ enum: ["completed", "deferred", "partial"] })),
   issues: Type.Optional(
     Type.Array(

@@ -606,6 +606,7 @@ export async function handleChatSendWithStorage(
       agentId: selectedAgent.agentId,
       clientRunId,
       ...(chatSendTiming ? { chatSendTiming } : {}),
+      senderConnId: client?.connId,
     });
     const owner = admission.operatorAuthority;
     let bindOwnerSession: ((source: SessionEntry) => void) | undefined;

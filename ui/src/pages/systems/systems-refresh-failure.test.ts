@@ -183,7 +183,7 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
     expect.soft(sidebar.querySelector(".systems-sidebar__empty")).toBeNull();
     gateway.publish({ phase: "reconnecting" });
     await waitForSolid(() => expect(state().style.visibility).not.toBe("hidden"));
-    expect(state().textContent).toContain("Reconnect to refresh devices or open a desktop.");
+    expect(state().textContent).toContain("Devices can refresh once the Gateway reconnects.");
     inventory = async () => [
       { id: "gateway", type: "local", label: "Gateway", status: "available" },
     ];

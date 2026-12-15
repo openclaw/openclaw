@@ -560,7 +560,11 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  async function deferDm(message: SlackMessageEvent) {
+  async function deferDm(first: SlackMessageEvent, ...rest: SlackMessageEvent[]) {
+    const entries = [first, ...rest];
+    const message = rest.length
+      ? { ...first, text: entries.map((entry) => entry.text).join("\n") }
+      : first;
     const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
     const actions = await import("../actions.js");
     const media = { path: "/tmp/note.txt", size: 1, placeholder: "[Slack file: note.txt]" };
@@ -585,7 +589,10 @@ describe("createSlackMessageHandler", () => {
     };
     prepareMock.mockResolvedValueOnce(prepared);
     const upstream = { ...lifecycle(), onSettled: vi.fn() };
-    await testHandler({ ctx })(message, { turnAdoptionLifecycle: upstream });
+    const handler = testHandler({ ctx });
+    for (const entry of entries) {
+      await handler(entry, { turnAdoptionLifecycle: upstream });
+    }
     await runOnFlush();
     const queued = dispatchMock.mock.calls[0]![0].turnAdoptionLifecycle!;
     queued.onDeferred?.();
@@ -593,6 +600,23 @@ describe("createSlackMessageHandler", () => {
     const [pending] = Array.from(ctx.queuedMessages!.values());
     return { ctx, queued, lookup, pending: pending!, upstream, content };
   }
+
+  it("only reads the edited message in a queued DM burst", async () => {
+    const first = makeMessage("51.001", "BLUE", { channel: "D111" });
+    const second = { ...first, ts: "51.002", text: "END" };
+    const { pending, queued, lookup } = await deferDm(first, second);
+    lookup.mockResolvedValue({ messages: [], hasMore: false });
+    const signal = new AbortController().signal;
+    expect(await queued.queuedMessage!.read(signal)).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+    Object.assign(pending, { text: "GREEN", editedAt: 51.003 });
+    expect(await queued.queuedMessage!.read(signal)).toBe("GREEN\nEND");
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(
+      first.channel,
+      expect.objectContaining({ messageId: first.ts }),
+    );
+    await queued.onSettled?.();
+  });
 
   it.each(["table", "caption", "stalled caption", "stalled mention", "stalled edit"])(
     "refreshes a queued %s while keeping prepared attachments",
@@ -613,6 +637,7 @@ describe("createSlackMessageHandler", () => {
           : [table("old"), { is_share: true, author_name: "Ada", text: "Keep this" }],
       });
       const { ctx, queued, lookup, pending, upstream, content } = await deferDm(message);
+      Object.assign(pending, { text: "Earlier edit", editedAt: 51.003 });
       const stalled = kind.startsWith("stalled");
       const started = createDeferred<void>();
       type Read = typeof import("../actions.js").readSlackMessages;
@@ -626,9 +651,12 @@ describe("createSlackMessageHandler", () => {
       } else {
         lookup.mockResolvedValueOnce({
           messages: [
-            isFile
-              ? { ts: message.ts, user: message.user, files: [file], text: "" }
-              : { ts: message.ts, user: message.user, text: "Check", attachments: [table("new")] },
+            {
+              ts: message.ts,
+              user: message.user,
+              edited: { ts: "51.004" },
+              ...(isFile ? { files: [file], text: "" } : { text, attachments: [table("new")] }),
+            },
           ],
           hasMore: false,
         });
@@ -637,9 +665,7 @@ describe("createSlackMessageHandler", () => {
       if (stalled) {
         try {
           await started.promise;
-          if (!mention || editedMention) {
-            pending.text = editedMention ? "Please ask <@U123>" : "";
-          }
+          pending.text = editedMention ? "Please ask <@U123>" : mention ? text : "";
           await vi.advanceTimersByTimeAsync(3_000);
           late.resolve({
             messages: [{ ts: message.ts, user: message.user, text: "Check" }],
