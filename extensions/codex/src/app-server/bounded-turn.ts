@@ -4,6 +4,7 @@ import type { AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { notifyLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { parse as parseToml } from "smol-toml";
 import {
@@ -366,6 +367,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     params.assertCurrent?.();
     const collector = new CodexEphemeralTurn(client, thread.thread.id, {
       textMode: "all",
+      onAssistantMessageDelta: () => notifyLlmRequestActivity(params.signal, true),
       onRequest: createCodexBoundedApprovalHandler(params.taskLabel),
     });
     try {

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AgentHarnessModelRequestPolicyError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { runBoundedCodexAppServerTurn } from "./bounded-turn.js";
 import {
@@ -390,11 +391,17 @@ it.each([
             ? { errorBeforeCompletion: { ...error, willRetry: false } }
             : { terminalStatus: "failed", terminalError: error },
     );
-    const run = runRestricted(fake, { taskLabel: "settled-turn finalization" });
+    const { signal } = new AbortController();
+    const progress = vi.fn();
+    const unsubscribe = onLlmRequestActivity(signal, progress);
+    const run = runRestricted(fake, { taskLabel: "settled-turn finalization", signal }).finally(
+      unsubscribe,
+    );
     if (receipt === "retry") {
       await expect(run).resolves.toMatchObject(success);
     } else if (receipt === "interrupted") {
       await expect(run).rejects.toThrow("turn ended with status interrupted");
+      expect(progress).toHaveBeenCalledExactlyOnceWith(true, undefined);
     } else {
       await expect(run).rejects.toMatchObject({ message: "terminal upstream failure", status });
     }

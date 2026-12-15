@@ -25,6 +25,7 @@ export class CodexEphemeralTurn {
     private readonly options: RouteHandlers & {
       textMode: "last" | "all";
       onAssistantMessageStart?: () => Promise<void> | void;
+      onAssistantMessageDelta?: () => void;
     },
   ) {
     this.route = getCodexAppServerTurnRouter(client).reserveThread({
@@ -46,8 +47,11 @@ export class CodexEphemeralTurn {
             const itemId = readString(params, "itemId") ?? readString(params, "id") ?? "assistant";
             const firstDelta = !this.assistantText && Boolean(delta);
             this.assistantText += delta;
-            if (delta && options.textMode === "all") {
-              this.assistantItems.set(itemId, `${this.assistantItems.get(itemId) ?? ""}${delta}`);
+            if (delta) {
+              options.onAssistantMessageDelta?.();
+              if (options.textMode === "all") {
+                this.assistantItems.set(itemId, `${this.assistantItems.get(itemId) ?? ""}${delta}`);
+              }
             }
             if (firstDelta) {
               await options.onAssistantMessageStart?.();
