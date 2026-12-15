@@ -1105,6 +1105,20 @@ async function readBody(req) {
 }
 const messageText = (value) =>
   Array.isArray(value) ? value.map((item) => item.text ?? "").join(" ") : (value ?? "");
+export function relayPlan(requested, offered, results) {
+  const usable = requested.filter((tool) => offered.has(tool.name));
+  if (usable[results.length]) {
+    return { next: usable[results.length] };
+  }
+  let index = 0;
+  return {
+    outcomes: requested.map((tool) =>
+      offered.has(tool.name)
+        ? (results[index++] ?? "")
+        : `NOT-OFFERED: ${tool.name} is not offered to this run`,
+    ),
+  };
+}
 export function turnOf(messages) {
   let end = messages.length;
   while (
@@ -1157,21 +1171,25 @@ async function serveMatrix(p) {
       try {
         const body = JSON.parse(await readBody(req));
         const { prompt, results } = turnOf(body.messages);
-        const requested = body.tools?.length
-          ? [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((match) => JSON.parse(match[1]))
-          : [];
+        const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((match) =>
+          JSON.parse(match[1]),
+        );
+        const offered = new Set(
+          (body.tools ?? []).map((tool) => tool.function?.name ?? tool.name).filter(Boolean),
+        );
+        const { next, outcomes } = relayPlan(requested, offered, results);
         if (results.length === 0) {
           for (const [, name] of prompt.matchAll(/CRM-HELLO:([\w.-]+)/gu)) {
             observation.hello[name] = (observation.hello[name] ?? 0) + 1;
           }
         }
-        const create = /^CRM-CREATE:([\w.-]+)/mu.exec(prompt)?.[1];
-        if (create) {
-          observation.create[create] = results;
-        }
         const spawn = /^CRM-SPAWN:([\w.-]+)/mu.exec(prompt)?.[1];
         if (spawn) {
           observation.spawn[spawn] = results.map((result) => clip(result, 300));
+        }
+        const create = spawn ? undefined : /CRM-CREATE:([\w.-]+)/u.exec(prompt)?.[1];
+        if (create && outcomes && offered.size > 0) {
+          observation.create[create] = outcomes;
         }
         const effects = [
           ...new Set([...prompt.matchAll(/CRM-EFFECT:([\w.-]+)/gu)].map((x) => x[1])),
@@ -1181,18 +1199,17 @@ async function serveMatrix(p) {
             observation.effects[id] = (observation.effects[id] ?? 0) + 1;
           }
           observation.lastResults[id] = {
-            tools: (body.tools ?? []).length,
+            tools: offered.size,
             results: results.map((result) => clip(result, 160)),
           };
-          if (results.length === 2) {
+          if (outcomes?.length === 2 && offered.size > 0) {
             (observation.witness[id] ??= []).push({
-              ...relayWitness(results),
+              ...relayWitness(outcomes),
               batched: effects.length,
             });
           }
         }
         save();
-        const next = requested[results.length];
         const delta = next
           ? {
               role: "assistant",

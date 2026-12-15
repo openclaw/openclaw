@@ -9,6 +9,7 @@ import {
   matrixCells,
   matrixJob,
   readRefusalCauses,
+  relayPlan,
   relayWitness,
   renderMatrixReport,
   scriptWitness,
@@ -686,6 +687,22 @@ it.each([
   [{}, "unknown"],
 ])("reads the requester a stored job resolves to (%#)", (job, kind) => {
   expect(storedRequesterKind(job)).toBe(kind);
+});
+
+it("calls only offered tools and records the rest as not offered", () => {
+  const requested = [
+    { name: "session_project", arguments: {} },
+    { name: "gateway", arguments: {} },
+  ];
+  const both = new Set(["session_project", "gateway"]);
+  expect(relayPlan(requested, both, []).next?.name).toBe("session_project");
+  expect(relayPlan(requested, both, ["a"]).next?.name).toBe("gateway");
+  expect(relayPlan(requested, both, ["a", "b"]).outcomes).toEqual(["a", "b"]);
+  const capped = relayPlan(requested, new Set(["session_project"]), ['{"projects":[]}']);
+  expect(capped.next).toBeUndefined();
+  expect(relayWitness(capped.outcomes!)).toMatchObject({ requester: true, owner: false });
+  expect(relayPlan(requested, new Set(), []).outcomes).toHaveLength(2);
+  expect(relayPlan([], both, []).outcomes).toEqual([]);
 });
 
 it("classifies occurrences against the head's refusal causes", () => {
