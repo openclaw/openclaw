@@ -1,0 +1,124 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    15px system-ui,
+    sans-serif;
+  color: #132d48;
+  background: white;
+  margin: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(240px, 1fr) auto;
+}
+header,
+footer,
+aside {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+}
+header,
+footer {
+  flex-wrap: wrap;
+}
+svg {
+  color: #0c7099;
+}
+h1 {
+  font-size: 1rem;
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+small,
+#hint {
+  font-size: 0.8rem;
+  color: #48637b;
+}
+small,
+aside div {
+  margin-left: auto;
+}
+main {
+  background: radial-gradient(#ccdae5 0.8px, transparent 1px) center / 20px 20px #f3f7fb;
+  border-block: 1px solid #dbe5ed;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+nav,
+aside div {
+  display: flex;
+  gap: 2px;
+  background: white;
+  border: 1px solid #dbe5ed;
+  box-shadow: 0 2px 5px #213b5510;
+  border-radius: 12px;
+  padding: 3px;
+}
+nav {
+  margin: 16px auto 0;
+}
+button {
+  font:
+    600 0.875rem system-ui,
+    sans-serif;
+  color: inherit;
+  background: white;
+  border: none;
+  border-radius: 9px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+button:hover {
+  background: #e6f2fa;
+}
+button[aria-pressed="true"] {
+  background: #125475;
+  color: white;
+}
+section {
+  position: relative;
+}
+canvas,
+img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+canvas {
+  touch-action: none;
+  cursor: grab;
+}
+canvas:active {
+  cursor: grabbing;
+}
+strong {
+  font:
+    600 0.95rem ui-monospace,
+    monospace;
+}
+@media (max-width: 540px) {
+  header,
+  footer,
+  aside {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  footer small {
+    margin-left: 0;
+    width: 100%;
+  }
+  small,
+  #hint {
+    font-size: 0.75rem;
+  }
+  h1 {
+    font-size: 0.9rem;
+  }
+  button {
+    padding-inline: 12px;
+  }
+}

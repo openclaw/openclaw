@@ -18,6 +18,7 @@ const {
   sendMessageSpy,
 } = await import("./bot.create-telegram-bot.test-harness.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
+const { prepareTelegramPreview3d } = await import("./preview-3d.js");
 const { runWithTelegramSpooledReplayUpdate, runWithTelegramUpdateProcessingFrame } =
   await import("./bot-processing-outcome.js");
 const makeConfig = () => makeTelegramConfig({ dmPolicy: "open", allowFrom: ["*"] });
@@ -132,4 +133,61 @@ it.each([
     "This action is no longer available.",
     undefined,
   );
+});
+
+it("edits only the authorized preview photo while its views are available", async () => {
+  const cfg = makeTelegramConfig({ dmPolicy: "allowlist", allowFrom: ["800"] });
+  getLoadConfigMock().mockReturnValue(cfg);
+  const bot = await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
+  const edit = vi.fn<typeof bot.api.editMessageMedia>().mockResolvedValue(true);
+  bot.api.editMessageMedia = edit;
+  const preview = await prepareTelegramPreview3d({
+    cfg,
+    accountId: "default",
+    chatId: "800",
+    preview: { portalId: "p4321", dimensions: "42 mm", views: ["side"] },
+    text: "Enclosure",
+    loadView: async () => ({ buffer: Buffer.from("side"), fileName: "side.png" }),
+  });
+  preview.remember(10);
+  const callbackHandler = getOnHandler("callback_query");
+  const reply_markup = { inline_keyboard: preview.buttons };
+  const press = (id: string, from: number, messageId: number, data = "oc3d~side") =>
+    callbackHandler(
+      createTelegramCallbackContext({
+        id,
+        data,
+        from: { id: from, first_name: "Member" },
+        message: {
+          message_id: messageId,
+          chat: { id: 800, type: "private" },
+          caption: preview.text,
+          reply_markup,
+        },
+      }),
+    );
+  await press("unauthorized", 9, 10);
+  await press("wrong-message", 800, 11);
+  await press("wrong-button", 800, 10, "oc3d~top");
+  expect(edit).not.toHaveBeenCalled();
+  await press("allowed", 800, 10);
+  expect(edit).toHaveBeenCalledExactlyOnceWith(
+    800,
+    10,
+    expect.objectContaining({ type: "photo", caption: preview.text }),
+    expect.objectContaining({ reply_markup }),
+  );
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig({ ...cfg.channels!.telegram, actions: { editMessage: false } }),
+  );
+  await press("revoked", 800, 10);
+  getLoadConfigMock().mockReturnValue(cfg);
+  vi.mocked(Date.now).mockReturnValue(1_700_001_000_000);
+  await press("expired", 800, 10);
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(sendMessageSpy).not.toHaveBeenCalled();
 });

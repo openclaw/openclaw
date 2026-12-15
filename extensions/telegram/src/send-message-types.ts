@@ -7,6 +7,7 @@ import type {
 import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import type { RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
+import type { TelegramPreview3d } from "./action-params.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import type { createTelegramPromptContextProjectionCursor } from "./prompt-context-projection.js";
 import type { TelegramApiOverride } from "./send-context.js";
@@ -18,6 +19,7 @@ export type TelegramSendOpts = {
   verbose?: boolean;
   mediaUrl?: string;
   mediaUrls?: readonly string[];
+  preview3d?: TelegramPreview3d;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;

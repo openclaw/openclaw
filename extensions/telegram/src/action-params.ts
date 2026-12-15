@@ -96,3 +96,34 @@ export function readTelegramSendMediaUrls(params: Record<string, unknown>) {
     ),
   ]);
 }
+
+export const TELEGRAM_PREVIEW_VIEWS = ["front", "side", "top"] as const;
+type TelegramPreviewView = (typeof TELEGRAM_PREVIEW_VIEWS)[number];
+
+export function readTelegramPreview3d(raw: unknown, mediaCount: number) {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const preview = asOptionalRecord(raw);
+  const portalId = typeof preview?.portalId === "string" ? preview.portalId.trim() : "";
+  const dimensions = typeof preview?.dimensions === "string" ? preview.dimensions.trim() : "";
+  const views = preview?.views === undefined ? [] : preview.views;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(portalId) || !dimensions || dimensions.length > 100) {
+    throw new Error("Telegram preview3d requires a Portal ID (not a URL) and short dimensions.");
+  }
+  if (
+    !Array.isArray(views) ||
+    !views.every((view: unknown): view is TelegramPreviewView =>
+      TELEGRAM_PREVIEW_VIEWS.some((name) => name === view),
+    ) ||
+    new Set(views).size !== views.length ||
+    mediaCount !== views.length + 1
+  ) {
+    throw new Error(
+      "Telegram preview3d requires one render, then one image per distinct front, side, or top view.",
+    );
+  }
+  return { portalId, dimensions, views };
+}
+
+export type TelegramPreview3d = NonNullable<ReturnType<typeof readTelegramPreview3d>>;

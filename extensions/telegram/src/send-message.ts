@@ -22,6 +22,7 @@ import {
   resolveTelegramOutboundMediaSenders,
 } from "./outbound-media.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
+import { MAX_TELEGRAM_PREVIEW_VIEW_BYTES, prepareTelegramPreview3d } from "./preview-3d.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { isTelegramEmptyContentError } from "./rich-plain-fallback.js";
@@ -130,7 +131,7 @@ export async function sendMessageTelegram(
         plan?.cursor.invalidate();
       }
     };
-    const mediaUrls = (opts.mediaUrls?.length ? opts.mediaUrls : [opts.mediaUrl ?? ""])
+    const attachments = (opts.mediaUrls?.length ? opts.mediaUrls : [opts.mediaUrl ?? ""])
       .map((url) => url.trim())
       .filter(Boolean);
     const mediaMaxBytes =
@@ -138,7 +139,49 @@ export async function sendMessageTelegram(
       (typeof account.config.mediaMaxMb === "number" ? account.config.mediaMaxMb : 100) *
         1024 *
         1024;
-    const replyMarkup = buildInlineKeyboard(opts.buttons);
+    const loadMedia = (mediaUrl: string, maxBytes = mediaMaxBytes) =>
+      loadWebMedia(
+        mediaUrl,
+        buildOutboundMediaLoadOptions({
+          maxBytes,
+          mediaAccess: opts.mediaAccess,
+          mediaLocalRoots: opts.mediaLocalRoots,
+          mediaReadFile: opts.mediaReadFile,
+          optimizeImages: opts.forceDocument ? false : undefined,
+        }),
+      );
+    const preview = opts.preview3d
+      ? await prepareTelegramPreview3d({
+          cfg,
+          accountId: account.accountId,
+          chatId,
+          thread: threadSpec,
+          preview: opts.preview3d,
+          text,
+          loadView: async (index) => {
+            const source = attachments[index];
+            if (!source) {
+              return undefined;
+            }
+            const limit = Math.min(mediaMaxBytes, MAX_TELEGRAM_PREVIEW_VIEW_BYTES);
+            const media = await loadMedia(source, limit).catch(() => undefined);
+            if (
+              !media ||
+              media.buffer.byteLength > limit ||
+              (media.contentType !== "image/png" && media.contentType !== "image/jpeg") ||
+              !(await shouldSendTelegramImageAsPhoto(media.buffer))
+            ) {
+              return undefined;
+            }
+            return {
+              buffer: media.buffer,
+              fileName: media.contentType === "image/png" ? "view.png" : "view.jpg",
+            };
+          },
+        })
+      : undefined;
+    const mediaUrls = preview ? attachments.slice(0, 1) : attachments;
+    const replyMarkup = buildInlineKeyboard(preview?.buttons ?? opts.buttons);
 
     const singleUseReplyTo =
       opts.replyToIdSource === "implicit" &&
@@ -267,19 +310,10 @@ export async function sendMessageTelegram(
     }
 
     const prepareMedia = async (mediaUrl: string, index: number) => {
-      const media = await loadWebMedia(
-        mediaUrl,
-        buildOutboundMediaLoadOptions({
-          maxBytes: mediaMaxBytes,
-          mediaAccess: opts.mediaAccess,
-          mediaLocalRoots: opts.mediaLocalRoots,
-          mediaReadFile: opts.mediaReadFile,
-          optimizeImages: opts.forceDocument ? false : undefined,
-        }),
-      );
+      const media = await loadMedia(mediaUrl);
       const mediaPlan = prepareTelegramOutboundMedia({
         media,
-        text: index === 0 ? text : "",
+        text: index === 0 ? (preview?.text ?? text) : "",
         textMode,
         tableMode,
         forceDocument: opts.forceDocument,
@@ -298,6 +332,11 @@ export async function sendMessageTelegram(
         asVoice: opts.asVoice,
         sendImageAsPhoto,
       });
+      if (preview && (mediaSender.label !== "photo" || mediaPlan.followUpText)) {
+        throw new Error(
+          "Telegram preview3d requires a photo and a caption of at most 1024 characters.",
+        );
+      }
       return { index, media, mediaPlan, mediaSender, documentSender };
     };
     type PreparedMedia = Awaited<ReturnType<typeof prepareMedia>>;
@@ -406,6 +445,7 @@ export async function sendMessageTelegram(
       await sender.acceptMany(
         mediaParts,
         async (part) => {
+          preview?.remember(part.messageId);
           const deliveredCaption = part.plainText || undefined;
           const resolvedChatId = String(part.result.chat?.id ?? chatId);
           const meta = {

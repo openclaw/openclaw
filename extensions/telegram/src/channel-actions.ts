@@ -4,6 +4,7 @@ import {
   optionalPositiveIntegerSchema,
   readStringParam,
   resolveReactionMessageId,
+  stringEnum,
 } from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelMessageActionAdapter,
@@ -22,7 +23,7 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import { readTelegramMessageEffectId } from "./action-params.js";
+import { readTelegramMessageEffectId, TELEGRAM_PREVIEW_VIEWS } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 
@@ -166,6 +167,24 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
           ),
           effect: Type.Optional(Type.String({ description: "Alias for effectId." })),
           quoteText: Type.Optional(Type.String({ description: "Telegram reply quote text." })),
+          preview3d: Type.Optional(
+            Type.Object(
+              {
+                portalId: Type.String({ minLength: 1, description: "Portal ID, never a URL." }),
+                dimensions: Type.String({ minLength: 1, maxLength: 100 }),
+                views: Type.Optional(
+                  Type.Array(stringEnum(TELEGRAM_PREVIEW_VIEWS), {
+                    maxItems: 3,
+                    uniqueItems: true,
+                  }),
+                ),
+              },
+              {
+                description:
+                  "Send a Telegram CAD preview. Attach the render first, then one PNG/JPEG per view in order. Include units in dimensions. Do not combine with presentation.",
+              },
+            ),
+          ),
           location: Type.Optional(
             Type.Object(
               {
@@ -213,6 +232,9 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);
+    if (ctx.params.preview3d !== undefined) {
+      return null;
+    }
     if (
       ctx.action !== "send" ||
       (!payload.presentation && !payload.location && payload.videoAsNote !== true)
