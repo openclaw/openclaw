@@ -1123,12 +1123,15 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
       ]),
     },
   ],
-  // npm 12.2.2 also satisfies the ip-address override; only minimatch remains bundled below it.
   [
     "12.2.2",
     {
       allowMissingBundleMarker: false,
-      exceptions: new Map([["node_modules/npm/node_modules/minimatch", "10.2.5"]]),
+      exceptions: new Map([
+        ["node_modules/npm/node_modules/minimatch", "10.2.5"],
+        ["node_modules/npm/node_modules/ip-address", "10.7.5"],
+        ["node_modules/npm/node_modules/tar", "7.5.22"],
+      ]),
     },
   ],
 ]);
