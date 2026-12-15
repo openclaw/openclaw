@@ -38,6 +38,7 @@ export type SpawnSubagentParams = {
   lightContext?: boolean;
   blind?: boolean;
   expectsCompletionMessage?: boolean;
+  runOwned?: true;
   completionTarget?: "parent";
   attachments?: Array<{
     name: string;

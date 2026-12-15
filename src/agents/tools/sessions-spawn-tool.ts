@@ -25,6 +25,7 @@ import {
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
+import { watchRunOwnedPauseQuestion } from "../subagents/registry/subagent-registry-run-pause.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
@@ -86,6 +87,8 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "replyTo",
   "reply_to",
 ] as const;
+const RUN_OWNED_SPAWN_ERROR =
+  'sessions_spawn: this run ends when it answers, so it can only start hidden runtime="subagent" children in mode="run" and collect their results before it ends. Thread, visible, session-mode, ACP, private-parent (completionTarget="parent"), cleanup="delete" and fire-and-forget (expectsCompletionMessage=false) children need a later turn: start this work from a Gateway session (openclaw agent without --local) or a cron job instead.';
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
@@ -101,11 +104,17 @@ function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
   context: "fork" | "isolated" | undefined,
   collector = false,
+  runOwned = false,
 ): void {
   const instance = getGatewayToolCallerIdentity()?.operationalRunInstance;
   const accepted = normalizeAcceptedSessionSpawnResult({ details: result });
   if (instance && accepted) {
-    mergeAcceptedSessionSpawnsForRun(instance, [collector ? { ...accepted, collector } : accepted]);
+    if (runOwned) {
+      watchRunOwnedPauseQuestion(accepted.runId);
+    }
+    mergeAcceptedSessionSpawnsForRun(instance, [
+      { ...accepted, ...(collector ? { collector } : {}), ...(runOwned ? { runOwned } : {}) },
+    ]);
   }
   const childSessionKey =
     typeof result.childSessionKey === "string" ? result.childSessionKey.trim() : "";
@@ -238,6 +247,19 @@ export function createSessionsSpawnTool(
         }
         if (params.groupId !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "groupId" requires collect=true.');
+        }
+        const runOwned = opts?.runHasNoLaterTurn === true;
+        if (
+          runOwned &&
+          (params.thread === true ||
+            (params.visible === true && params.task !== undefined) ||
+            params.mode === "session" ||
+            params.runtime === "acp" ||
+            params.completionTarget === "parent" ||
+            (params.cleanup === "delete" && !collect) ||
+            (params.expectsCompletionMessage === false && !collect))
+        ) {
+          return jsonResult({ status: "error", error: RUN_OWNED_SPAWN_ERROR });
         }
         if (
           collect &&
@@ -527,6 +549,7 @@ export function createSessionsSpawnTool(
             context,
             lightContext,
             ...(params.blind === true ? { blind: true } : {}),
+            ...(runOwned ? { runOwned } : {}),
             completionTarget,
             attachments,
             attachMountPath:
@@ -554,7 +577,7 @@ export function createSessionsSpawnTool(
           ),
         );
 
-        recordAcceptedSessionSpawn(result, result.context, collect);
+        recordAcceptedSessionSpawn(result, result.context, collect, runOwned && !collect);
         return spawnResult(result);
       }),
     ),

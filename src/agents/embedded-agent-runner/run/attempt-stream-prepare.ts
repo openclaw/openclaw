@@ -25,6 +25,7 @@ import type { QuestionInputAuthority as InputAuthority } from "../../harness/hos
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
+import { runHasNoLaterTurn } from "../../run-owned-children.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   createAgentRunRestartAbortError,
@@ -314,8 +315,9 @@ function prepareStream(
       : undefined;
   const runJobScopeKey = attempt.sessionKey?.trim() || attempt.sessionId;
   let acknowledgeSentJob: (() => void) | undefined;
+  const noLaterTurn = runHasNoLaterTurn(attempt);
   const onBeforeTerminalDelivery: BeforeTerminalDelivery =
-    finalizeBeforeTerminalDelivery || attempt.oneShotCliRun
+    finalizeBeforeTerminalDelivery || noLaterTurn
       ? async (event) => {
           if (!event.isError && !isRunStopped()) {
             acknowledgeSentJob?.();
@@ -325,7 +327,7 @@ function prepareStream(
           if (
             outcome ||
             pluginForcedFinalize ||
-            !attempt.oneShotCliRun ||
+            !noLaterTurn ||
             event.willRetry ||
             event.isError ||
             (event.lastAssistant?.role === "assistant" &&
@@ -350,7 +352,13 @@ function prepareStream(
               sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
               runId: attempt.runId,
             },
+            run: attempt.admittedRunContext?.operationalRunInstance,
             send: (message) => activeSession.sendCustomMessage(message, { deliverAs: "followUp" }),
+            markTainted: () =>
+              attempt.onToolOutcome?.({
+                toolName: "sessions_spawn",
+                resultContentSource: "network",
+              }),
           });
           return acknowledgeSentJob ? { continueCurrentTurn: true } : undefined;
         }

@@ -497,6 +497,7 @@ export function* assembleOpenClawCodingTools(
               node: options?.exec?.node ?? execConfig.node,
             },
             approvalReviewerDeviceIds: reviewerDeviceId ? [reviewerDeviceId] : undefined,
+            runWaitsForJobs: options?.runWaitsForJobs,
             gatewayCallerAccountId: gatewayCaller.accountId,
             gatewayCallerChannel: gatewayCaller.channel,
             gatewayCallerLocal: gatewayCaller.local,

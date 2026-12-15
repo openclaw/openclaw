@@ -10,7 +10,12 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../internal-runtime-context.js";
 
-export type SubagentCompletionMode = "collector" | "quiet" | "thread-direct" | "announce";
+export type SubagentCompletionMode =
+  | "collector"
+  | "quiet"
+  | "thread-direct"
+  | "announce"
+  | "run-owned";
 
 const COMPLETION_NOTES = {
   collector:
@@ -19,6 +24,8 @@ const COMPLETION_NOTES = {
   "thread-direct":
     "The final reply is delivered directly to the bound thread, without a separate parent completion notification.",
   announce: "The final reply returns to the requester as a completion event.",
+  "run-owned":
+    "The final reply returns to the requester's run, which waits for it and cannot message you back. Finish with your result; if you need a decision, state the question in your final reply.",
 } satisfies Record<SubagentCompletionMode, string>;
 
 const COLLECTOR_RECEIPT_NOTE =
@@ -173,11 +180,13 @@ export function buildSubagentSpawnEnvelope(params: {
           params.completionMode === "collector" && params.soleCollectorChild
             ? "This is the only collector child in its group so far; unless more parallel children follow, an ordinary spawn (omit collect) is simpler and can be steered."
             : undefined,
-          params.completionTarget === "parent"
-            ? "Continue independent work; completion will trigger a private requester turn. Never busy-poll."
-            : params.completionMode === "announce"
-              ? "Continue any independent work. Wait for completion events for ALL required children before your final answer; never busy-poll. A late completion still requires review and any unfinished work; avoid repeating already delivered updates."
-              : undefined,
+          params.completionMode === "run-owned"
+            ? "This run collects the result before it ends; continue independent work."
+            : params.completionTarget === "parent"
+              ? "Continue independent work; completion will trigger a private requester turn. Never busy-poll."
+              : params.completionMode === "announce"
+                ? "Continue any independent work. Wait for completion events for ALL required children before your final answer; never busy-poll. A late completion still requires review and any unfinished work; avoid repeating already delivered updates."
+                : undefined,
           persistentNote,
         ]
           .filter(Boolean)

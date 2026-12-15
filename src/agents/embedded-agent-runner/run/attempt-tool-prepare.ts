@@ -42,6 +42,7 @@ import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
+import { runHasNoLaterTurn } from "../../run-owned-children.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
 import {
@@ -446,7 +447,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
         oneShotCliRun: attempt.oneShotCliRun,
-        ...(attempt.oneShotCliRun ? { runWaitsForJobs: true as const } : {}),
+        ...(runHasNoLaterTurn(attempt) ? { runWaitsForJobs: true as const } : {}),
         toolSearchCatalogRef,
         codeModeSkills,
         installedSkills: params.installedSkills,

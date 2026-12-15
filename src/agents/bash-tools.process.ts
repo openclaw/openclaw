@@ -242,17 +242,15 @@ export function collectFinishedProcess(
   };
 }
 
-export async function awaitRunJob(
+const exitedRunJobs = (scopeKey: string) =>
+  listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
+
+export async function waitForRunJobs(
   scopeKey: string,
-  params: {
-    signal?: AbortSignal;
-    watchdogAttempt?: SessionControllerWatchdogAttempt;
-    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
-  } = {},
+  params: { signal?: AbortSignal; watchdogAttempt?: SessionControllerWatchdogAttempt },
+  all: boolean,
 ) {
   const { signal } = params;
-  const exited = () =>
-    listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
   if (!signal?.aborted) {
     const wait = params.watchdogAttempt?.beginWait({
       kind: "runtime_owned",
@@ -266,15 +264,27 @@ export async function awaitRunJob(
       const running = listRunJobs(scopeKey).filter(
         (session) => !session.exited || session.finalizing,
       );
-      if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
-        await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
+      if ((all || exitedRunJobs(scopeKey).length === 0) && running.length > 0 && !signal?.aborted) {
+        const exits = running.map(waitForExecSession);
+        await Promise.race([aborted.promise, all ? Promise.all(exits) : Promise.race(exits)]);
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
       wait?.close();
     }
   }
-  const [session] = signal?.aborted ? [] : exited();
+  return signal?.aborted ? [] : exitedRunJobs(scopeKey);
+}
+
+export async function awaitRunJob(
+  scopeKey: string,
+  params: {
+    signal?: AbortSignal;
+    watchdogAttempt?: SessionControllerWatchdogAttempt;
+    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
+  } = {},
+) {
+  const [session] = await waitForRunJobs(scopeKey, params, false);
   if (!session) {
     return undefined;
   }

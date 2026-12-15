@@ -54,6 +54,24 @@ type SubagentYieldClaim =
   | "pending-work"
   | { messageWaitRegistered: boolean };
 
+const runOwnedPauseQuestions = new Map<string, string | undefined>();
+
+export function watchRunOwnedPauseQuestion(runId: string): void {
+  if (!runOwnedPauseQuestions.has(runId)) {
+    runOwnedPauseQuestions.set(runId, undefined);
+  }
+}
+
+export function readRunOwnedPauseQuestion(runId: string): string | undefined {
+  return runOwnedPauseQuestions.get(runId);
+}
+
+export function releaseRunOwnedPauseQuestions(runIds: readonly string[]): void {
+  for (const runId of runIds) {
+    runOwnedPauseQuestions.delete(runId);
+  }
+}
+
 export async function claimSubagentYieldInRuns(params: {
   runId: string;
   sessionKey: string;
@@ -115,6 +133,11 @@ export async function claimSubagentYieldInRuns(params: {
         throw new Error("Subagent yield lost its current native task");
       }
       const messageWaitRegistered = entry.expectsCompletionMessage === true;
+      const question = params.acknowledgment?.trim();
+      const taskRunId = entry.taskRunId ?? entry.runId;
+      if (!messageWaitRegistered && question && runOwnedPauseQuestions.has(taskRunId)) {
+        runOwnedPauseQuestions.set(taskRunId, truncateUtf16Safe(question, 12_000));
+      }
       if (entry.waitForMessage) {
         return { value: { messageWaitRegistered } };
       }

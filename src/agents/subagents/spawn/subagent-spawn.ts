@@ -310,11 +310,13 @@ export async function spawnSubagentDirect(
     }
     const completionMode = params.collect
       ? "collector"
-      : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
-        ? "thread-direct"
-        : expectsCompletionMessage
-          ? "announce"
-          : "quiet";
+      : params.runOwned
+        ? "run-owned"
+        : requestThreadBinding && spawnMode === "session" && hasBoundThreadDeliveryOrigin
+          ? "thread-direct"
+          : expectsCompletionMessage
+            ? "announce"
+            : "quiet";
     const envelope = buildSubagentSpawnEnvelope({
       completionMode,
       completionTarget: params.completionTarget,

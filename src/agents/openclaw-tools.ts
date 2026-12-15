@@ -51,6 +51,7 @@ import {
 import {
   createRequesterAcknowledgmentGate,
   createRequesterYieldCallback,
+  createRunOwnedYieldClaim,
 } from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
@@ -479,7 +480,14 @@ function* createOpenClawToolsSteps(
     requesterAgentIdOverride: sessionAgentId,
     requesterRunId: options?.runId,
     workspaceDir: spawnWorkspaceDir,
+    runHasNoLaterTurn: options?.runWaitsForJobs === true,
   };
+  const requesterYield = createRequesterYieldCallback({
+    ...options,
+    requesterSessionKey,
+    requesterAgentId: sessionAgentId,
+    requesterTurnRunId: options?.runId,
+  });
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       modelContextWindowTokens: options?.modelContextWindowTokens,
@@ -689,12 +697,14 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
-      claimYield: createRequesterYieldCallback({
-        ...options,
-        requesterSessionKey,
-        requesterAgentId: sessionAgentId,
-        requesterTurnRunId: options?.runId,
-      }),
+      claimYield: options?.runWaitsForJobs
+        ? createRunOwnedYieldClaim({
+            ...options,
+            agentSessionKey: requesterSessionKey,
+            agentId: sessionAgentId,
+            fallback: requesterYield,
+          })
+        : requesterYield,
       claimAcknowledgmentGate: createRequesterAcknowledgmentGate({
         ...options,
         requesterSessionKey,

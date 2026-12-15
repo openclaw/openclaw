@@ -11,6 +11,7 @@ export type AcceptedSessionSpawn = {
   label?: string;
   expectsCompletionMessage?: boolean;
   collector?: true;
+  runOwned?: true;
 };
 
 const acceptedSpawnsByRun = resolveGlobalSingleton(
@@ -62,6 +63,20 @@ export function retireAcceptedSessionSpawnCollectionForRun(
   }
 }
 
+export function retireRunOwnedSessionSpawnsForRun(
+  instance: OperationalRunInstanceRef,
+  runIds: readonly string[],
+): void {
+  const receipts = acceptedSpawnsByRun.get(instance);
+  for (const runId of runIds) {
+    const accepted = receipts?.get(runId);
+    if (receipts && accepted?.runOwned) {
+      const { runOwned: _collected, ...settled } = accepted;
+      receipts.set(runId, settled);
+    }
+  }
+}
+
 export function normalizeAcceptedSessionSpawnResult(result: unknown): AcceptedSessionSpawn | null {
   const details = asOptionalRecord(asOptionalRecord(result)?.details);
   if (!details || details.status !== "accepted") {
@@ -100,7 +115,10 @@ export function hasCompletionMessageSessionSpawn(
 export function hasOwedSessionSpawn(acceptedSessionSpawns?: readonly AcceptedSessionSpawn[]) {
   return (
     acceptedSessionSpawns?.some(
-      (spawn) => spawn.expectsCompletionMessage === true || spawn.collector === true,
+      (spawn) =>
+        spawn.expectsCompletionMessage === true ||
+        spawn.collector === true ||
+        spawn.runOwned === true,
     ) === true
   );
 }

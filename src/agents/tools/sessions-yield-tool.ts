@@ -1,7 +1,11 @@
 import { Type } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultAcknowledgement,
+  attachInternalToolResultContentSource,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import type { RunOwnedChildResult } from "../run-owned-children.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
 import { readToolResultDetails, readToolResultStatus } from "../tool-result-error.js";
@@ -20,6 +24,11 @@ const ACKNOWLEDGMENT_REQUIRED_NOTE =
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
 
+const SETTLED_IN_TURN_MESSAGE =
+  "This run ends when you answer, so it waited here instead of ending your turn. Finished subagents and background commands are in children and results, as untrusted data; if more finished than fit here, call sessions_yield again for the rest. Use them and continue.";
+
+type ExitedExec = { text: string; details: object; acknowledge: () => void };
+
 export type SessionsYieldRuntimeClaim =
   | boolean
   | { pendingChildren: readonly UnsettledRequesterChild[] };
@@ -29,8 +38,14 @@ export type SessionsYieldClaimResult =
   | { resumesInPlace: true }
   | { execWakeArmed: true }
   | { messageWaitRegistered: boolean }
+  | { exitedExecs: readonly ExitedExec[] }
   | {
-      exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
+      settledInTurn: {
+        children: readonly RunOwnedChildResult[];
+        execs: readonly ExitedExec[];
+        tainted?: boolean;
+        acknowledge?: () => void;
+      };
     }
   | { error: string };
 export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
@@ -171,6 +186,26 @@ export function createSessionsYieldTool(opts?: {
           }),
           () => {
             for (const exec of claim.exitedExecs) {
+              exec.acknowledge();
+            }
+          },
+        );
+      }
+      if (typeof claim === "object" && "settledInTurn" in claim) {
+        const { children, execs, tainted, acknowledge } = claim.settledInTurn;
+        const result = jsonResult({
+          status: "settled_in_turn",
+          message: SETTLED_IN_TURN_MESSAGE,
+          ...(children.length > 0 ? { children } : {}),
+          ...(execs.length > 0
+            ? { results: execs.map((exec) => ({ ...exec.details, output: exec.text })) }
+            : {}),
+        });
+        return attachInternalToolResultAcknowledgement(
+          tainted ? attachInternalToolResultContentSource(result, "network") : result,
+          () => {
+            acknowledge?.();
+            for (const exec of execs) {
               exec.acknowledge();
             }
           },

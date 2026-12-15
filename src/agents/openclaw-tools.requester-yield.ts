@@ -7,10 +7,25 @@ import {
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
+import {
+  listFinishedSessions,
+  listRunningSessions,
+  releaseRunJob,
+} from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
+import {
+  isRunOwnedResultHandedOff,
+  joinRunOwnedChildren,
+  type RunOwnedChildResult,
+} from "./run-owned-children.js";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveToolResultBudget,
+  toolResultFitsBudget,
+} from "./tool-result-limits.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -49,9 +64,120 @@ export function createRequesterAcknowledgmentGate(params: {
     claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
 }
 
+const YIELD_RESULT_RESERVE = " ".repeat(800);
+const TRUNCATED = "[earlier output omitted to fit]\n";
+type ExitedExec = { text: string; details: object; acknowledge: () => void };
+
 type YieldCompletionClaim = (
   intent?: SessionsYieldIntent,
 ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
+
+export function createRunOwnedYieldClaim(params?: {
+  agentSessionKey?: string;
+  agentId?: string;
+  processScopeKey?: string;
+  abortSignal?: AbortSignal;
+  modelContextWindowTokens?: number;
+  fallback?: YieldCompletionClaim;
+}): YieldCompletionClaim {
+  return async (intent) => {
+    const { operationalRunInstance: run, watchdogAttempt } = getGatewayToolCallerIdentity() ?? {};
+    const { collectFinishedProcess, waitForRunJobs } = await import("./bash-tools.process.js");
+    const wait = { signal: params?.abortSignal, watchdogAttempt };
+    const scopeKey = resolveProcessToolScopeKey({
+      scopeKey: params?.processScopeKey,
+      sessionKey: params?.agentSessionKey,
+      agentId: params?.agentId,
+    });
+    const [joined, jobs] = await Promise.all([
+      joinRunOwnedChildren({ run, ...wait }),
+      scopeKey ? waitForRunJobs(scopeKey, wait, true) : [],
+    ]);
+    const reader = { agentId: params?.agentId, sessionKey: params?.agentSessionKey };
+    const fresh = joined && {
+      ...joined,
+      children: joined.children.filter((child) => !isRunOwnedResultHandedOff(child.runId)),
+    };
+    const execs = jobs.flatMap((session) => {
+      if (isRunOwnedResultHandedOff(`job:${session.id}`)) {
+        return [];
+      }
+      const { text, details, acknowledge } = collectFinishedProcess(session, reader);
+      return [
+        {
+          text,
+          details,
+          acknowledge: () => {
+            acknowledge();
+            releaseRunJob(session);
+          },
+        },
+      ];
+    });
+    const budget = resolveToolResultBudget(params?.modelContextWindowTokens) ?? {
+      maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+      maxContextChars: Number.POSITIVE_INFINITY,
+    };
+    const fitsWith = (children: readonly RunOwnedChildResult[], batch: readonly ExitedExec[]) =>
+      toolResultFitsBudget(
+        YIELD_RESULT_RESERVE +
+          JSON.stringify({
+            children,
+            results: batch.map((exec) => ({ ...exec.details, output: exec.text })),
+          }),
+        budget,
+      );
+    const shrink = (text: string, fits: (text: string) => boolean) => {
+      let kept = text;
+      while (kept.length > 200 && !fits(`${TRUNCATED}${kept}`)) {
+        kept = kept.slice(Math.ceil(kept.length / 2));
+      }
+      return kept === text ? text : `${TRUNCATED}${kept}`;
+    };
+    const delivered: RunOwnedChildResult[] = [];
+    const children: RunOwnedChildResult[] = [];
+    const batch: ExitedExec[] = [];
+    let full = false;
+    for (const child of fresh?.children ?? []) {
+      if (!fitsWith([...children, child], batch)) {
+        full = children.length > 0;
+        if (full) {
+          break;
+        }
+        const result = shrink(child.result, (text) => fitsWith([{ ...child, result: text }], []));
+        children.push({ ...child, result });
+        delivered.push(child);
+        full = true;
+        break;
+      }
+      children.push(child);
+      delivered.push(child);
+    }
+    for (const exec of full ? [] : execs) {
+      if (!fitsWith(children, [...batch, exec])) {
+        if (children.length > 0 || batch.length > 0) {
+          break;
+        }
+        batch.push({
+          ...exec,
+          text: shrink(exec.text, (text) => fitsWith([], [{ ...exec, text }])),
+        });
+        break;
+      }
+      batch.push(exec);
+    }
+    return children.length > 0 || batch.length > 0
+      ? {
+          settledInTurn: {
+            children,
+            tainted: fresh?.taints(delivered) ?? false,
+            acknowledge: () => joined?.acknowledge(delivered),
+            execs: batch,
+          },
+        }
+      : ((await params?.fallback?.(intent)) ?? false);
+  };
+}
 
 export function createRequesterYieldCallback(params: {
   requesterSessionKey?: string;

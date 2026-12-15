@@ -50,6 +50,7 @@ export type OpenClawSharedToolsOptions = {
   runSessionKey?: string;
   sessionId?: string;
   oneShotCliRun?: boolean;
+  runWaitsForJobs?: true;
   runId?: string;
   computerTransport?: import("./tools/computer-tool.js").ComputerToolTransport | null;
   cwd?: string;

@@ -15,6 +15,7 @@ import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import { cancelRunOwnedChildren, runHasNoLaterTurn } from "../run-owned-children.js";
 import {
   persistedUserTurnKey,
   turnHoldsToolFailureInstruction,
@@ -106,7 +107,18 @@ export async function runPreparedEmbeddedLoop(
     { config: params.config },
   );
   await using _ = {
-    [Symbol.asyncDispose]: () => preparedRuntime.releaseTransport(),
+    [Symbol.asyncDispose]: async () => {
+      try {
+        if (runHasNoLaterTurn(params)) {
+          await cancelRunOwnedChildren(
+            preparedRuntime.admittedRunContext.operationalRunInstance,
+            params.config,
+          );
+        }
+      } finally {
+        await preparedRuntime.releaseTransport();
+      }
+    },
   };
   const abortSignal = input.laneController.abortSignal;
   params = { ...params, admittedRunContext: preparedRuntime.admittedRunContext, abortSignal };

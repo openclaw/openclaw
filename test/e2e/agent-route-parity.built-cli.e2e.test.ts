@@ -249,7 +249,7 @@ async function runYieldedTurnOnBothRoutes(resumed: "answer" | "error") {
 }
 
 it(
-  "prints the resumed turn's answer in --json on both routes after a yield",
+  "prints the answer after a yield: in the same --local run, and as the Gateway follow-up",
   { timeout: 300_000 },
   async () => {
     const { local, gateway } = await runYieldedTurnOnBothRoutes("answer");
@@ -257,10 +257,11 @@ it(
     expect(gateway.code, gateway.stdout + gateway.stderr).toBe(0);
     const localOutput = JSON.parse(local.stdout);
     const gatewayOutput = JSON.parse(gateway.stdout);
-    expect(localOutput.meta?.yielded).toBe(true);
+    expect(localOutput.meta?.yielded).not.toBe(true);
+    expect(localOutput.payloads).toMatchObject([{ text: "ROUTE_YIELD_FINAL" }]);
+    expect(localOutput).not.toHaveProperty("followUpPayloads");
     expect(gatewayOutput.result?.meta?.yielded).toBe(true);
-    expect(localOutput.followUpPayloads).toMatchObject([{ text: "ROUTE_YIELD_FINAL" }]);
-    expect(gatewayOutput.followUpPayloads).toEqual(localOutput.followUpPayloads);
+    expect(gatewayOutput.followUpPayloads).toMatchObject([{ text: "ROUTE_YIELD_FINAL" }]);
   },
 );
 
