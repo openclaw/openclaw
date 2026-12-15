@@ -114,6 +114,8 @@ async function digestSyncedSkillTree(
 ): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
+  let remainingBytes = 8n * 1024n * 1024n;
+  let remainingEntries = 1024;
   const visit = async (file: string, relative: string): Promise<void> => {
     if (!shouldSyncSkillPath(file)) {
       return;
@@ -122,12 +124,24 @@ async function digestSyncedSkillTree(
     stamp.update(`${stat.dev}\0${stat.ino}\0${stat.ctimeNs}\0`);
     if (stat.isDirectory()) {
       hash.update(`directory\0${relative}\0${stat.mode}\0`);
-      for (const name of (await fs.readdir(file)).toSorted()) {
+      const names: string[] = [];
+      for await (const entry of await fs.opendir(file)) {
+        if (remainingEntries === 0) {
+          throw new Error("Skill fingerprint entry limit exceeded");
+        }
+        remainingEntries--;
+        names.push(entry.name);
+      }
+      for (const name of names.toSorted()) {
         await visit(path.join(file, name), `${relative}/${name}`);
       }
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
+      if (stat.size > remainingBytes) {
+        throw new Error("Skill fingerprint byte limit exceeded");
+      }
+      remainingBytes -= stat.size;
       const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }

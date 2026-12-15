@@ -586,6 +586,20 @@ it.each([false, true])(
   },
 );
 
+it("invalidates resources on repeated scans of an over-budget skill without changing the catalog", async () => {
+  await write("Guide");
+  const file = path.join(workspace, "skills", "guide", "generated.jsonl");
+  await fs.writeFile(file, "");
+  await fs.truncate(file, 8 * 1024 * 1024 + 1);
+  expect(await descriptions()).toEqual(["Guide"]);
+  const version = getSkillsSnapshotVersion(workspace);
+  const resources = getSkillsResourceVersion(workspace);
+  await completePassiveScan();
+  expect(await descriptions()).toEqual(["Guide"]);
+  expect(getSkillsSnapshotVersion(workspace)).toBe(version);
+  expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(resources);
+});
+
 it("refreshes supporting resources without publishing an unchanged catalog", async () => {
   await write("Stable catalog");
   await descriptions();

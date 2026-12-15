@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256File } from "@openclaw/fs-safe/durability";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -35,6 +36,7 @@ import {
 import { captureSkillsSourcePlanInput } from "./discovery-worker-input.js";
 import { closeSkillsWatchers, refreshSkillsDiscovery } from "./refresh.js";
 
+vi.mock("@openclaw/fs-safe/durability", { spy: true });
 const worker = vi.hoisted(() =>
   vi.fn<(input: unknown) => SkillsDiscoveryOutput | Promise<SkillsDiscoveryOutput>>(),
 );
@@ -96,6 +98,33 @@ const temporary = useAutoCleanupTempDirTracker((cleanup) =>
     pinConfigDir();
     cleanup();
   }),
+);
+
+it.each([{ sizes: [8 * 1024 * 1024 + 1] }, { sizes: [5 * 1024 * 1024, 5 * 1024 * 1024] }])(
+  "publishes the skill without hashing past the tree budget ($sizes)",
+  async ({ sizes }) => {
+    const root = temporary.make("skills-digest-");
+    const dir = path.join(root, "skills");
+    await write(dir, "guide", "Guide");
+    const nested = path.join(dir, "guide", "data");
+    await fs.mkdir(nested);
+    const files = sizes.map((_, i) => path.join(nested, `${i}.jsonl`));
+    for (const [i, file] of files.entries()) {
+      await fs.writeFile(file, "");
+      await fs.truncate(file, sizes[i]!);
+    }
+    const hashed = vi.mocked(sha256File).mockClear();
+    const [result] = await scan([
+      selected(root, [{ dir, source: "openclaw-workspace", tier: "workspace" }]),
+    ]);
+    expect(result!.sources.entries.map(facts)).toEqual([["guide", "Guide"]]);
+    expect(hashed.mock.calls.map(([file]) => file)).toEqual([
+      path.join(dir, "guide", "SKILL.md"),
+      ...files.slice(0, -1),
+    ]);
+    expect(result!.syncedContentDigest).toBeUndefined();
+    expect(result!.syncedContentStamp).toBeUndefined();
+  },
 );
 
 it("refreshes every agent from admitted metadata without inventory fallback in a private scope", async () => {
