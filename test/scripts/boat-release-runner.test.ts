@@ -261,10 +261,18 @@ linuxRunnerTest.each(["expired", "different-head", "different-job-head", "differ
   (mode) => {
     const f = recoveryFixture();
     const artifact = expectDefined(f.history.artifacts[0], "VM receipt");
-    if (mode === "expired") artifact.expired = true;
-    if (mode === "different-head") artifact.workflow_run.head_sha = "e".repeat(40);
-    if (mode === "different-job-head") f.job.head_sha = "e".repeat(40);
-    if (mode === "different-lease") artifact.receipt.leaseID = "cbx_other";
+    if (mode === "expired") {
+      artifact.expired = true;
+    }
+    if (mode === "different-head") {
+      artifact.workflow_run.head_sha = "e".repeat(40);
+    }
+    if (mode === "different-job-head") {
+      f.job.head_sha = "e".repeat(40);
+    }
+    if (mode === "different-lease") {
+      artifact.receipt.leaseID = "cbx_other";
+    }
     expect(f.recover().status).not.toBe(0);
     expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
   },
