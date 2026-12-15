@@ -1,0 +1,187 @@
+name: Boat retry recovery proof
+on:
+  push:
+    branches: [ci/boat-runner-retry-recovery-20261216]
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+jobs:
+  checks:
+    name: Focused regression and static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OPENCLAW_VITEST_RUNTIME: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+      - name: Prove the baseline fails and the implementation passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          cp scripts/boat-release-runner.mjs "$scratch/fixed.mjs"
+          restore() {
+            cp "$scratch/fixed.mjs" scripts/boat-release-runner.mjs
+            rm -rf "$scratch"
+          }
+          trap restore EXIT
+          gh api 'repos/openclaw/openclaw/contents/scripts/boat-release-runner.mjs?ref=119d5a4b934012dcc870a93120961435c7a025f9' --jq .content | base64 --decode > "$scratch/base.mjs"
+          test "$(git hash-object "$scratch/base.mjs")" = a53cbbff0fb54d8799b38c5401c363ad18e34191
+          cp "$scratch/base.mjs" scripts/boat-release-runner.mjs
+          set +e
+          FORCE_COLOR=0 node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts --maxWorkers=1 -t 'does not query earlier allocations on a first attempt' > "$scratch/baseline.log" 2>&1
+          baseline_status=$?
+          set -e
+          cat "$scratch/baseline.log"
+          test "$baseline_status" != 0
+          grep -Eq 'expected 1 to be [\+]?0' "$scratch/baseline.log"
+          restore
+          trap - EXIT
+          echo RECOVERY_BASELINE_CONFIRMED
+          node scripts/run-vitest.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts --maxWorkers=1
+          echo RECOVERY_TESTS_PASSED
+      - name: Check formatting, lint, workflows, types, and docs
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec oxfmt --check scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts .github/actions/boat-release-runner/action.yml .github/workflows/full-release-validation-nightly.yml docs/ci/runners.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/boat-release-runner.mjs test/scripts/boat-release-runner.test.ts test/scripts/boat-release-runner-action.test.ts test/scripts/full-release-validation-nightly.test.ts
+          env -u GH_TOKEN -u GITHUB_TOKEN pnpm check:workflows
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental --pretty false
+          node scripts/docs-list.js >/dev/null
+          git diff --check
+          echo RECOVERY_CHECKS_PASSED
+  prior_nightly:
+    name: Provision Boat nightly runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision nightly runner
+        uses: ./.github/actions/boat-recovery-proof
+        with:
+          role: nightly
+  missing_vm:
+    name: Provision Boat decision watcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision Boat watcher
+        uses: ./.github/actions/boat-recovery-proof
+        with:
+          role: decision
+          emit-vm: "false"
+  skipped_allocation:
+    name: Provision Boat drain watcher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision Boat watcher
+        if: false
+        uses: ./.github/actions/boat-recovery-proof
+        with:
+          role: drain
+  recovery:
+    name: Verify original-attempt recovery
+    needs: [prior_nightly, missing_vm, skipped_allocation]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: Install synthetic resource adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/recovery-bin"
+          cat > "$RUNNER_TEMP/recovery-bin/crabbox" <<'NODE'
+          #!/usr/bin/env node
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { createHash } = require("node:crypto");
+          const args = process.argv.slice(2);
+          const root = process.env.RUNNER_TEMP;
+          const hash = createHash("sha256").update([
+            process.env.GITHUB_REPOSITORY, process.env.GITHUB_WORKFLOW_REF,
+            process.env.GITHUB_RUN_ID, "1", "nightly",
+          ].join("\n")).digest("hex");
+          fs.appendFileSync(path.join(root, "recovery-calls.jsonl"), JSON.stringify(args) + "\n");
+          if (args[0] === "actions" && args[1] === "unregister") {
+            const receipt = JSON.parse(fs.readFileSync(args[args.indexOf("--receipt") + 1], "utf8"));
+            if (receipt.leaseID !== `cbx_${hash.slice(0, 12)}` || receipt.name !== `release-nightly-${hash.slice(0, 20)}` || receipt.runnerID !== 941) process.exit(4);
+            process.exit(0);
+          }
+          if (args.includes("login")) {
+            if (fs.readFileSync(0, "utf8") !== "fixture-key") process.exit(5);
+            process.exit(0);
+          }
+          if (args.includes("info")) {
+            if (args.at(-1) !== "bx_recoveryproof") process.exit(6);
+            if (fs.existsSync(path.join(root, "recovery-deleted"))) {
+              console.log(JSON.stringify({ event: "error", code: "not_found", status: 404 }));
+              process.exit(1);
+            }
+            console.log(JSON.stringify({ sandbox: { id: "bx_recoveryproof", createdAt: "2026-12-15T00:00:00Z" } }));
+            process.exit(0);
+          }
+          if (args.includes("delete")) {
+            if (args[args.indexOf("delete") + 1] !== "bx_recoveryproof") process.exit(7);
+            fs.writeFileSync(path.join(root, "recovery-deleted"), "true");
+            console.log(JSON.stringify({ operation: { id: "bdop_" + "a".repeat(32), kind: "sandbox", targetId: "bx_recoveryproof", status: "completed", completedAt: new Date().toISOString() } }));
+            process.exit(0);
+          }
+          process.exit(8);
+          NODE
+          chmod +x "$RUNNER_TEMP/recovery-bin/crabbox"
+          cp "$RUNNER_TEMP/recovery-bin/crabbox" "$RUNNER_TEMP/recovery-bin/boat"
+          echo "$RUNNER_TEMP/recovery-bin" >> "$GITHUB_PATH"
+      - name: Exercise real artifact download and recovery decisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOAT_WORKFLOW_TOKEN: ${{ github.token }}
+          BOAT_API_KEY: fixture-key
+          BOAT_ORG: fixture-org
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover nightly
+          GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover nightly
+          before="$(wc -l < "$RUNNER_TEMP/recovery-calls.jsonl")"
+          if GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover decision > "$RUNNER_TEMP/missing-vm.log" 2>&1; then
+            echo "Missing VM receipt unexpectedly admitted recovery" >&2
+            exit 1
+          fi
+          grep -F 'Original Boat VM receipt is missing' "$RUNNER_TEMP/missing-vm.log"
+          GITHUB_RUN_ATTEMPT=2 node scripts/boat-release-runner.mjs recover drain
+          test "$(wc -l < "$RUNNER_TEMP/recovery-calls.jsonl")" = "$before"
+          node <<'NODE'
+          const fs = require("node:fs");
+          const calls = fs.readFileSync(`${process.env.RUNNER_TEMP}/recovery-calls.jsonl`, "utf8").trim().split("\n").map(JSON.parse);
+          if (calls.filter(args => args.includes("delete")).length !== 1 || calls.filter(args => args[1] === "unregister").length !== 2) throw new Error("Unexpected cleanup calls");
+          console.log("RECOVERY_REAL_ARTIFACT_PROOF_PASSED: original identity, idempotent cleanup, missing-VM refusal, skipped allocation.");
+          NODE
