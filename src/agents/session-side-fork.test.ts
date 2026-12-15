@@ -6,6 +6,30 @@ const inProgressPrompt = "Run the migration and report the row count.";
 
 const activePrompt = vi.hoisted(() => vi.fn<(key: string) => string | undefined>());
 const forkLatestTurn = vi.hoisted(() => vi.fn());
+const cliExecutionProvider = vi.hoisted(() =>
+  vi.fn<(params: { authProfileId?: string }) => string | undefined>(() => undefined),
+);
+const cliBackends = vi.hoisted(() =>
+  vi.fn<() => { id: string; subscriptionAuthDispatch?: boolean }[]>(() => []),
+);
+const sessionAuthSelection = vi.hoisted(() =>
+  vi.fn<() => Promise<{ profileId: string; source: "auto" | "user" } | undefined>>(
+    async () => undefined,
+  ),
+);
+
+vi.mock("./model-runtime-aliases.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-runtime-aliases.js")>()),
+  resolveCliRuntimeExecutionProvider: cliExecutionProvider,
+}));
+vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/cli-backends.runtime.js")>()),
+  resolveRuntimeCliBackends: cliBackends,
+}));
+vi.mock("./auth-profiles/session-override.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/session-override.js")>()),
+  resolveSessionAuthSelection: sessionAuthSelection,
+}));
 
 vi.mock("./embedded-agent-runner/runs.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./embedded-agent-runner/runs.js")>()),
@@ -109,6 +133,30 @@ describe("runSessionSideFork", () => {
       message: "The side question produced no answer. Try asking again.",
     });
   });
+  it("decides CLI eligibility with the session's selected auth profile", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+    cliBackends.mockReturnValue([{ id: "fixture-cli" }]);
+    cliExecutionProvider.mockImplementation(({ authProfileId }) =>
+      authProfileId === "fixture:direct" ? undefined : "fixture-cli",
+    );
+    try {
+      sessionAuthSelection.mockResolvedValue({ profileId: "fixture:direct", source: "user" });
+      await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
+
+      sessionAuthSelection.mockResolvedValue({ profileId: "fixture-cli:sub", source: "user" });
+      const failure = sideQuestion().catch((error: unknown) => error);
+      await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+      await expect(failure).resolves.toMatchObject({
+        message: expect.stringContaining("fixture-cli CLI backend"),
+      });
+    } finally {
+      cliBackends.mockReturnValue([]);
+      cliExecutionProvider.mockReturnValue(undefined);
+      sessionAuthSelection.mockResolvedValue(undefined);
+    }
+  });
+
   it("tells the user to wait for the first saved message when the chat has nothing saved", async () => {
     activePrompt.mockReturnValue(undefined);
     forkLatestTurn.mockRejectedValue(new SessionForkNoContextError("No active session context."));

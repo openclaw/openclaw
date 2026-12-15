@@ -12,6 +12,7 @@ import {
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
@@ -71,12 +72,19 @@ export class SideQuestionUnavailableError extends Error {
   override name = "SideQuestionUnavailableError";
 }
 
-function findUndeclaredCliBackend(params: {
-  cfg: SessionSideForkParams["cfg"];
-  agentId: string;
-  provider: string;
-  model: string;
-}): string | undefined {
+async function findUndeclaredCliBackend(
+  params: SessionSideForkParams & { agentId: string },
+): Promise<string | undefined> {
+  const authSelection = await resolveSessionAuthSelection({
+    cfg: params.cfg,
+    provider: params.provider,
+    modelId: params.model,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    sessionEntry: params.sessionEntry,
+    sessionKey: params.sessionKey,
+    isNewSession: params.isNewSession,
+  });
   const ids = new Set(
     [
       params.provider,
@@ -85,6 +93,7 @@ function findUndeclaredCliBackend(params: {
         cfg: params.cfg,
         agentId: params.agentId,
         modelId: params.model,
+        authProfileId: authSelection?.profileId,
       }),
     ].flatMap((id) => (id ? [normalizeProviderId(id)] : [])),
   );
@@ -270,7 +279,7 @@ export async function runSessionSideFork(
     const undeclaredCliBackend =
       typeof params.prompt === "string"
         ? undefined
-        : findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
+        : await findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
         `/btw can't answer in this chat: its model runs on the ${undeclaredCliBackend} CLI backend, which doesn't declare support for forking a chat. Ask your question in the chat without /btw, or switch this chat to a model whose runtime supports /btw.`,
