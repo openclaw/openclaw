@@ -539,7 +539,8 @@ describe("sidebar session feedback", () => {
     nextOffset,
   });
 
-  async function mountPagedSidebar() {
+  const ada = { id: "profile-ada", name: "Ada" };
+  async function mountPagedSidebar(selfUser: typeof ada | null = null) {
     const harness = createSessionsHarness("main", [parent]);
     const first = page(harness.result.sessions, 1);
     harness.publishList({ result: first });
@@ -551,6 +552,7 @@ describe("sidebar session feedback", () => {
     );
     const hello = connection.gateway.snapshot.hello!;
     connection.publish({
+      selfUser,
       hello: {
         ...hello,
         features: { ...hello.features, capabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS] },
@@ -588,8 +590,7 @@ describe("sidebar session feedback", () => {
   });
 
   it("keeps older and owned chats while showing and hiding pages of scheduled jobs", async () => {
-    const { sidebar, list, connection, harness } = await mountPagedSidebar();
-    connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+    const { sidebar, list, harness } = await mountPagedSidebar(ada);
     const rows = (prefix: string, length: number) =>
       Array.from({ length }, (_, i) => ({
         key: "agent:main:" + prefix + i,
@@ -617,7 +618,7 @@ describe("sidebar session feedback", () => {
     });
     const shown = (row: GatewaySessionRow) => sidebar.findSidebarMenuSessionByKey(row.key);
     await sidebar.loadMoreSidebarSessions();
-    expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(1);
+    expect(list).toHaveBeenCalledOnce();
     expect(shown(chats[199]!)).toBeDefined();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     try {
@@ -784,12 +785,10 @@ describe("sidebar session feedback", () => {
   it.each(["a paged", "an owned"])(
     "rechecks %s chat when the primary refresh drops its worker",
     async (source) => {
-      const { sidebar, first, list, harness, children, describeWorker, connection } =
-        await mountPagedSidebar();
       const owned = source === "an owned";
-      if (owned) {
-        connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
-      }
+      const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar(
+        owned ? ada : null,
+      );
       const primary = owned ? [child, ...first.sessions] : first.sessions;
       harness.publishList({ result: sessionsResult([...primary, worker]) });
       list.mockResolvedValue(owned ? first : page([...first.sessions, child]));
@@ -936,9 +935,7 @@ describe("sidebar session feedback", () => {
   });
 
   it("looks up an owned chat's worker only when its category stops placing it", async () => {
-    const { sidebar, first, harness, connection, list, visible, describeWorker } =
-      await mountPagedSidebar();
-    connection.publish({ selfUser: { id: "profile-ada", name: "Ada" } });
+    const { sidebar, first, harness, list, visible, describeWorker } = await mountPagedSidebar(ada);
     setSessionsGrouping(sidebar.sessionOrganizer, "category");
     const owned = { ...child, category: "Design" };
     const root = {
