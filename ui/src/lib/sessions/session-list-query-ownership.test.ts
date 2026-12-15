@@ -549,6 +549,25 @@ it("refreshes an expanded sidebar branch when another client moves in a non-work
   };
   const query = { spawnedBy: parent.key };
   const branch = { ...sessionsResult([held]), hasMore: false, totalCount: 1 };
+  const rename = {
+    reason: "patch",
+    sessionKey: held.key,
+    session: { ...held, updatedAt: 2, label: "New title" },
+    ancestorSessions: [{ ...parent, sidebarChildSessions: [held.key], childOwnerSessionKeys: [] }],
+  };
+  const sidebar = { ...query, sidebarChildren: true };
+  expect(canApplySessionListSnapshot(branch, rename, sidebar)).toBe(true);
+  expect(
+    canApplySessionListSnapshot(
+      branch,
+      {
+        ...rename,
+        session: { ...rename.session, sidebarRoot: true, sidebarParentKey: null },
+        ancestorSessions: [],
+      },
+      sidebar,
+    ),
+  ).toBe(false);
   expect(canApplySessionListSnapshot(branch, event, { ...query, sidebarChildren: true })).toBe(
     false,
   );
