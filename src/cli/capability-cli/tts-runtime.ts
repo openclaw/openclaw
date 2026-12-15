@@ -5,7 +5,12 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { withAuthProfileStoreAgentDir } from "../../agents/auth-profiles.js";
-import { resolveApiKeyForProviderCore } from "../../agents/model-auth.js";
+import { resolveDirectProviderCredentialMode } from "../../agents/model-auth-runtime-shared.js";
+import {
+  resolveApiKeyForProviderCore,
+  resolveUsableCustomProviderApiKey,
+  type ResolvedProviderAuth,
+} from "../../agents/model-auth.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -147,7 +152,7 @@ async function injectTtsAuthProfileApiKey(params: {
   cfg: OpenClawConfig;
   provider?: string;
   channelId?: string;
-  /** Inspection accepts API-key profiles without refreshing OAuth credentials. */
+  /** Inspection reads API-key profiles and model-provider config keys without OAuth refresh. */
   agentDir?: string;
 }): Promise<OpenClawConfig> {
   const { cfg } = params;
@@ -183,15 +188,7 @@ async function injectTtsAuthProfileApiKey(params: {
     return cfg;
   }
   const auth = params.agentDir
-    ? {
-        apiKey: await resolveProviderAuthProfileApiKey({
-          provider: providerId,
-          cfg,
-          agentDir: params.agentDir,
-          profileTypes: ["api_key"],
-        }).catch(() => undefined),
-        mode: "api-key",
-      }
+    ? await resolveTtsInspectionAuth({ provider: providerId, cfg, agentDir: params.agentDir })
     : await resolveApiKeyForProviderCore({
         provider: providerId,
         cfg,
@@ -220,6 +217,41 @@ async function injectTtsAuthProfileApiKey(params: {
   return channelProvider && channelKey && isObjectRecord(channel)
     ? { ...cfg, channels: { ...cfg.channels, [channelKey]: { ...channel, tts } } }
     : { ...cfg, tts };
+}
+
+/**
+ * Read-only credential lookup for inspection: saved API-key profiles first, then
+ * a model-provider config key, which conversion injects the same way. Neither
+ * lookup refreshes OAuth credentials or writes to a credential store.
+ */
+async function resolveTtsInspectionAuth(params: {
+  provider: string;
+  cfg: OpenClawConfig;
+  agentDir: string;
+}): Promise<ResolvedProviderAuth | undefined> {
+  const profileApiKey = await resolveProviderAuthProfileApiKey({
+    provider: params.provider,
+    cfg: params.cfg,
+    agentDir: params.agentDir,
+    profileTypes: ["api_key"],
+  }).catch(() => undefined);
+  if (profileApiKey) {
+    return { apiKey: profileApiKey, source: "auth-profile", mode: "api-key" };
+  }
+  const configKey = resolveUsableCustomProviderApiKey({
+    cfg: params.cfg,
+    provider: params.provider,
+  });
+  return configKey
+    ? {
+        ...configKey,
+        mode: resolveDirectProviderCredentialMode({
+          cfg: params.cfg,
+          provider: params.provider,
+          inferredMode: "api-key",
+        }),
+      }
+    : undefined;
 }
 
 function findTtsProviderConfig(
