@@ -198,11 +198,13 @@ with tempfile.TemporaryDirectory() as scratch:
     def git(*args):
         return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, text=True)
     git("init", "-q")
+    git("config", "commit.gpgSign", "true")
+    git("config", "gpg.program", str(pathlib.Path(scratch) / "unavailable-signer"))
     source = pathlib.Path("apps/ios/Sources/Proof.swift")
     source.parent.mkdir(parents=True)
     source.write_text("let proofValue = 1\n")
     git("add", str(source))
-    git("-c", "user.name=Proof Fixture", "-c", "user.email=proof@example.invalid", "commit", "-qm", "fixture\n\nCo-authored-by: etzelm <16581152+etzelm@users.noreply.github.com>")
+    git("-c", "user.name=Proof Fixture", "-c", "user.email=proof@example.invalid", "commit", "--no-gpg-sign", "-qm", "fixture\n\nCo-authored-by: etzelm <16581152+etzelm@users.noreply.github.com>")
     mode = sys.argv[2]
     if mode in ("modified", "staged"):
         source.write_text("let proofValue = 2\n")
