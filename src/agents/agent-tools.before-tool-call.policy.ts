@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
@@ -143,6 +144,7 @@ export async function runBeforeToolCallHookForRun(
       candidateParams: Record<string, unknown>,
       candidateIdentity: typeof toolIdentity,
       candidateDerivedPaths?: readonly string[],
+      preserveInvalidAliases = false,
     ) => {
       // Policies form a mutation chain. Reconcile each decision against the prior
       // alias pair so an explicit blank rewrite remains fail-closed.
@@ -162,6 +164,11 @@ export async function runBeforeToolCallHookForRun(
           ...(args.ctx?.config ? { config: args.ctx.config } : {}),
           deriveEvent: deriveToolEventParams,
           normalizeEvent(eventValue) {
+            // A second policy pass must not revive aliases explicitly cleared by a hook.
+            // Preserve the invalid input for the tool validator while still honoring vetoes.
+            if (preserveInvalidAliases) {
+              return { params: candidateParams };
+            }
             const normalizedEventParams = reconcileCodeModeExecBeforeHookParams({
               owner: { toolKind: eventValue.toolKind },
               originalParams: policyChainParams,
@@ -361,6 +368,9 @@ export async function runBeforeToolCallHookForRun(
           reEvalNormalizedParams,
           reEvalToolIdentity,
           reEvalDerivedToolParams.derivedPaths,
+          args.toolKind === "code_mode_exec" &&
+            readNonBlankString(reEvalNormalizedParams.code) === undefined &&
+            readNonBlankString(reEvalNormalizedParams.command) === undefined,
         );
         if (postHookTrustedPolicyResult?.block) {
           const outcome: HookOutcome = {

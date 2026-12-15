@@ -483,14 +483,15 @@ export function attachOrdinaryApproval(
   approval: PluginApprovalRequest,
   snapshot: unknown,
 ): void {
-  (deferred as InternalDeferred)[followUp] = { approval, snapshot };
+  const internal: InternalDeferred = deferred;
+  internal[followUp] = { approval, snapshot };
 }
 
 export async function requestDeferredPluginToolApproval(params: {
   deferredApproval: DeferredPluginToolApproval;
   signal?: AbortSignal;
 }): Promise<HookOutcome> {
-  const deferred = params.deferredApproval;
+  const deferred: InternalDeferred = params.deferredApproval;
   const result = await requestPluginToolApproval({
     approval: deferred.approval,
     toolName: deferred.toolName,
@@ -500,7 +501,7 @@ export async function requestDeferredPluginToolApproval(params: {
     baseParams: deferred.baseParams,
     overrideParams: deferred.overrideParams,
   });
-  const next = (deferred as InternalDeferred)[followUp];
+  const next = deferred[followUp];
   if (!next) {
     return result;
   }
@@ -531,7 +532,8 @@ export function cancelDeferredPluginToolApproval(
   deferredApproval: DeferredPluginToolApproval,
 ): void {
   notifyPluginApprovalResolution(deferredApproval.approval, PluginApprovalResolutions.CANCELLED);
-  const next = (deferredApproval as InternalDeferred)[followUp];
+  const internal: InternalDeferred = deferredApproval;
+  const next = internal[followUp];
   if (next) {
     notifyPluginApprovalResolution(next.approval, PluginApprovalResolutions.CANCELLED);
   }
@@ -542,6 +544,7 @@ export const nativeApprovalPreflight = Symbol("nativeApprovalPreflight");
 type NativePreflight = (candidate: unknown) => string | undefined;
 
 export function readNativeApprovalPreflight(request: object): NativePreflight | undefined {
+  // SAFETY: Only the native relay sets this symbol, and the optional lookup also accepts ordinary requests.
   return (request as { [nativeApprovalPreflight]?: NativePreflight })[nativeApprovalPreflight];
 }
 
