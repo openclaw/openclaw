@@ -10,12 +10,13 @@ import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { hasGatewayServiceLauncherOverride } from "../daemon/service-types.js";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
   compareOpenClawReleaseVersions,
   isExactRegistryVersion,
 } from "../infra/npm-registry-spec.js";
 import { resolveNodeHostLauncherStateDir } from "../node-host/launcher-bootstrap.js";
-import { isNodeOnlyUpdateInstallation } from "./installation-identity.js";
+import { isNodeOnlyUpdateInstallation, readNodeOnlyPendingTrial } from "./installation-identity.js";
 import { hasReleaseUpdateOwner } from "./store.js";
 
 type NodeRuntimeForecast = {
@@ -48,7 +49,8 @@ export async function forecastNodeRuntime(params: {
       command.stateIdentityUnverified ||
       command.foreignServiceAccount !== undefined ||
       command.reloadPending ||
-      hasGatewayServiceLauncherOverride(command)
+      hasGatewayServiceLauncherOverride(command) ||
+      (command.workingDirectory !== undefined && !path.isAbsolute(command.workingDirectory))
     ) {
       return unknown("The node service's effective launch context could not be verified.");
     }
@@ -73,24 +75,34 @@ export async function forecastNodeRuntime(params: {
         return unknown("Source checkouts do not use packaged node runtime selection.");
       }
     }
-    const env = mergeGatewayServiceEnv(resolveServiceManagerEnv(params.env), command);
+    const cwd = command.workingDirectory ? await fs.realpath(command.workingDirectory) : undefined;
+    const env = withUserPathBaseDirectory(cwd, () =>
+      mergeGatewayServiceEnv(resolveServiceManagerEnv(params.env), command),
+    );
     if (env.OPENCLAW_WRAPPER?.trim() || env.NODE_OPTIONS?.trim()) {
       return unknown("The node service has custom runtime options or a wrapper.");
     }
     if (!parseNodeHostInvocation(command.programArguments.slice(2), env)) {
       return unknown("The service command does not enter the packaged node launcher.");
     }
-    const stateDir = resolveNodeHostLauncherStateDir(command.programArguments, env);
+    if (!cwd && !path.isAbsolute(env.OPENCLAW_STATE_DIR?.trim() ?? "")) {
+      return unknown(
+        "The node service's working directory is unavailable for state-path resolution.",
+      );
+    }
+    const stateDir = withUserPathBaseDirectory(cwd, () =>
+      resolveNodeHostLauncherStateDir(command.programArguments, env),
+    );
     if (!stateDir) {
       return unknown("The node service's profile could not be resolved.");
     }
     if (!params.targetVersion || !isExactRegistryVersion(params.targetVersion)) {
       return unknown("The requested package version is unresolved.");
     }
-    if (
-      (await hasReleaseUpdateOwner(params.env)) ||
-      !(await isNodeOnlyUpdateInstallation(params.env))
-    ) {
+    const nodeOnlyPackage = (await hasReleaseUpdateOwner(params.env))
+      ? await readNodeOnlyPendingTrial(root, params.env)
+      : await isNodeOnlyUpdateInstallation(params.env);
+    if (!nodeOnlyPackage) {
       return unknown(
         "A node-only package replacement could not be verified; preparing a Gateway release does not replace the node's package.",
       );

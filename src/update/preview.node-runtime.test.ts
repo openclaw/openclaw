@@ -77,6 +77,23 @@ async function preview(json = true) {
   );
 }
 
+function selectRuntime(selector: string | null, version: string) {
+  const release = path.join(runtimeDirectory, "releases", version);
+  const managed = path.join(release, "lib/node_modules/openclaw");
+  fs.mkdirSync(path.join(managed, "dist"), { recursive: true });
+  writeFreshJson(path.join(managed, "package.json"), { name: "openclaw", version });
+  for (const file of ["openclaw.mjs", "node-host-launcher.mjs", "dist/entry.js"]) {
+    fs.writeFileSync(path.join(managed, file), "");
+  }
+  if (selector) {
+    fs.symlinkSync(
+      release,
+      path.join(runtimeDirectory, selector),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  }
+}
+
 it.each([
   { selector: "current", version: C, expected: C, source: "managed" },
   { selector: "current.previous", version: C, expected: C, source: "managed" },
@@ -87,20 +104,7 @@ it.each([
 ])(
   "previews $selector/$version as $expected without changing selection",
   async ({ selector, version, expected, source }) => {
-    const release = path.join(runtimeDirectory, "releases", version);
-    const managed = path.join(release, "lib/node_modules/openclaw");
-    fs.mkdirSync(path.join(managed, "dist"), { recursive: true });
-    writeFreshJson(path.join(managed, "package.json"), { name: "openclaw", version });
-    for (const file of ["openclaw.mjs", "node-host-launcher.mjs", "dist/entry.js"]) {
-      fs.writeFileSync(path.join(managed, file), "");
-    }
-    if (selector) {
-      fs.symlinkSync(
-        release,
-        path.join(runtimeDirectory, selector),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-    }
+    selectRuntime(selector, version);
     const before = [snapshot(fixture.root), snapshot(process.env.OPENCLAW_STATE_DIR!)];
     await preview();
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
@@ -123,6 +127,61 @@ it.each([
     expect(fs.existsSync(fixture.databasePath)).toBe(false);
   },
 );
+
+it.each(["verified", "missing", "relative"])(
+  "previews a relative service state path with a %s working directory",
+  async (context) => {
+    const serviceDirectory = path.join(path.dirname(fixture.root), "service");
+    command.workingDirectory =
+      context === "verified" ? serviceDirectory : context === "relative" ? "service" : undefined;
+    command.environment = { OPENCLAW_STATE_DIR: "state" };
+    runtimeDirectory = path.join(serviceDirectory, "state", "node-runtime");
+    selectRuntime("current", C);
+    const home = path.dirname(fixture.root);
+    const before = snapshot(home);
+    await preview();
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeRuntime: {
+          version: context === "verified" ? C : null,
+          source: context === "verified" ? "managed" : "unknown",
+          reason: expect.any(String),
+        },
+      }),
+    );
+    expect(snapshot(home)).toEqual(before);
+    expect(fs.existsSync(fixture.databasePath)).toBe(false);
+  },
+);
+
+it.each([0, 1])("previews a node-only Gateway trial with %s attempts", async (attempts) => {
+  selectRuntime("current", C);
+  const prefix = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install");
+  fs.mkdirSync(path.join(prefix, "releases"), { recursive: true });
+  writeFreshJson(path.join(prefix, "releases", ".trial"), {
+    v: 2,
+    runId: "node-preview-trial",
+    phase: "pending",
+    target: "releases/candidate/openclaw",
+    previous: path.relative(prefix, fixture.root),
+    version: B,
+    createdAt: Date.now(),
+    attempts,
+  });
+  const before = [snapshot(fixture.root), snapshot(process.env.OPENCLAW_STATE_DIR!)];
+  await preview();
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      nodeRuntime: {
+        version: attempts === 0 ? C : null,
+        source: attempts === 0 ? "managed" : "unknown",
+        reason: expect.any(String),
+      },
+    }),
+  );
+  expect([snapshot(fixture.root), snapshot(process.env.OPENCLAW_STATE_DIR!)]).toEqual(before);
+  expect(fs.existsSync(fixture.databasePath)).toBe(false);
+});
 
 it.each(["foreign-package", "legacy-entry", "unverified-profile", "wrapper"])(
   "reports unknown for %s without changing state",
