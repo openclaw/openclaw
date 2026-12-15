@@ -103,7 +103,7 @@ export async function withSnapshotFrameGuard<T>(opts: {
     const result = await opts.run(assertCurrent);
     const observation = getBrowserRequestScope()?.observed;
     if (
-      observation?.signInForm === "check" &&
+      (observation?.signInForm === "check" || observation?.signInForm === "probe") &&
       (!opts.frame || opts.frame === opts.page.mainFrame())
     ) {
       assertCurrent();

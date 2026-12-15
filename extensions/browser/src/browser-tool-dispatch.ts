@@ -274,14 +274,21 @@ export async function executeBrowserTabAction(context: {
     }
     if (label) {
       const scope = getBrowserRequestScope();
-      await browserPageText(undefined, {
-        targetId: existing.targetId,
-        profile: hostProfile,
-        selector: "html",
-        maxChars: 1,
-        signal,
-      });
-      scope?.toolTab?.signal.throwIfAborted();
+      try {
+        await browserPageText(undefined, {
+          targetId: existing.targetId,
+          profile: hostProfile,
+          maxChars: 1,
+          signal,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") {
+          throw error;
+        }
+      }
+      signal?.throwIfAborted();
+      scope?.assertInvocationCurrent?.();
+      scope?.toolTab?.select(existing.targetId);
       if (scope?.observed?.signInForm !== true) {
         return undefined;
       }

@@ -6,7 +6,7 @@ export const completedPageReads = new WeakSet<object>();
 export type BrowserPageObservation = {
   read: boolean;
   startedOrOpened: boolean;
-  signInForm?: "check" | boolean;
+  signInForm?: "check" | "probe" | boolean;
 };
 
 type BrowserRequestScope = {

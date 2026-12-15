@@ -2301,6 +2301,49 @@ it("keeps the matching session tab at sign-in, including for a labeled open", as
   expect(client.browserOpenTab).toHaveBeenCalledTimes(2);
 });
 
+it.each(["read failure", "cancelled", "access lost"])(
+  "checks whether a labeled copy can still open after a failed form check (%s)",
+  async (scenario) => {
+    setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+    const tab = { targetId: "original", url: "https://example.test/", title: "Report" };
+    const controller = new AbortController();
+    let current = true;
+    const failure = new Error("Original document changed");
+    const stopped = new Error("Invocation ended");
+    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
+    sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
+    actions.browserPageText.mockImplementationOnce(async () => {
+      if (scenario === "cancelled") {
+        controller.abort(stopped);
+      }
+      current = scenario !== "access lost";
+      throw failure;
+    });
+    if (scenario === "read failure") {
+      client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "new" });
+    }
+    const copy = execute(
+      { action: "open", target: "host", targetUrl: tab.url, label: "comparison" },
+      {
+        agentId: "main",
+        agentSessionKey: "agent:main:chat",
+        assertInvocationCurrent: () => {
+          if (!current) {
+            throw stopped;
+          }
+        },
+      },
+      controller.signal,
+    );
+    if (scenario === "read failure") {
+      await expect(copy).resolves.toMatchObject({ details: { targetId: "new" } });
+    } else {
+      await expect(copy).rejects.toBe(stopped);
+      expect(client.browserOpenTab).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("declines sign-in before opening the panel on a connection-scoped tab", async () => {
   setResolvedBrowserProfiles({ user: existingSessionProfile }, "user");
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
