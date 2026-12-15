@@ -117,6 +117,20 @@ export const mergeUsageIntoAccumulator = (
       }
     }
   }
+  if (
+    usage.cost.status === "unavailable" ||
+    usage.cost.status === "partial" ||
+    target.cost?.status === "unavailable" ||
+    target.cost?.status === "partial"
+  ) {
+    cost.status =
+      priorCostKnown ||
+      incomingCostKnown ||
+      usage.cost.status === "partial" ||
+      target.cost?.status === "partial"
+        ? "partial"
+        : "unavailable";
+  }
   target.cost = cost;
 };
 

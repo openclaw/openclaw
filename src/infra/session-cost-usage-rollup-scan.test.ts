@@ -88,3 +88,40 @@ it("preserves rewind, side append and parentless navigation with canonical byte 
     anchorHash: createHash("sha256").update("").digest("base64url"),
   });
 });
+
+it.each([false, true])(
+  "counts cost-only replies without inventing token-rate samples (measured zero=%s)",
+  async (measuredZero) => {
+    const events = [
+      { tokens: 1000, cost: 0.2, available: true },
+      { tokens: 0, cost: 0.4, available: measuredZero },
+    ].map(({ tokens, cost, available }, index) => ({
+      type: "message",
+      id: `a${index}`,
+      parentId: index ? "a0" : null,
+      timestamp: "2026-10-18T12:00:00.000Z",
+      message: {
+        role: "assistant",
+        provider: "fixture-provider",
+        model: "fixture-model",
+        durationMs: 1000,
+        content: [{ type: "text", text: "Finished" }],
+        usage: {
+          input: tokens,
+          output: 0,
+          totalTokens: tokens,
+          usageReport: { state: available ? "available" : "unavailable" },
+          cost: { total: cost, status: "complete" },
+        },
+      },
+    }));
+    const result = await scan(events.map((entry) => JSON.stringify(entry)));
+    const bucket = Object.values(result.rollup.buckets)[0]!;
+    expect(bucket.totals.totalCost).toBeCloseTo(0.6);
+    expect(bucket.totals.totalTokens).toBe(1000);
+    expect(bucket.latency.count).toBe(2);
+    expect(bucket.latency.sum).toBe(2000);
+    expect(bucket.latency.timedTokens).toBe(1000);
+    expect(bucket.latency.timedMs).toBe(measuredZero ? 2000 : 1000);
+  },
+);

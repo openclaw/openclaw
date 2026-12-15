@@ -96,7 +96,7 @@ function resolveAggregateUsageCost<T>(
       (value) => value !== undefined,
     );
   if (!hasBillableBuckets) {
-    return usage?.cost?.total;
+    return undefined;
   }
   return estimate(usage);
 }

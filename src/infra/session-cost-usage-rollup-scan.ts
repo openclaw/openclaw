@@ -115,6 +115,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             toolNames: entry.toolNames,
             toolResultCounts: entry.toolResultCounts,
             usageTotals,
+            tokenUsageAvailable: entry.usage !== undefined,
             navigated: timing !== undefined,
             userTimestamp: timing?.userTimestamps.get(entry),
           };

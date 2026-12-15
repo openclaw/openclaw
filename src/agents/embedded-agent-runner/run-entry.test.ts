@@ -945,6 +945,41 @@ describe("fallback usage accounting", () => {
     },
   );
 
+  it("keeps a total-only placeholder out of complete fallback pricing", async () => {
+    const { meta } = await accounted(
+      { total: 12, cost: { total: 0 } },
+      { input: 7, cost: { total: 0.25, totalOrigin: "provider-billed" } },
+    );
+    expect(meta.usage?.total).toBe(19);
+    expect(meta.costUsd).toBeUndefined();
+    expect(meta.usage?.costStatus).toBe("unavailable");
+  });
+
+  it.each(["unavailable", "partial"] as const)(
+    "preserves a raw %s zero through completed pricing",
+    async (status) => {
+      const inner = createUsageAccumulator();
+      mergeUsageIntoAccumulator(inner, {
+        input: 1,
+        cost: { total: 0, status },
+        costStatus: "unavailable",
+      });
+      const normalized = buildCompletedAgentUsageMeta(inner, inner).usage;
+      const usage = createUsageAccumulator();
+      const diagnosticUsage = createUsageAccumulator();
+      await mergeCompletedAgentUsage({
+        usage,
+        diagnosticUsage,
+        agentMetas: [{ ...primaryRoute, usage: normalized }],
+        config: {},
+      });
+      const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
+      expect(completed.costUsd).toBeUndefined();
+      expect(completed.diagnosticUsage?.costStatus).toBe("unavailable");
+      expect(completed.diagnosticUsage?.cost?.total).toBe(status === "partial" ? 0 : undefined);
+    },
+  );
+
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
       await expect(
