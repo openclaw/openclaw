@@ -587,7 +587,7 @@ it("replays a one-part stored partial plan and settles partial", async () => {
   );
 });
 
-it("fails closed for text-only payloads outside a single ordinary part", async () => {
+it("fails closed for partial text-only payloads and replays complete ordinary multipart text", async () => {
   await seedPlan(
     await persist({
       queueId: "queue-text-partial-prefix",
@@ -604,17 +604,38 @@ it("fails closed for text-only payloads outside a single ordinary part", async (
       partialDelivery: "missing-attachment",
     }),
   );
-  await persist({ queueId: "queue-text-two-parts", partIndex: 0, partCount: 2 });
-  await persist({ queueId: "queue-text-two-parts", partIndex: 1, partCount: 2 });
+  const first = await persist({
+    queueId: "queue-text-two-parts",
+    partIndex: 0,
+    partCount: 2,
+    body: "first chunk",
+  });
+  const second = await persist({
+    queueId: "queue-text-two-parts",
+    partIndex: 1,
+    partCount: 2,
+    body: "second chunk",
+  });
 
-  for (const queueId of [
-    "queue-text-partial-prefix",
-    "queue-text-partial-one",
-    "queue-text-two-parts",
-  ]) {
+  for (const queueId of ["queue-text-partial-prefix", "queue-text-partial-one"]) {
     await expectUnresolved(queueId, "incomplete event plan");
   }
   expect(client.sendMessage).not.toHaveBeenCalled();
+
+  await expect(
+    reconcileMatrixUnknownSend(reconciliationContext("queue-text-two-parts")),
+  ).resolves.toMatchObject({
+    status: "sent",
+    messageId: `$${second.events[0]!.transactionId}`,
+  });
+  expect(client.sendMessage.mock.calls.map((call) => call[1])).toEqual([
+    first.events[0]!.content,
+    second.events[0]!.content,
+  ]);
+  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual([
+    first.events[0]!.transactionId,
+    second.events[0]!.transactionId,
+  ]);
 });
 
 it("replays a staged partial plan stored with a different key order", async () => {

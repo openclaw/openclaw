@@ -340,16 +340,16 @@ export async function persistMatrixDeliveryPlan(
   const store = createDeliveryPlanStore();
   await store.deleteExpired();
   let registered = false;
-  let registrationError: unknown;
+  let registrationError: Error | undefined;
   try {
     registered = await store.registerIfAbsent(planKey(params.identity), bytes, {});
   } catch (error) {
-    registrationError = error;
+    registrationError = error instanceof Error ? error : new Error(String(error));
   }
   if (!registered) {
     const existing = await loadMatrixDeliveryPlan(params);
     if (!existing || !storedPlanMatches(existing, plan)) {
-      if (registrationError !== undefined && !existing) {
+      if (registrationError && !existing) {
         throw registrationError;
       }
       throw new MatrixDeliveryPlanInvariantError(
@@ -393,15 +393,15 @@ function assertCompletePartTopology(
     );
   }
   const partCount = plans[0]!.partCount;
+  const hasPartial = plans.some((plan) => isMatrixMissingAttachmentPlan(plan));
   const storedPrefix =
-    partCount === (attachmentCount || 1) &&
+    (!hasPartial || partCount === (attachmentCount || 1)) &&
     plans.every((plan, index) => plan.partIndex === index && plan.partCount === partCount);
   const complete = plans.length === partCount;
-  const partialPrefix =
-    plans.length < partCount && plans.some((plan) => isMatrixMissingAttachmentPlan(plan));
+  const partialPrefix = plans.length < partCount && hasPartial;
   const attachmentPartsValid =
     attachmentCount === 0
-      ? !plans.some((plan) => isMatrixMissingAttachmentPlan(plan))
+      ? !hasPartial
       : plans.every(
           (plan) =>
             isMatrixMissingAttachmentPlan(plan) ||
