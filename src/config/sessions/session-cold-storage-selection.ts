@@ -21,14 +21,14 @@ import type {
   SessionColdCleanupCursor,
   SessionColdCleanupMarkVerdict,
 } from "./session-accessor.sqlite-archive-types.js";
-import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
+import { readSessionStateDeleteSnapshots } from "./session-accessor.sqlite-delete-snapshot.js";
 import {
   collectSessionStateIdsForEntry,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -217,7 +217,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             database.db,
             db
               .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
+              .select(sessionColdArchiveMetadataColumns)
               .where("storage", "=", "sqlite")
               .$if(cooled.size + admissions.size > 0, (query) =>
                 query.where("session_id", "not in", sqliteStringSet([...cooled, ...admissions])),
@@ -225,10 +225,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
               .orderBy("archived_at")
               .orderBy("session_id")
               .limit(input.maxTranscripts),
-          ).rows.flatMap((row) => {
-            const archive = readSessionColdTranscript(database.db, row.session_id);
-            return archive ? [archive] : [];
-          });
+          ).rows;
           const candidates = selectColdWindows(
             database,
             input,
@@ -236,9 +233,13 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             [...cooled, ...admissions],
             assertCurrent,
           );
+          const candidateSnapshots = readSessionStateDeleteSnapshots(
+            database.db,
+            candidates.map(({ session_id }) => session_id),
+          );
           const plans = candidates.flatMap(({ session_id: sessionId }) => {
-            const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId);
-            return snapshot.generation && snapshot.lastSeq !== null
+            const snapshot = candidateSnapshots.get(sessionId);
+            return snapshot && snapshot.generation && snapshot.lastSeq !== null
               ? [
                   {
                     databaseOptions: input.databaseOptions,
@@ -444,7 +445,30 @@ function selectSessionColdCleanupSessions(
             "mark.verified_rule as verifiedRule",
             "mark.verified_at as verifiedAt",
             "mark.verified_max_seq as verifiedMaxSeq",
-          ]),
+          ])
+          .select((eb) =>
+            eb
+              .case()
+              .when(
+                eb.and([
+                  eb("mark.verified_rule", "=", SESSION_COLD_CLEANUP_RULE_VERSION),
+                  eb("mark.archive_sha256", "=", eb.ref("cold.archive_sha256")),
+                  eb("mark.archived_at", "=", eb.ref("cold.archived_at")),
+                  eb("mark.verified_at", "is not", null),
+                  eb("mark.verified_at", "<=", now),
+                  eb("mark.verified_at", ">", now - SESSION_COLD_CLEANUP_MARK_REVERIFY_MS),
+                ]),
+              )
+              .then(
+                eb
+                  .selectFrom("transcript_events")
+                  .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
+                  .whereRef("transcript_events.session_id", "=", "cold.session_id"),
+              )
+              .else(null)
+              .end()
+              .as("verifiedCurrentMaxSeq"),
+          ),
       )
       .select(["cold.session_id", "cold.archive_sha256", "cold.archived_at"])
       .where("cold.storage", "=", "file")
@@ -491,7 +515,7 @@ function selectSessionColdCleanupSessions(
         typeof cold.verifiedAt === "number" &&
         now >= cold.verifiedAt &&
         now - cold.verifiedAt < SESSION_COLD_CLEANUP_MARK_REVERIFY_MS &&
-        cold.verifiedMaxSeq === readSessionColdMaxSeq(database, sessionId)
+        cold.verifiedMaxSeq === (cold.verifiedCurrentMaxSeq ?? -1)
       ) {
         continue;
       }
