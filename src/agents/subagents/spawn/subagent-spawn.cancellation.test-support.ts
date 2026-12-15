@@ -167,11 +167,16 @@ export function registerNativeCancellationCases(
       const settleRootWork = observeRootWork();
       await register(parentRunId, parentSessionKey, requester);
       const ancestor = subagentRuns.get(parentRunId)!;
+      expect(ancestor).toMatchObject({
+        controllerSessionKey: requester,
+        requesterSessionKey: requester,
+      });
       api.on("before_dispatch", async () => {
+        // A current-requester wake would retain control. A requester-less wake roots
+        // the same parent at itself, revoking the caller's path to the target.
         await api.runtime.subagent.run({
           sessionKey: parentSessionKey,
           message: "Continue the ancestor session",
-          completionDelivery: "current-requester",
           idempotencyKey: nextRunId,
           disableTools: true,
         });
@@ -274,8 +279,8 @@ export function registerNativeCancellationCases(
           const replacement = expectDefined(subagentRuns.get(nextRunId), "new ancestor");
           expect(replacement.generation).toBeGreaterThan(ancestor.generation!);
           expect(replacement).toMatchObject({
-            controllerSessionKey: "agent:main:main",
-            requesterSessionKey: requester,
+            controllerSessionKey: parentSessionKey,
+            requesterSessionKey: parentSessionKey,
           });
         }
         const accepted = transition === "after interruption";
