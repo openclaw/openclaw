@@ -110,6 +110,51 @@ describe("talk.catalog handler", () => {
     });
   });
 
+  it("does not retain the previous setup owner or cleared Talk override on the first read after saving", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "deepgram",
+        label: "Deepgram",
+        isConfigured: () => true,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    const configFor = (agentId: string, media: boolean): OpenClawConfig => ({
+      ...voiceCallConfig({ streaming: { provider: "deepgram" } }),
+      agents: { defaults: { systemAgent: { agentId } } },
+      talk: {
+        agentId: "writer",
+        transcription: media ? { provider: "media-understanding" } : undefined,
+      },
+    });
+    let config = configFor("ops", true);
+    const context = { getRuntimeConfig: () => config };
+    const read = () => invokeTalkHandler("talk.catalog", { config, context });
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "media-understanding",
+        keyOwnerAgentId: "ops",
+      }),
+    });
+    config = configFor("finance", true);
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "media-understanding",
+        keyOwnerAgentId: "finance",
+      }),
+    });
+    config = configFor("finance", false);
+    expectRespondOk(await read(), {
+      transcription: expect.objectContaining({
+        source: "streaming",
+        activeProvider: "deepgram",
+        keyOwnerAgentId: "finance",
+      }),
+    });
+  });
+
   it.each([
     { local: true, baseUrl: undefined, location: { local: true } },
     { local: false, baseUrl: undefined, location: { local: false } },

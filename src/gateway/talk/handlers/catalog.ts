@@ -6,7 +6,10 @@ import {
   type TalkCatalogParams,
   validateTalkCatalogParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { resolveAgentDir } from "../../../agents/agent-scope-config.js";
+import {
+  resolveAgentDir,
+  tryResolveAmbientOwnerAgentId,
+} from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
 import { getRuntimeAuthProfileStoreCredentialsRevision } from "../../../agents/auth-profiles/runtime-snapshots.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profiles/store-runtime.js";
@@ -102,7 +105,16 @@ function readTalkCatalog(
     talkCatalogs.set(owner, entries);
     lifetime?.addEventListener("abort", () => ownedEntries.clear(), { once: true });
   }
-  const key = JSON.stringify([agentId, params.provider?.trim(), params.model?.trim()]);
+  // A retained result may outlive a config save. Do not reuse its setup owner
+  // or effective dictation route across a change to either selection.
+  const key = JSON.stringify([
+    agentId,
+    params.provider?.trim(),
+    params.model?.trim(),
+    tryResolveAmbientOwnerAgentId(config),
+    config.talk?.transcription?.provider,
+    getRuntimeConfigSnapshotMetadata()?.revision,
+  ]);
   let entry = entries.get(key);
   if (!entry) {
     if (entries.size >= 64) {

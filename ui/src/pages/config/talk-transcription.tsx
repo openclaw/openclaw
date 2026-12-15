@@ -236,6 +236,10 @@ function TalkProviderPicker(props: {
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
+    // Confirming a displayed alias must preserve its provider-specific config.
+    if (next && next === selected().value) {
+      return;
+    }
     if (next) {
       context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
     } else {

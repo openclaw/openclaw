@@ -1113,7 +1113,7 @@ describe("Talk settings page revamp", () => {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
     const navigate = vi.fn();
-    const { page } = await readyTalk({
+    const { page, runtimeConfig } = await readyTalk({
       schema,
       navigate,
       modelAuthStatus: {
@@ -1194,6 +1194,8 @@ describe("Talk settings page revamp", () => {
     });
     select("KEY-ALIAS");
     expect(stt(page)?.params.value).toBe("keyed");
+    stt(page)?.params.onChange("keyed");
+    expect(runtimeConfig.patchForm).not.toHaveBeenCalled();
     setup()?.click();
     expect(navigate).toHaveBeenCalledWith("model-providers", {
       search: "?provider=keyed&connect=1",
