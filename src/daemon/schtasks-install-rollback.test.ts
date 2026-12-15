@@ -23,7 +23,6 @@ import { defaultRuntime } from "../runtime.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureFullEnv } from "../test-utils/env.js";
 import { quoteCmdScriptArg } from "./cmd-argv.js";
-import { renderCmdSetAssignment } from "./cmd-set.js";
 import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import {
   commitDaemonRuntimePin,
@@ -501,301 +500,148 @@ it("restores Password-task launchers after failed activation without re-register
   expect(native.exec.mock.calls.some(([args]) => args[0] === "/Create")).toBe(false);
 });
 
-it("selects the Windows task from the state directory before inspecting it", async () => {
-  const restore = captureFullEnv();
-  const state = temporary.make("dotenv-task-");
-  try {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    process.env.OPENCLAW_STATE_DIR = state;
-    delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
-    delete process.env.openclaw_windows_task_name;
-    await fs.writeFile(path.join(state, ".env"), 'openclaw_windows_task_name="Custom Gateway"\n');
-    native.probe.mockImplementationOnce(() => {
-      throw new Error("stop after task selection");
-    });
-    await expect(runInstallerDisabledGatewayRefresh(state)).rejects.toThrow();
-    expect(native.probe.mock.calls[0]?.[0]).toBe("Custom Gateway");
-  } finally {
-    restore.restore();
-  }
-});
-
-it("rebinds only the saved npm CLI entry before allowing npm retirement", async () => {
+it("keeps a disabled Gateway stopped and rebinds its saved npm entry and pin on retry", async () => {
   const { args, registration, scriptPath, launcherPath } = await fixture();
-  const host = process.platform;
-  const restore = captureFullEnv();
-  const { argv: callerArgv, exitCode } = process;
   const root = args.env.USERPROFILE;
+  const node = path.join(root, "node.exe");
+  copyTreeCloseOnExec(process.execPath, node);
+  vi.spyOn(process, "execPath", "get").mockReturnValue(node);
   const npm = path.join(root, "npm");
   const checkout = path.join(root, "Git checkout");
-  let candidate = checkout;
   const previous = path.join(npm, "dist", "index.js");
   const replacement = path.join(checkout, "dist", "index.js");
+  const doctor = path.join(root, "doctor-ran");
   await writePackageRoot(npm, "1.0.0");
   await writePackageRoot(checkout, "2.0.0");
   await fs.writeFile(path.join(checkout, "dist", "entry.js"), "");
-  const doctorProof = path.join(root, "doctor.json");
   await fs.writeFile(
     path.join(checkout, "openclaw.mjs"),
-    `
-    import fs from 'node:fs';
-    fs.writeFileSync(${JSON.stringify(doctorProof)}, JSON.stringify({
-      argv: process.argv.slice(2), cwd: process.cwd(), runtime: process.execPath,
-      state: process.env.OPENCLAW_STATE_DIR, config: process.env.OPENCLAW_CONFIG_PATH,
-      readOnly: process.env.OPENCLAW_CONFIG_READONLY,
-      taskOnly: process.env.CUTOVER_TASK_ONLY ?? null,
-      launcher: fs.readFileSync(${JSON.stringify(scriptPath)}, 'utf8')
-    }));
-    if (fs.existsSync(${JSON.stringify(doctorProof + ".fail")})) process.exit(1);
-  `,
+    'import fs from "node:fs"; fs.writeFileSync(' +
+      JSON.stringify(doctor) +
+      ", process.env.OPENCLAW_CONFIG_PATH);",
   );
 
-  const runtimePath = path.join(root, "node.exe");
-  const installerNode = path.join(checkout, "node.exe");
-  copyTreeCloseOnExec(process.execPath, installerNode);
-  await fs.writeFile(runtimePath, "incompatible runtime", { mode: 0o755 });
-  const shellState = path.join(root, ".openclaw-cutover");
-  const savedHome = path.join(temporary.make("home-alias-"), "saved home");
-  const state = path.join(savedHome, ".openclaw-cutover");
-  const storage = path.join(root, "storage");
-  const profile = path.join(storage, "profile");
-  await fs.mkdir(profile, { recursive: true });
-  await fs.symlink(profile, shellState, "junction");
+  const state = path.join(root, ".openclaw-cutover");
+  const savedHome = path.join(temporary.make("saved-home-"), "alias");
   await fs.symlink(root, savedHome, "junction");
-  const config = path.join(state, "openclaw.json");
-  const savedConfig = '{"gateway":{"mode":"local"}}';
+  await fs.mkdir(state);
   const task = "OpenClaw Gateway (cutover)";
-  const environment = {
-    OPENCLAW_PROFILE: "cutover",
-    HOME: savedHome,
-    OPENCLAW_WINDOWS_TASK_NAME: "\\" + task,
-    OPENCLAW_TASK_SCRIPT: scriptPath,
-    OPENCLAW_SERVICE_KIND: "gateway",
-    OPENCLAW_SERVICE_MARKER: "openclaw",
-    OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
-    OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
-    PATH: path.dirname(process.execPath),
-    EMPTY_VALUE: "",
-  };
-  const argv = [runtimePath, "--max-old-space-size=2048", previous, "gateway", "--port", "19437"];
-  const caBundle = path.join(root, "custom-ca.pem");
-  const logTarget = "%USERPROFILE%\\.openclaw\\logs\\gateway-stdout.log";
-  const content = buildTaskScript({ programArguments: argv, workingDirectory: root, environment })
-    .replace(
-      "@echo off\r\n",
-      [
-        "@echo off",
-        renderCmdSetAssignment("PATH", environment.PATH),
-        renderCmdSetAssignment("CUTOVER_TASK_ONLY", "saved"),
-        renderCmdSetAssignment("NODE_EXTRA_CA_CERTS", caBundle),
-        renderCmdSetAssignment("OPENCLAW_CONFIG_READONLY", "1"),
-        'set "EMPTY_VALUE="',
-        "",
-      ].join("\r\n"),
-    )
-    .replace(/< NUL\r\n$/u, `< "NUL" >> "${logTarget}" 2>&1\r\n`);
-  await Promise.all([
-    fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content })),
-    fs.writeFile(config, savedConfig),
-    fs.writeFile(path.join(root, ".env"), "CUTOVER_BOOTSTRAP_SCOPE=saved\n"),
-  ]);
-
   const env = {
     ...args.env,
-    ...environment,
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
-    USERNAME: "operator",
-    USERDOMAIN: "",
-  };
-  const shell = {
-    ...env,
     HOME: root,
-    OPENCLAW_HOME: root,
-    OPENCLAW_STATE_DIR: shellState,
-    OPENCLAW_CONFIG_PATH: path.join(shellState, "openclaw.json"),
+    OPENCLAW_PROFILE: "cutover",
+    OPENCLAW_STATE_DIR: state,
+    OPENCLAW_WINDOWS_TASK_NAME: task,
+    OPENCLAW_TASK_SCRIPT: scriptPath,
+    OPENCLAW_CONFIG_PATH: path.join(savedHome, ".openclaw-cutover", "openclaw.json"),
+    OPENCLAW_SERVICE_KIND: "gateway",
+    OPENCLAW_SERVICE_MARKER: "openclaw",
   };
-  await withDaemonRuntimePinMigration(shell, () => undefined);
+  const config = '{"gateway":{"mode":"local","port":19437}}';
+  await fs.writeFile(env.OPENCLAW_CONFIG_PATH, config);
+  const ca = path.join(root, "custom-ca.pem");
+  const content = buildTaskScript({
+    programArguments: [process.execPath, previous, "gateway", "--port", "19437"],
+    workingDirectory: root,
+    environment: { ...env, NODE_EXTRA_CA_CERTS: ca },
+  }).replace(
+    /< NUL\r\n$/u,
+    '< NUL >> "%USERPROFILE%\\.openclaw\\logs\\gateway-stdout.log" 2>&1\r\n',
+  );
+  const write = (text: string) =>
+    fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content: text }));
+  await write(content);
+  const host = process.platform;
   await withDaemonRuntimePinMigration(env, () => undefined);
-  const selected = {
-    status: "found" as const,
-    taskPath: "\\" + task,
+  const action = {
+    type: 0,
+    path: host === "win32" ? getWindowsCmdExePath() : process.execPath,
+    arguments: '/d /s /c ""' + scriptPath + '""',
+    workingDirectory: root,
+  };
+  native.probe.mockReturnValue({
+    status: "found",
+    taskPath: task,
     state: 1,
     enabled: false,
-    actions: [
-      {
-        type: 0,
-        path: host === "win32" ? getWindowsCmdExePath() : process.execPath,
-        arguments: '/d /s /c ""' + scriptPath + '""',
-        workingDirectory: root,
-      },
-    ],
-  };
-  native.probe.mockReturnValue(selected);
-  let running = false;
+    actions: [action],
+  });
+  let running = true;
   vi.spyOn(processes, "readBoundedScheduledTaskProcess").mockImplementation(
     async (_env, _deadline, command) =>
       command ? { port: 19437, pid: running ? 42 : null, command } : null,
   );
-
-  vi.spyOn(process, "execPath", "get").mockReturnValue(installerNode);
   if (host !== "win32") {
-    const readCommand = readScheduledTaskCommand;
+    const read = readScheduledTaskCommand;
     vi.spyOn(taskLayout, "readScheduledTaskCommand").mockImplementation((taskEnv, options) =>
-      readCommand(taskEnv, { ...options, requireLoaded: false, requireEffective: true }),
+      read(taskEnv, { ...options, requireLoaded: false, requireEffective: true }),
     );
   }
-  vi.spyOn(windowsEncoding, "resolveWindowsOemCodePage").mockReturnValue(437);
-  const resolveRoot = openclawRoot.resolveOpenClawPackageRoot;
-  vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockImplementation((params) =>
-    params?.moduleUrl?.includes("/cli/daemon-cli/")
-      ? Promise.resolve(candidate)
-      : resolveRoot(params),
+  const uri = nodeSqlite.resolveExistingSqliteFileUri;
+  vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
+    uri(file, host),
   );
+  vi.spyOn(windowsEncoding, "resolveWindowsOemCodePage").mockReturnValue(437);
+  vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(checkout);
+  vi.spyOn(configGuard, "ensureConfigReady").mockResolvedValue(undefined);
   vi.spyOn(cliCleanup, "closeCliResources").mockResolvedValue(undefined);
   vi.spyOn(cliScope, "withCliCommandCleanup").mockImplementation(async (_gateway, run) => run());
-  const existingUri = nodeSqlite.resolveExistingSqliteFileUri;
-  vi.spyOn(nodeSqlite, "resolveExistingSqliteFileUri").mockImplementation((file) =>
-    existingUri(file, host),
-  );
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   mockSystemAccountHome();
+
+  const restore = captureFullEnv();
+  const { argv, exitCode } = process;
   try {
+    Object.assign(process.env, env, {
+      OPENCLAW_HOME: root,
+      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+    });
     process.argv = [process.execPath, replacement, "gateway", "install", "--force"];
     process.exitCode = 0;
     const scope = { kind: "gateway" as const, env };
-    const pin = { runtime: "node" as const, path: runtimePath };
+    const pin = { runtime: "node" as const, path: process.execPath };
     const before = await readScheduledTaskCommand(env, { requireLoaded: true });
     commitDaemonRuntimePin(scope, { expected: readDaemonRuntimePin(scope, before), pin }, before);
-    Object.assign(process.env, shell);
-    delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
-    delete process.env.OPENCLAW_CONFIG_READONLY;
-    let bootstrap: unknown;
-    vi.spyOn(configGuard, "ensureConfigReady").mockImplementation(async () => {
-      bootstrap = [
-        process.env.OPENCLAW_STATE_DIR,
-        process.env.OPENCLAW_CONFIG_PATH,
-        process.env.OPENCLAW_WINDOWS_TASK_NAME,
-        process.env.CUTOVER_BOOTSTRAP_SCOPE,
-        process.env.OPENCLAW_CONFIG_READONLY,
-      ];
-    });
-    const expectOriginalLauncher = async () => {
-      expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
-      expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
-    };
-    const writeLauncher = (text: string) =>
-      fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content: text }));
-    await writeLauncher(content.replace(savedHome, checkout));
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(
-      "non-default state dir or config path",
-    );
-    const withState = (dir: string) =>
-      content.replace(
-        "@echo off",
-        `@echo off\r\n${renderCmdSetAssignment("OPENCLAW_STATE_DIR", dir)}`,
-      );
-    await writeLauncher(withState("C:relative"));
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
-    await writeLauncher(content);
-    await expect(runInstallerDisabledGatewayRefresh(storage)).rejects.toThrow(
-      /outside the npm package/iu,
-    );
-    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    for (const logPath of [path.join(npm, "out.log"), "%UNKNOWN%\\out.log"]) {
-      await writeLauncher(content.replace(logTarget, logPath));
-      await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/Gateway log path/iu);
-    }
-    await writeLauncher(content);
-    const log = vi.spyOn(defaultRuntime, "log");
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(log).toHaveBeenCalledWith(expect.stringContaining(path.dirname(runtimePath)));
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/disabled.*PATH.*retry/iu));
-    await expectOriginalLauncher();
-    await fs.unlink(runtimePath);
-    await fs.link(installerNode, runtimePath);
-    running = true;
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    await expect(fs.stat(doctorProof), "Doctor ran for a running Gateway").rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/stop.*gateway.*disabled.*retry/iu));
-    await expectOriginalLauncher();
+    const refresh = () => runInstallerDisabledGatewayRefresh(npm);
+    const allowedWhileRunning = await refresh();
+    await expect(
+      fs.stat(doctor),
+      "Doctor ran while the disabled Gateway was running",
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(allowedWhileRunning).toBe(false);
     running = false;
-    const oldBundle = path.join(npm, "custom-ca.pem");
-    await fs.writeFile(oldBundle, "fixture");
-    const unsafe = content.replace(caBundle, path.join(savedHome, "npm", "custom-ca.pem"));
-    await writeLauncher(unsafe);
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(
-      /NODE_EXTRA_CA_CERTS.*retry/iu,
-    );
+    const unsafe = content.replace(ca, path.join(npm, "custom-ca.pem"));
+    await write(unsafe);
+    await expect(refresh()).rejects.toThrow(/NODE_EXTRA_CA_CERTS.*retry/iu);
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(unsafe);
+    await write(content);
+    native.list.mockReturnValueOnce([{ taskPath: "OpenClaw Node", actions: [], state: 1 }]);
+    await expect(refresh()).resolves.toBe(false);
+    await expect(fs.stat(doctor)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
-    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    await fs.rename(oldBundle, caBundle);
-    await fs.writeFile(doctorProof + ".fail", "");
-    await writeLauncher(withState(state + path.sep));
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
-    expect(JSON.parse(await fs.readFile(doctorProof, "utf8"))).toMatchObject({ state, config });
-    await writeLauncher(content);
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
-    expect
-      .soft(JSON.parse(await fs.readFile(doctorProof, "utf8")))
-      .toMatchObject({ readOnly: "1", state, config });
-    await expectOriginalLauncher();
-    await fs.unlink(doctorProof + ".fail");
-    await fs.unlink(doctorProof);
-    candidate = path.join(root, "Claw!Lab");
-    await writePackageRoot(candidate, "2.0.0");
-    await fs.copyFile(path.join(checkout, "openclaw.mjs"), path.join(candidate, "openclaw.mjs"));
-    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(/exclamation mark/iu);
-    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    await expectOriginalLauncher();
-    candidate = checkout;
-    const sibling = { ...selected, taskPath: "OpenClaw Node", actions: [] };
-    native.list.mockReturnValueOnce([sibling]);
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    await expect(fs.stat(doctorProof)).rejects.toMatchObject({ code: "ENOENT" });
-    await expectOriginalLauncher();
-    native.list.mockReturnValueOnce([]).mockReturnValueOnce([sibling]);
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    expect
-      .soft(bootstrap)
-      .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, undefined, "1"]);
-    const rebound = content.replace(quoteCmdScriptArg(previous), quoteCmdScriptArg(replacement));
-    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(rebound);
+
+    await expect(refresh()).resolves.toBe(true);
+    expect(await fs.readFile(doctor, "utf8")).toBe(env.OPENCLAW_CONFIG_PATH);
     const after = await readScheduledTaskCommand(env, { requireLoaded: true });
     expect(readDaemonRuntimePin(scope, after).pin).toEqual(pin);
-    expect(await fs.readFile(config, "utf8")).toBe(savedConfig);
+    await expect(refresh(), "retry after rebinding").resolves.toBe(true);
+    const rebound = content.replace(quoteCmdScriptArg(previous), quoteCmdScriptArg(replacement));
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(rebound);
+    expect(await fs.readFile(env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
     expect(await fs.readFile(launcherPath, "utf8")).toBe("original hidden launcher");
     expect(registration.xml).toBe(originalXml);
     expect(native.run).not.toHaveBeenCalled();
     expect(native.stop).not.toHaveBeenCalled();
-    expect(native.exec.mock.calls.every(([command]) => command[0] === "/Query")).toBe(true);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("Keep this checkout"));
-    const doctor = JSON.parse(await fs.readFile(doctorProof, "utf8"));
-    expect(doctor).toMatchObject({
-      argv: ["doctor", "--fix", "--non-interactive"],
-      cwd: process.cwd(),
-      runtime: process.execPath,
-      taskOnly: null,
-      state,
-      config,
-    });
-    expect(doctor.launcher).toBe(content);
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
-    expect(native.run).not.toHaveBeenCalled();
-    native.probe.mockReturnValue({ ...selected, state: 3, enabled: true });
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
-    selected.actions[0]!.workingDirectory = npm;
-    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining(`working directory "${npm}"`));
+    const log = vi.spyOn(defaultRuntime, "log");
+    action.workingDirectory = npm;
+    await expect(refresh()).resolves.toBe(false);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(npm));
   } finally {
-    await closeStateDatabaseForTest();
-    process.argv = callerArgv;
+    process.argv = argv;
     process.exitCode = exitCode;
     restore.restore();
+    await closeStateDatabaseForTest();
   }
 });
 

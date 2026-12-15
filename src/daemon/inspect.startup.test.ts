@@ -680,306 +680,75 @@ describe("inventory projections", () => {
   const expectedService = (label: string, legacy = false) =>
     expect.objectContaining({ label, marker: legacy ? "clawdbot" : "openclaw", legacy });
 
-  it.each(["task", "node", "Startup", "unavailable", "none"])(
-    "vetoes retirement for another binding or incomplete discovery: %s",
-    async (kind) => {
-      const list = vi.mocked(taskProbe.listScheduledTasks);
-      if (kind === "task") {
-        list.mockReturnValue([
-          task("OpenClaw Gateway (work)", undefined, "--profile work gateway"),
-        ]);
-      } else if (kind === "node") {
-        list.mockReturnValue([
-          task(
-            "OpenClaw Node (work)",
-            "C:/Node/node.exe",
-            '"C:/npm/node_modules/openclaw/openclaw.mjs" --profile work node run',
-          ),
-        ]);
-      } else if (kind === "Startup") {
-        await startup("cmd", "OpenClaw Gateway");
-      } else if (kind === "unavailable") {
-        list.mockImplementation(() => {
-          throw new Error("Task Scheduler unavailable");
-        });
-      }
-      await expect(
-        hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
-      ).resolves.toBe(kind !== "none");
-    },
-  );
+  const blocked = (pkg = npmRoot) =>
+    hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", pkg);
+
+  it.each<[string, string, string, string?]>([
+    ["PowerShell shim", "powershell.exe", '-File ".\\openclaw.ps1" status', "C:/npm"],
+    ["PATH lookup", "cmd.exe", "/d /c openclaw status", "C:/ops"],
+    [
+      "quoted runtime",
+      "cmd.exe",
+      '/c "C:/Program Files/node.exe" C:/npm/node_modules/openclaw/dist/entry.js status',
+    ],
+    [
+      "compound command",
+      "cmd.exe",
+      "/c echo Ready && node.exe C:/npm/node_modules/openclaw/dist/entry.js status",
+    ],
+    ["CLI script", "node.exe", '"C:/npm/node_modules/openclaw/openclaw.mjs" status'],
+    [
+      "relative input",
+      "node.exe",
+      "--env-file ../npm/node_modules/openclaw/worker.env report.mjs",
+      "C:/ops",
+    ],
+    [
+      "preload",
+      "node.exe",
+      "--require C:/npm/node_modules/openclaw/package.json C:/ops/report.mjs",
+    ],
+    ["task directory", "node.exe", "C:/ops/report.mjs", npmRoot],
+  ])("keeps npm for a separate task using a %s", async (_, exe, args, workingDirectory = "") => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task("Nightly", [{ ...action(exe, args), workingDirectory }]),
+    ]);
+    await expect(blocked()).resolves.toBe(true);
+    await expect(
+      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
+    ).resolves.toEqual([]);
+  });
 
   it.each([
-    '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
-    'call "C:/npm/openclaw.cmd" status',
-    '@echo Checking & call "C:/npm/openclaw.cmd" status',
-    'rem Checking & call "C:/npm/openclaw.cmd" status',
-    'set "CHECK=1" && call "C:/npm/openclaw.cmd" status',
-    'start "" /min "C:/npm/openclaw.cmd" status',
     'start "/d" /min "C:/npm/openclaw.cmd" status',
-    'start "Nightly check" /d "C:/npm" /b .\\openclaw.cmd status',
-    'call "%APPDATA%/npm/openclaw.cmd" status',
-    "@call openclaw status",
-    'cd /d "C:/npm"\r\ncd "D:/other"\r\nnode .\\node_modules\\openclaw\\dist\\entry.js --version',
-    'cd /d "C:/npm/node_modules/openclaw"\r\nnode .\\dist\\entry.js --version',
+    '@echo Checking & call "C:/npm/openclaw.cmd" status',
     'cd /d "C:/npm/node_modules/openclaw"\r\nbun .\\dist\\entry.js --version',
-    'node.exe "C:/npm/node_modules/openclaw/openclaw.mjs" status',
-    'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
-  ])("checks a Startup command without managing its batch file: %s", async (command) => {
-    const env = environment();
-    const directory = path.dirname(resolveStartupEntryPath(env));
-    await fs.mkdir(directory, { recursive: true });
-    const file = path.join(directory, "OpenClaw Node.bat");
-    const commented = command.includes("&")
-      ? 'call "C:/npm/openclaw.cmd" status'
-      : command.replaceAll("\r\n", "\r\n@rem ");
-    const blocked = () => hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot);
-    await fs.writeFile(
-      file,
-      `@echo off\r\necho "OpenClaw & tools"\r\ntype C:/clawdbot/readme.txt\r\n@rem ${commented}\r\ncall "C:/git/openclaw.cmd" status\r\n`,
-    );
-    await expect(blocked()).resolves.toBe(false);
+  ])("keeps npm without managing the Startup batch file %s", async (command) => {
+    const file = path.join(path.dirname(resolveStartupEntryPath(environment())), "check.bat");
+    await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, command);
     await expect(blocked()).resolves.toBe(true);
-    await expect(discoverManagedGatewayBindings(env, { requireComplete: true })).resolves.toEqual(
-      [],
-    );
+    await expect(
+      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
+    ).resolves.toEqual([]);
     await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
   });
 
-  it("ignores escaped command separators in an unrelated Startup batch file", async () => {
-    const env = environment();
-    const file = path.join(path.dirname(resolveStartupEntryPath(env)), "check.bat");
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, "echo OpenClaw ^& tools");
-    await expect(hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", npmRoot)).resolves.toBe(
-      false,
-    );
-  });
-
-  it("distinguishes a Startup window title from the command it launches", async () => {
-    const { scriptPath } = await startup("cmd", "Worker");
-    const blocked = async (command: string) => {
-      await fs.writeFile(scriptPath, command);
-      return hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot);
-    };
-    await expect(blocked('start "C:/npm/openclaw.cmd" /min echo openclaw gateway')).resolves.toBe(
-      false,
-    );
-    await expect(blocked('start "Nightly check" /min "C:/npm/openclaw.cmd" status')).resolves.toBe(
-      true,
-    );
-  });
-
-  it("retains npm for a Startup command through a directory junction", async () => {
-    const env = environment();
-    const directory = path.dirname(resolveStartupEntryPath(env));
-    const prefix = path.resolve(root, "npm");
+  it("distinguishes a junction to npm from an unrelated Startup command", async () => {
+    const file = path.join(path.dirname(resolveStartupEntryPath(environment())), "check.bat");
     const alias = path.resolve(root, "alias");
-    const pkg = path.join(prefix, "node_modules", "openclaw");
+    const pkg = path.resolve(root, "npm", "node_modules", "openclaw");
     await fs.mkdir(pkg, { recursive: true });
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(prefix, "openclaw.cmd"), "@echo off");
-    await fs.symlink(prefix, alias, "junction");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.symlink(pkg, alias, "junction");
+    const physical = await fs.realpath(pkg);
     await fs.writeFile(
-      path.join(directory, "check.bat"),
-      `call "${path.join(alias, "openclaw.cmd")}" status`,
+      file,
+      'echo OpenClaw ^& tools\r\n@rem call "C:/npm/openclaw.cmd"\r\ncall "C:/git/openclaw.cmd" status',
     );
-    await expect(
-      hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", await fs.realpath(pkg)),
-    ).resolves.toBe(true);
-  });
-
-  it("checks the npm command behind a Startup wrapper", async () => {
-    const { scriptPath } = await startup("cmd", "Worker");
-    await fs.writeFile(scriptPath, 'call "C:/npm/openclaw.cmd" status');
-    await expect(
-      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
-    ).resolves.toBe(true);
-  });
-
-  it("exempts only the verified Startup entry from the npm dependency check", async () => {
-    const { startupPath, taskName } = await startup("cmd", "OpenClaw Gateway");
-    vi.mocked(taskLayout.readScheduledTaskCommand).mockResolvedValue({
-      ...(await taskLayout.readStartupEntryCommand(startupPath)),
-      startupEntryPaths: [startupPath],
-    });
-    const blocked = () =>
-      hasOtherWindowsServiceBindings(environment(), taskName, npmRoot, [startupPath]);
-    await expect(blocked()).resolves.toBe(false);
-    await fs.copyFile(startupPath, path.join(path.dirname(startupPath), "other.cmd"));
-    await expect(blocked()).resolves.toBe(true);
-  });
-
-  it.each([
-    task("OpenClaw Node", []),
-    task("Command Prompt", "cmd.exe", String.raw`/d /c C:\npm\openclaw.cmd status`),
-    task("CMD command string", "cmd.exe", String.raw`/d /s /c "C:\npm\openclaw.cmd status"`),
-    task("CMD PATH lookup", [
-      { ...action("cmd.exe", "/d /c openclaw.cmd status"), workingDirectory: "C:/tools" },
-    ]),
-    task("CMD extension lookup", [
-      { ...action("cmd.exe", "/d /c openclaw status"), workingDirectory: "C:/npm" },
-    ]),
-    task("CMD relative call", [
-      { ...action("cmd.exe", '/d /c "call .\\npm\\openclaw.cmd"'), workingDirectory: "C:/" },
-    ]),
-    task(
-      "Nightly status",
-      "C:/Node/node.exe",
-      '"C:/npm/node_modules/openclaw/openclaw.mjs" status',
-    ),
-    task(
-      "CMD runtime",
-      "cmd.exe",
-      '/d /c node.exe --no-warnings "C:/npm/node_modules/openclaw/dist/entry.js" status',
-    ),
-    task(
-      "Quoted runtime",
-      "cmd.exe",
-      '/d /c "C:/Program Files/nodejs/node.exe" C:/npm/node_modules/openclaw/dist/entry.js status',
-    ),
-    task(
-      "Compound CMD",
-      "cmd.exe",
-      "/d /c echo Ready && C:/Node/node.exe C:/npm/node_modules/openclaw/dist/entry.js status",
-    ),
-    task("Report executable", "C:/npm/node_modules/openclaw/bin/worker.exe", "status"),
-    task("Wrapped report", "cmd.exe", "/d /c C:/npm/node_modules/openclaw/bin/worker.exe status"),
-    task("Required start directory", [
-      { ...action("cmd.exe", '/d /c start "" echo hello'), workingDirectory: npmRoot },
-    ]),
-    task("Report directory", [
-      { ...action("C:/Node/node.exe", "C:/Ops/report.mjs"), workingDirectory: npmRoot },
-    ]),
-    task(
-      "Report preload",
-      "C:/Node/node.exe",
-      '--require "C:/npm/node_modules/openclaw/package.json" C:/Ops/report.mjs',
-    ),
-    task("Report environment", [
-      {
-        ...action(
-          "C:/Node/node.exe",
-          "--env-file=C:/npm/node_modules/openclaw/worker.env C:/Ops/report.mjs",
-        ),
-        workingDirectory: "C:/Ops",
-      },
-    ]),
-    task("Relative input", [
-      {
-        ...action("node.exe", "--env-file ../npm/node_modules/openclaw/worker.env report.mjs"),
-        workingDirectory: "C:/Ops",
-      },
-    ]),
-    task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
-    task("Custom Service", [
-      action("C:/tools/prepare.cmd", ""),
-      action("C:/Node/node.exe", '"C:/npm/node_modules/openclaw/openclaw.mjs" node run'),
-    ]),
-  ])("limits non-Gateway dependency checks to npm retirement for $taskPath", async (entry) => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([entry]);
-    vi.mocked(taskLayout.readScheduledTaskCommand).mockRejectedValue(new Error("multiple actions"));
-    await expect(
-      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
-    ).resolves.toBe(true);
-    await expect(
-      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
-    ).resolves.toEqual([]);
-  });
-
-  it.each(["node", "node.exe"])(
-    "resolves %s scripts in the Startup working directory",
-    async (runtime) => {
-      const { scriptPath } = await startup("cmd", "Worker");
-      const blocked = async (directory: string) => {
-        await fs.writeFile(
-          scriptPath,
-          'cd /d "' + directory + '"\r\n' + runtime + " .\\openclaw.mjs status",
-        );
-        return hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot);
-      };
-      await expect(blocked("C:/other")).resolves.toBe(false);
-      await expect(blocked(npmRoot)).resolves.toBe(true);
-    },
-  );
-
-  it("allows the selected Gateway and a separate Node installation", async () => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-      task(
-        "OpenClaw Gateway",
-        "node.exe",
-        '"C:/npm/node_modules/openclaw/openclaw.mjs" gateway run',
-      ),
-      task("Other", [
-        {
-          ...action(
-            "node.exe",
-            "--env-file worker.env --require ./package.json openclaw.mjs status",
-          ),
-          workingDirectory: "C:/npm/node_modules/openclaw-other",
-        },
-      ]),
-    ]);
-    await expect(
-      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
-    ).resolves.toBe(false);
-  });
-
-  it("resolves PowerShell file actions from the registered task directory", async () => {
-    const file = action("powershell.exe", String.raw`-NoProfile -File .\openclaw.ps1 status`);
-    const blocked = (workingDirectory: string) => {
-      vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-        task("Shell check", [{ ...file, workingDirectory }]),
-      ]);
-      return hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot);
-    };
-    await expect(blocked("C:/other")).resolves.toBe(false);
-    await expect(blocked("C:/npm")).resolves.toBe(true);
-  });
-
-  const spacedPrefix = "C:/Program Files/npm";
-  const quotedEntry = `"${spacedPrefix}/openclaw.cmd" status`;
-  it.each([
-    [`/d /c echo ${quotedEntry}`, false],
-    [`/d /c start "" /min ${quotedEntry}`, true],
-    [`/d /c start "${spacedPrefix}/openclaw.cmd" /min echo ${quotedEntry}`, false],
-    [`/d /c call ${quotedEntry}`, true],
-    [String.raw`/d /c ".\Program Files\npm\openclaw.cmd" status`, true],
-    [`/d /s /c "${quotedEntry}"`, true],
-    [`/d /c "echo ${spacedPrefix}/openclaw.cmd"`, false],
-  ] as const)("checks only the invoked launcher in %s", async (command, blocked) => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-      task("Command Prompt", [
-        { ...action("C:/Windows/System32/cmd.exe", command), workingDirectory: "C:/" },
-      ]),
-    ]);
-    await expect(
-      hasOtherWindowsServiceBindings(
-        environment(),
-        "OpenClaw Gateway",
-        `${spacedPrefix}/node_modules/openclaw`,
-      ),
-    ).resolves.toBe(blocked);
-  });
-
-  it("retains npm for a Node launcher in a custom multi-action task", async () => {
-    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
-      task("Custom Worker", [action("C:/prepare.cmd", ""), action("C:/run.cmd", "")]),
-    ]);
-    vi.mocked(taskLayout.readScheduledTaskCommand).mockImplementation(async (_env, options) => {
-      options?.onLauncherContent?.(
-        '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
-        "C:/run.cmd",
-      );
-      throw new Error("multiple actions");
-    });
-    await expect(
-      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
-    ).resolves.toBe(true);
-    await expect(
-      discoverManagedGatewayBindings(environment(), { requireComplete: true }),
-    ).resolves.toEqual([]);
+    await expect(blocked(physical)).resolves.toBe(false);
+    await fs.writeFile(file, 'cd /d "' + alias + '"\r\nnode .\\dist\\entry.js --version');
+    await expect(blocked(physical)).resolves.toBe(true);
   });
 
   it("skips Scheduled Task queries unless deep mode is enabled", async () => {

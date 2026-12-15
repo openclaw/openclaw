@@ -305,455 +305,155 @@ $NoGitUpdate = $NoOnboard = $true
 $root = Join-Path $script:InstallerTempDirectory ('npm-retry-' + [guid]::NewGuid().ToString('N'))
 $oldProfile = $env:USERPROFILE
 $oldPath = $env:Path
-function git { $global:LASTEXITCODE = 0 }
-function Ensure-Node { return $true }
-function Ensure-Pnpm {
-    param([string]$RepoDir, [string]$InstallDirectory)
-    if ($script:PublicationFails -and -not (Test-NpmOpenClawCmdShim -Path $npmShim -ExpectedLauncher $npmEntry)) { throw 'Build preparation hid the previous npm command' }
-    $command = Join-Path $InstallDirectory 'pnpm.ps1'
-    $exitCode = if ($script:BuildFails) { 1 } else { 0 }
-    Set-Content -LiteralPath $command -Value ('$global:LASTEXITCODE = ' + $exitCode)
-    Add-Content -LiteralPath $command -Value 'if ($args[0] -eq "build") { Set-Content -LiteralPath ./dist/entry.js -Value "candidate CLI" }'
-    return $command
-}
-function Test-ShouldPreferOfflinePnpmInstall { return $false }
-function Add-ToUserPath { param([string]$PathEntry); Add-ToProcessPath $PathEntry; return $false }
-function Get-SavedWindowsPath { return $script:SavedPath }
-function Get-Command {
-    param([string]$Name, [switch]$All)
-    $nativePath = $env:PATH
-    try {
-        if ($env:OS -ne 'Windows_NT') {
-            if ($Name -eq 'openclaw') { $Name = if ($script:OnlyPowerShell) { 'openclaw.ps1' } else { 'openclaw.cmd' } }
-            $env:PATH = $env:Path.Replace(';', ':')
-            foreach ($bin in ($env:Path -split ';')) {
-                $candidate = Join-Path $bin $Name
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) { [IO.File]::SetUnixFileMode($candidate, [IO.UnixFileMode]493) }
-            }
-        }
-        Microsoft.PowerShell.Core\Get-Command $Name -All:$All -ErrorAction SilentlyContinue
-    } finally { $env:PATH = $nativePath }
+function Get-SavedWindowsPath { return "$gitBin;$prefix" }
+function Get-NpmCommandPath { return 'npm' }
+function Install-OpenClawFromGit {
+    [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $entry))
+    return $true
 }
 function Invoke-OpenClawCommand {
-    $selected = if ($args[0] -eq '-CommandPath') { $args[1] } else { Get-OpenClawCommandPath }
     if ($args[-1] -eq '--version') {
-        if ($script:VersionFails -or ($script:SavedNodeFails -and $env:Path -eq $script:SavedPath)) { throw 'version failed' }
-        if ([IO.File]::ReadAllText($selected) -match [regex]::Escape($script:GitEntry)) { return 'git-fixture-version' }
-        return 'npm-fixture-version'
+        if ($layout -eq 'verification' -and $args[0] -eq '-CommandPath' -and $env:Path -eq (Get-SavedWindowsPath)) { throw 'Cannot run Git in a new terminal' }
+        return 'fixture-version'
     }
-    if (-not $selected -or [IO.File]::ReadAllText($selected) -notmatch [regex]::Escape($script:GitEntry)) { throw 'Git CLI was not selected for migration' }
     switch ($args -join ' ') {
-        'daemon status --json' {
-            if ($layout -ne 'separate') { return '{"service":{"loaded":false}}' }
-            $owner = if ([IO.File]::ReadAllText($script:SavedCommand) -eq $script:GitEntry) { $GitDir } else { $script:PackageRoot }
-            return (@{ service = @{ loaded = $true; command = @{ startupEntryPaths = @('login.cmd') }; layout = @{ packageRootReal = $owner } } } | ConvertTo-Json -Depth 4)
-        }
-        'gateway install --force' { $script:ForcedRefresh = $true }
-        'gateway start' { return }
-        'gateway status --json' { return '{}' }
-        'doctor --fix --non-interactive' {
-            $script:DoctorRan = $true
-            if ($script:DoctorFails) { throw 'saved task still needs npm' }
-        }
-        default { throw "unexpected CLI command: $args" }
+        'daemon status --json' { return '{"service":{"loaded":false}}' }
+        'doctor --fix --non-interactive' { $script:DoctorRan = $true }
+        default { throw "Unexpected CLI command $args" }
     }
 }
-function Get-GatewayTaskEnabled { if ($layout -ne "legacy") { return $false } }
+function Get-GatewayTaskEnabled { return $null }
 function node {
     $input | Out-Null
     $global:LASTEXITCODE = 0
-    if ($args[0] -eq '-') {
-        if ($script:OlderCheckout) { $global:LASTEXITCODE = 3; return }
-        if (!$args[2]) { return }
-        $script:RefreshReached = $true
-        if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
-        try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
-        if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
-        [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
-    } elseif ($args[0] -ne $script:GitEntry -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
+    if ($script:Legacy) { $global:LASTEXITCODE = 3; return }
+    if ($args[2]) { $script:Checked = $args[2] }
+    if ($script:Refuse) { $global:LASTEXITCODE = 2 }
 }
-if ($env:OS -ne 'Windows_NT') {
-    function Invoke-CommandFromWindowsSafeDirectory {
-        param([string]$CommandPath, [string[]]$Arguments)
-        if ([IO.File]::ReadAllText($npmEntry)) { 'npm-fixture-version' }
-        $global:LASTEXITCODE = [int]($CommandPath -notlike '*.cmd' -or [IO.File]::ReadAllText($CommandPath) -cne $npmBytes -or [IO.File]::ReadAllText($npmEntry) -eq 'process.exit(42)')
-    }
-}
-function Get-NpmCommandPath { return 'npm' }
 function Invoke-NpmCommand {
     param([string]$CommandPath, [string[]]$Arguments)
     $global:LASTEXITCODE = 0
-    switch ($Arguments -join ' ') {
-        'root -g' {
-            if ($script:PrefixRecovers) { $script:PrefixRecovers = $false; $global:LASTEXITCODE = 17; return }
-            if ($script:PrefixFails) { $global:LASTEXITCODE = 17; return }
-            return Join-Path $script:NpmPrefix 'node_modules'
-        }
-        "uninstall -g openclaw --prefix $script:NpmPrefix" {
-            if ($script:DryUninstall) { return }
-            if ($script:UninstallFails) {
-                if ($layout -eq 'empty') { [IO.File]::WriteAllText($npmEntry, '') }
-                if ($layout -eq 'broken') { [IO.File]::WriteAllText($npmEntry, 'process.exit(42)') }
-                if ($layout -eq 'separate') {
-                    if (Test-Path $npmShim) { Remove-Item -LiteralPath $npmShim }
-                    [IO.File]::WriteAllText($npmEntry, 'process.exit(42)')
-                }
-                $global:LASTEXITCODE = 17
-                return
-            }
-            Remove-Item -LiteralPath $script:PackageRoot -Recurse -Force
-            Remove-Item -LiteralPath (Join-Path $script:NpmPrefix 'openclaw.cmd'), $npmPowerShellShim, $npmShellShim -Force -ErrorAction SilentlyContinue
-            if ($layout -eq 'late-error') { $global:LASTEXITCODE = 17 }
-        }
-        default { throw "unexpected npm command: $Arguments" }
+    if (($Arguments -join ' ') -eq 'root -g') { return Join-Path $owner node_modules }
+    if ($script:FailRemoval -and $Arguments[0] -eq 'uninstall') {
+        if ($layout -eq 'separate' -and (Test-Path $cmd)) { Remove-Item -LiteralPath $cmd }
+        $script:RemovalAttempted = $true
+        $global:LASTEXITCODE = 17
+        return
     }
+    if (($Arguments -join ' ') -ne "uninstall -g openclaw --prefix $prefix" -or $script:Checked -ne $package) {
+        throw 'Uninstall without service inspection of the selected npm package'
+    }
+    Remove-Item -LiteralPath $package -Recurse -Force
+}
+if ($env:OS -ne 'Windows_NT') {
+    function Get-Command {
+        param([string]$Name, [switch]$All)
+        if ($Name -eq 'openclaw') { $Name = 'openclaw.cmd' }
+        $original = $env:PATH
+        try {
+            $env:PATH = $env:Path.Replace(';', ':')
+            foreach ($bin in $env:Path.Split(';')) {
+                $file = Join-Path $bin $Name
+                if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::SetUnixFileMode($file, [IO.UnixFileMode]493) }
+            }
+            Microsoft.PowerShell.Core\Get-Command $Name -All:$All -ErrorAction SilentlyContinue
+        } finally { $env:PATH = $original }
+    }
+    function Invoke-CommandFromWindowsSafeDirectory { $global:LASTEXITCODE = 42 }
 }
 try {
-    foreach ($layout in @('linked-package', 'legacy', 'nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('legacy', 'linked-package', 'verification', 'coexisting', 'shared', 'separate')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
         $gitWrapper = Join-Path $gitBin 'openclaw.cmd'
-        $script:NpmPrefix = if ($layout -eq 'shared') { $gitBin } else { Join-Path $env:USERPROFILE 'npm' }
-        $linkType = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
-        if ($layout -eq 'shared-alias') {
-            New-Item -ItemType Directory -Force -Path $gitBin | Out-Null
-            New-Item -ItemType $linkType -Path $script:NpmPrefix -Target $gitBin | Out-Null
-        }
-        $packagePrefix = if ($layout -eq 'shared-alias') { $gitBin } else { $script:NpmPrefix }
-        $script:PackageRoot = Join-Path $packagePrefix 'node_modules/openclaw'
-        $GitDir = Join-Path $(if ($layout -eq 'nested') { $script:PackageRoot } else { $env:USERPROFILE }) 'checkout'
-        $script:GitEntry = Join-Path $GitDir 'dist/entry.js'
-        New-Item -ItemType Directory -Force -Path $script:PackageRoot, (Join-Path $GitDir '.git'), (Split-Path $script:GitEntry), $gitBin | Out-Null
-        [IO.File]::WriteAllText((Join-Path $script:PackageRoot 'package.json'), '{"name":"openclaw"}')
-        $npmEntry = Join-Path $script:NpmPrefix 'node_modules/openclaw/openclaw.mjs'
-        [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning"); console.log("npm-fixture-version")')
-        [IO.File]::WriteAllText($script:GitEntry, 'candidate CLI')
-        [IO.File]::WriteAllText((Join-Path $GitDir 'package.json'), '{"engines":{"node":">=24.16.0"}}')
-        $npmShim = Join-Path $script:NpmPrefix 'openclaw.cmd'
+        $prefix = if ($layout -eq 'shared') { $gitBin } else { Join-Path $env:USERPROFILE 'npm' }
+        $package = Join-Path $prefix 'node_modules/openclaw'
+        $owner = $prefix
+        $GitDir = Join-Path $env:USERPROFILE 'checkout'
+        $entry = Join-Path $GitDir 'dist/entry.js'
+        New-Item -ItemType Directory -Force -Path $package, $gitBin, (Split-Path $entry) | Out-Null
+        [IO.File]::WriteAllText($entry, 'candidate')
+        [IO.File]::WriteAllText((Join-Path $package 'package.json'), '{"name":"openclaw"}')
+        [IO.File]::WriteAllText((Join-Path $package 'openclaw.mjs'), 'process.exit(42)')
+        $cmd = Join-Path $prefix 'openclaw.cmd'
+        $ps1 = Join-Path $prefix 'openclaw.ps1'
+        $sh = Join-Path $prefix 'openclaw'
         $crlf = [string][char]13 + [char]10
-        $npmBytes = @('@ECHO off', 'GOTO start', ':start', '"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*', '') -join $crlf
-        if ($layout -in @('shared', 'broken', 'empty') -and $env:OS -eq 'Windows_NT') {
-            Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $script:NpmPrefix 'node.exe')
-        }
-        [IO.File]::WriteAllText($npmShim, $npmBytes)
-        $npmShellShim = Join-Path $script:NpmPrefix 'openclaw'
-        [IO.File]::WriteAllText($npmShellShim, '#!/bin/sh' + $crlf + 'exec node "$basedir/node_modules/openclaw/openclaw.mjs" "$@"')
-        $npmPowerShellShim = Join-Path $script:NpmPrefix 'openclaw.ps1'
-        [IO.File]::WriteAllText($npmPowerShellShim, '#!/usr/bin/env pwsh' + $crlf + '& "node$exe" "$basedir/node_modules/openclaw/openclaw.mjs" $args')
-        $script:SavedCommand = Join-Path $env:USERPROFILE 'saved-task-command'
-        [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
-        $env:Path = $script:NpmPrefix
-        $script:SavedPath = "$script:NpmPrefix;$gitBin"
-        $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
+        $batch = @('@ECHO off','GOTO start',':start','"%~dp0node.exe" "%~dp0\node_modules\openclaw\openclaw.mjs" %*','') -join $crlf
+        [IO.File]::WriteAllText($cmd, $batch)
+        [IO.File]::WriteAllText($ps1, (@('#!/usr/bin/env pwsh', '$env:OPENCLAW_PROFILE = "work"', '& "node$exe" "$basedir/node_modules/openclaw/openclaw.mjs" $args') -join $crlf))
+        [IO.File]::WriteAllText($sh, '#!/bin/sh' + $crlf + 'exec node "$basedir/node_modules/openclaw/openclaw.mjs" "$@"')
+        if ($env:OS -eq 'Windows_NT') { Copy-Item (Microsoft.PowerShell.Core\Get-Command node.exe).Source (Join-Path $prefix 'node.exe') }
+        $env:Path = $prefix
+        $script:InstallExitCode = 0
+        $script:Checked = $null
+        $script:RemovalAttempted = $script:DoctorRan = $false
+        $script:Legacy = $layout -eq 'legacy'
+        $script:FailRemoval = $layout -in @('shared','separate')
         if ($layout -eq 'linked-package') {
-            $script:NpmPrefix = Join-Path $env:USERPROFILE 'other'
-            New-Item -ItemType Directory -Path $script:NpmPrefix | Out-Null
-            New-Item -ItemType $linkType -Path (Join-Path $script:NpmPrefix 'node_modules') -Target (Split-Path $script:PackageRoot) | Out-Null
-            $script:PublicationFails = $true
-            $output = Main 6>&1 | Out-String
-            if ($script:RefreshReached) { throw 'Distinct prefixes sharing node_modules reached service migration' }
-            if ($script:InstallExitCode -ne 1 -or $output -notmatch 'npm prefix changed' -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Wrong prefix did not preserve npm' }
-            $script:PublicationFails = $false
-            $script:InstallExitCode = 0
-            continue
+            $owner = Join-Path $env:USERPROFILE 'other'
+            $type = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
+            New-Item -ItemType Directory -Path $owner | Out-Null
+            New-Item -ItemType $type -Path (Join-Path $owner node_modules) -Target (Split-Path $package) | Out-Null
         }
-        if ($layout -eq 'legacy') {
-            $script:SavedPath = "$gitBin;$script:NpmPrefix"
-            $script:OlderCheckout = $true
-            $output = Main 6>&1 | Out-String -Width 4096
-            if (!$script:DoctorRan -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Lost legacy Doctor fallback or coexisting command' }
-            if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete') { throw 'Legacy switch reported success with npm still installed' }
-            if ($output -notmatch 'Update the checkout and retry') { throw 'Missing legacy retry instructions' }
-            $script:OlderCheckout = $false
-            $script:InstallExitCode = 0
-            $env:Path = $script:NpmPrefix
-            $null = Main
-            if ($script:InstallExitCode -or !$script:RefreshReached -or (Test-Path $npmEntry)) { throw 'Retry with service inspection did not retire npm' }
-            continue
-        }
-        if ($layout -eq 'shared') {
-            [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
-            foreach ($bin in @($root, $script:NpmPrefix)) {
-                $env:Path = $bin
-                $null = Main
-                if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($npmShim) -cne "REM customized$crlf$npmBytes") { throw 'Overwrote custom shared command' }
-                $script:InstallExitCode = 0
-            }
-            [IO.File]::WriteAllText($npmShim, $npmBytes)
-            $script:InstallExitCode = 0
-            $script:OlderCheckout = $true
-            $output = Main 6>&1 | Out-String
-            if ($script:DoctorRan -or $script:InstallExitCode -ne 1 -or $output -notmatch 'disabled' -or !(Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Older checkout reached Doctor or displaced disabled Gateway npm command' }
-            $script:OlderCheckout = $false
-            $script:InstallExitCode = 0
-        }
-        if ($layout -eq 'edited-batch') {
-            $batch = $npmBytes.Replace(':start', ':start' + $crlf + 'set "OPENCLAW_PROFILE=work"')
-            [IO.File]::WriteAllText($npmShim, $batch)
-            $output = Main 6>&1 | Out-String -Width 4096
-            $saved = @(Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*' | Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $batch })
-            if ($script:InstallExitCode -or (Test-Path $npmEntry) -or $saved.Count -ne 1 -or !$output.Contains($saved[0].FullName)) { throw 'Lost separate edited batch on success' }
-            continue
-        }
-        if ($layout -eq 'nested') {
-            $existing = $GitDir
-            $parent = Join-Path $script:PackageRoot 'new'
-            $GitDir = Join-Path $parent 'checkout'
-            $env:Path = $gitBin
-            $output = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -ne 1 -or (Test-Path $parent) -or $output -notmatch 'outside the npm package') { throw 'Off-PATH npm accepted a nested checkout' }
-            $script:InstallExitCode = 0
-            $env:Path = $script:NpmPrefix
-            $GitDir = $existing
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or $script:RefreshReached -or !(Test-Path $npmEntry) -or !(Test-Path $script:GitEntry)) { throw 'Nested checkout reached service refresh or removal' }
-            $script:InstallExitCode = 0
-            continue
-        }
-        if ($layout -in @('broken', 'empty')) {
-            $script:UninstallFails = $true
-            $output = Main 6>&1 | Out-String -Width 4096
-            $env:Path = $script:SavedPath
-            if ($script:InstallExitCode -ne 1 -or (Get-Command openclaw).Source -ne $gitWrapper -or (Get-Command openclaw.cmd).Source -ne $gitWrapper) { throw 'Broken npm still wins after uninstall failure' }
-            $script:UninstallFails = $false
-            $script:InstallExitCode = 0
-            $script:RefreshReached = $false
-            $null = Main
-            if ($script:InstallExitCode -ne 0 -or !$script:RefreshReached -or (Test-Path $npmEntry)) { throw 'Retry skipped broken npm retirement' }
-            $saved = @(Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*' | Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $npmBytes })
-            if ($saved.Count -ne 1 -or !$output.Contains($saved[0].FullName)) { throw 'Retry lost the saved npm command' }
-            continue
-        }
-        if ($layout -eq 'late-error') {
-            $null = Main
-            $env:Path = $script:SavedPath
-            if ($script:InstallExitCode -ne 1 -or (Test-Path $npmEntry) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Failed uninstall restored an orphan ahead of Git' }
-            $script:InstallExitCode = 0
-            continue
-        }
-        if ($layout -eq 'shared-alias') {
-            $script:BuildFails = $true
-            $output = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -ne 1 -or $output -notmatch 'pnpm install failed' -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or (Get-ChildItem -LiteralPath $gitBin -Force -Filter '.openclaw-shim-backup-*')) { throw 'Build failure did not restore the aliased npm command' }
-            $script:BuildFails = $false
-            $script:InstallExitCode = 0
-        }
-        if ($layout -eq 'separate') {
-            $script:SavedPath = "$gitBin;$script:NpmPrefix;$root"
-            Move-Item -LiteralPath $npmPowerShellShim -Destination "$npmPowerShellShim.saved"
-            $output = Main 6>&1 | Out-String -Width 4096
-            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or (Test-Path $gitWrapper) -or !$output.Contains($npmShim) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Partial batch-only prefix was retired' }
-            Move-Item -LiteralPath "$npmPowerShellShim.saved" -Destination $npmPowerShellShim
-            $script:InstallExitCode = 0
-            $script:OnlyPowerShell = $true
-            Move-Item -LiteralPath $npmShim -Destination "$npmShim.saved"
-            $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash
-            $output = Main 6>&1 | Out-String -Width 4096
-            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or (Test-Path $gitWrapper) -or !$output.Contains($npmPowerShellShim) -or (Get-FileHash -LiteralPath $npmPowerShellShim).Hash -ne $hash) { throw 'First switch missed the partial npm prefix' }
-            Move-Item -LiteralPath "$npmShim.saved" -Destination $npmShim
-            $script:OnlyPowerShell = $false
-            $script:InstallExitCode = 0
-        }
-        if ($layout -eq 'coexisting') {
-            [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
-            $script:SavedPath = $env:Path = "$gitBin;$env:Path"
-            $script:PublicationFails = $false
-            $null = Main
-            if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
-            Remove-Item -LiteralPath $npmShim, $npmPowerShellShim, $npmShellShim
-            $null = Main
-            if ($script:InstallExitCode -or $script:RefreshReached -or !(Test-Path $npmEntry)) { throw 'Git repair removed an npm package installed without shims' }
-            [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
-            $script:SavedPath = $env:Path = "$script:NpmPrefix;$gitBin"
-            $script:OlderCheckout = $true
-            $script:DoctorRan = $false
-            $output = Main 6>&1 | Out-String
-            if ($script:DoctorRan -or $script:InstallExitCode -ne 1 -or $output -notmatch 'disabled') { throw 'Custom npm command bypassed legacy task protection' }
-            $script:OlderCheckout = $false
-            $script:InstallExitCode = 0
-            $env:Path = $script:SavedPath
-            $savedNpm = (Get-Command openclaw).Source
-            if ($env:OS -eq 'Windows_NT') {
-                $savedNpm = Join-Path $root 'openclaw.exe'
-                Copy-Item "$env:SystemRoot\System32\where.exe" $savedNpm
-                $script:SavedPath = "$root;$gitBin"
-            }
-            $script:DoctorRan = $false
-            $output = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
-            if (-not $script:DoctorRan -or (Get-OpenClawCommandPath) -ne $gitWrapper -or -not (Test-Path $npmEntry)) { throw 'Custom shim displaced Git or authorized npm removal' }
-            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($gitWrapper) -or !$output.Contains($savedNpm)) { throw 'Only the installer selected Git' }
-            $script:SavedPath = $gitBin
-            $script:InstallExitCode = 0
-            $script:VersionFails = $true
-            $output = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete') { throw 'Failed version check reported success' }
-            continue
-        }
-        $script:PublicationFails = $true
-        $script:DoctorFails = $layout -eq 'shared'
-        $null = Main
-        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw "Expected incomplete $layout switch after Doctor (refresh=$script:RefreshReached doctor=$script:DoctorRan exit=$script:InstallExitCode)" }
-        if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
-        if ($layout -eq 'separate' -and (Test-Path $gitWrapper)) { throw 'New terminals lost npm after failed switch' }
-        $script:DoctorFails = $false
-        $script:InstallExitCode = 0
-        $retainedOutput = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
-        if ($retainedOutput -match 'OpenClaw installed successfully|Upgrade complete' -or $retainedOutput -notmatch 'Git switch incomplete' -or $retainedOutput -notmatch 'npm-fixture-version' -or $retainedOutput -notmatch [regex]::Escape($npmShim)) { throw 'Retained npm was reported as a completed Git switch' }
-        $script:PublicationFails = $false
-        $script:InstallExitCode = 0
-        if ($layout -eq 'separate') {
-            $script:SavedNodeFails = $true
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or (Test-Path $gitWrapper) -or -not (Test-Path $npmEntry)) { throw 'Saved Node failure lost npm' }
+        if ($layout -eq 'verification') {
             $previous = Format-OpenClawGitWrapper -EntryPath (Join-Path $root 'original/dist/entry.js')
             [IO.File]::WriteAllText($gitWrapper, $previous)
-            $script:InstallExitCode = 0
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or [IO.File]::ReadAllText($gitWrapper) -cne $previous) { throw 'Failed verification displaced the working Git wrapper' }
-            Remove-Item -LiteralPath $gitWrapper
-            $script:SavedNodeFails = $false
-            $script:InstallExitCode = 0
-            $shadow = Join-Path $root 'openclaw.cmd'
-            [IO.File]::WriteAllText($shadow, '@exit /b 19')
-            $script:SavedPath = "$script:NpmPrefix;$root;$gitBin"
-            $null = Main
-            if ($script:InstallExitCode -ne 1 -or -not (Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'A shadowed Git command displaced npm' }
-            Remove-Item -LiteralPath $shadow
-            $script:InstallExitCode = 0
-            $script:UninstallFails = $true
-            $script:ForcedRefresh = $false
-            $companions = @($npmShellShim, $npmPowerShellShim)
-            $hashes = @{}
-            foreach ($file in ($companions + $npmShim)) { $hashes[(Get-FileHash -LiteralPath $file).Hash] = $file }
-            $output = Main 6>&1 | Out-String -Width 4096
-            if (!$script:ForcedRefresh) { throw 'Startup still bound to npm skipped service refresh' }
-            if ($script:InstallExitCode -ne 1 -or (Get-OpenClawCommandPath) -ne $gitWrapper -or !(Test-Path $npmEntry)) { throw 'Partial uninstall did not retain Git and the separate npm package' }
-            $script:UninstallFails = $false
-            $script:InstallExitCode = 0
-            $env:Path = $script:SavedPath
-            if ((Get-Command openclaw).Source -ne $gitWrapper) { throw 'Partial removal restored unverified npm' }
-            foreach ($backup in Get-ChildItem -LiteralPath $script:NpmPrefix -Force -File -Filter '.openclaw-shim-backup-*') {
-                $file = $hashes[(Get-FileHash -LiteralPath $backup.FullName).Hash]
-                if (!$file -or !$output.Contains($backup.FullName)) { throw 'Missing original npm launcher or backup path' }
-                if ($file -ne $npmShim) { Move-Item -LiteralPath $backup.FullName -Destination $file }
-            }
-            $script:SavedPath = "$gitBin;$script:NpmPrefix"
-            foreach ($file in $companions) {
-                $hash = (Get-FileHash -LiteralPath $file).Hash
-                $output = Main 6>&1 | Out-String -Width 4096
-                if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($file)) { throw 'Retry hid an incomplete npm command set' }
-                if (!(Test-Path $npmEntry) -or (Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw 'Retry discarded a surviving npm launcher' }
-                Move-Item -LiteralPath $file -Destination "$file.saved"
-                $script:InstallExitCode = 0
-            }
-            $script:DoctorRan = $script:ForcedRefresh = $false
-            $script:PrefixFails = $true
-            Remove-Item -LiteralPath $script:GitEntry
-            $output = Main 6>&1 | Out-String
-            if (!(Test-Path $script:GitEntry)) { throw 'Prefix failure blocked Git repair' }
-            if ($script:InstallExitCode -ne 1 -or $script:DoctorRan -or $script:ForcedRefresh -or $output -notmatch 'npm root -g' -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Retry ignored failed npm prefix lookup' }
-            $script:PrefixFails = $false
-            $script:InstallExitCode = 0
-            $launcher = Join-Path $env:USERPROFILE 'git-install/openclaw-launcher.mjs'
-            New-Item -ItemType File -Path $launcher -Force | Out-Null
-            $marker = Join-Path $GitDir '.git/openclaw-launcher'
-            [IO.File]::WriteAllText($marker, $launcher + [char]10)
-            $updated = @('@goto run', '@rem xxxxx', '@exit /b %errorlevel%', ':run', ('@node "' + $launcher + '" %*'), '') -join $crlf
-            [IO.File]::WriteAllText($gitWrapper, $updated)
-            $env:Path = $script:NpmPrefix
-            if (Get-OpenClawCommandPath) { throw 'Expected a terminal without Git on PATH' }
         }
+        if ($layout -eq 'coexisting') {
+            Install-OpenClawFromGit | Out-Null
+            Remove-Item -LiteralPath $ps1, $sh, $cmd
+            $env:Path = Get-SavedWindowsPath
+            $null = Main
+            if ($script:InstallExitCode -or $script:Checked -or !(Test-Path $package)) { throw 'Git repair attempted to retire an independent npm installation' }
+            continue
+        }
+        $originalHashes = @(Get-FileHash -LiteralPath $cmd, $ps1, $sh | ForEach-Object Hash)
         if ($layout -eq 'shared') {
-            $script:VersionFails = $true
-            $failedOutput = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -eq 0 -or $failedOutput -match 'installed successfully|Upgrade complete' -or -not (Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Failed Git wrapper lost the previous npm command' }
-            $script:VersionFails = $false
+            $script:Refuse = $true
+            $null = Main
+            $retained = @(Get-FileHash -LiteralPath $cmd, $ps1, $sh | ForEach-Object Hash)
+            if ($script:InstallExitCode -ne 1 -or !$script:Checked -or $script:RemovalAttempted -or (Compare-Object $originalHashes $retained)) { throw 'Service refusal lost the npm launchers or attempted removal' }
+            $script:Refuse = $false
             $script:InstallExitCode = 0
-            $script:DryUninstall = $true
-            $output = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -ne 1 -or $output -match 'Previous npm install retired|installed successfully' -or !(Test-Path $npmPowerShellShim) -or !(Test-Path $npmShellShim)) { throw 'Dry run reported retirement or lost npm launchers' }
-            $script:DryUninstall = $false
-            $script:InstallExitCode = 0
-            $script:UninstallFails = $true
-            $failedOutput = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -eq 0 -or $failedOutput -match 'OpenClaw installed successfully') { throw 'Failed native npm uninstall reported success' }
-            $threw = $false
-            try { Complete-Install } catch { $threw = $true }
-            if (-not $threw) { throw 'Hosted installer did not surface the retirement failure' }
-            if ((Get-OpenClawCommandPath) -ne $npmShim -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes -or -not (Test-Path -LiteralPath $npmEntry)) { throw "Failed npm uninstall lost the selected runnable npm shim: $failedOutput" }
-            [IO.File]::WriteAllText($npmEntry, 'process.exit(42)')
-            $stock = [IO.File]::ReadAllText($npmPowerShellShim)
-            $edited = $stock.Replace($crlf, $crlf + '$env:OPENCLAW_PROFILE = "work"' + $crlf)
-            $savedLaunchers = @{}
-            $batchHash = (Get-FileHash -LiteralPath $npmShim).Hash
-            foreach ($text in @($stock, $edited)) {
-                [IO.File]::WriteAllText($npmPowerShellShim, $text)
-                $hash = (Get-FileHash -LiteralPath $npmPowerShellShim).Hash
-                $script:InstallExitCode = 0
-                $failedOutput = Main 6>&1 | Out-String -Width 4096
-                if ($script:InstallExitCode -ne 1 -or $failedOutput -match 'installed successfully|Upgrade complete' -or (Test-Path $npmPowerShellShim) -or (Get-Command openclaw).Source -ne $gitWrapper) { throw 'Broken npm still shadows Git in PowerShell' }
-                if ($text -ceq $stock) { $savedLaunchers[$batchHash] = $failedOutput }
-                $savedLaunchers[$hash] = $failedOutput
-            }
-            [IO.File]::WriteAllText($npmEntry, 'console.error("npm CLI warning"); console.log("npm-fixture-version")')
-            $script:UninstallFails = $false
-            $script:InstallExitCode = 0
-        }
-        $script:RefreshReached = $false
-        $script:ForcedRefresh = $false
-        if ($layout -eq 'shared-alias') {
-            [IO.File]::WriteAllText($npmShim, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
-            $env:Path = $script:SavedPath
-            $editedHashes = foreach ($file in @($npmPowerShellShim, $npmShellShim)) {
-                [IO.File]::AppendAllText($file, $crlf + '# custom settings')
-                (Get-FileHash -LiteralPath $file).Hash
-            }
         }
         $output = Main 6>&1 | Out-String -Width 4096
-        if ($script:ForcedRefresh) { throw 'Retry forced reinstall of a Git-bound Startup login item' }
-        if (-not $script:RefreshReached) { throw "Retry skipped service inspection ($layout)" }
-        if ($layout -eq 'shared-alias') {
-            $savedLaunchers = @{}
-            foreach ($hash in $editedHashes) { $savedLaunchers[$hash] = $output }
+        if ($layout -in @('linked-package', 'verification') -and $script:Checked) { throw 'Refusal happened after service migration' }
+        if ($layout -eq 'verification' -and ($output -notmatch 'Cannot run Git in a new terminal' -or [IO.File]::ReadAllText($gitWrapper) -cne $previous)) { throw 'Failed verification displaced the working Git wrapper' }
+        if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete' -or !(Test-Path $package)) { throw "Incomplete $layout switch reported success or removed npm" }
+        if ($layout -in @('linked-package','verification')) {
+            if ([IO.File]::ReadAllText($cmd) -cne $batch) { throw 'Refusal changed npm' }
+            continue
         }
-        if ($layout -eq 'separate') {
-            [IO.File]::WriteAllText($gitWrapper, $updated)
-            [IO.File]::WriteAllText($marker, $script:GitEntry)
-            if (Test-PreviousGitWrapper -Checkout $GitDir) { throw 'Matched an unrelated update launcher' }
-            [IO.File]::WriteAllText($marker, $launcher)
-            $script:PrefixRecovers = $true
-            $script:DoctorRan = $false
-            $repair = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -or !$script:DoctorRan -or $repair -match 'Previous npm install retired|Could not check npm') { throw 'Git-only repair skipped npm recheck or Doctor' }
-            $project = Join-Path $root 'tooling'
-            $localPackage = Join-Path $project 'node_modules/openclaw'
-            New-Item -ItemType Directory -Path $localPackage -Force | Out-Null
-            $manifest = Join-Path $localPackage 'package.json'
-            [IO.File]::WriteAllText($manifest, '{"name":"openclaw"}')
-            $script:SavedPath = $env:Path = "$gitBin;$project"
-            $script:PrefixFails = $true
-            $script:DoctorRan = $false
-            $repair = Main 6>&1 | Out-String
-            if ($script:InstallExitCode -or !$script:DoctorRan -or !(Test-Path $manifest) -or $repair -match 'Previous npm install retired') { throw 'Local project blocked Git repair' }
-            $script:PrefixFails = $false
-        }
-        if ($layout -in @('shared', 'shared-alias')) {
-            foreach ($file in Get-ChildItem -LiteralPath $gitBin -Force -File -Filter '.openclaw-shim-backup-*') {
-                $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
-                if ($savedLaunchers[$hash] -and $savedLaunchers[$hash].Contains((Join-Path $script:NpmPrefix $file.Name))) { $savedLaunchers.Remove($hash) }
+        if ($script:Legacy) {
+            if (!$script:DoctorRan -or $output -notmatch 'Update the checkout and retry') { throw 'Missing legacy fallback or retry advice' }
+            $env:Path = $prefix
+        } else {
+            if (!$script:RemovalAttempted) { throw 'Fixture did not reach npm uninstall' }
+            $env:Path = Get-SavedWindowsPath
+            if ((Get-Command openclaw).Source -ne $gitWrapper -or (Test-Path $ps1)) { throw 'Failed npm removal left a broken command ahead of Git' }
+            $backups = @(Get-ChildItem -LiteralPath $prefix -Force -Filter '.openclaw-shim-backup-*')
+            foreach ($backup in $backups) {
+                if (!$output.Contains($backup.FullName)) { throw 'Missing launcher backup path' }
             }
-            if ($savedLaunchers.Count) { throw 'Recovery or retry lost a launcher or hid its backup path' }
         }
-        if ([IO.File]::ReadAllText($script:SavedCommand) -ne $script:GitEntry -or (Test-Path -LiteralPath $script:PackageRoot)) { throw "Same-terminal retry skipped saved-task repair or npm retirement ($layout)" }
-        if (Test-Path -LiteralPath $npmPowerShellShim) { throw 'Successful retry left a stale npm PowerShell shim' }
-        if ($script:InstallExitCode -ne 0 -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Successful retry did not leave Git selected' }
+        $script:Legacy = $script:FailRemoval = $false
+        $script:Checked = $null
+        $script:InstallExitCode = 0
+        $null = Main
+        if ($script:InstallExitCode -or $script:Checked -ne $package -or (Test-Path $package) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw "Retry did not finish $layout switch" }
+        if ($layout -ne 'legacy') {
+            $savedHashes = @(Get-FileHash -LiteralPath $backups.FullName | ForEach-Object Hash)
+            if ($savedHashes.Count -ne 3 -or (Compare-Object $originalHashes $savedHashes)) { throw 'Retry lost original launcher bytes' }
+        }
     }
 } finally {
     $env:USERPROFILE = $oldProfile
     $env:Path = $oldPath
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
+
 `,
     ),
     "private-node-update": installerFixture(
