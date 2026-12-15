@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
@@ -56,15 +55,6 @@ export async function seedClaim(environmentId: string, sessionId: string, runId?
     ownerEpoch: environmentIdentity.ownerEpoch,
   });
   return { ...placement, environmentIdentity };
-}
-
-export function claimTarget(sessionId: string, file = "sessions.json") {
-  return {
-    agentId: "main",
-    sessionId,
-    sessionKey: `agent:main:${sessionId}`,
-    storePath: path.join(support.testState.root, file),
-  };
 }
 
 export function claimAdmission(
