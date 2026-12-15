@@ -1616,6 +1616,49 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
+  it("keeps earlier runtime and effort updates when the retry changes effort", async () => {
+    sseState.outcomes.push(
+      sdkCompletion("resp_1", "first answer"),
+      sdkCompletion("resp_2", "second answer"),
+      Object.assign(new Error("expired"), { code: "previous_response_not_found", status: 400 }),
+      sdkCompletion("resp_3", "third answer"),
+    );
+    const messages: Context["messages"] = [];
+    for (const host of ["alpha", "beta", "beta"]) {
+      const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+      messages.push(userMessage("question", messages.length + 1));
+      const answer = await run(
+        { messages, systemPrompt },
+        {
+          reasoningEffort: host === "alpha" ? "low" : "high",
+          onPayload: (payload) => ({
+            ...payload,
+            store: true,
+            ...(sseState.requests.length === 3 && {
+              reasoning: { effort: "medium", summary: "auto" },
+            }),
+          }),
+        },
+        astra,
+      );
+      expect(answer.stopReason).toBe("stop");
+      messages.push(answer);
+    }
+    expect(sseState.requests[2]).toHaveProperty("previous_response_id", "resp_2");
+    expect(sseState.requests[3]).toMatchObject({
+      reasoning: { effort: "low" },
+      input: [
+        { content: [{ text: "question" }, { text: "Runtime: host=alpha" }] },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "high" } },
+        { content: [{ text: "question" }, { text: "Runtime: host=beta" }] },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "medium" } },
+        { role: "user" },
+      ],
+    });
+  });
+
   it("restores effort changes after a runtime update but rejects edited transcripts", async () => {
     vi.useFakeTimers();
     const messages: Context["messages"] = [];

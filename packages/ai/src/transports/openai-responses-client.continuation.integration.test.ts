@@ -55,6 +55,8 @@ it.each([
     const { transport, code } = scenario;
     const edit = "edit" in scenario && scenario.edit === "earlier";
     const toolTurn = code === "item_conflict" && (!("edit" in scenario) || edit);
+    const editedUser =
+      transport === "sse" ? { role: "user", content: "retry edit" } : wireUser("retry edit");
     const call = wireCall("saved", numberTool.name, '{"n":1}');
     const server = await loopback((turn) => {
       if (turn === 1 && toolTurn && !edit) {
@@ -107,7 +109,7 @@ it.each([
           return {
             ...payload,
             store: true,
-            input: [...payload.input.slice(0, -1), wireUser("retry edit")],
+            input: [...payload.input.slice(0, -1), editedUser],
             reasoning: { effort: "medium" },
           };
         }
@@ -165,7 +167,7 @@ it.each([
         ? wireUser("next")
         : { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
       toolTurn ? { type: "function_call" } : { role: "assistant" },
-      toolTurn ? { type: "function_call_output", output: "third" } : wireUser("retry edit"),
+      toolTurn ? { type: "function_call_output", output: "third" } : editedUser,
     ]);
     if (toolTurn) {
       assert(Array.isArray(retry?.input));

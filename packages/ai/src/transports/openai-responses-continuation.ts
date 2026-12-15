@@ -40,6 +40,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   canReferenceResponsesReasoningHistory,
+  isConfigurationUpdate,
   replayResponsesReasoningUpdates,
   type ResponsesConfigurationUpdate,
 } from "./openai-responses-reasoning-update.js";
@@ -453,6 +454,10 @@ export function responsesContinuationPrefixFingerprint(
 
 type ContinuationInput = NonNullable<ResponsesContinuationRequest["input"]>;
 
+function hasUserRole(item: ContinuationInput[number] | undefined) {
+  return item !== undefined && "role" in item && item.role === "user";
+}
+
 function isUserInput(
   item: ContinuationInput[number] | undefined,
 ): item is ResponseInputItem.Message & { role: "user" } {
@@ -498,25 +503,27 @@ export function recoverResponsesHistory(
   if (!Array.isArray(original) || !Array.isArray(input) || !Array.isArray(previous.input)) {
     return rebuilt;
   }
-  const end = isUserInput(original.at(-1)) && isUserInput(input.at(-1)) ? -1 : undefined;
+  const currentUser = hasUserRole(original.at(-1)) && hasUserRole(input.at(-1));
+  const end = currentUser ? -1 : undefined;
   const history = original.slice(0, end);
   const retry = input.slice(0, end);
+  let baseline = previous.input.slice(0, end);
+  if (currentUser && isConfigurationUpdate(baseline.at(-1))) {
+    baseline.pop();
+  }
   if (reanchored) {
     const prior = normalizeContinuationHistory(history.filter((item) => item.type !== "reasoning"));
     const next = normalizeContinuationHistory(retry);
     if (!prior || !next || !equalContinuationHistory(next, prior)) {
       return rebuilt;
     }
-    return replayResponsesHistory(
-      { ...previous, input: previous.input.filter((item) => item.type !== "reasoning") },
-      rebuilt,
-      0,
-    );
-  }
-  if (!jsonValuesEqual(history, retry)) {
+    baseline = baseline.filter((item) => item.type !== "reasoning");
+  } else if (!jsonValuesEqual(history, retry)) {
     return rebuilt;
   }
-  return replayResponsesHistory(previous, rebuilt, 0);
+  return baseline.length
+    ? replayResponsesHistory({ ...previous, input: baseline }, rebuilt, 0)
+    : rebuilt;
 }
 
 function replayResponsesHistory(
@@ -559,12 +566,16 @@ function replayResponsesHistory(
     (input ??= [...current])[i] = { ...item, content: [...content, prior] };
   }
   if (active !== facts.text) {
-    const index = current.findLastIndex(isUserInput);
+    const index = current.findLastIndex(hasUserRole);
     const item = current[index];
-    if (index < baselineLength || !isUserInput(item)) {
+    if (index < baselineLength || !item || !("role" in item) || item.role !== "user") {
       return request;
     }
-    (input ??= [...current])[index] = { ...item, content: [...item.content, facts] };
+    const content =
+      typeof item.content === "string"
+        ? [{ type: "input_text" as const, text: item.content }]
+        : item.content;
+    (input ??= [...current])[index] = { ...item, content: [...content, facts] };
   }
   return input ? { ...request, input } : request;
 }
