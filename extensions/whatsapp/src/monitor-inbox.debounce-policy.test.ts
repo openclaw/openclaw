@@ -525,15 +525,18 @@ it("applies a LID-only edit to group history stored from a LID sender with a pho
   const original = groupMessage("original", "The delivery is Thursday.", 0);
   original.key.participant = "777:3@lid";
   Object.assign(original.key, { participantAlt: "999@s.whatsapp.net" });
-  const edit = groupMessage("edit", "", 1);
-  edit.key.participant = "777:3@lid";
-  edit.message = {
-    editedMessage: {
-      message: {
-        protocolMessage: {
-          type: 14,
-          key: { id: "original" },
-          editedMessage: { conversation: "The delivery is Friday." },
+  const editBase = groupMessage("edit", "", 1);
+  const edit = {
+    ...editBase,
+    key: { ...editBase.key, participant: "777:3@lid" },
+    message: {
+      editedMessage: {
+        message: {
+          protocolMessage: {
+            type: 14,
+            key: { id: "original" },
+            editedMessage: { conversation: "The delivery is Friday." },
+          },
         },
       },
     },
