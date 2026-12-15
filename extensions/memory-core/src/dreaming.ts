@@ -68,7 +68,9 @@ async function runShortTermDreamingPromotion(params: {
   narrativeTimeoutMs: number;
   consolidationTimeoutMs?: number;
   reportProgress?: (detail?: string) => void;
-}): Promise<{ handled: true; reason: string } | undefined> {
+}): Promise<
+  { handled: true; reason: string; reply?: { text: string; isError: true } } | undefined
+> {
   const recencyHalfLifeDays = params.config.recencyHalfLifeDays;
   const fallbackWorkspaceDir = normalizeOptionalString(params.workspaceDir);
   const triggerAgentId = normalizeLowercaseStringOrEmpty(params.agentId);
@@ -111,8 +113,8 @@ async function runShortTermDreamingPromotion(params: {
   let totalCandidates = 0;
   let totalApplied = 0;
   let failedWorkspaces = 0;
-  let degradedNarratives = 0;
-  let pendingNarratives = 0;
+  const narrativeErrors: string[] = [];
+  const pendingNarratives: Promise<void>[] = [];
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
@@ -329,7 +331,7 @@ async function runShortTermDreamingPromotion(params: {
         reason: "subagent runtime is unavailable",
       });
     } else {
-      const narrativeOutcome = await runDreamNarrative({
+      const narrativeTask = runDreamNarrative({
         agentId,
         timeoutMs: params.narrativeTimeoutMs,
         subagent: params.subagent,
@@ -341,15 +343,25 @@ async function runShortTermDreamingPromotion(params: {
         model: lastNarrative.model,
         logger: params.logger,
         runInBackground: params.runInBackground,
-      });
-      if (narrativeOutcome.status === "degraded") {
-        degradedNarratives += 1;
-      } else if (narrativeOutcome.status === "pending") {
-        pendingNarratives += 1;
+      })
+        .then((outcome) => {
+          if (outcome.status === "degraded") {
+            narrativeErrors.push(outcome.error);
+          }
+        })
+        .catch((error: unknown) => {
+          narrativeErrors.push(formatErrorMessage(error));
+        });
+      if (params.runInBackground) {
+        pendingNarratives.push(narrativeTask);
+      } else {
+        await narrativeTask;
       }
     }
   }
-  const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}, narrativesPending=${pendingNarratives}).`;
+  await Promise.all(pendingNarratives);
+  const degradedNarratives = narrativeErrors.length;
+  const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}).`;
   if (failedWorkspaces === workspaces.length || degradedNarratives > 0) {
     params.logger.warn(summary);
   } else {
@@ -362,6 +374,14 @@ async function runShortTermDreamingPromotion(params: {
       degradedNarratives > 0
         ? "memory-core: short-term dreaming degraded"
         : "memory-core: short-term dreaming processed",
+    ...(degradedNarratives > 0
+      ? {
+          reply: {
+            text: `Dream diary generation failed: ${uniqueStrings(narrativeErrors).join("; ")}`,
+            isError: true as const,
+          },
+        }
+      : {}),
   };
 }
 

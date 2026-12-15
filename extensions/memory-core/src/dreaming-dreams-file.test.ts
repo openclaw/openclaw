@@ -393,31 +393,6 @@ describe("dream narrative publication", () => {
     expect(await readDiary()).toContain("A memory trace surfaced");
   });
 
-  it("publishes a generic fallback when a detached completion rejects", async () => {
-    const { subagent, run } = narrativeHarness();
-    const completion = createDeferred<{ text: string }>();
-    subagent.complete.mockReturnValue(completion.promise);
-    let publication: Promise<unknown> | undefined;
-    try {
-      await expect(
-        run({
-          data: { phase: "rem", snippets: ["A detached fragment."] },
-          runInBackground: (job) => {
-            const pending = job();
-            publication = pending;
-            return pending;
-          },
-        }),
-      ).resolves.toEqual({ status: "pending" });
-      expect(subagent.complete).toHaveBeenCalledOnce();
-      completion.reject(new Error("completion failed"));
-      await publication;
-      expect(await readDiary()).toContain("A memory trace surfaced");
-    } finally {
-      completion.resolve({ text: "settled" });
-      await publication;
-    }
-  });
   it.each(["forget", "unrelated append"])(
     "validates prior diary quotes before publication after %s",
     async (mutation) => {

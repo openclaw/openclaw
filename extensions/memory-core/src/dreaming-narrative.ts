@@ -175,9 +175,9 @@ export type DreamNarrativeRequest = PreparedDreamNarrative & {
   runInBackground?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
-export type DreamNarrativeOutcome = {
-  status: "completed" | "pending" | "skipped" | "degraded";
-};
+export type DreamNarrativeOutcome =
+  | { status: "completed" | "skipped" }
+  | { status: "degraded"; error: string };
 
 async function generateAndAppendDreamNarrative(
   params: DreamNarrativeRequest,
@@ -217,7 +217,7 @@ async function generateAndAppendDreamNarrative(
         nowMs,
         reason: "the narrative run produced no text",
       });
-      return { status: "degraded" };
+      return { status: "degraded", error: "The dream diary generation returned no text." };
     }
     const dreamsPath = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
@@ -251,7 +251,7 @@ async function generateAndAppendDreamNarrative(
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
     });
-    return { status: "degraded" };
+    return { status: "degraded", error: formatErrorMessage(error) };
   }
   return { status: "completed" };
 }
@@ -274,13 +274,5 @@ export async function runDreamNarrative(
         });
         return { status: "completed" as const };
       };
-  if (runInBackground) {
-    void runInBackground(job).catch((error: unknown) => {
-      rest.logger.warn(
-        `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,
-      );
-    });
-    return { status: "pending" };
-  }
-  return await job();
+  return await (runInBackground ? runInBackground(job) : job());
 }
