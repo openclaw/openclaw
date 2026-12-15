@@ -9,6 +9,7 @@ import {
   pendingPluginActivation,
   selectUpdateOwedSteps,
   UPDATE_OWED_STEP_HISTORY,
+  updateRunOwesSteps,
 } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
@@ -148,14 +149,22 @@ export function schedulePluginMaintenance(): void {
       );
       const pending = pendingPluginActivation(runs);
       const lastRun = runs.find((run) => {
-        const deferred =
-          run.status === "skipped" &&
-          run.reason === "already-current" &&
-          !run.after.version &&
-          run.finishedAtMs !== null &&
-          run.finishedAtMs <= scheduledAtMs &&
-          run.steps.some((entry) => entry.step === "plugins" && entry.status === "completed");
-        return pending === undefined || !deferred;
+        if (
+          pending === undefined ||
+          run.after.version ||
+          run.finishedAtMs === null ||
+          run.finishedAtMs > scheduledAtMs
+        ) {
+          return true;
+        }
+        return (
+          updateRunOwesSteps(run) &&
+          !(
+            run.status === "skipped" &&
+            run.reason === "already-current" &&
+            run.steps.some((entry) => entry.step === "plugins" && entry.status === "completed")
+          )
+        );
       });
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       const repaired =
@@ -194,7 +203,7 @@ export function schedulePluginMaintenance(): void {
         pluginStep?.status === "completed" &&
         !preparedBeforeBoot &&
         settlePluginConvergence &&
-        pluginOwed;
+        (pending !== undefined || pluginOwed);
       if (
         lastRun?.after?.version === VERSION &&
         (lastRun.reason !== "already-current" ||

@@ -29,7 +29,7 @@ import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
+import { pendingPluginActivation, selectUpdateOwedSteps } from "../infra/update-run-owed-step.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -391,6 +391,8 @@ it.each([
   { outcome: "different reload", reloadId: "other", loaded: false },
   { outcome: "deferred retry", loaded: true },
   { outcome: "dry-run", loaded: true },
+  { outcome: "failed attempt", loaded: true },
+  { outcome: "clean older repair", reloadId: "other", loaded: false },
   { outcome: "older repair", reloadId: "other", loaded: false },
   { outcome: "mixed boot publication", reloadId: "example", loaded: false },
   { outcome: "covered reload", reloadId: "example", loaded: true },
@@ -409,9 +411,15 @@ it.each([
       }),
     );
     vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(registry);
-    const prior = await writes.createUpdateRunAsync({ trigger: "cli" });
-    await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
-    await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+    const olderRepair = outcome === "older repair" || outcome === "clean older repair";
+    const prior =
+      outcome === "clean older repair"
+        ? undefined
+        : await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (prior) {
+      await writes.finishUpdateRunAsync(prior.runId, { status: "succeeded" });
+      await writes.recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+    }
     const run = await writes.createUpdateRunAsync({ trigger: "api" });
     await writes.recordUpdateRunStepAsync(run.runId, {
       step: "plugins",
@@ -426,7 +434,7 @@ it.each([
       reason: "already-current",
       after: { version: VERSION },
     });
-    if (outcome === "deferred retry" || outcome === "dry-run") {
+    if (outcome === "deferred retry" || outcome === "dry-run" || outcome === "failed attempt") {
       const retry = await writes.createUpdateRunAsync({ trigger: "cli" });
       if (outcome === "deferred retry") {
         await writes.recordUpdateRunStepAsync(retry.runId, {
@@ -436,15 +444,20 @@ it.each([
         });
       }
       await writes.finishUpdateRunAsync(retry.runId, {
-        status: "skipped",
-        reason: outcome === "dry-run" ? "dry-run" : "already-current",
+        status: outcome === "failed attempt" ? "failed" : "skipped",
+        reason:
+          outcome === "failed attempt"
+            ? "missing-tag"
+            : outcome === "dry-run"
+              ? "dry-run"
+              : "already-current",
       });
       const deferred = await getUpdateRunAsync(retry.runId);
       registry.plugins[0] = createPluginRecord({ id: "example", status: "error" });
       await bootWithoutPluginChanges();
       expect(await getUpdateRunAsync(retry.runId)).toEqual(deferred);
       expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual([
-        expect.objectContaining({ id: "plugin-convergence", runId: prior.runId }),
+        expect.objectContaining({ id: "plugin-convergence", runId: prior?.runId }),
       ]);
       registry.plugins[0] = createPluginRecord({ id: "example", status: "loaded" });
       await bootWithoutPluginChanges();
@@ -455,7 +468,7 @@ it.each([
       );
       return;
     }
-    if (outcome === "older repair") {
+    if (olderRepair) {
       const core = await writes.createUpdateRunAsync({ trigger: "api" });
       await writes.finishUpdateRunAsync(core.runId, {
         status: "succeeded",
@@ -487,9 +500,12 @@ it.each([
     await bootReady();
     await Promise.all(backgroundWork);
     expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual(
-      loaded ? [] : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
+      loaded || !prior
+        ? []
+        : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
     );
-    if (outcome === "older repair") {
+    if (olderRepair) {
+      expect(pendingPluginActivation(await listUpdateRunsAsync({ limit: 3 }))).toEqual(["example"]);
       const [core] = await listUpdateRunsAsync({ limit: 1 });
       const completed = core?.steps.find(({ step }) => step === "plugins");
       expect(completed?.status).toBe("completed");
@@ -497,6 +513,7 @@ it.each([
       await bootWithoutPluginChanges();
       const runs = await listUpdateRunsAsync({ limit: 3 });
       expect(selectUpdateOwedSteps(runs)).toEqual([]);
+      expect(pendingPluginActivation(runs)).toBeUndefined();
       expect(runs[0]?.steps.find(({ step }) => step === "plugins")).toEqual(completed);
     }
     const retry = await getUpdateRunAsync(run.runId);
