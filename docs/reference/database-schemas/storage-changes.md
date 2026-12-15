@@ -35,9 +35,9 @@ Formatting, unrelated edits, and global model selection preserve the binding.
 A replacement config without the matching ID keeps its own memory choices.
 Creating the first agent writes its enrollment and the Knowledge selection
 together and removes the temporary config ID. An explicit memory choice retires
-the database receipt and clears the ID on the same root config write. A choice
-saved to an included file leaves the root file untouched. Its ID no longer matches
-a receipt. A rolled-back write restores the matching receipt.
+the database receipt and clears the ID on the root config write. If the choice
+belongs to an included file, it stays there. The root writer then clears the ID
+before refreshing the running config. A rolled-back write restores the matching receipt.
 Replacing the file or interrupting the first publication can leave an unmatched ID in SQLite.
 It has no effect on the replacement, and a later fresh setup can replace it.
 The database schema version stays the same. Older binaries may reject the temporary

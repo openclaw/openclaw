@@ -189,13 +189,23 @@ export async function prepareFirstAgentMemory(
   };
 }
 
+export function firstAgentMemorySetupToRetire(
+  snapshot: ConfigFileSnapshot,
+  nextConfig: OpenClawConfig,
+) {
+  const id = snapshot.sourceConfig.wizard?.firstAgentSetupId;
+  return id && (nextConfig.wizard?.firstAgentSetupId !== id || hasInitialMemoryChoice(nextConfig))
+    ? id
+    : undefined;
+}
+
 export function firstAgentMemoryPublication(
   snapshot: ConfigFileSnapshot,
   nextConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ) {
-  const id = snapshot.sourceConfig.wizard?.firstAgentSetupId;
-  if (!id || (nextConfig.wizard?.firstAgentSetupId === id && !hasInitialMemoryChoice(nextConfig))) {
+  const id = firstAgentMemorySetupToRetire(snapshot, nextConfig);
+  if (!id) {
     return undefined;
   }
   let retired = false;

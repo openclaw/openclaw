@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import {
-  firstAgentMemoryPublication,
+  firstAgentMemorySetupToRetire,
   startFirstAgentMemorySetup,
 } from "../cli/fresh-install-config.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -606,10 +606,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
           });
-          const receipt =
-            params.writeOptions?.databaseAccess === "none"
-              ? undefined
-              : firstAgentMemoryPublication(params.snapshot, nextConfig, writeEnv);
+          const finishSetup =
+            params.writeOptions?.databaseAccess !== "none" &&
+            firstAgentMemorySetupToRetire(params.snapshot, nextConfig);
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
             assertConfigPathForWrite();
@@ -621,11 +620,11 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
             if (
+              !finishSetup &&
               params.writeOptions?.skipRuntimeSnapshotRefresh &&
               !hadRuntimeSnapshot &&
               !getRuntimeConfigSnapshotRefreshHandler()
             ) {
-              await receipt?.commit();
               return {
                 persistedHash: null,
                 persistedConfig: runtimeConfigToWrite,
@@ -665,6 +664,24 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               );
             }
 
+            if (finishSetup) {
+              return await writeRootConfigMutation(
+                refreshedSnapshot.sourceConfig,
+                copyRuntimeConfigWriteApplication<ConfigWriteOptions>(params.writeOptions, {
+                  ...params.writeOptions,
+                  ...refreshed.writeOptions,
+                  baseSnapshot: refreshedSnapshot,
+                  inputBase: "source",
+                  afterWrite: params.afterWrite,
+                  assertConfigPathForWrite: assertPostCommitCurrent,
+                  explicitSetPaths: undefined,
+                  unsetPaths: undefined,
+                  beforeCommit: undefined,
+                  preCommitRuntimePreflight: undefined,
+                }),
+                params.io,
+              );
+            }
             const notifyCommittedWrite = () => {
               publishRuntimeConfigWrite({
                 configPath: params.snapshot.path,
@@ -680,9 +697,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 afterWrite: params.afterWrite,
               });
             };
-            if (receipt) {
-              await receipt.commit();
-            }
             if (runtimeEnvBaseline) {
               assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
@@ -716,10 +730,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                   committedRaw: committedIncludeRaw,
                   pathProof,
                 }),
-              restoreEffects: async () => {
+              restoreEffects: () => {
                 assertScopedOwner();
                 restorePostWriteEnv?.();
-                await receipt?.restore();
               },
             });
           }
@@ -857,20 +870,7 @@ async function replaceConfigFileUnlocked(
         await ioPreCommitRuntimePreflight?.(sourceConfig);
       };
     }
-    const written = await (params.io?.writeConfigFile ?? writeConfigFile)(
-      nextConfig,
-      fallbackWriteOptions,
-    );
-    const committed = written?.[configWriteCommittedSnapshot];
-    writeResult = {
-      persistedHash:
-        committed?.hash ??
-        (written && !containsConfigIncludeDirective(written.persistedConfig)
-          ? written.persistedHash
-          : null),
-      persistedConfig: committed?.sourceConfig ?? written?.persistedConfig ?? nextConfig,
-      persistedSourceConfig: written?.persistedSourceConfig,
-    };
+    writeResult = await writeRootConfigMutation(nextConfig, fallbackWriteOptions, params.io);
   }
   const billingRouteWarnings =
     mergedWriteOptions.databaseAccess === "none" || mergedWriteOptions.auditOrigin === "doctor"
@@ -889,6 +889,24 @@ async function replaceConfigFileUnlocked(
     afterWrite,
     followUp: resolveConfigWriteFollowUp(afterWrite),
     billingRouteWarnings,
+  };
+}
+
+async function writeRootConfigMutation(
+  nextConfig: OpenClawConfig,
+  options: ConfigWriteOptions,
+  io?: ConfigMutationIO,
+): Promise<ConfigMutationWriteResult> {
+  const written = await (io?.writeConfigFile ?? writeConfigFile)(nextConfig, options);
+  const committed = written?.[configWriteCommittedSnapshot];
+  return {
+    persistedHash:
+      committed?.hash ??
+      (written && !containsConfigIncludeDirective(written.persistedConfig)
+        ? written.persistedHash
+        : null),
+    persistedConfig: committed?.sourceConfig ?? written?.persistedConfig ?? nextConfig,
+    persistedSourceConfig: written?.persistedSourceConfig,
   };
 }
 
