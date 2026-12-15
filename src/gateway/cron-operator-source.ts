@@ -17,7 +17,11 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import {
+  AutomationEditError,
+  OperatorRefusalError,
+  operatorRefusalText,
+} from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -225,7 +229,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       fresh.snapshot.profileId !== previous.source.snapshot.profileId ||
       !isDeepStrictEqual(fresh.snapshot.grant, previous.source.snapshot.grant)
     ) {
-      throw new TypeError("Use an approved OpenClaw ID device on the original account.");
+      throw new AutomationEditError("device");
     }
   }
   const processDefinition =

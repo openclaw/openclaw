@@ -42,7 +42,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { pausedAutomationSignInText } from "../operator-refusal.js";
+import { AutomationEditError } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -129,12 +129,19 @@ export const cronHandlers: GatewayRequestHandlers = {
     const { assertCurrent: sessionMutationCommitGuard } =
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
+    const respondUpdateError = (error: unknown) => {
+      if (error instanceof AutomationEditError) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
+        return;
+      }
+      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
+    };
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
       ({ candidate, normalizedPatch } = normalizeCronUpdateRequest(params));
     } catch (err) {
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondUpdateError(err);
       return;
     }
     if (!assertValidParams(candidate, validateCronUpdateParams, "cron.update", respond)) {
@@ -217,7 +224,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         acceptingOwner,
       );
     } catch (error) {
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(error));
+      respondUpdateError(error);
       return;
     }
     let offerOwnerProfileId: string | null | undefined;
@@ -451,9 +458,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ownerDeviceAction = "control";
         if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
           if (!singleField || patch.enabled !== false) {
-            throw new TypeError(
-              "The instructions no longer match the approved task. Check them before creating a new automation.",
-            );
+            throw new AutomationEditError("changed");
           }
           keepExecutionSource = true;
         }
@@ -477,11 +482,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             assertCurrent: sessionMutationCommitGuard,
           });
           if (removed && !reviewed) {
-            const message = currentJob.pendingOwnerProfileId
-              ? "Finish the ownership transfer before authorizing this automation."
-              : pausedAutomationSignInText(Boolean(canReviewHere));
-            respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
-            return;
+            if (currentJob.pendingOwnerProfileId) {
+              throw new AutomationEditError("transfer");
+            }
+            throw new AutomationEditError(canReviewHere ? "reviewHere" : "askOwner");
           }
           if (removed) {
             ownerDeviceAction = "replace";
@@ -581,7 +585,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (isOperatorAuthorityUnavailable(err)) {
         throw err;
       }
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondUpdateError(err);
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
@@ -697,9 +701,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 }
               }
               if (ownerDeviceAction === "replace" && lockedJob.pendingOwnerProfileId) {
-                throw new TypeError(
-                  "Finish the ownership transfer before authorizing this automation.",
-                );
+                throw new AutomationEditError("transfer");
               }
               const lockedRequiresStreamExec = cronUpdateRequiresStreamExecAuthority(
                 patch,
@@ -749,7 +751,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         throw err;
       }
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondUpdateError(err);
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();

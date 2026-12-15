@@ -174,10 +174,23 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
-export function pausedAutomationSignInText(canReviewHere: boolean): string {
-  return canReviewHere
-    ? "This automation is still paused because its sign-in expired. Choose Edit on this device, check the instructions, then Save changes and Resume."
-    : "This automation is still paused because its sign-in expired. The owner needs to review it on an approved device.";
+const automationEditMessages = {
+  reviewHere:
+    "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
+  askOwner:
+    "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
+  transfer:
+    "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
+  changed:
+    "This automation changed after it was approved. Create a new one with the instructions you want.",
+  device:
+    "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
+};
+
+export class AutomationEditError extends TypeError {
+  constructor(reason: keyof typeof automationEditMessages) {
+    super(automationEditMessages[reason]);
+  }
 }
 
 export function accessLossStopText(runs: number, name: string): string {

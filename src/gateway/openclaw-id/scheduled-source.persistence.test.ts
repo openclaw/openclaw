@@ -209,7 +209,7 @@ it.each(edits)("narrows %s to the editor's access", async (action) => {
         const saved = await read();
         expect(saved.enabled).toBe(false);
         await expect(update({ enabled: true })).rejects.toThrow(
-          /^This automation is still paused.*Choose Edit on this device.*Save changes and Resume/,
+          /^This automation is paused.*Choose Edit to review and save/,
         );
         expect(await read()).toEqual(saved);
         await update({ payload });
@@ -257,7 +257,7 @@ it.each(edits)("narrows %s to the editor's access", async (action) => {
         expect(paused.operatorSource).toEqual(resumed.operatorSource);
         await expect(
           update({ payload: paused.payload }, resolveCronJobConfigRevision(paused)),
-        ).rejects.toThrow(/no longer match/i);
+        ).rejects.toThrow(/^This automation changed.*Create a new one/);
         expect(await read()).toEqual(paused);
       } finally {
         capture.release();
