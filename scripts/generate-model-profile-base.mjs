@@ -59,6 +59,16 @@ const profileSources = /** @type {const} */ ([
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   ["ZAI_GLM_52", "extensions/zai/model-profiles/glm-5-2.yml"],
+  [
+    "DEEPGRAM_REALTIME_TRANSCRIPTION",
+    "extensions/deepgram/model-profiles/realtime-transcription.yml",
+    {
+      provider: "deepgram",
+      task: "transcription",
+      classId: "openclaw:deepgram-realtime-transcription",
+      segmentation: "endpointing",
+    },
+  ],
   ["ZAI_GLM_53", "extensions/zai/model-profiles/glm-5-3.yml"],
   [
     "DEEPINFRA_SPEECH",
