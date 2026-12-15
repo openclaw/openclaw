@@ -56,6 +56,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
   onMemoryFlushModelProgress?: () => void;
@@ -108,6 +109,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "beforeRecoveryCompaction"
   > & {
     resumeAfterEngineCompaction?: true;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];

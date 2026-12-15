@@ -142,6 +142,46 @@ describe("workboard gateway methods", () => {
     expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
   });
 
+  it("retains existing Gateway picks while their facts are unavailable", async () => {
+    const [saved, added, unreadable] = [facts("saved"), facts("added"), facts("unreadable")];
+    let available = true;
+    const gateway = referenceGateway(() => [
+      available ? saved : { ...saved, unavailable: "temporary facts outage" },
+      added,
+    ]);
+    const store = createWorkboardSqliteTestStore();
+    const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
+    const { invoke } = createGateway({ store, sessionsBoard, gateway });
+    expect(
+      (
+        await invoke("boards.upsert", {
+          id: "picked",
+          kind: "sessions",
+          scope: { includeSessionKeys: [saved.key] },
+        })
+      ).ok,
+    ).toBe(true);
+    available = false;
+    const scope = { includeSessionKeys: [saved.key, added.key] };
+    expect((await invoke("sessionsBoard.update", { boardId: "picked", patch: { scope } })).ok).toBe(
+      true,
+    );
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    expect(
+      (
+        await invoke("sessionsBoard.update", {
+          boardId: "picked",
+          patch: { scope: { includeSessionKeys: [...scope.includeSessionKeys, unreadable.key] } },
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    available = true;
+    expect(
+      (await invoke("sessionsBoard.read", { boardId: "picked" })).data.board.sessions.scope,
+    ).toEqual(scope);
+  });
+
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
     const { api, invoke, store } = createGateway();
     let config: OpenClawPluginApi["config"] = {};

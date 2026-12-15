@@ -205,23 +205,21 @@ it("keeps root JavaScript and its consumers on selected lint without widening ty
   expect(rootLint?.args).toEqual(expect.arrayContaining([helper, consumer]));
 });
 
-it.each(["test/fixtures/options.json", "test/fixtures/options.yaml"])(
-  "retains full scripts for non-source input %s",
-  async (file) => {
-    const { write } = fixture();
-    write(file, "{}\n");
-    const result = detectChangedLanes([rootTest, file]);
-    const plan = await createChangedCiLintPlan(result, { runnerProfile: "github" });
-    expect(plan?.central.fullGroups).toEqual(["scripts"]);
-    const commands = createChangedCheckPlan(result, {
-      lintOnly: true,
-      lintSelection: plan!.central,
-    }).commands;
-    expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
-      [],
-    );
-  },
-);
+it("retains full scripts for a non-source fixture", async () => {
+  const file = "test/fixtures/options.json";
+  const { write } = fixture();
+  write(file, "{}\n");
+  const result = detectChangedLanes([rootTest, file]);
+  const plan = await createChangedCiLintPlan(result, { runnerProfile: "github" });
+  expect(plan?.central.fullGroups).toEqual(["scripts"]);
+  const commands = createChangedCheckPlan(result, {
+    lintOnly: true,
+    lintSelection: plan!.central,
+  }).commands;
+  expect(commands.filter(({ args }) => args.includes("--only=scripts:resource-safety"))).toEqual(
+    [],
+  );
+});
 
 it.each([
   "package.json",

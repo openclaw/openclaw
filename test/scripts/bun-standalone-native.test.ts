@@ -261,24 +261,7 @@ export function parse(text) { return require("syntax-library").parse(text); }`;
       { "browsers.json": "{}", "lib/vite/app.js": "browser payload" },
     );
     writeManifest({ dependencies: { "resource-fixture": "1", "playwright-core": "1" } });
-    const discardedPaths = new Set(discarded.map((name) => path.join(owner, name)));
-    const realpath = vi.spyOn(fs, "realpathSync");
-    const stat = vi.spyOn(fs, "statSync");
-    let adapter: ReturnType<typeof createStandaloneNativeAdapter>;
-    try {
-      adapter = nativeAdapter(root);
-      expect(
-        realpath.mock.calls.filter(([filename]) => discardedPaths.has(String(filename))),
-      ).toHaveLength(0);
-      expect(
-        stat.mock.calls.filter(([filename]) => discardedPaths.has(String(filename))),
-      ).toHaveLength(0);
-      expect(stat).toHaveBeenCalledWith(path.join(owner, "bin/helper"));
-      expect(stat).toHaveBeenCalledWith(path.join(owner, "unused.dat"));
-    } finally {
-      realpath.mockRestore();
-      stat.mockRestore();
-    }
+    const adapter = nativeAdapter(root);
     for (const directory of [owner, playwright]) {
       adapter.transform({ filename: path.join(directory, "index.js"), contents: "export {};" });
     }

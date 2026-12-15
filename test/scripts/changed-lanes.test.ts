@@ -29,7 +29,6 @@ import {
   createChangedCheckPlan,
   createPnpmManagedCommand,
   createTargetedCoreLintCommands,
-  createTargetedExtensionLintCommand,
   shouldDelegateChangedCheckToCrabbox,
   shouldRunNpmLockGuard,
   createNpmLockGuardCommand,
@@ -973,16 +972,6 @@ describe("scripts/changed-lanes", () => {
         { fileExists: () => true, platform: "linux" },
       ),
     ).toThrow("Targeted lint target exceeds the command-line budget");
-  });
-
-  it("falls back to full extension lint for broad extension diffs", () => {
-    const targets = Array.from(
-      { length: 9 },
-      (_, index) => `extensions/discord/src/file-${index}.ts`,
-    );
-    const command = createTargetedExtensionLintCommand(targets, { PATH: "/usr/bin" });
-
-    expect(command).toBeNull();
   });
 
   it("reuses, cleans, and recreates CI Corepack pnpm shims", () => {

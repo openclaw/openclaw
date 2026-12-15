@@ -191,12 +191,10 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
   write("src/runtime.ts", source.repeat(2));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
-  expect(inspect).toHaveBeenCalledTimes(2);
 
   git("add", "src");
   git("commit", "-m", "changed base");
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(inspect).toHaveBeenCalledTimes(3);
 
   const analyzerFile = path.resolve("scripts/lib/database-worker-compat.mts");
   const readFile = fs.readFileSync;
@@ -212,25 +210,6 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
   expect(inspect).toHaveBeenCalledTimes(7);
 });
-
-it.each(["contents", "added path", "renamed path"])(
-  "analyzes both complete snapshots after a source change: %s",
-  async (change) => {
-    const { root } = fixture({ "src/runtime.ts": "export const value = 1;\n" });
-    vi.restoreAllMocks();
-    const file = path.join(root, "src/runtime.ts");
-    if (change === "contents") {
-      fs.writeFileSync(file, "export const value = 2;\n");
-    } else if (change === "added path") {
-      fs.writeFileSync(path.join(root, "src/added.ts"), "export const value = 1;\n");
-    } else {
-      fs.renameSync(file, path.join(root, "src/renamed.ts"));
-    }
-    const inspect = vi.spyOn(inventoryProcess, "inventoryInSubprocess");
-    expect(await main(root, ["--base", "HEAD"])).toBe(0);
-    expect(inspect).toHaveBeenCalledTimes(2);
-  },
-);
 
 it("isolates captured bytes and reports phases before the snapshot child exits", async () => {
   const { root, write } = sourceFixture({

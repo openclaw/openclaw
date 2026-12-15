@@ -25,6 +25,7 @@ import type { VerifiedLines } from "./memory-import-dates.js";
 import {
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
+  importLanceDbMemories,
   listDailyMemoryPaths,
   resolveMemoryImportFile,
   selectedMemoryFilePage,
@@ -381,6 +382,22 @@ export function createKnowledgeService(
           tool.sandbox?.workspaceDir ??
           (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
+        let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
+        if (input.operation === "import_lancedb") {
+          if (!hasMemorySourceSelection(selection) || !selection.sources.includes("lancedb")) {
+            throw new Error(
+              "Saved memories weren’t selected. Start again and select this agent’s saved memories.",
+            );
+          }
+          const result = await withStore(
+            context,
+            "write",
+            (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
+            { requiredVisibility: "private" },
+          );
+          const next = typeof observe === "function" ? await observe(result) : undefined;
+          return typeof next === "string" ? { ...result, nextAction: next } : result;
+        }
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
@@ -500,6 +517,9 @@ export function createKnowledgeService(
                   ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
                 };
               }
+              if (!savedMemories && tool.toolBindings?.knowledge_memory_import_lancedb) {
+                savedMemories = await runtime.client.call("memoryImportPending", access);
+              }
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
@@ -531,7 +551,7 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot },
+            { ...result, sourceRoot, expectsLanceDb: savedMemories },
             input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,

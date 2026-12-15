@@ -125,7 +125,9 @@ export function applyAgentToolSurfaceCatalog({
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
+  const directToolNames = codeModeControlsEnabled
+    ? ["message", "ask_user"]
+    : ["message", "ask_user", "progress_card"];
   if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
     if (
       catalogParams.tools.some(

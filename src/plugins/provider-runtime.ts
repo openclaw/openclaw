@@ -550,6 +550,7 @@ export function listProviderUsagePluginDescriptors(params: {
 }
 
 export const resolveProviderCacheTtlEligibility = runtimeHook("isCacheTtlEligible");
+export const resolveProviderPromptCacheLifetimeMs = runtimeHook("resolvePromptCacheLifetimeMs");
 
 export function resolveProviderDeprecatedAuthProfileIds(
   params: ProviderRuntimeLookup,

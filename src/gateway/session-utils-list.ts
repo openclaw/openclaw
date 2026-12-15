@@ -819,7 +819,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined
+          exactKey === undefined && !pageOnly
             ? presentation.select(
                 opts,
                 select,

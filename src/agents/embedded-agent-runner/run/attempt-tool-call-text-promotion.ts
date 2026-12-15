@@ -15,19 +15,38 @@ import type { StreamFn } from "../../runtime/index.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
 import { isThinkingLikeBlock } from "../../thinking-block.js";
 import { couldNormalizeToolNamePrefixToAllowedTool } from "../../tool-policy.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import {
+  findDeclaredTool,
+  resolveToolCallName,
+  type ToolCallGuard,
+} from "./attempt-tool-call-name-resolution.js";
 
 type AssistantStream = Awaited<ReturnType<StreamFn>>;
-
 const STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS = new Set<unknown>(["stop", "toolUse"]);
 
 function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
+  context: Parameters<StreamFn>[1],
   allowedToolNames: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  guard?: ToolCallGuard,
 ): AssistantStream {
+  const resolveToolName = (name: string) => {
+    const requested = name.trim();
+    const declared = findDeclaredTool(requested, context.tools, guard);
+    if (declared) {
+      return declared.callable ? declared.name : null;
+    }
+    return resolveToolCallName(
+      requested,
+      allowedToolNames,
+      undefined,
+      true,
+      guard?.reservedToolNames,
+    );
+  };
   const matcher: PlainTextToolCallNameMatcher = {
-    hasExactName: (name) => Boolean(resolveToolCallName(name, allowedToolNames, undefined, true)),
+    hasExactName: (name) => Boolean(resolveToolName(name)),
     hasNamePrefix: (prefix) => couldNormalizeToolNamePrefixToAllowedTool(prefix, allowedToolNames),
   };
   const resolveProtectedRanges = createCodeRegionResolver();
@@ -84,7 +103,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       message: params.message,
       requireAssistantRole: true,
       resolveProtectedRanges,
-      resolveToolName: (name) => resolveToolCallName(name, allowedToolNames, undefined, true),
+      resolveToolName,
     });
     return promoted ? { kind: "promoted", ...promoted } : undefined;
   };
@@ -144,12 +163,13 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
+  guard?: ToolCallGuard,
 ): StreamFn {
   if (!allowedToolNames || allowedToolNames.size === 0) {
     return baseFn;
   }
   return (model, context, streamOptions) =>
     mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) =>
-      wrapStreamPromoteStandaloneTextToolCalls(stream, allowedToolNames, onResult),
+      wrapStreamPromoteStandaloneTextToolCalls(stream, context, allowedToolNames, onResult, guard),
     );
 }
