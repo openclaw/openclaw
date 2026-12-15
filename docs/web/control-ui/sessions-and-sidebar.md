@@ -24,9 +24,9 @@ chat text or empty transcript space accept the swipe. Other mobile browsers keep
 their 32 CSS-pixel opening strip. Both are measured after any device safe-area
 inset, including in landscape. The wider Android strip does not extend over
 interactive content such as a 3D viewer or a code block.
-A deliberate edge swipe opens the full drawer while your finger is still down,
-rather than holding a partly clipped sidebar over the conversation. Short drags
-and vertical scrolling leave navigation closed. In the mobile browser, opening
+A steady swipe opens the sidebar while your finger is still down. A shorter,
+quick flick opens it when you lift your finger. Small movements, slow short drags,
+and vertical scrolling leave it closed. In the mobile browser, opening
 **Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
