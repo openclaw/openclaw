@@ -862,6 +862,40 @@ describe("maybeRepairPluginRegistryState", () => {
     expect(fs.existsSync(linked.targetDir)).toBe(true);
   });
 
+  function repairWithRelativeLinkRecord(linksDirName: string, upLevels: number) {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const managedFromNpm = path.relative(path.join(stateDir, "npm"), managed.packageDir);
+    const linksDir = path.join(stateDir, linksDirName);
+    const otherCopy = path.join(stateDir, "work", "npm", managedFromNpm);
+    fs.mkdirSync(linksDir, { recursive: true });
+    fs.mkdirSync(otherCopy, { recursive: true });
+    linkDirectory(linksDir, path.join(stateDir, "dev"));
+    const up = Array.from({ length: upLevels }, () => "..");
+    fs.symlinkSync(path.join(...up, "npm", managedFromNpm), path.join(linksDir, "demo"), "dir");
+    const repair = maybeRepairStaleManagedNpmBundledPlugins({
+      ...params,
+      prompter: { shouldRepair: true },
+      installRecords: { demo: { source: "path", installPath: path.join(stateDir, "dev", "demo") } },
+    });
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(fs.existsSync(otherCopy)).toBe(true);
+    return Object.keys(repair?.installRecords ?? {});
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a record whose relative link resolves outside the removed shadow",
+    () => {
+      expect(repairWithRelativeLinkRecord(path.join("work", "links"), 1)).toEqual(["demo"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retires a record whose relative link resolves into the removed shadow",
+    () => {
+      expect(repairWithRelativeLinkRecord(path.join("deep", "links"), 2)).toEqual([]);
+    },
+  );
+
   it.each([false, true])(
     "handles stale local bundled plugin install records with repair=%s",
     async (shouldRepair) => {
