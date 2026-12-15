@@ -34,14 +34,16 @@ describe("worker environment service", () => {
     `);
 
     await support.reopenWorkerEnvironmentStore();
-    const liveEvents = support.createLiveEvents();
-    const service = createService({ liveEvents });
-    const event = { ...support.LIVE_EVENT, runEpoch: newer.ownerEpoch };
-    await expect(service.pushLiveEvent(older, event)).resolves.toEqual({
-      ok: false,
-      closeReason: "credential-replaced",
+    expect(testState.store.get(older.environmentId)).toMatchObject({
+      state: "idle",
+      attachedSessionIds: [],
     });
-    expect(liveEvents.apply).not.toHaveBeenCalled();
+    expect(testState.store.getCredential(older.environmentId)).toBeUndefined();
+    expect(testState.store.get(newer.environmentId)).toMatchObject({
+      state: "attached",
+      ownerEpoch: newer.ownerEpoch,
+      attachedSessionIds: [sessionId],
+    });
   });
 
   it("rejects attach before current bootstrap", async () => {
