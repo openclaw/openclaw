@@ -195,17 +195,24 @@ extension OpenClawChatViewModel {
         let updated = canonical + remaining
         if updated != self.messages {
             if !finishing { self.olderHistoryWillPrepend?() }
-            if !ids.isSubset(of: canonicalIDs) {
-                self.readerHistoryDeletionRevision &+= 1
-                self.fullMessageRevision &+= 1
-            } else if canonical.filter({ ids.contains($0.id) }) != provisional {
-                self.fullMessageRevision &+= 1
-            }
+            if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
+            self.invalidateChangedFullMessages(provisional: provisional, canonical: canonical)
             self.replaceMessages(updated)
         } else {
             self.seedInputHistory(from: updated)
         }
         return finishing || !canonical.isEmpty
+    }
+
+    func invalidateChangedFullMessages(provisional: [OpenClawChatMessage], canonical: [OpenClawChatMessage]) {
+        let confirmed = Dictionary(canonical.compactMap { message in
+            ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID).map { ($0, message) }
+        }, uniquingKeysWith: { first, _ in first })
+        for message in provisional where message.isTruncated {
+            guard let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID),
+                  confirmed[id] != message else { continue }
+            self.fullMessageRevisions[id] = UUID()
+        }
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
@@ -283,7 +290,8 @@ extension OpenClawChatViewModel {
         guard !isDelta else { return }
         if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
         if replacingCanonicalHistory {
-            self.fullMessageRevision &+= 1
+            self.fullMessageHistoryRevision = UUID()
+            self.fullMessageRevisions.removeAll()
             self.resetOlderHistory()
         }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {

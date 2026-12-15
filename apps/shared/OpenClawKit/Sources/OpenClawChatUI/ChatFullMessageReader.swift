@@ -39,11 +39,11 @@ struct ChatFullMessageReader: View {
     let markdownVariant: ChatMarkdownVariant
 
     @Environment(\.dismiss) private var dismiss
-    @State private var loadedRevision: UInt64?
+    @State private var loadedRevision: UUID?
     @State private var phase: Phase = .loading
 
     var body: some View {
-        let revision = self.viewModel.fullMessageRevision
+        let revision = self.viewModel.fullMessageRevision(for: self.request.messageID)
         NavigationStack {
             Group {
                 switch self.loadedRevision == revision ? self.phase : .loading {
@@ -95,7 +95,7 @@ struct ChatFullMessageReader: View {
         }
     }
 
-    private func loadMessage(revision: UInt64) async {
+    private func loadMessage(revision: UUID) async {
         guard self.request.target == self.viewModel.currentSessionTarget else { return }
         self.phase = .loading
         do {
@@ -121,8 +121,9 @@ struct ChatFullMessageReader: View {
         }
     }
 
-    private func isCurrent(_ revision: UInt64) -> Bool {
-        !Task.isCancelled && revision == self.viewModel.fullMessageRevision &&
+    private func isCurrent(_ revision: UUID) -> Bool {
+        !Task.isCancelled &&
+            revision == self.viewModel.fullMessageRevision(for: self.request.messageID) &&
             self.request.target == self.viewModel.currentSessionTarget
     }
 }

@@ -393,9 +393,9 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
                 .map(\.id),
             [a.id, b.id])
         vm.replaceMessages([a, b])
-        let readRevision = vm.fullMessageRevision
+        let readRevision = vm.fullMessageRevision(for: "m1")
         vm.removeCanceledOutboxMessage(a.id)
-        XCTAssertEqual(vm.fullMessageRevision, readRevision)
+        XCTAssertEqual(vm.fullMessageRevision(for: "m1"), readRevision)
         XCTAssertEqual(
             snapshot.presentation(current: vm.transcriptMessages, deletionRevision: vm.readerHistoryDeletionRevision)
                 .map(\.id),
@@ -424,15 +424,48 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         let old = reply("Old")
         model.replaceMessages([old])
         let request = ChatFullMessageReaderRequest(viewModel: model, messageID: "m1")
-        let initial = model.fullMessageRevision
+        let initial = model.fullMessageRevision(for: "m1")
         apply([old], replacing: false, hasMore: true)
-        XCTAssertEqual(model.fullMessageRevision, initial)
+        XCTAssertEqual(model.fullMessageRevision(for: "m1"), initial)
         apply([reply("Corrected")], replacing: true, hasMore: true)
-        XCTAssertNotEqual(model.fullMessageRevision, initial)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), initial)
         XCTAssertEqual(ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id, request.id)
-        let corrected = model.fullMessageRevision
+        let corrected = model.fullMessageRevision(for: "m1")
         apply([], replacing: true, hasMore: false)
-        XCTAssertNotEqual(model.fullMessageRevision, corrected)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), corrected)
         XCTAssertTrue(model.messages.isEmpty)
+    }
+
+    func testCachedPageOnlyInvalidatesChangedAndRemovedFullMessages() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        func reply(_ id: String) -> OpenClawChatMessage {
+            var message = OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1, transcriptMessageID: id)
+            message.isTruncated = true
+            return message
+        }
+        let changed = reply("changed")
+        let kept = reply("kept")
+        var corrected = changed
+        corrected.content = [.init(type: "text", text: "Corrected")]
+        let initial = model.fullMessageRevision(for: "confirmed")
+        model.invalidateChangedFullMessages(
+            provisional: [changed, kept, reply("removed")],
+            canonical: [kept, corrected])
+        XCTAssertEqual(model.fullMessageRevision(for: "confirmed"), initial)
+        XCTAssertEqual(model.fullMessageRevision(for: "kept"), initial)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "removed"), initial)
+        let revised = model.fullMessageRevision(for: "changed")
+        XCTAssertNotEqual(revised, initial)
+
+        var page = [kept]
+        let payload = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: true)
+        model.applyOlderHistoryBoundary(
+            payload, page: [kept], isDelta: false, replacingCanonicalHistory: true, to: &page)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "changed"), revised)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "confirmed"), initial)
     }
 }
