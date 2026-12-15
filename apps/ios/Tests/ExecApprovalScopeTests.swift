@@ -28,6 +28,10 @@ struct ExecApprovalScopeTests {
             #"{"kind":"external-post","target":"Example Forum","visibility":"public"}"#,
             "Posts externally to Example Forum",
             nil),
+        (
+            #"{"kind":"participant-session-grant","participant":"Carol","tool":"write"}"#,
+            nil,
+            nil),
     ]
 
     @Test(arguments: ["exec", "plugin"])

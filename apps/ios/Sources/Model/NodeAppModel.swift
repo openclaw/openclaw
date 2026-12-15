@@ -8829,7 +8829,7 @@ extension NodeAppModel {
                 nodeId: self.approvalPresentationString(presentation.nodeid),
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
-                scope: presentation.scope.map { ExecApprovalScope($0, execCommand: presentation.commandtext) })
+                scope: presentation.scope.flatMap { ExecApprovalScope($0, execCommand: presentation.commandtext) })
         case let .plugin(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,
@@ -8844,7 +8844,7 @@ extension NodeAppModel {
                 pluginId: self.approvalPresentationString(presentation.pluginid),
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue,
-                scope: presentation.scope.map { ExecApprovalScope($0) })
+                scope: presentation.scope.flatMap { ExecApprovalScope($0) })
         case let .systemAgent(presentation):
             ExecApprovalPrompt(
                 id: snapshot.id,

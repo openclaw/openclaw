@@ -7,7 +7,7 @@ enum ExecApprovalScope: Codable, Equatable {
     case payment(amount: String, currency: String, target: String)
     case externalPost(target: String)
 
-    init(_ scope: ApprovalScope, execCommand: String? = nil) {
+    init?(_ scope: ApprovalScope, execCommand: String? = nil) {
         switch scope {
         case let .standingGrant(value):
             self = .standingGrant(
@@ -20,6 +20,8 @@ enum ExecApprovalScope: Codable, Equatable {
             self = .payment(amount: value.amount, currency: value.currency, target: value.target)
         case let .externalPost(value):
             self = .externalPost(target: value.target)
+        case .participantSessionGrant:
+            return nil
         }
     }
 
