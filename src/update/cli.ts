@@ -392,7 +392,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   const needsUpstream = opts.sha && !localGitCommit(opts);
-  const upstreamRef = needsUpstream ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream : undefined;
+  const upstreamRef = needsUpstream
+    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
+    : undefined;
   if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",

@@ -1406,7 +1406,10 @@ export async function prepareSlackMessage(params: {
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
-        allowFrom: resolveSlackUserAllowListForTeam({ allowList: ctx.allowFrom, teamId }),
+        allowFrom: resolveSlackUserAllowListForTeam({
+          allowList: ctx.allowFrom,
+          teamId: opts.eventScope?.teamId ?? ctx.teamId,
+        }),
         normalizeEntry: normalizeSlackAllowOwnerEntry,
       })
     : null;
