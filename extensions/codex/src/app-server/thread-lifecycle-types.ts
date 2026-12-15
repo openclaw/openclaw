@@ -55,6 +55,7 @@ export type CodexThreadFinalConfigPatchResult = {
 
 export type CodexPluginThreadConfigProvider = {
   enabled: boolean;
+  appsDenied?: boolean;
   requiresCurrentPolicyCheck?: boolean;
   inputFingerprint?: string;
   enabledPluginConfigKeys?: readonly string[];
