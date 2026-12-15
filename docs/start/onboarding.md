@@ -24,10 +24,10 @@ For terminal-based setup, see [Onboarding overview](/start/onboarding-overview).
 
 Open the app. The welcome screen introduces OpenClaw and asks where it runs:
 
-1. Choose **Use this Mac**. The app prepares its runtime and starts a local
-   Gateway, showing each step as it runs.
+1. Leave **On this Mac** selected and choose **Next**. The app prepares its
+   runtime and starts a local Gateway, showing each step as it runs.
 2. Connect your AI. OpenClaw checks the connection with a live AI test.
-3. When the test passes, setup closes and the dashboard opens.
+3. When a new primary model passes the test, your first conversation opens.
 
 If you already have a model configured, OpenClaw keeps it. To connect to a
 Gateway on another computer, select **On another computer** before continuing.
@@ -53,10 +53,13 @@ app. Click **Open** to continue.
 <Step title="Approve find local networks">
 macOS may ask whether **OpenClaw** or **bun** may find devices on your local
 network. Connecting to a Gateway on this Mac does not require Local Network
-access. macOS may ask when you choose **Nearby** or connect directly to a
-Gateway on your local network. It may also ask separately for **bun**, the
-runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if you
-want to find or connect to a Gateway on your local network.
+access. The prompt may appear when you choose **Nearby** or connect directly to
+a Gateway on your local network. It may also appear when this Mac's Gateway lets
+other devices find it, either because the Gateway listens on your local network
+or because **Remote Login** is on. macOS may also ask separately for **bun**,
+the runtime included with OpenClaw.app's bundled Gateway. Choose **Allow** if
+you want to find or connect to a Gateway on your local network, or let other
+devices find this Mac.
 
 A separate firewall prompt may ask whether **bun** can accept incoming network
 connections. **Allow** permits incoming connections subject to your Gateway's
@@ -96,7 +99,7 @@ These rules apply to automatic setup too.
 
 The welcome screen shows this notice with the choice of where OpenClaw runs:
 
-- **On this Mac** (selected by default): choose **Use this Mac** to set up
+- **On this Mac** (selected by default): choose **Next** to set up
   authentication, save credentials on this Mac, and start preparing the runtime.
 - **On another computer:** connect to a Gateway that already has credentials
   on its host. The app does not configure local authentication. Its remote token
@@ -144,13 +147,29 @@ after you install one. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
 test and finishes setup automatically once the connection is verified.
 
+For ChatGPT, finish sign-in and approve the connection in your browser. The Mac
+app picks up the result without another click. If the browser cannot return to
+OpenClaw automatically, paste the final browser address into the ChatGPT card
+for that same sign-in attempt. If the attempt has expired, start a new one.
+
 See [AI connection options](/start/onboarding#ai-connection-options) below for login reuse,
 local models, and custom endpoints.
 </Step>
 <Step title="Start chatting">
-After verifying a primary model, OpenClaw opens your agent's chat so you can
-send your first message. A utility-only model cannot run the agent, so **Ask
-OpenClaw** opens to help you add one. If you already had a model configured,
+On a fresh setup, verifying a primary model opens **🦞 Welcome to OpenClaw**, a saved
+conversation with Molty, your default agent. OpenClaw gives the agent that name
+and the lobster avatar unless you named it during setup. The conversation opens
+empty, then your configured model introduces itself. You don’t need to type first.
+When the Mac app connects to a local Gateway, the welcome can show up to three
+optional plugin cards for apps on the Gateway’s Mac. The app does not need to
+start the Gateway itself. OpenClaw compares app names with OpenClaw-published
+document, productivity, inbox and scheduling plugins in the public ClawHub
+catalog, and shows the most downloaded matches. The comparison runs locally. It does not send your app list to
+ClawHub or the model, install a plugin, or sign in to an app without your choice. If there are
+no matches, the welcome gives general examples instead. You can type immediately
+or return to the conversation from the sidebar. A utility-only model cannot run
+the agent, so **Ask OpenClaw** opens
+to help you add one. If you already had a model configured,
 the normal dashboard opens instead. If the chat window cannot open, your setup
 is still saved; click the OpenClaw menu bar icon to continue without
 reconnecting your AI.
@@ -215,6 +234,14 @@ does not show them in the sidebar. To browse them in place, turn them on in
 **Settings → Appearance → Session sources**; an existing choice there is kept.
 For shared-home settings and authentication details, see
 [Native Codex state](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
+
+### Claude Code login
+
+If Claude Code is installed but not signed in, or its sign-in expired or was
+revoked, OpenClaw tells you which when you test it. For a local Gateway,
+choose **Open Terminal** to run `claude auth login`. For a remote Gateway,
+run `claude auth login` on the Gateway host. After signing in, choose
+**Try again** to test Claude Code.
 
 ### Other connections
 

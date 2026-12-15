@@ -1,7 +1,5 @@
-// Pure URI parsing shared by output extraction and native media resolution.
 type MediaReferenceErrorCode = "invalid-path" | "path-not-allowed";
 
-/** Error raised when a media reference cannot be mapped to an allowed local media file. */
 export class MediaReferenceError extends Error {
   code: MediaReferenceErrorCode;
 
@@ -12,7 +10,6 @@ export class MediaReferenceError extends Error {
   }
 }
 
-/** Strips legacy MEDIA: prefixes while preserving canonical media:// references. */
 export function normalizeMediaReferenceSource(source: string): string {
   const trimmed = source.trim();
   if (/^media:\/\//i.test(trimmed)) {
@@ -21,7 +18,6 @@ export function normalizeMediaReferenceSource(source: string): string {
   return trimmed.replace(/^\s*MEDIA\s*:\s*/i, "").trim();
 }
 
-/** Parses canonical inbound media-store URIs and rejects nested or cross-bucket references. */
 export function parseInboundMediaUri(source: string) {
   const normalizedSource = normalizeMediaReferenceSource(source);
   if (!/^media:\/\//i.test(normalizedSource)) {

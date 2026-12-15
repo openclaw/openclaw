@@ -50,17 +50,8 @@ export type GeminiEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl"> & {
 const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
 const GOOGLE_RETRY_DELAY_RE = /^(\d+)(?:\.(\d{1,9}))?s$/u;
-// Mirrors core's own error-body read limit (extractProviderErrorInfo in
-// provider-http-errors.ts) so the clone read below stays bounded like core's.
 const GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES = 16 * 1024;
 
-/**
- * Parses the delay hint from a `google.rpc.RetryInfo` detail inside a Gemini error
- * body. Callers should prefer a full (bounded) body read over the 500-char
- * `ProviderHttpError.errorBody` preview: real Gemini 429 payloads run ~1KB+ with
- * the RetryInfo detail near the end of `error.details`, so the truncated preview
- * regularly cuts the hint away.
- */
 function extractGoogleRetryInfoDelayMs(errorBody: unknown): number | undefined {
   if (typeof errorBody !== "string" || !errorBody) {
     return undefined;
@@ -117,9 +108,6 @@ async function fetchGeminiEmbeddingPayload(params: {
         },
         onResponse: async (res) => {
           if (!res.ok) {
-            // Clone before createProviderHttpError consumes the body: core truncates
-            // ProviderHttpError.errorBody to 500 chars, which regularly cuts off the
-            // RetryInfo detail near the end of real (~1KB+) Gemini 429 bodies.
             let errorBodyClone: Response | undefined;
             try {
               errorBodyClone = res.clone();
@@ -152,7 +140,6 @@ async function fetchGeminiEmbeddingPayload(params: {
               }
               throw error;
             } finally {
-              // An early exit while reading the original must also release its tee.
               void errorBodyClone?.body?.cancel().catch(() => undefined);
             }
           }
@@ -173,7 +160,6 @@ function normalizeGeminiBaseUrl(raw: string): string {
     return trimmed;
   }
   url.hash = "";
-  // OpenAI endpoint aliases and trailing slashes belong to the path, not tenant query values.
   const openAiIndex = url.pathname.indexOf("/openai");
   url.pathname = (openAiIndex < 0 ? url.pathname : url.pathname.slice(0, openAiIndex)).replace(
     /\/+$/,
@@ -303,6 +289,7 @@ async function resolveGeminiEmbeddingClient(
       ? requireApiKey(
           await resolveApiKeyForProvider({
             provider: "google",
+            capability: "embedding",
             cfg: options.config,
             agentDir: options.agentDir,
           }),

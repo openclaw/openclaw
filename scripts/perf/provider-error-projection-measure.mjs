@@ -1,15 +1,3 @@
-/**
- * Provider error owner probe; synthetic large 429/503 bodies and nested causes.
- * Bundle packages/ai/src/utils/provider-error.ts with esbuild (bundle/platform=node/format=esm)
- * on each revision, then run unchanged in counterbalanced base/candidate processes:
- * node --expose-gc scripts/perf/provider-error-projection-measure.mjs \
- *   --module .local/provider-error.mjs --status 429 --body json --mode timing --iterations 3000
- * --body object|json|oversized; --mode timing|allocation|survivors.
- * CPU is untraced. Allocation includes collected samples; survivors excludes them and
- * forces two minor GCs with the latest 64 results retained. For promoted bytes, add
- * --trace-gc-nvp only to a separate survivors pass and sum promoted= between markers.
- * Compare outputDigest across revisions. No provider requests or Gateway state are used.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

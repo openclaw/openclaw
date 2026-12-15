@@ -24,6 +24,7 @@ import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
@@ -54,7 +55,6 @@ import {
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
 
-// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
 async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
   return surface === "gateway"
     ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
@@ -239,7 +239,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")
@@ -415,13 +414,19 @@ export async function stageProviderAutoCandidate(
       if (!guidedSetup || !modelRef) {
         return { error: "The detected provider model is missing. Run detection again." };
       }
-      const prepared = await guidedSetup.prepare({
-        config: loaded.config,
-        env: process.env,
-        workspaceDir: ctx.workspace,
-        modelRef,
-        ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
-      });
+      let prepared: ProviderAuthResult | null;
+      try {
+        prepared = await guidedSetup.prepare({
+          config: loaded.config,
+          env: process.env,
+          workspaceDir: ctx.workspace,
+          modelRef,
+          ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
+        });
+      } catch (error) {
+        throwIfSetupInferenceCancelled(ctx.params);
+        return { error: formatErrorMessage(error) };
+      }
       if (!prepared || normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== modelRef) {
         return {
           error: `${choice.choiceLabel} could not prepare the detected model. Run detection again.`,
@@ -689,6 +694,9 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }

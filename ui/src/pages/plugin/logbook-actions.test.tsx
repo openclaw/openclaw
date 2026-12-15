@@ -74,7 +74,8 @@ it.each(["standup", "ask", "analyze"] as const)(
     const retired = Promise.withResolvers<void>();
     onTestFinished(() => pending.resolve({}));
     let leave = () => {};
-    const client = clientFor(() => pending.promise);
+    const action = vi.fn(() => pending.promise);
+    const client = clientFor(action);
     const view = mountSolid(() => {
       const [visible, setVisible] = createSignal(true);
       leave = () => {
@@ -99,8 +100,20 @@ it.each(["standup", "ask", "analyze"] as const)(
     const button = view.getByRole("button", {
       name: kind === "standup" ? "Generate" : kind === "ask" ? "Ask" : "Analyze now",
     });
+    if (kind === "analyze") {
+      button.focus();
+    }
     button.click();
-    await waitForSolid(() => expect((button as HTMLButtonElement).disabled).toBe(true));
+    if (kind === "analyze") {
+      await waitForSolid(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+      expect(document.activeElement).toBe(button);
+      button.click();
+      expect(action).toHaveBeenCalledExactlyOnceWith("logbook.analyze.now");
+    } else {
+      await waitForSolid(() => expect((button as HTMLButtonElement).disabled).toBe(true));
+    }
     leave();
     await waitForSolid(() => expect(view.container.textContent).toBe("Destination"));
     pending.reject(new Error("Retired operation failed."));

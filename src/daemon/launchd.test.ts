@@ -38,7 +38,7 @@ import {
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
 import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
+import { decodeLaunchdPlistMetadata, LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -180,6 +180,24 @@ describe("launchd bootstrap repair", () => {
     expect(state.files.get(ENV_FILE)).toContain(secret);
   });
 
+  it("starts an unloaded demand-only job without opting it into login startup or respawn", async () => {
+    setLegacyGatewayLaunchAgentPlist(PLIST, [
+      "<key>RunAtLoad</key><false/>",
+      "<key>KeepAlive</key><false/>",
+    ]);
+    Object.assign(state, {
+      serviceLoaded: false,
+      serviceRunning: false,
+      bootstrapStartsService: false,
+    });
+    await expect(repairLaunchAgentBootstrap({ env: ENV })).resolves.toMatchObject({ ok: true });
+    expect(state.serviceRunning).toBe(true);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+  });
+
   const repaired = { ok: true, status: "already-loaded" } as const;
   const missingDomain = "Could not find domain for user gui: 999999";
   const kickstartDenied = "launchctl kickstart failed: permission denied";
@@ -298,6 +316,58 @@ describe("launchd uninstall", () => {
 });
 
 describe("launchd install", () => {
+  it("rebinds a running demand-only Gateway without enabling login startup or respawn", async () => {
+    const programArguments = ["/usr/bin/node", "/openclaw/dist/index.js", "gateway"];
+    setLegacyGatewayLaunchAgentPlist(
+      PLIST,
+      ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+      programArguments,
+    );
+    Object.assign(state, {
+      bootstrapStartsService: false,
+      bootstrapCode: 5,
+      bootstrapError: "Bootstrap failed: 5: Input/output error",
+      bootstrapLoadsServiceOnFailure: true,
+      bootstrapTransient: true,
+    });
+
+    await installLaunchAgent({ ...defaultLaunchAgentFixture(ENV), programArguments });
+
+    expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(1);
+    await expect(decodeLaunchdPlistMetadata(await fs.readFile(PLIST))).resolves.toMatchObject({
+      ProgramArguments: programArguments,
+      RunAtLoad: false,
+      KeepAlive: false,
+    });
+    expect(state.serviceRunning).toBe(true);
+  });
+
+  it.each(["replacement", "idle replacement", "same command", "wrong directory"] as const)(
+    "accepts a duplicate bootstrap only for the requested replacement (%s)",
+    async (scenario) => {
+      const programArguments = ["/usr/bin/node", "/new/dist/index.js", "gateway"];
+      setGatewayPlist(scenario === "same command" ? programArguments : PREVIOUS_ARGS);
+      const idle = scenario === "idle replacement";
+      Object.assign(state, {
+        serviceRunning: !idle,
+        bootstrapStartsService: !idle,
+        bootstrapCode: 5,
+        bootstrapError: idle ? BOOTSTRAP_EXISTS : "Bootstrap failed: 5: Input/output error",
+        bootstrapLoadsServiceOnFailure: true,
+        bootstrapTransient: true,
+      });
+      await installLaunchAgent({
+        ...defaultLaunchAgentFixture(ENV),
+        programArguments,
+        workingDirectory: scenario === "wrong directory" ? "/new" : undefined,
+      });
+      expect(launchctlCommandNames().filter((name) => name === "bootstrap")).toHaveLength(
+        scenario === "replacement" || idle ? 1 : 2,
+      );
+      expect(state.serviceRunning).toBe(!idle);
+    },
+  );
+
   it("aborts before mutation with ambiguous supervision", async () => {
     const previous = setGatewayPlist(PREVIOUS_ARGS);
     state.printError = "launchctl print permission denied";
@@ -335,7 +405,6 @@ describe("launchd install", () => {
   );
 
   it("fails closed when rollback cannot determine the replacement state", async () => {
-    // Membership and the prior snapshot see absence; rollback sees the error.
     state.printNotLoadedRemaining = 2;
     state.printError = "launchctl print permission denied";
     state.printFailuresRemaining = 1;
@@ -383,7 +452,6 @@ describe("launchd install", () => {
         bootstrapTransient: true,
         bootstrapLoadsServiceOnFailure: replacementLoads,
       });
-      // The booted-out PID outlives bootout and exits on its third liveness check, or never.
       let pidChecks = 0;
       isPidDefinitelyDead.mockImplementation(() => exits && ++pidChecks > 2);
       const checksAtHook: number[] = [];
@@ -756,7 +824,6 @@ describe("launchd install", () => {
       }
       state.bootstrapError = BOOTSTRAP_EXISTS;
       state.bootstrapCode = 5;
-      // Real timers expose an accidental teardown retry; this job is still registered.
       const activate = action === "start" ? startLaunchAgent : restartLaunchAgent;
       const result = activate(launchAgentControlFixture(env, { onMutation }));
       await expect(result).rejects.toThrow(
@@ -820,8 +887,6 @@ describe("launchd install", () => {
       } else {
         await expect(result).rejects.toThrow(`launchctl bootstrap failed: ${detail}`);
       }
-      // Recovery can restore the job after interruption, but must not turn the
-      // failed restart into success by treating partial EIO output as a retry.
       expect(state.serviceLoaded).toBe(true);
       if (scenario === "teardown" || termination === "exit") {
         expect(onMutation).toHaveBeenCalledWith({ mode: "bootstrap" });
@@ -834,8 +899,6 @@ describe("launchd install", () => {
   it("reports the LaunchAgent as unloaded when bootstrap teardown never clears", async () => {
     const env = createLaunchdEnvWithGatewayPort("18789");
     setLaunchAgentPlist(env, "ai.openclaw.gateway", ["node", "gateway.js"]);
-    // EIO that never clears must stay bounded instead of retrying forever, and
-    // the restore attempt fails with it, so the label really does stay absent.
     state.bootstrapError = "Bootstrap failed: 5: Input/output error";
     state.bootstrapCode = 5;
 
@@ -843,8 +906,6 @@ describe("launchd install", () => {
       restartLaunchAgent(launchAgentControlFixture(env)),
     ).catch((caught: unknown) => caught);
 
-    // bootout already removed the job, so the operator has to learn both why the
-    // bootstrap failed and that nothing is left for KeepAlive to respawn.
     expect(state.serviceLoaded).toBe(false);
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;

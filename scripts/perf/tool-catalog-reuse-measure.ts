@@ -1,10 +1,3 @@
-/**
- * Production catalog owner, synthetic 109-tool inventory. No Gateway/storage claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-catalog-reuse-measure.ts
- *   [--source-dir <frozen-src/agents>] [--mode timing|allocation|retention|retention-churn|scenarios]
- * Alternate five baseline/candidate processes and run unchanged A/A controls.
- * --expect-reuse makes the cross-session regression fail on the original owner.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -236,8 +229,6 @@ if (values.mode === "scenarios") {
   const start = performance.now();
   let misses = 0;
   if (retention) {
-    // Turns yield to the event loop. Keeping every WeakRef target alive in one
-    // synchronous job would measure the observer's artificial high-water mark.
     for (let index = 0; index < iterations; index += 100) {
       misses += run(
         Math.min(100, iterations - index),

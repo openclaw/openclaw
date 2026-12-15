@@ -1,5 +1,4 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -799,8 +798,6 @@ describe("dispatchReplyFromConfig", () => {
         }),
       );
 
-      // A hook-suppressed or failed route reached no recipient, so the result
-      // must stay warning-eligible instead of reading as a visible delivery.
       expect(result).toEqual({
         queuedFinal: false,
         counts: { tool: 0, block: 0, final: 0 },
@@ -2429,7 +2426,6 @@ describe("dispatchReplyFromConfig", () => {
     });
     try {
       await Promise.all([blockStarted.promise, finalPrepared.promise]);
-      // Drain runnable promise continuations while the transport remains explicitly held.
       await nextEventLoopTurn();
       expect(admitFinal).not.toHaveBeenCalled();
     } finally {
@@ -2958,4 +2954,3 @@ describe("dispatchReplyFromConfig", () => {
   it("skips fallback when directives stay visible", () =>
     expect(needsTtsFallback(false, "[[tts:text]]x", "x")).toBe(false));
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

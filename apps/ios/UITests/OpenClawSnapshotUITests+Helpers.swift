@@ -61,8 +61,11 @@ extension OpenClawSnapshotUITests {
         app.descendants(matching: .any).matching(identifier: "chat-agent-identity").firstMatch
     }
 
-    func readinessMarker(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[Self.appReadinessAccessibilityIdentifier]
+    func readinessMarker(in app: XCUIApplication, destination: String? = nil) -> XCUIElement {
+        let markers = app.otherElements.matching(identifier: Self.appReadinessAccessibilityIdentifier)
+        guard let destination else { return markers.element }
+        // Match the value in the app's accessibility snapshot, not in a second runner-side lookup.
+        return markers.matching(NSPredicate(format: "value == %@", "ready:\(destination)")).element
     }
 
     func destinationAnchor(in app: XCUIApplication, destination: String) -> XCUIElement {
@@ -96,13 +99,10 @@ extension OpenClawSnapshotUITests {
         if screenshotMode {
             self.dismissScreenshotNotificationPrompt()
         }
-        let readiness = self.readinessMarker(in: app)
+        let readiness = self.readinessMarker(in: app, destination: screenshotMode ? target.initialDestination : nil)
         XCTAssertTrue(
             readiness.waitForExistence(timeout: 8),
-            "OpenClaw root readiness marker did not appear")
-        if screenshotMode {
-            self.waitForValue("ready:\(target.initialDestination)", of: readiness, timeout: 8)
-        }
+            "OpenClaw root did not become ready for \(target.name)")
     }
 
     func configuredApp(
@@ -340,13 +340,15 @@ extension OpenClawSnapshotUITests {
 
     func launchPairedLiveGatewayApp(
         initialTab: String,
-        initialDestination: String) throws -> XCUIApplication
+        initialDestination: String,
+        appearance: String? = nil) throws -> XCUIApplication
     {
         let app = try self.startPairedLiveGatewayApp(
             initialTab: initialTab,
-            initialDestination: initialDestination)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
+            initialDestination: initialDestination,
+            appearance: appearance)
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
@@ -364,12 +366,12 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let readiness = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(readiness["ready"] as? Bool, true)
-        XCTAssertTrue(app.staticTexts["You're connected"].exists)
-        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
-    func startPairedLiveGatewayApp(
+    private func startPairedLiveGatewayApp(
         initialTab: String,
         initialDestination: String,
         appearance: String? = nil) throws -> XCUIApplication
@@ -421,6 +423,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
         app.menuItems["Paste"].tap()
         app.buttons["Apply"].tap()
+        let connect = app.buttons["Onboarding.SetupLink.Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()
         return app
     }
 

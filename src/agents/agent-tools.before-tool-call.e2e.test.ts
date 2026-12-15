@@ -1,8 +1,3 @@
-/**
- * Integration-style tests for before_tool_call behavior.
- * Covers diagnostics, plugin approval, and skill telemetry
- * around wrapped tool execution.
- */
 import os from "node:os";
 import path from "node:path";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -853,8 +848,6 @@ describe("before_tool_call requireApproval handling", () => {
     hookRunner = createTestHookRunner();
     hookRunner.hasHooks.mockImplementation((hookName) => hookName === "before_tool_call");
     mockGetGlobalHookRunner.mockReturnValue(hookRunner);
-    // Keep the global singleton aligned as a fallback in case another setup path
-    // preloads hook-runner-global before this test's module reset/mocks take effect.
     setGlobalHookRunnerForTest(hookRunner);
     mockCallGateway.mockReset();
     setActivePluginRegistry(createEmptyPluginRegistry());
@@ -1583,10 +1576,8 @@ describe("before_tool_call tool content private-data capture", () => {
       } else {
         expect(terminal?.privateData.toolContent).toBeUndefined();
       }
-      // Public event payload must never carry raw params/results.
       expect(JSON.stringify(terminal?.event)).not.toContain("/etc/secret");
       expect(JSON.stringify(terminal?.event)).not.toContain("file body");
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

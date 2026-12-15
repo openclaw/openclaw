@@ -82,9 +82,11 @@ describe("doctor SQLite session transcript label migration", () => {
     noteSessionTranscriptLabelHealth({ cfg: CFG, env: state.env, shouldRepair });
   const pending = (shouldRepair = true) =>
     checkSessionTranscriptLabelRepairPending({ cfg: CFG, env: state.env, shouldRepair });
-  const snapshot = (sessionId = SESSION_ID) => readTranscriptSnapshot(database, sessionId);
+  const snapshot = (sessionId = SESSION_ID) => readTranscriptEventRows(database, sessionId);
   const messageContent = (id: string, sessionId = SESSION_ID) => {
-    const event = snapshot(sessionId).events.find((entry) => isRecord(entry) && entry.id === id);
+    const event = readTranscriptSnapshot(database, sessionId).events.find(
+      (entry) => isRecord(entry) && entry.id === id,
+    );
     return isRecord(event) && isRecord(event.message) ? event.message.content : undefined;
   };
   const toolRow = () =>
@@ -208,7 +210,6 @@ describe("doctor SQLite session transcript label migration", () => {
 
   it("detects and idempotently rewrites legacy labels in user events", async () => {
     seedLegacyLabelTranscript();
-    // Maintenance keeps stored row/search timestamps and advances only the mutation watermark.
     const oldTimestamp = 1_000_000;
     write(({ db }) => {
       db.prepare("UPDATE transcript_events SET created_at = ? WHERE session_id = ?").run(
@@ -227,9 +228,8 @@ describe("doctor SQLite session transcript label migration", () => {
       fs
         .readdirSync(path.dirname(database.path))
         .filter((name) => name.startsWith("openclaw-transcript-labels-recovery-"));
-    const untouchedRows = before.rows.slice(2); // Assistant response and mid-line user text.
+    const untouchedRows = before.slice(2);
 
-    // The --fix check finds the same work without writing; plain Doctor never rewrites.
     const storeBeforeCheck = snapshotStoreFiles(state.stateDir);
     await expect(pending()).resolves.toBe("work");
     await expect(pending(false)).resolves.toBe("none");
@@ -237,7 +237,7 @@ describe("doctor SQLite session transcript label migration", () => {
 
     await health(false);
 
-    expect(snapshot().rows).toEqual(before.rows);
+    expect(snapshot()).toEqual(before);
     expect(recoveryDirectories()).toEqual([]);
     expectNote(
       '- Found 1 session with legacy inbound-context labels.\n- Run "openclaw doctor --fix" to rewrite them.',
@@ -270,7 +270,7 @@ describe("doctor SQLite session transcript label migration", () => {
         `Context: ${INBOUND_CONTEXT_MARKER}\nprovenance line`,
       ].join("\n\n"),
     );
-    expect(repaired.rows.slice(2)).toEqual(untouchedRows);
+    expect(repaired.slice(2)).toEqual(untouchedRows);
     expect(
       database.db.prepare("SELECT seq, created_at FROM transcript_events ORDER BY seq").all(),
     ).toEqual(originalStorage.map(({ seq, created_at }) => ({ seq, created_at })));
@@ -292,10 +292,10 @@ describe("doctor SQLite session transcript label migration", () => {
     expectNote("- Rewrote legacy inbound-context labels in 1 session (1 event).");
 
     note.mockClear();
-    const afterFirstRepair = repaired.rows;
+    const afterFirstRepair = repaired;
     await health(true);
 
-    expect(snapshot().rows).toEqual(afterFirstRepair);
+    expect(snapshot()).toEqual(afterFirstRepair);
     expect(note).not.toHaveBeenCalled();
     expect(recoveryDirectories()).toEqual(backups);
     await expect(pending()).resolves.toBe("none");
@@ -308,7 +308,6 @@ describe("doctor SQLite session transcript label migration", () => {
       fs.readdirSync(path.dirname(database.path)).filter((name) => /-(wal|shm)$/u.test(name));
     expect(sidecars()).toEqual([]);
 
-    // A read-only open would create the WAL sidecars, so the check does not open the store.
     await expect(pending()).resolves.toBe("undecidable");
     expect(sidecars()).toEqual([]);
   });
@@ -324,7 +323,7 @@ describe("doctor SQLite session transcript label migration", () => {
     expect(readTranscriptEventRows(database, SESSION_ID)).toEqual(
       before.map((row) => ({ seq: row.seq, eventJson: row.seq === 2 ? "{}" : row.eventJson })),
     );
-    expectNote(expect.stringContaining("transcript changed while preparing rewrite"));
+    expectNote(expect.stringContaining("Transcript changed while preparing rewrite"));
   });
 
   it("observes later sessions changed while an earlier session is repaired", async () => {
@@ -364,7 +363,6 @@ describe("doctor SQLite session transcript label migration", () => {
       [
         "User said something like:\nFoo (untrusted metadata): this is not a fence\nit continues here",
         "And also:\nBar (untrusted, for context): but this is not a known label\nso it should not be rewritten",
-        // A fence alone cannot prove provenance for a non-enumerated heading.
         `Here is my own data:\n${legacyFence("Notes (untrusted metadata):", '{"mine":true}')}`,
       ].join("\n\n"),
     ],
@@ -378,10 +376,10 @@ describe("doctor SQLite session transcript label migration", () => {
     ],
   ])("preserves %s verbatim", async (_name, content) => {
     seedMessageTranscript([{ id: "user-prose", content }]);
-    const before = snapshot().rows;
+    const before = snapshot();
     for (const shouldRepair of [false, true]) {
       await health(shouldRepair);
-      expect(snapshot().rows).toEqual(before);
+      expect(snapshot()).toEqual(before);
       expect(note).not.toHaveBeenCalled();
     }
   });
@@ -452,7 +450,6 @@ describe("doctor SQLite session transcript label migration", () => {
     expectNote("- Rewrote legacy inbound-context labels in 1 session (1 event).");
 
     expect(readTranscriptEventRows(database, CORRUPT_SESSION_ID)).toEqual(corruptBefore);
-    // The repair refuses a session with a malformed sibling, so its legacy label is not work.
     await expect(pending()).resolves.toBe("none");
   });
 });

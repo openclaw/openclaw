@@ -48,7 +48,6 @@ export type TelegramMessageCache = {
     msg: Message;
     botUserId?: number;
     promptContextProjection?: TelegramPromptContextProjection;
-    /** Set only while recording an authenticated provider event or response. */
     providerObservedThread?: TelegramThreadSpec;
     threadId?: number;
     historyEligible?: boolean;
@@ -80,7 +79,6 @@ export type TelegramMessageCache = {
     before: number;
     after: number;
   }) => Promise<TelegramCachedMessageNode[]>;
-  /** Reads at most `limit` raw records, before topic and history eligibility filtering. */
   readHistoryWindow: (params: {
     accountId: string;
     chatId: string | number;
@@ -368,7 +366,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       return;
     }
     try {
-      // A bounded insert may evict legacy group content until namespace promotion settles.
       if (hasRetainedStore && !bucket.promoted) {
         await openRetainedStore();
       }
@@ -394,7 +391,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       return false;
     }
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, accountId, chatId });
-    // Native private-chat IDs are positive. A DM read must not acquire group-history availability.
     const retention = chatRetention.get(prefix);
     return retention === "retained" || (retention === undefined && String(chatId).startsWith("-"));
   };
@@ -447,7 +443,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     if (minId > maxId) {
       return [];
     }
-    // An absent thread selects the root conversation, not every topic in the chat.
     const matches = (node: TelegramCachedMessageNode) =>
       node.threadId === thread && (!options.historyOnly || node.historyEligible === true);
     const prefix = telegramMessageCacheKeyPrefix({ scopeKey, ...options });
@@ -548,7 +543,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
             key,
             botUserId,
             update: (existing, sawExisting) => {
-              // Embedded snapshots must not resurrect a deleted message.
               if (mode === "partial" && sawExisting && !existing) {
                 return null;
               }
@@ -574,7 +568,6 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
     },
     recordResolvedMedia: async ({ accountId, botUserId, chatId, messageId, media }) => {
       await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
-      // Runtime downloads carry private paths/names; retain only the persisted media projection.
       const resolvedMedia = parseTelegramResolvedMedia(media);
       if (!resolvedMedia) {
         throw new Error(`Telegram message ${messageId} has invalid resolved media`);
@@ -709,11 +702,6 @@ function normalizeSessionBoundaryTimestamp(timestampMs?: number): number | undef
   return Math.floor(timestampMs / 1000) * 1000;
 }
 
-/**
- * Hard cap on reply-chain nodes rendered into the prompt. Model-visible context
- * must be bounded; every producer that appends chain entries shares this ceiling
- * so a busy chat cannot grow the turn past its budget.
- */
 export const TELEGRAM_REPLY_CHAIN_MAX_DEPTH = 4;
 
 export async function buildTelegramReplyChain(params: {
@@ -753,7 +741,6 @@ export async function buildTelegramReplyChain(params: {
       break;
     }
     const storedReply = await get(current.replyToId);
-    // Legacy retained roots can contain reply snapshots without separate ancestor rows.
     current =
       storedReply ??
       (embeddedReply && String(embeddedReply.message_id) === current.replyToId
@@ -855,4 +842,3 @@ export async function buildTelegramConversationContext(params: {
     compareCachedMessageNodes(left.node, right.node),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

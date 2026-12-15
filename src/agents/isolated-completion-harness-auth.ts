@@ -1,10 +1,9 @@
-/** Prepares the credential attempts a harness-authorized isolated completion may use. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import type { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import type { AgentHarness } from "./harness/types.js";
-import { IsolatedCompletionError } from "./isolated-completion-output.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { ensureAuthProfileStoreAsync } from "./model-auth.js";
 import {
   createModelCatalogSnapshotView,

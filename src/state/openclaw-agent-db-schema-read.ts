@@ -37,8 +37,6 @@ export function assertSupportedAgentSchemaVersion(
   pathname: string,
   userVersion = readAgentDatabaseSchemaVersion(db),
 ): number {
-  // Writers stamp header and metadata atomically, with min_reader <= writer version.
-  // A supported header needs no floor read; canonical admission still validates metadata.
   if (userVersion <= OPENCLAW_AGENT_SCHEMA_VERSION) {
     return userVersion;
   }
@@ -47,11 +45,9 @@ export function assertSupportedAgentSchemaVersion(
     const metadata = readExistingAgentSchemaMeta(db);
     minReader =
       (isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db)?.minReader : undefined) ??
-      metadata?.minReader ??
+      (metadata?.schemaVersion === userVersion ? metadata.minReader : undefined) ??
       Math.max(metadata?.schemaVersion ?? 0, userVersion);
-  } catch {
-    // A newer unreadable catalog cannot prove a lower reader floor.
-  }
+  } catch {}
   if (minReader > OPENCLAW_AGENT_SCHEMA_VERSION) {
     const error = createNewerSqliteSchemaVersionError(
       "OpenClaw agent database",
@@ -86,7 +82,6 @@ export function hasAgentDatabaseApplicationSchema(db: EngineConnection): boolean
   );
 }
 
-/** Persistence gates consume the catalog published by admission or schema maintenance. */
 export function assertCanonicalAgentPersistenceVersion(
   db: EngineConnection,
   pathname: string,
@@ -111,7 +106,7 @@ export function assertCanonicalAgentPersistenceVersion(
   if (userVersion < OPENCLAW_AGENT_SCHEMA_VERSION && !isNewUnownedDatabase) {
     throw new StartupMaintenanceRequiredError(
       "state-migrations",
-      `OpenClaw agent database ${pathname} uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it.`,
+      `OpenClaw agent database uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it. Database: ${pathname}`,
     );
   }
 }
@@ -124,7 +119,6 @@ export function assertExistingAgentSchemaOwner(
   if (!existing) {
     return;
   }
-  // Agent DB files are not interchangeable; opening another role/id would corrupt ownership.
   if (existing.role !== "agent") {
     throw new SqliteSchemaMismatchError(
       `OpenClaw agent database ${pathname} has schema role ${existing.role ?? "unknown"}; expected agent. Run openclaw doctor --fix to inspect and repair its ownership.`,

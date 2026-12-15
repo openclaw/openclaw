@@ -54,7 +54,6 @@ describe("readQaJsonResponse", () => {
               vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             }
             const reading = readQaJsonResponse(response, release, "qa response");
-            // A failed deadline assertion still lets server cleanup reject the real fetch body.
             void reading.catch(() => {});
             if (name === "stalled") {
               await vi.advanceTimersByTimeAsync(0);

@@ -19,12 +19,15 @@ import {
 } from "../../infra/update-run-schema.js";
 import * as pluginMigrationResources from "../../plugins/doctor-migration-resources.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { runCli } from "../run-main.js";
 import { registerUpdateCli } from "../update-cli.js";
 import * as schemaPreflight from "./schema-preflight.js";
+import {
+  seedAdmissionStateDatabase,
+  withMacWorkerReadingState,
+} from "./update-command-admit-sqlite.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 import * as pluginPreflight from "./update-command-plugin-preflight.js";
@@ -206,7 +209,6 @@ describe("candidate update admission", () => {
     expect(process.exitCode).toBe(0);
     expect(readVerdict()).toMatchObject({ verdict: "admit", reasons: [] });
     expect(snapshotFiles()).toEqual(before);
-    // Candidate runtime still requires canonical settings; only update admission carries the debt.
     expect((await readConfigFileSnapshot({ observe: false })).valid).toBe(false);
     expect(fs.readFileSync(configPath, "utf8")).toContain('"legacyRoot":"/retained/source"');
   });
@@ -476,7 +478,6 @@ describe("candidate update admission", () => {
     { selector: "config", store: "referenced" },
     { selector: "prefixed-config", store: "referenced" },
     { selector: "prefixed-include", store: "referenced" },
-    // Only the caller's env selects this store; config selects a different agent dir.
     { selector: "caller-agent-dir", store: "referenced" },
     { selector: "default", store: "unreadable" },
     { selector: "default", store: "other-id" },
@@ -595,6 +596,32 @@ describe("candidate update admission", () => {
     expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);
   });
 
+  it.skipIf(process.platform !== "darwin")(
+    "keeps a shipped updater out of activation while the Mac worker holds this state's WAL",
+    async () => {
+      await withMacWorkerReadingState(
+        resolveOpenClawStateSqlitePath(),
+        context.supervisor.version,
+        async (pid, closeReader) => {
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict()).toMatchObject({
+            verdict: "refuse",
+            reasons: expect.arrayContaining([
+              expect.objectContaining({
+                code: "database-migration-owner-live",
+                message: expect.stringContaining(`PID ${pid}`),
+              }),
+            ]),
+          });
+          await closeReader();
+          stdout = "";
+          await updateAdmitCommand(contextPath);
+          expect(readVerdict().verdict).toBe("admit");
+        },
+      );
+    },
+  );
+
   it("admits a missing custom plugin path without changing profile artifacts with an idle WAL", async () => {
     const customAgentPath = path.join(home, "custom-agent.sqlite");
     writeConfig({
@@ -606,18 +633,11 @@ describe("candidate update admission", () => {
     const database = new DatabaseSync(databasePath);
     const agentDatabases: DatabaseSync[] = [];
     try {
-      database.exec(
-        fs.readFileSync(new URL("../../state/openclaw-state-schema.sql", import.meta.url), "utf8"),
-      );
-      database.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION}`);
-      database
-        .prepare("INSERT INTO schema_meta VALUES ('primary','global',?,NULL,?,1,1)")
-        .run(OPENCLAW_STATE_SCHEMA_VERSION, context.supervisor.version);
+      seedAdmissionStateDatabase(database, context.supervisor.version);
       const registeredAgentPath = path.join(path.dirname(configPath), "registered-agent.sqlite");
       database
         .prepare("INSERT INTO agent_databases VALUES ('registered',?,?,1,NULL)")
         .run(registeredAgentPath, OPENCLAW_AGENT_SCHEMA_VERSION);
-      // Cover on-disk discovery, configured stores, and registry-only stores together.
       for (const [agentPath, keepWal] of [
         [path.join(path.dirname(configPath), "agents/main/agent/openclaw-agent.sqlite"), true],
         [path.join(path.dirname(configPath), "agents/offline/agent/openclaw-agent.sqlite"), false],
@@ -636,7 +656,6 @@ describe("candidate update admission", () => {
           expect(fs.existsSync(agentPath + suffix)).toBe(keepWal);
         }
       }
-      // Keep a committed WAL without a concurrent writer so any byte change belongs to admission.
       database.exec(
         "PRAGMA journal_mode=WAL; INSERT INTO config_machine_state VALUES ('admission-fixture','{}',1)",
       );
@@ -661,7 +680,6 @@ describe("candidate update admission", () => {
       expect(process.exitCode).toBe(0);
       expect(snapshotFiles()).toEqual(before);
 
-      // A newer header committed only in WAL must still refuse admission.
       agentDatabases[0]!.exec(`PRAGMA user_version=${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);
       const beforeRefusal = snapshotFiles();
       stdout = "";

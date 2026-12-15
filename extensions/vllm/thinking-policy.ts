@@ -35,7 +35,6 @@ export function resolveVllmEffortProfile(
 export function resolveVllmQwenThinkingFormatFromCompat(
   compat?: ProviderDefaultThinkingPolicyContext["compat"],
 ): VllmQwenThinkingFormat | undefined {
-  // Doctor migrates legacy spellings before runtime consumes the canonical config.
   switch (compat?.thinkingFormat) {
     case "qwen-chat-template":
       return "chat-template";

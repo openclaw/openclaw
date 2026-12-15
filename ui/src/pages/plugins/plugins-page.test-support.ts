@@ -124,6 +124,7 @@ export function createPluginSettingsDetailProps(
     backLabel: "Plugins",
     tab: "readme",
     onBack: vi.fn(),
+    onOpenMcpServer: vi.fn(),
     onRetryInspection: vi.fn(),
     onTabChange: vi.fn(),
     onIconError: vi.fn(),
@@ -370,7 +371,6 @@ export function createRuntimeConfigHarness(
   const removeFormValue = vi.fn<(path: Array<string | number>) => void>();
   const save = vi.fn(async () => true);
   const runtimeConfig = {
-    // Keep the fixture identity used by autosave notifications, with the owner's real defaults.
     state: Object.assign(runtimeConfigState, {
       ...createInitialConfigState(),
       ...runtimeConfigState,

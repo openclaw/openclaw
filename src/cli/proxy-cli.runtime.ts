@@ -82,7 +82,6 @@ export async function runDebugProxyStartCommand(opts: { host?: string; port?: nu
       await finalizeProxyCommand(errors, finalizers);
     });
   } finally {
-    // Signal custody lasts through capture writes and native lease retirement.
     releaseSignals?.();
   }
 }
@@ -92,7 +91,6 @@ export async function runDebugProxyRunCommand(opts: {
   port?: number;
   commandArgs: string[];
 }) {
-  // Each proxied child command gets its own capture session id for later query/filtering.
   if (opts.commandArgs.length === 0) {
     throwExpectedCliError("proxy run requires a command after --");
   }
@@ -136,8 +134,6 @@ export async function runDebugProxyRunCommand(opts: {
           }),
           ...server.captureEnv,
         };
-        // The command owner cancels this child and joins its exit/stdio before
-        // the proxy and capture lease are retired. Keep inherited terminal I/O.
         const child = spawnCommand([expectDefined(command, "proxy cli.runtime command"), ...args], {
           stdio: "inherit",
           env: childEnv,
@@ -177,7 +173,6 @@ export async function runDebugProxyRunCommand(opts: {
       await finalizeProxyCommand(errors, finalizers);
     });
   } finally {
-    // Signal custody lasts through capture writes and native lease retirement.
     releaseSignals?.();
   }
 }

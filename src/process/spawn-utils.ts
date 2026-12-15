@@ -5,17 +5,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { assertAppContainerSpawnSupported } from "../infra/windows-appcontainer-spawn.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { brokerSpawnOptions } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 
-/** Select the process-scoped native spawn transport without changing launch options. */
 export function spawnProcess(
   command: string,
   args: string[],
-  options: SpawnOptions,
+  options: OomSpawnOptions,
   initiateSpawn?: SpawnInitiation,
   executionIntent: ProcessExecutionIntent = "gateway-internal",
   executionScopeKey?: string,
@@ -23,7 +23,6 @@ export function spawnProcess(
   assertAppContainerSpawnSupported(options.stdio);
   const broker = getSpawnBroker();
   const brokerable = broker && brokerSpawnOptions(options);
-  // Anonymous secret pipes and inherited numeric descriptors belong to this process.
   const child =
     broker && brokerable
       ? broker.spawn(
@@ -51,17 +50,40 @@ export function spawnProcess(
   return child;
 }
 
-/** Launch once and surface native spawn failures without changing the process topology. */
+export function spawnPlacedAgentShell(
+  command: string,
+  args: string[],
+  options: SpawnOptions,
+  initiateSpawn?: SpawnInitiation,
+): ChildProcess {
+  const broker = getSpawnBroker();
+  const agentExecCgroup = broker && brokerSpawnOptions(options) ? undefined : getAgentExecCgroup();
+  if (!agentExecCgroup || options.shell === true || options.argv0 !== undefined) {
+    return spawnProcess(command, args, options, initiateSpawn, "agent-tool");
+  }
+  const cgroupProcs = `${agentExecCgroup}/cgroup.procs`.replace(/'/g, `'\\''`);
+  const launcher = [
+    `printf '%s\\n' "$$" >> '${cgroupProcs}' 2>/dev/null || true`,
+    'exec "$@"',
+  ].join("; ");
+  return spawnProcess(
+    "/bin/sh",
+    ["-c", launcher, "openclaw-agent-exec", command, ...args],
+    options,
+    initiateSpawn,
+    "agent-tool",
+  );
+}
+
 export async function spawnAndWait(params: {
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   argv: string[];
-  options: SpawnOptions;
+  options: OomSpawnOptions;
   spawnImpl?: typeof spawnProcess;
 }): Promise<ChildProcess> {
-  // Custom Windows transports can add launcher IPC even when the target inherits stdio.
   assertAppContainerSpawnSupported(params.spawnImpl ? undefined : params.options.stdio);
   const spawnImpl = params.spawnImpl ?? spawnProcess;
   params.assertCurrent?.();

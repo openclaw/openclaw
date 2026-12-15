@@ -1,4 +1,3 @@
-// Verifies lifecycle snapshot loading, ownership facts, and immutable boundaries.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../test/helpers/temp-dir.js";
 import {
@@ -33,7 +32,6 @@ import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-supp
 
 const { loadPluginRegistrySnapshotWithMetadata, loadPluginManifestRegistryForInstalledIndex } =
   vi.hoisted(() => {
-    // Shared plugin workers must load this graph after this file's mocks are installed.
     vi.resetModules();
     return {
       loadPluginRegistrySnapshotWithMetadata: vi.fn(),
@@ -140,7 +138,6 @@ describe("plugin metadata snapshot", () => {
       expect(first.index.plugins.map((plugin) => plugin.enabled)).toEqual([true]);
       expect(loadPluginMetadataSnapshot({ config, env })).toBe(first);
 
-      // Doctor updates machine policy and the persisted inventory without changing env paths.
       writeConfigMachineState("plugins.bundledDiscovery", "allowlist", { env });
       clearBundledDiscoveryModeMemo();
       index.policyHash = resolveInstalledPluginIndexPolicyHash(config, env);
@@ -198,7 +195,6 @@ describe("plugin metadata snapshot", () => {
     });
     setCurrentPluginMetadataSnapshot(stale, { config, env: {}, workspaceDir: sourceWorkspace });
 
-    // Convergence replaced the persisted inventory; a fresh load now sees a different graph.
     const freshIndex = makeIndex("fresh");
     freshIndex.policyHash = resolveInstalledPluginIndexPolicyHash(config);
     freshIndex.workspaceDir = targetWorkspace;

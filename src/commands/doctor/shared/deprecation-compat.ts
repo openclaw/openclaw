@@ -13,13 +13,9 @@ type DoctorDeprecationCompatOwner =
   | "tts";
 
 export type DoctorDeprecationCompatRecord = {
-  /** Stable inventory code for a doctor compatibility surface. */
   code: string;
-  /** Current lifecycle state for the compatibility surface. */
   status: DoctorDeprecationCompatStatus;
-  /** Area that owns the deprecated input or migration. */
   owner: DoctorDeprecationCompatOwner;
-  /** Date or release window when the compatibility surface first shipped. */
   introduced: string;
   deprecated?: string;
   warningStarts?: string;
@@ -72,12 +68,7 @@ function julyDeprecatedCompatRecord(
   });
 }
 
-// Doctor migrations and repair shims can outlive the runtime/config compatibility
-// path they repair. Release removals must check this inventory before deleting
-// doctor fixes, and replacement notes should be revalidated against the current
-// architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Restored after the August renewal; held until a bridge for #174343 state exists.
   {
     code: "doctor-pre-july-retired-state",
     status: "removal-pending",
@@ -448,7 +439,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 
-/** List every doctor compatibility record, including removed or still-active entries. */
 export function listDoctorDeprecationCompatRecords(): readonly DoctorDeprecationCompatRecord[] {
   return DOCTOR_DEPRECATION_COMPAT_RECORDS;
 }

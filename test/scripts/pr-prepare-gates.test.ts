@@ -55,7 +55,6 @@ function commitFile(repoDir: string, path: string, text: string, message = "chan
 function makeRetryRepo() {
   if (!retryTemplate) {
     const { repoDir, git } = initRepo(retryTemplates);
-    // Keep the pristine seed unchanged while each case copies its private Git state.
     git(
       "-c",
       "maintenance.auto=false",
@@ -70,7 +69,6 @@ function makeRetryRepo() {
     retryTemplate = { repoDir, headSha: git("rev-parse", "HEAD") };
   }
   const repoDir = join(tempDirs.make("openclaw-pr-gates-"), "repo");
-  // Cases mutate private refs, indexes, objects and gate receipts.
   cpSync(retryTemplate.repoDir, repoDir, {
     recursive: true,
     mode: constants.COPYFILE_FICLONE,
@@ -302,6 +300,30 @@ it("rebuilds a stale prep branch and reruns gates before push", () => {
   );
   expect(result.stdout).toContain("prepare-push complete");
 });
+it("submits committed blobs above 5 MiB and surfaces transport refusals", () => {
+  const { repoDir, headSha } = makeRetryRepo();
+  const contents = "x".repeat(5 * 1024 * 1024 + 1);
+  commitFile(repoDir, "large.txt", contents);
+  writeFileSync(join(repoDir, "large.txt"), "uncommitted");
+  const result = runGatesBash(
+    [
+      "revalidate_pr_publication() { return 0; }",
+      'pr_gh_plain() { cp "$4" .local/payload.json; echo "transport refused" >&2; return 1; }',
+      `graphql_push_to_fork example/repo topic ${headSha} 42 '{}' HEAD`,
+    ].join("\n"),
+    { cwd: repoDir, sourcePush: true },
+  );
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("GraphQL push failed: transport refused");
+  const { input } = JSON.parse(
+    readFileSync(join(repoDir, ".local/payload.json"), "utf8"),
+  ).variables;
+  expect(input.expectedHeadOid).toBe(headSha);
+  expect(input.fileChanges.additions).toEqual([
+    { path: "large.txt", contents: Buffer.from(contents).toString("base64") },
+  ]);
+});
+
 it.each([
   ["merge", "cannot preserve merge ancestry"],
   ["rewritten", "refused rewritten history"],
@@ -617,7 +639,6 @@ it.each(["github", "hosted", "github fixup"])(
       f.env.OPENCLAW_TESTBOX = "1";
     }
     const result = runPublisher(f, "prepare_gates 4242", [
-      // Only the external verifier response is synthetic; its live-head check is real.
       "run_quiet_logged() { cat >/dev/null; printf 'HOSTED_ARG:%s\\n' \"$@\"; printf '{}\\n' >.local/gates-hosted-checks.json; }",
     ]);
     expect(result.status, result.stdout + result.stderr).toBe(0);

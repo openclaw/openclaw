@@ -167,8 +167,6 @@ describe("headless Code Mode cancellation", () => {
     async ({ createError, code, error }) => {
       const ctx = createHeadlessCodeModeHarness();
       const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
-      // The scope observes its own deadline inside the host exchange, so the run
-      // can reject before the abort controller that shares that deadline settles.
       const scopeSignal = new AbortController().signal;
 
       const result = await testing.runCodeModeExecutor(

@@ -51,7 +51,6 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
       env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
       stateDir,
       now: () => Date.parse("2026-07-02T00:00:00.000Z"),
-      // Simulate a held stage file by denying unlink after import and archive.
       testHooks: { afterArchive: () => fsSync.chmodSync(stateDir, 0o555) },
     }).finally(() => fsSync.chmodSync(stateDir, 0o755));
 

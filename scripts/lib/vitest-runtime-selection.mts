@@ -16,7 +16,6 @@ import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 export const TUI_PTY_BUILT_CLI_CANARY_PATTERN =
   "launches openclaw chat as local mode through a real PTY";
 
-// These E2E proofs need only production declarations in compiled workers.
 const runtimeOnlyE2eFiles = new Set([
   "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts",
   "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts",
@@ -25,7 +24,6 @@ const runtimeOnlyE2eFiles = new Set([
   "test/scripts/sqlite-sessions-transcripts-flip-proof.built-cli.e2e.test.ts",
 ]);
 
-// These selections need no compiled test-only fixtures.
 const runtimeOnlyUnitFiles = new Set([
   "extensions/google-meet/src/transports/chrome-startup.test.ts",
   "src/agents/agent-tools.delegated-authority.test.ts",
@@ -35,7 +33,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/agents/sessions/agent-session-steering-context.test.ts",
   "src/agents/subagents/announce/subagent-announce.incognito.test.ts",
   "src/agents/subagents/registry/subagent-control.accounting.test.ts",
-  "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
+  ...agentVitestProjectOwners.spawnProductionBoundary.include,
   "src/agents/tools/sessions-send-communication.test.ts",
   "src/auto-reply/reply/commands-system-prompt.test.ts",
   "src/auto-reply/reply/dispatch-acp.test.ts",
@@ -110,6 +108,7 @@ const runtimeOnlyUnitFiles = new Set([
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
+  "test/codex-project-move.integration.test.ts",
   "test/codex-web-search-native.integration.test.ts",
   "test/codex-web-search-policy.integration.test.ts",
   "test/conversation-tools.codex.integration.test.ts",
@@ -135,7 +134,6 @@ const runtimeOnlyUnitFiles = new Set([
   "test/vitest-projects-config.test.ts",
 ]);
 
-// These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
   "test/scripts/changed-lanes.test.ts",
   "test/scripts/check-runtime-process-lifecycle.test.ts",
@@ -184,7 +182,6 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/plugin-sdk-surface-report.test.ts",
 ]);
 
-/** A selection supported by both narrow graphs must retain its parent's graph. */
 export function selectVitestWorkerPreset(
   runtimeOnly: boolean,
   toolingOnly: boolean,
@@ -196,7 +193,6 @@ export function selectVitestWorkerPreset(
   return toolingOnly ? "tooling" : runtimeOnly ? "runtime" : "full";
 }
 
-/** Share the exact group decision between CI's archive hint and worker owner. */
 export function resolveCiVitestWorkerPreset(
   plans: {
     target?: string;
@@ -228,7 +224,6 @@ export function resolveCiVitestWorkerPreset(
           selection(
             plan.configs[0]!,
             [],
-            // Group include metadata replaces the parent's include file at launch.
             { ...plan.env, OPENCLAW_VITEST_INCLUDE_FILE: undefined },
             undefined,
             plan.includePatterns ?? undefined,
@@ -270,7 +265,6 @@ export function shouldUseToolingOnlyVitestWorkers(
   _testNamePattern?: string | RegExp,
   includePatterns?: readonly string[],
 ): boolean {
-  // New boundary owners stay full until their worker requirements are qualified.
   const boundary = config === "test/vitest/vitest.boundary.config.ts";
   return (
     (boundary || config === "test/vitest/vitest.tooling.config.ts") &&
@@ -284,7 +278,6 @@ function areRuntimeOnlyVitestUnitFiles(files: readonly string[]): boolean {
   return files.length > 0 && files.every((file) => runtimeOnlyUnitFiles.has(file));
 }
 
-/** Broad or mixed selections retain the complete test-fixture compiler graph. */
 export function shouldUseRuntimeOnlyVitestWorkers(
   config: string,
   args: string[],
@@ -327,7 +320,6 @@ export function shouldUseRuntimeOnlyVitestWorkers(
     return true;
   }
   const pattern = typeof testNamePattern === "string" ? testNamePattern : testNamePattern?.source;
-  // Only the built CLI canaries avoid the native-owner fixture graph.
   return (
     config === "test/vitest/vitest.tui-pty.config.ts" &&
     env.OPENCLAW_TUI_PTY_USE_BUILT_CLI === "1" &&
@@ -336,7 +328,6 @@ export function shouldUseRuntimeOnlyVitestWorkers(
   );
 }
 
-/** Bind installed CLI matching without adding runtime dependencies to CI planning. */
 export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
@@ -352,14 +343,12 @@ export function resolveVitestRuntimeCliSelections(
   }));
 }
 
-/** Keep known worker compilation outside dynamically imported test cases. */
 export function shouldPrepareVitestCoreWorkers(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
   includePatterns?: readonly string[] | null,
 ): boolean {
-  // Prepare broad native-declaration projects before the test watchdog starts.
   if (
     [
       "test/vitest/vitest.channels.config.ts",
@@ -395,8 +384,6 @@ export function shouldPrepareVitestCoreWorkers(
     workers.some((file) =>
       matchesVitestCliSelection(file, [file], args, "", env, includePatterns),
     ) ||
-    // These focused startup selections need native stores before their watchdog starts.
-    // Match their project directory so basename filters and exclusions keep working.
     (includesRuntimeConfig(configs, "test/vitest/vitest.gateway-server.config.ts") &&
       gatewayStartupWorkers.some((file) =>
         matchesVitestCliSelection(file, [file], args, "src/gateway", env, includePatterns),

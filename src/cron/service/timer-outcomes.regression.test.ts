@@ -7,21 +7,20 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { AuthProfileAuthorizationError } from "../../agents/auth-profiles/authorization-contract.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
-import { CRON_INFERENCE_ACCOUNT_RETIRED_CODE } from "../inference-binding.js";
+import { runCronCommandJob } from "../command-runner.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
+import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   needsCronTimerMaintenance,
+  recomputeSingleJobForMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
 import { update } from "./ops-mutations.js";
@@ -113,6 +112,37 @@ function restartFailure() {
   } as const;
 }
 
+it("preserves a deferred one-shot restart retry through schedule maintenance", () => {
+  const { state, job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt - 1_000).toISOString() },
+    state: { consecutiveErrors: 0 },
+  });
+  apply(restartFailure());
+  const slot = job.state.nextRunAtMs!;
+  expect(slot).toBeGreaterThan(startedAt);
+  const nowMs = slot + 1;
+  const retryAtMs = nowMs + 120_000;
+  job.state.admissionDeferred = {
+    reason: "Waiting after restart",
+    sinceMs: nowMs,
+    attempts: 1,
+    retryAtMs,
+  };
+  job.state.startupCatchupAtMs = undefined;
+  expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
+  expect(
+    recomputeSingleJobForMaintenance(
+      state,
+      job,
+      { nowMs, recomputeExpired: true, deferredNotifications },
+      { reservations: new Map(), isJobActive: () => false },
+    ),
+  ).toBe(false);
+  expect(job.state.nextRunAtMs).toBe(slot);
+  expect(isRunnableJob({ job, nowMs: retryAtMs - 1 })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: retryAtMs })).toBe(true);
+});
+
 const operatorSource: RestartRecoveryOperatorSource = {
   version: 1,
   agentId: "main",
@@ -196,7 +226,6 @@ it.each([
     });
     expect(job.state.autoDisabled).toBeUndefined();
     expect(job.state.failureAlertIncident).toBeUndefined();
-    // Interrupted runs retain error scheduling, including its minimum backoff.
     const nextRunAtMs = startedAt + (priorErrors === 0 ? (restart ? 30_001 : 60_000) : 3_600_001);
     expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
     expect(needsCronTimerMaintenance(job, startedAt + 60_000)).toBe(false);
@@ -206,6 +235,34 @@ it.each([
     expect(deferredNotifications).toEqual([]);
   },
 );
+
+it("caps restart recovery independently for each recurring slot, including provider backoff", () => {
+  const everyMs = 3_600_000;
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "every", everyMs, anchorMs: startedAt },
+  });
+  for (const slot of [startedAt, startedAt + everyMs]) {
+    apply({ ...restartFailure(), startedAt: slot, endedAt: slot + 1 });
+    const retry = slot + 30_001;
+    expect(job.state.nextRunAtMs).toBe(retry);
+    let attempt = retry;
+    if (slot === startedAt) {
+      apply({
+        status: "error",
+        error: "429 rate limit exceeded",
+        startedAt: retry,
+        endedAt: retry + 1,
+      });
+      const backoff = job.state.nextRunAtMs;
+      expect(backoff).toBeGreaterThan(retry);
+      expect(backoff).toBeLessThan(slot + everyMs);
+      attempt = backoff! + 5_000;
+      job.state.nextRunAtMs = attempt;
+    }
+    apply({ ...restartFailure(), startedAt: attempt, endedAt: attempt + 1 });
+    expect(job.state.nextRunAtMs).toBe(slot + everyMs);
+  }
+});
 
 it("holds a legacy two-second restart retry until the error backoff expires", () => {
   const { job, apply } = outcomeFixture(startedAt);
@@ -286,7 +343,6 @@ it("preserves every cadence after a transient recurring retry succeeds", () => {
   expect(job.state.nextRunAtMs).toBe(scheduledAt + everyTwelveHoursMs);
 });
 
-// Production: hourly and weekday jobs retried a provider limit with a 6-day reset every slot.
 it.each([
   ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
   ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
@@ -304,12 +360,46 @@ it.each([
   });
   expect(job.enabled).toBe(true);
   expect(job.state.nextRunAtMs).toBe(computeJobNextRunAtMs(job, resetAt - 1));
-  // An on-slot time that schedule maintenance keeps, not an off-slot floor it would rewrite.
   for (const nowMs of [startedAt + 10 * 60_000, startedAt + 2 * 60 * 60_000]) {
     expect(needsCronTimerMaintenance(job, nowMs)).toBe(false);
   }
-  // A days-long wait does not hold the failure alert for a quick retry.
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
+});
+
+it.each([
+  ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
+  ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
+] as const)("a forced success returns a parked %s job to its cadence", (_, jobSchedule) => {
+  const resetAt = startedAt + 6 * 24 * 60 * 60 * 1000 + 30 * 60_000;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { schedule: jobSchedule, failureAlert: { after: 1, cooldownMs: 0 } },
+    { resolveUserTimezone: () => "UTC" },
+  );
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  const parkedAtMs = job.state.nextRunAtMs;
+  expect(parkedAtMs).toBeGreaterThan(resetAt);
+  const alert = deferredNotifications.find((notice) => notice.kind === "failure-alert");
+  expect(alert?.kind === "failure-alert" && alert.payload.text).toContain(
+    jobSchedule.kind === "every" ? "Next run: 2026-10-11 01:00 UTC" : "Next run: 2026-10-12 ",
+  );
+
+  const forcedAt = startedAt + 65 * 60_000;
+  apply(
+    { status: "ok", startedAt: forcedAt, endedAt: forcedAt + 10 },
+    { scheduleMode: "preserve" },
+  );
+  const nextRunAtMs = computeJobNextRunAtMs(job, forcedAt + 10, { preserveEveryAnchor: true });
+  expect(nextRunAtMs).toBeLessThan(startedAt + 24 * 60 * 60 * 1000);
+  expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
+  expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
+  expect(needsCronTimerMaintenance(job, forcedAt + 20)).toBe(false);
+  expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
 it.each([
@@ -348,8 +438,6 @@ it("moves a quick retry to a reset just past its backoff instead of the next dai
   expect(job.state.nextRunAtMs).toBe(resetAt);
 });
 
-// Each execution adapter rebuilds the outcome, and schedule maintenance runs after it; the
-// reset must survive both into the store.
 it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
@@ -386,7 +474,6 @@ it.each([
     const state = createCronServiceState({
       storePath: store.storePath,
       nowMs: () => now,
-      // Each job kind calls only its own execution adapter.
       runIsolatedAgentJob: run,
       runSessionEvent: run,
     });
@@ -535,58 +622,6 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
-it.each([
-  { hasOperatorSource: false, profileId: "openai:synthetic-account" },
-  { hasOperatorSource: true, profileId: "openai:synthetic-account" },
-  { hasOperatorSource: true, profileId: undefined },
-])(
-  "keeps an account-refused recurring job scheduled (operator source: $hasOperatorSource, profile: $profileId)",
-  async ({ hasOperatorSource, profileId }) => {
-    const enqueueSessionEvent = vi.fn();
-    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
-      async () => undefined,
-    );
-    const { state, job, apply, deferredNotifications } = outcomeFixture(
-      startedAt,
-      {
-        failureAlert: { cooldownMs: 0 },
-        ...(hasOperatorSource
-          ? { operatorSource: { source: operatorSource, executionRevision: "fixture-revision" } }
-          : {}),
-      },
-      { enqueueSessionEvent, sendCronFailureAlert },
-    );
-    const refusal = createUnrecordedScheduledAccountRefusal({
-      runtime: "codex",
-      modelRef: "openai/gpt-5.5",
-      profileId,
-    });
-    const error = refusal.message;
-    apply({
-      status: "error",
-      error,
-      executionStarted: true,
-      ...resolveCronConfigurationRefusal(refusal),
-    });
-
-    expect(job.enabled).toBe(true);
-    expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
-    expect(job.state.lastError).toBe(error);
-    expect(job.state.autoDisabled).toBeUndefined();
-    expect(deferredNotifications).toHaveLength(1);
-    await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
-    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
-    const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text ?? "";
-    expect(text).toContain("no recorded inference account");
-    expect(text).toContain("openclaw doctor --fix");
-    expect(text).toContain("or use a configured provider key");
-    expect(text).not.toContain("run it with a stored account");
-    // The stored account stays in automation history, not in the alert.
-    expect(text).not.toContain("openai:synthetic-account");
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-  },
-);
-
 it("replaces the retained end when a manual failure schedules a retry", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt - 2_000).toISOString() },
@@ -595,6 +630,33 @@ it("replaces the retained end when a manual failure schedules a retry", () => {
   apply({ status: "error", error: "429 rate limit exceeded" }, { scheduleMode: "preserve" });
   expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
   expect(job.state.oneShotEnded).toBeUndefined();
+});
+
+it.each([
+  { failure: "command exited with code 1", argv: [process.execPath, "-e", "process.exit(1)"] },
+  { failure: "ENOENT", argv: ["openclaw-command-that-does-not-exist"] },
+])("rearms a source-bound one-shot on Enable after $failure", async ({ argv, failure }) => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    payload: { kind: "command", argv },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+  });
+  const result = await runCronCommandJob({ job });
+  expect(result.error).toContain(failure);
+  expect(result.errorClassification?.kind).toBe("permanent");
+  apply(result);
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+  const nextJob = { ...structuredClone(job), enabled: true };
+  const now = startedAt + 60_000;
+  finalizeUpdatedJob({
+    job,
+    nextJob,
+    now,
+    schedulingInputsRequested: true,
+    scheduleChanged: false,
+  });
+  expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
@@ -784,7 +846,6 @@ it("pauses a parent-linked job once when its parent conversation is gone", () =>
   expect(job.enabled).toBe(false);
   expect(job.state.nextRunAtMs).toBeUndefined();
   expect(deferredNotifications).toEqual([pauseNotice]);
-  // A second settled outcome for the already-paused job sends nothing new.
   apply(parentPause());
   expect(deferredNotifications).toHaveLength(1);
 });
@@ -838,28 +899,51 @@ it("leaves a newer operator edit alone when a pause result is stale", () => {
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
 });
 
-it("keeps a job running when only the authorization owner changed, not the account", () => {
-  const { job, apply, deferredNotifications } = outcomeFixture(startedAt);
-  // A state database lifecycle change retires the capture, but the account is still there,
-  // so the producer's refusal carries no retired-account code.
-  const refusal = new Error("Automation outcome runs on account openai:work, which was removed", {
-    cause: new AuthProfileAuthorizationError("retired"),
-  });
-  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
+it("tells an unrouted job's agent session once per sign-in outage and keeps it scheduled", async () => {
+  const enqueueSessionEvent = vi.fn();
+  const { state, job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { delivery: { mode: "none" } },
+    { enqueueSessionEvent },
+  );
+  const fail = (at: number, reason: "timeout" | "auth") =>
+    apply({
+      status: "error",
+      error: reason === "auth" ? "No account is signed in." : "Timed out.",
+      errorClassification: { kind: "reason", reason },
+      startedAt: startedAt + at,
+      endedAt: startedAt + at + 10,
+    });
+  fail(0, "timeout");
+  for (const at of [60_000, 120_000, 180_000]) {
+    fail(at, "auth");
+  }
   expect(job.enabled).toBe(true);
-  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
-  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toEqual([]);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 120_000);
+  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain(
+    "It stays scheduled and runs again by itself once an account is signed in.",
+  );
+  apply({ status: "ok", startedAt: startedAt + 240_000, endedAt: startedAt + 240_010 });
+  fail(300_000, "auth");
+  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
 });
 
-it("records why a due one-shot ended when its recorded account is gone", () => {
+it("tells an unrouted one-shot's agent session that its run ended without an account", () => {
   const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    delivery: { mode: "none" },
     schedule: { kind: "at", at: new Date(startedAt).toISOString() },
   });
-  const refusal = Object.assign(new Error("Automation outcome runs on account openai:work"), {
-    code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
+  apply({
+    status: "error",
+    error: "No account is signed in.",
+    errorClassification: { kind: "reason", reason: "auth" },
   });
-  apply({ status: "error", error: refusal.message, ...resolveCronConfigurationRefusal(refusal) });
   expect(job.enabled).toBe(false);
-  expect(job.state.autoDisabled?.reason).toBe("account-unavailable");
-  expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(1);
+  const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
+    "This one-time run has ended; sign in, then run it again.",
+  );
 });

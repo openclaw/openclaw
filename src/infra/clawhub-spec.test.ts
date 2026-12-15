@@ -1,4 +1,3 @@
-// Verifies parsing of explicit ClawHub plugin specs.
 import { describe, expect, it } from "vitest";
 import { parseClawHubPluginSpec } from "./clawhub-spec.js";
 

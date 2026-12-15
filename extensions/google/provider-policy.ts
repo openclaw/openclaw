@@ -148,6 +148,8 @@ export function normalizeGoogleProviderConfig(
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
+  thinkingLevelMap,
+  modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -155,7 +157,6 @@ export function resolveGoogleThinkingProfile({
     return undefined;
   }
 
-  // Gemini 3.1 Pro has no MINIMAL thinking level.
   const levels: ProviderThinkingProfile["levels"] = [
     { id: "off" },
     ...(isGoogleGemini3ProModel(normalizedModelId) ? [] : [{ id: "minimal" as const }]),
@@ -165,8 +166,15 @@ export function resolveGoogleThinkingProfile({
     { id: "high" },
   ];
 
+  const requestedDefaultLevel =
+    reasoning === true &&
+    modelProfileDefaultThinkingLevel === "medium" &&
+    thinkingLevelMap?.medium !== null
+      ? modelProfileDefaultThinkingLevel
+      : undefined;
   return {
     levels,
+    ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
@@ -206,7 +214,6 @@ export function resolveGoogleFastModeSupport(
   if (normalizeLowercaseStringOrEmpty(ctx.provider) !== "google") {
     return false;
   }
-  // Plan (OAuth) requests drop service_tier (provider-hooks.ts), so Fast would do nothing there.
   if (ctx.authMode === "oauth") {
     return false;
   }

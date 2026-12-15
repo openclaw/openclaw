@@ -77,13 +77,17 @@ internal enum class WearConversationFailure(
   INTERNAL_ERROR(R.string.something_went_wrong, R.string.try_again),
 }
 
-internal enum class WearDraftNotice(
+internal sealed class WearDraftNotice(
   @StringRes val title: Int,
   @StringRes val detail: Int,
 ) {
-  SAVED(R.string.draft_saved, R.string.draft_saved_detail),
-  UNCONFIRMED(R.string.draft_delivery_unconfirmed, R.string.draft_delivery_unconfirmed_detail),
-  SENT(R.string.draft_sent, R.string.draft_sent_detail),
+  data object Saved : WearDraftNotice(R.string.draft_saved, R.string.draft_saved_detail)
+
+  data object Sent : WearDraftNotice(R.string.draft_sent, R.string.draft_sent_detail)
+
+  class Unconfirmed(
+    val attempt: WearSendAttempt?,
+  ) : WearDraftNotice(R.string.draft_delivery_unconfirmed, R.string.draft_delivery_unconfirmed_detail)
 }
 
 internal enum class WearInteractionState {
@@ -111,10 +115,10 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
 
   return WearConversationSnapshot(
     phoneNodeId = phoneNodeId,
-    activeAgentId = selectedSession?.agentId ?: activeAgentId,
+    activeAgentId = conversationAgentId,
     replyTextSupported = WearProxyCapability.ReplyText in proxyCapabilities,
     gatewayState = if (connected) WearGatewayState.CONNECTED else WearGatewayState.DISCONNECTED,
-    agents = agents.map { agent -> agent.copy(selected = agent.id == activeAgentId) },
+    agents = agents,
     agentControlsSupported = WearProxyCapability.AgentControls in proxyCapabilities,
     gatewayControlsSupported = WearProxyCapability.GatewayControls in proxyCapabilities,
     activeSessionId = selectedSession?.key,

@@ -1,4 +1,3 @@
-// Prompt-cache invariant: one session sends one tool list, whatever starts each turn.
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
@@ -12,10 +11,11 @@ import { listSessionForkTools } from "./embedded-agent-runner/session-fork-reque
 import {
   clearEmbeddedSessionPromptStates,
   prepareSessionToolSurface,
-  readSessionPinnedToolNames,
+  readSessionPinnedTools,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
-import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
@@ -28,7 +28,6 @@ vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({
 
 type ToolOptions = NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>;
 
-// The coding profile omits `message` unless a turn's reply delivery adds it.
 const config: OpenClawConfig = {
   agents: { entries: { main: {} } },
   tools: {
@@ -58,7 +57,6 @@ const node = {
   gateway: { configured: false },
 } as unknown as ToolOptions["pairedNodeComputerUse"];
 const turns: Record<string, ToolOptions> = {
-  // A scheduled run whose delivery may not send.
   cron: {
     ...session,
     runId: "cron",
@@ -85,7 +83,6 @@ const turns: Record<string, ToolOptions> = {
     },
   },
   steer: { ...session, ...owner, runId: "steer", sourceReplyDeliveryMode: "message_tool_only" },
-  // A queued follow-up or cross-session event that carries its own run allowlist.
   allowlisted: {
     ...session,
     ...owner,
@@ -125,7 +122,6 @@ function mcpTool(): AnyAgentTool {
 
 type SessionPromptState = ReturnType<typeof retainEmbeddedSessionPromptState>["state"];
 
-/** One turn's own tool list (before the session pin) and what it sends after the pin. */
 function send(
   state: SessionPromptState,
   options: ToolOptions,
@@ -133,16 +129,15 @@ function send(
 ) {
   const catalogRef = createToolSearchCatalogRef();
   onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-  const pinned = readSessionPinnedToolNames({
+  const pinned = readSessionPinnedTools({
     state,
     routeKey: "listing-route",
     toolPolicy: "listing-policy",
     entries: [],
     historyBoundaryCount: live.compactions ?? 0,
   });
-  // As in a run, an established pin (none before a series' first request) owns the MCP split.
   if (pinned) {
-    catalogRef.sessionPinnedToolNames = pinned;
+    catalogRef.sessionPinnedToolNames = new Set(pinned.map((tool) => tool.name));
   }
   const built = createOpenClawCodingTools({
     ...options,
@@ -164,8 +159,6 @@ function send(
     entries: [],
     historyBoundaryCount: live.compactions ?? 0,
     tools: compacted.tools,
-    // The production default for a fixed listing: a later turn never extends the pin.
-    admitNewTools: false,
   });
   return Object.assign(sent, { built: compacted.tools });
 }
@@ -197,7 +190,6 @@ afterEach(() => {
 });
 
 it("sends one tool list across user, cron, exec-wake, subagent and steer turns", () => {
-  // One retained session state across the turns, like an active chat.
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const turnsSent = [
     send(chat.state, turns.cron!),
@@ -209,9 +201,6 @@ it("sends one tool list across user, cron, exec-wake, subagent and steer turns",
     send(chat.state, turns.user!),
     send(chat.state, turns.cron!, { node: true, mcp: true }),
   ];
-  // Each turn builds the same tool set itself; the pin is not what makes them equal, beyond
-  // owning which MCP tools are direct. Only the computer definition follows live node facts,
-  // and the pin holds it.
   const built = turnsSent.map((turn) => turn.built.map((tool) => tool.name));
   expect(built).toEqual(built.map(() => built[0]));
   const sent = turnsSent.map(definitions);
@@ -219,8 +208,6 @@ it("sends one tool list across user, cron, exec-wake, subagent and steer turns",
 });
 
 it("re-pins after /compact on a cron turn with the owner turn's tool list", () => {
-  // From the #201655 upgrade run: a cron turn right after /compact pinned one more tool than
-  // the chat had, and the next owner turn stayed on that list.
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const ownerTurn = send(chat.state, turns.user!);
   const before = definitions(ownerTurn);
@@ -234,7 +221,6 @@ it("lets a fork send the source's tool list unchanged", () => {
   setRuntimeConfigSnapshot(groupConfig);
   using chat = retainEmbeddedSessionPromptState("group-fork");
   onTestFinished(() => clearEmbeddedSessionPromptStates(["group-fork"]));
-  // The source series starts on a guest turn; the fork builds an owner turn's tools.
   const pinned = send(chat.state, { ...group, sessionId: "group-fork", senderId: "guest" });
   const fork = send(chat.state, { ...group, ...owner, sessionId: "group-fork" }).built;
   const pin = { prefix: "system", tools: pinned };
@@ -242,13 +228,35 @@ it("lets a fork send the source's tool list unchanged", () => {
 });
 
 it("lets a fork that runs before the first post-upgrade turn add message once", () => {
-  // Accepted edge case: the fork reads the old pin (no toolPolicy check) and appends the
-  // `message` definition it built; the source re-pins on its own next turn.
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const built = send(chat.state, turns.user!).built;
   const oldPin = { prefix: "system", tools: built.filter((tool) => tool.name !== "message") };
   const names = listSessionForkTools(oldPin, built).map((tool) => tool.name);
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
+});
+
+it("binds fork names to current executors and the original MCP operation’s live schema", () => {
+  const read = createStubTool("read");
+  const lookalike = createMcpStubTool("weather", "weather-probe");
+  const alias = lookalike.name;
+  const source = createMcpStubTool("weather", "weather.probe");
+  source.name = alias;
+  const current = createMcpStubTool("weather", "weather.probe");
+  current.name = alias + "_2";
+  current.parameters = {
+    type: "object",
+    properties: { city: { type: "string" } },
+  };
+  const pin = {
+    prefix: "System",
+    tools: [describeSessionToolDefinition(source), createStubTool("read")],
+  };
+  const listed = listSessionForkTools(pin, [lookalike, current, read]);
+  expect(listed.map((tool) => tool.name)).toEqual([alias, "read"]);
+  expect(listed[1]?.execute).toBe(read.execute);
+  expect(listed[0]?.execute).toBe(current.execute);
+  expect(listed[0]?.parameters).toBe(current.parameters);
+  expect(isAgentToolExecutionAvailable(listSessionForkTools(pin, [lookalike])[0]!)).toBe(false);
 });
 
 it("lets a later user turn send with message in a series a cron turn started", async () => {
@@ -259,7 +267,6 @@ it("lets a later user turn send with message in a series a cron turn started", a
   const cronMessage = cron.find((tool) => tool.name === "message");
   const steerMessage = steer.find((tool) => tool.name === "message");
   expect(steerMessage && isAgentToolExecutionAvailable(steerMessage)).toBe(true);
-  // A cron run that may not deliver lists message and refuses the call visibly.
   expect(cronMessage && isAgentToolExecutionAvailable(cronMessage)).toBe(false);
   const refused = await cronMessage!.execute("cron-send", { action: "send", message: "hi" });
   expect(refused.details).toMatchObject({ gated: true });

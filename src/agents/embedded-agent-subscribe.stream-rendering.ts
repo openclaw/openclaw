@@ -11,7 +11,7 @@ import {
   appendReplyMediaFailures,
 } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
-import { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
+import { createStreamingDirectiveSnapshotAccumulator } from "../auto-reply/reply/streaming-directives.js";
 import {
   emitAgentEventWithAssistantSourceIfCurrent,
   readAgentAssistantSource,
@@ -126,7 +126,7 @@ export function createStreamRendering({
   pushAssistantText,
   shouldSkipAssistantText,
 }: StreamRenderingParams) {
-  const partialReplyDirectiveAccumulator = createStreamingDirectiveAccumulator();
+  const partialReplyDirectiveAccumulator = createStreamingDirectiveSnapshotAccumulator();
   let reasoningProjection = createAssistantThinkingStream();
   const coveredBlockSources = new Map<
     number,
@@ -172,8 +172,6 @@ export function createStreamRendering({
     let lastIndex = 0;
     let lastCodeIndex = 0;
     let reasoningDepth = stateLocal.reasoningDepth;
-    // Hidden reasoning has its own code state: malformed hidden fences must not
-    // mark later visible text as code, but literal close tags there stay hidden.
     let hiddenInlineState: InlineCodeState = stateLocal.reasoningInlineCode
       ? { ...stateLocal.reasoningInlineCode }
       : createInlineCodeState();
@@ -220,8 +218,6 @@ export function createStreamRendering({
       if ((reasoningDepth === 0 && codeSpans.isInside(idx)) || isInsideHiddenCode) {
         continue;
       }
-      // Code ownership comes first: quotes inside literal tags must not consume
-      // later real tags when the canonical parser scans their attributes.
       const parsed = parseReasoningTagAt(scanText, idx, true);
       if (parsed.kind !== "tag") {
         continue;
@@ -252,7 +248,6 @@ export function createStreamRendering({
         }
         processed += scanText.slice(lastIndex, idx);
       }
-      // Like the canonical reducer, only the outer close releases hidden text.
       reasoningDepth += isClose ? -1 : 1;
       if (reasoningDepth === 1 && !isClose) {
         hiddenInlineState = createInlineCodeState();
@@ -273,7 +268,6 @@ export function createStreamRendering({
     stateLocal.reasoningPendingFenceFragment =
       reasoningDepth > 0 ? hiddenPendingFenceFragment : undefined;
 
-    // Even without enforcement, strip provider-emitted tags from visible text.
     const finalCodeSpans =
       processed === scanText
         ? codeSpans
@@ -314,7 +308,6 @@ export function createStreamRendering({
     }
     stateLocal.final = inFinal;
 
-    // Untagged narration must stay hidden until the first final tag.
     if (!everInFinal) {
       stateLocal.inlineCode = createInlineCodeState();
       stateLocal.fence = finalCodeSpans.fenceState;
@@ -323,7 +316,6 @@ export function createStreamRendering({
       return "";
     }
 
-    // Nested final tags still need stripping.
     const finalResultInlineStateStart = stateLocal.finalInlineCode ?? createInlineCodeState();
     const finalResultFenceStateStart = stateLocal.finalFence;
     const resultCodeSpans = buildCodeSpanIndex(
@@ -382,7 +374,6 @@ export function createStreamRendering({
     const blockReplySuffix = lastDeliveredBlockReplyText
       ? blockReplyText.slice(lastDeliveredBlockReplyText.length)
       : "";
-    // A deferred prefix was never delivered and may be superseded at terminal release.
     const prefixReplayCandidate = Boolean(
       !state.deferBlockReplyDelivery &&
       state.blockReplyBreak === "text_end" &&
@@ -401,8 +392,6 @@ export function createStreamRendering({
     }
 
     const normalizedChunk = normalizeTextForComparison(chunk);
-    // Only check committed (successful) messaging tool texts - checking pending texts
-    // is risky because if the tool fails after suppression, the user gets no response
     const repeatedTexts = prefixReplayCandidate
       ? [chunk.trim(), blockReplySuffix.trim()]
       : [chunk.trim()];
@@ -410,7 +399,6 @@ export function createStreamRendering({
       state.currentSourceMessagingToolSentTexts.some(
         (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
       ) ||
-      // Legacy subscriptions without a source route can only compare their visible aggregate.
       (!params.currentChannelId &&
         !params.currentMessagingTarget &&
         visibleMessagingToolEvidence(
@@ -480,8 +468,6 @@ export function createStreamRendering({
       markBlockReplyTextHandled();
       return;
     }
-    // Prepared chunks already removed real directives with full source context;
-    // a chunk boundary can separate a remaining literal from its code opener.
     let splitResult: ReplyDirectiveParseResult = {
       text: chunk,
       replyToTag: false,
@@ -560,6 +546,12 @@ export function createStreamRendering({
 
   const consumePartialReplyDirectives = (text: string, options?: { final?: boolean }) =>
     partialReplyDirectiveAccumulator.consume(text, options);
+  const consumePartialReplyDirectiveSnapshot: EmbeddedAgentSubscribeContext["consumePartialReplyDirectiveSnapshot"] =
+    (text, options) => {
+      state.lastAssistantAudioDirectiveCount = 0;
+      state.pendingAssistantReplyDirectives = undefined;
+      return partialReplyDirectiveAccumulator.consumeSnapshot(text, options);
+    };
   const resetPartialReplyDirectives = () => {
     partialReplyDirectiveAccumulator.reset();
     state.lastAssistantAudioDirectiveCount = 0;
@@ -596,8 +588,6 @@ export function createStreamRendering({
       options?.final ||
       state.pendingAssistantReplyDirectives?.audioAsVoice === true
     ) {
-      // Only the final chunk can select attachments or consume fallback tool
-      // media. Intermediate chunks remain text-only until that selection exists.
       emitBlockChunk(pendingChunk?.text ?? "", {
         ...options,
         final: options?.final === true,
@@ -630,11 +620,9 @@ export function createStreamRendering({
     if (!trimmed || trimmed === state.lastStreamedReasoning) {
       return;
     }
-    // Transcript persistence completes this same occurrence receipt after message_end.
     const source = readAgentAssistantSource(state.lastAssistant);
     const itemId = source ? (source.itemId ??= randomUUID()) : undefined;
     flushAssistantStream();
-    // Partial callbacks can advance reasoning while the assistant scope flushes.
     const prior = state.lastStreamedReasoning ?? "";
     const delta =
       previousProjectedText === prior && projected.delta !== null
@@ -644,7 +632,6 @@ export function createStreamRendering({
           : trimmed;
     state.lastStreamedReasoning = trimmed;
 
-    // Archive thinking regardless of /reasoning; that setting gates the rendering hook.
     emitAgentEventWithAssistantSourceIfCurrent(
       {
         runId: params.runId,
@@ -654,8 +641,6 @@ export function createStreamRendering({
       source,
     );
 
-    // A completed source reply suppresses later reasoning from channel rendering,
-    // including reasoning attached to tool calls. The archive above still receives it.
     if (
       state.streamReasoning &&
       !shouldSuppressSourceReplyOutput({ params, state }) &&
@@ -688,6 +673,9 @@ export function createStreamRendering({
     state.partialBlockState = createAssistantStreamBlockState();
     state.assistantStream = undefined;
     state.nextCommentaryAt = undefined;
+    state.commentaryStreams = undefined;
+    state.commentaryAppend = undefined;
+    state.commentaryDelta = undefined;
     state.commentaryTextProjection = undefined;
     state.currentSourceMessagingToolHeldPartial = undefined;
     state.lastBlockReplyText = undefined;
@@ -703,7 +691,9 @@ export function createStreamRendering({
 
   return {
     consumePartialReplyDirectives,
+    consumePartialReplyDirectiveSnapshot,
     getPartialReplySourceText: () => partialReplyDirectiveAccumulator.sourceText,
+    getPartialReplySourceAppend: () => partialReplyDirectiveAccumulator.sourceAppend,
     resetPartialReplyDirectives,
     emitBlockChunk,
     emitReasoningStream,

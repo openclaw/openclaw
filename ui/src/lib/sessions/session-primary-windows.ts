@@ -13,8 +13,6 @@ import type {
   SessionListSnapshot,
 } from "./session-types.ts";
 
-// Keep the admitted rows and pagination intact for rollback. Only a personal
-// query excludes a projected Hide; Show cannot admit an unobserved row.
 function presentedSnapshot(
   entry: ManagedSessionList,
   snapshot = entry.snapshot,
@@ -27,7 +25,6 @@ function presentedSnapshot(
   return { ...snapshot, result: { ...result, sessions, count: sessions.length } };
 }
 
-/** Manage presentation leases on the roster owner's existing managed-list entries. */
 export function createSessionPrimaryWindows(
   managedLists: Map<string, ManagedSessionList>,
   open: (scope: SessionListScope) => ManagedSessionList,
@@ -61,13 +58,11 @@ export function createSessionPrimaryWindows(
       }
       release(entry);
     }
-    // Consumers must withdraw a retired window even while its replacement RPC is pending.
     if (retiredAgents.size > 0) {
       onRetired(retiredAgents);
     }
   };
 
-  /** Subscribe through the managed owner, retiring any independent primary presentation lease. */
   const subscribe = (
     entry: ManagedSessionList,
     listener: (snapshot: SessionListSnapshot) => void,
@@ -76,7 +71,6 @@ export function createSessionPrimaryWindows(
     const subscribed = (snapshot: SessionListSnapshot) =>
       listener(presentedSnapshot(entry, snapshot));
     entry.listeners.add(subscribed);
-    // Observed queries own independent membership rather than a primary warm lease.
     retireWarmLists((candidate) => candidate === entry);
     entry.coordinator.setActive(pageActive);
     return () => {
@@ -84,11 +78,9 @@ export function createSessionPrimaryWindows(
       if (entry.listeners.size > 0 || managedLists.get(entry.key) !== entry) {
         return;
       }
-      // Keep invalidation dormant until observed again, without runnable queued work.
       entry.coordinator.setActive(false, entry.queued !== null);
       entry.queued = null;
       entry.retainSnapshot = false;
-      // Admitted requests release their entry through the same guarded owner on settlement.
       release(entry);
     };
   };
@@ -106,13 +98,12 @@ export function createSessionPrimaryWindows(
         ? presentedSnapshot(entry)
         : { result: null, agentId: null, loading: false, error: null };
     },
-    /** Own an observed query subscription and fence explicit refresh against disposal. */
     observe(
       entry: ManagedSessionList,
       listener: (snapshot: SessionListSnapshot) => void,
       pageActive: boolean,
       connectionOwner: SessionConnectionOwner,
-      refresh: () => Promise<unknown>,
+      refresh: (coverPending: boolean) => Promise<unknown>,
     ) {
       const unsubscribe = subscribe(entry, listener, pageActive);
       let disposed = false;
@@ -128,13 +119,23 @@ export function createSessionPrimaryWindows(
         throw error;
       }
       return {
-        async refresh() {
+        async refresh(options?: { minimumRows: number }) {
           check();
           const connection = connectionOwner.capture();
           if (!connection) {
             throw new Error("The session query is unavailable while disconnected. Try again.");
           }
-          await refresh();
+          const coverPending =
+            options !== undefined &&
+            [...entry.reads].some(
+              (read) =>
+                read.managed &&
+                ((read.params.offset ?? 0) > 0 || (read.params.limit ?? 0) < options.minimumRows),
+            );
+          if (options) {
+            entry.retainedLimit = Math.max(entry.retainedLimit, options.minimumRows);
+          }
+          await refresh(coverPending);
           check();
           if (!connectionOwner.isCurrent(connection)) {
             throw new Error("The session query connection changed. Try again.");
@@ -155,7 +156,6 @@ export function createSessionPrimaryWindows(
     get revision() {
       return invalidationRevision;
     },
-    /** Fence active reads and retire matching presentation leases. */
     invalidate(matches: (entry: ManagedSessionList) => boolean, activeQuery: SessionListScope) {
       const active = managedLists.get(sessionListQueryKey(activeQuery));
       if (!active || matches(active)) {
@@ -163,7 +163,6 @@ export function createSessionPrimaryWindows(
       }
       retireWarmLists(matches);
     },
-    /** Capture one accepted primary window without changing an observed query's membership. */
     capture(scope: SessionListScope, result: SessionsListResult, epoch: number) {
       const key = sessionListQueryKey(scope);
       retireWarmLists((entry) => entry.scope.agentId === scope.agentId && entry.key !== key);
@@ -181,7 +180,6 @@ export function createSessionPrimaryWindows(
         error: null,
       });
     },
-    /** Return only a live, unobserved, exact-query presentation lease. */
     presentation(
       query: SessionListScope,
       epoch: number,

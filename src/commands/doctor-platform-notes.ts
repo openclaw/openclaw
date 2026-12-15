@@ -59,7 +59,6 @@ export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
   if (!canPrompt || shouldRepair || updateInProgress) {
     return;
   }
-  // Repairs have finished. Offer to start only the Gateway that is still intentionally off.
   if (
     (await hasOperatorDisabledGateway(process.env)) &&
     (await isDisabledMacGateway(process.env)) &&
@@ -74,7 +73,6 @@ export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
   }
 }
 
-/** Diagnose persistent disablement without starting the service during maintenance. */
 export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
   if (!(await isDisabledMacGateway(env))) {
     return;
@@ -251,8 +249,6 @@ export async function collectGatewayPlatformWarnings(
     }
     const { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } =
       await import("../daemon/service-audit.js");
-    // Unit-only audit keeps effective settings and file fallback at their owner;
-    // no executable or Gateway credentials need to be resolved for this check.
     const audit = await auditGatewayServiceConfig({ env: process.env, command: null });
     return audit.issues
       .filter(
@@ -266,8 +262,6 @@ export async function collectGatewayPlatformWarnings(
           ? `${issue.message} (${issue.detail})`
           : [
               issue.detail ? `${issue.message} (${issue.detail})` : issue.message,
-              // Structured Doctor keeps this second line in fixHint, so triage
-              // message truncation cannot discard the supported repair command.
               `Run ${formatCliCommand("openclaw gateway install --force")} only after verification; inspect drop-ins separately.`,
             ].join("\n"),
       );
@@ -296,7 +290,6 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
 
   const compileCache = normalizeOptionalString(env.NODE_COMPILE_CACHE) ?? "";
   const disableCompileCache = normalizeOptionalString(env.NODE_DISABLE_COMPILE_CACHE) ?? "";
-  const noRespawn = normalizeOptionalString(env.OPENCLAW_NO_RESPAWN) ?? "";
   const lines: string[] = [];
 
   if (!compileCache) {
@@ -313,21 +306,14 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
     lines.push("- NODE_DISABLE_COMPILE_CACHE is set; startup compile cache is disabled.");
   }
 
-  if (noRespawn !== "1") {
-    lines.push(
-      "- OPENCLAW_NO_RESPAWN is not set to 1; set it when you want routine gateway restarts to stay in-process instead of handing off to a managed supervisor.",
-    );
-  }
-
   if (lines.length === 0) {
     return;
   }
 
   const suggestions = [
-    "- Suggested env for low-power hosts:",
+    "- Optional cache for CLI commands only (not Gateway services):",
     "  export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache",
     "  mkdir -p /var/tmp/openclaw-compile-cache",
-    "  export OPENCLAW_NO_RESPAWN=1",
     disableCompileCache ? "  unset NODE_DISABLE_COMPILE_CACHE" : undefined,
   ].filter((line): line is string => Boolean(line));
 

@@ -1,5 +1,0 @@
-# Learn from Mail Knowledge scribe (#207266): a new scribe with a read-only Gmail reader and a
-# thread normalizer. Coverage is the reader against a stand-in Composio CLI (allowlisted slugs,
-# paging, saved-file answers, failure classes), the normalizer's prefilter, quoting and digests,
-# and the start dialog's Mail fields.
-262

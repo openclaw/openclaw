@@ -16,6 +16,17 @@ access, then choose **Connect**. Returning to the tab or restoring your network
 does not retry an access denial. Temporary connection failures still reconnect
 with capped exponential backoff and jitter.
 
+## Reconnect after the Gateway secret changes
+
+Changing the Gateway token or password invalidates browser device tokens issued
+with the old secret. The browser asks you to pair again and stops reconnecting.
+These genuine tokens remain refused, but their reconnects do not count as failed
+authentication guesses. Incorrect token values still count toward the rate limit.
+
+Use [browser code pairing](/web/control-ui/connect-and-pair#pair-a-browser-with-a-code), or open a fresh
+one-time pairing link from `openclaw dashboard` on the Gateway host. Rotating the
+old device token does not replace browser pairing.
+
 ## Device pairing (first connection)
 
 After gateway auth succeeds, connecting from a new browser or device usually requires a **one-time pairing approval**, shown as `disconnected (1008): pairing required`. On the Gateway host, `openclaw dashboard` is the preferred owner path: it opens a short-lived, single-use pairing link and leaves that exact signed browser with a durable administrator credential. Opening a fresh link in the same browser also repairs a previously limited credential; another browser profile cannot inherit or replay the grant.
@@ -47,7 +58,7 @@ again. Rejecting one browser does not affect another browser's pending request.
 If the login screen says **Pairing link is no longer valid**, the one-time dashboard
 link may have expired or already been used. Run `openclaw dashboard` on the Gateway
 host and open the fresh link it opens or copies. Without browser or clipboard access
-on that host, run `openclaw dashboard --json` and open its `browserUrl` within ten
+on that host, run `openclaw dashboard --json --browser-only` and open its `browserUrl` within ten
 minutes. This error does not mean the shared Gateway token or password needs changing.
 
 If the browser retries pairing with changed auth details (role/scopes/public key), the previous pending request is superseded and a new `requestId` is created; re-run `openclaw devices list` before approving.
@@ -56,9 +67,9 @@ Switching an already-paired browser from read access to write/admin access norma
 
 If this browser needs administrator access, open **Settings > Profile > Your access** and click **Request admin**. The browser files the pending device scope-upgrade request over its existing connection; run the displayed `openclaw devices approve <requestId>` command on the Gateway host or approve from **Devices** in another admin-capable browser that also has `operator.pairing`. Keep the requesting tab connected while approval completes so it can receive and store the freshly rotated device token before reconnecting. **Retry** reattaches to the pending request. **Cancel** stops the local wait but does not reject the device request; if you cancel or disconnect before approval, use the normal pairing repair path on the next connection.
 
-Limited access is not an Inbox notification. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
+Limited access does not appear in **Notifications**. If your assigned role cannot grant administrator access, this section explains the limit without offering **Request admin**. Ask a Gateway administrator to change the role, then reconnect. Once the role permits administrator access, **Request admin** becomes available for this browser; separate device approval is still required. Requesting access does not grant it automatically.
 
-If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
+If the device was previously approved for admin access but its token was later narrowed, approving the request preserves that token limit. The UI explains that pairing was approved without restoring the requested access, rather than reporting rejection or offering a retry that cannot lift the limit. Run `openclaw dashboard --json --browser-only` on the Gateway host and open its fresh one-time `browserUrl` in the same browser to restore administrator access through the owner handoff.
 
 For a LAN or remote browser, keep the same Control UI origin and Gateway URL so the handoff repairs the existing browser identity. If `browserUrl` uses loopback, replace its base address with the current Control UI address and its `gatewayUrl` fragment parameter with the current Gateway WebSocket URL. Preserve the remaining one-time pairing fragment values, and open the link within ten minutes. Only use addresses for the same Gateway; do not send the pairing link to another host.
 
@@ -81,6 +92,8 @@ If the Gateway denies the upgrade because it exceeds your assigned operator role
 ## Pair a browser with a code
 
 Use this when your own browser has no Gateway token and you can run a command on the Gateway host, including over SSH. You do not need a browser on the host, and nothing has to be pasted into the page. Approval grants administrator access; this is not a guest invitation.
+
+**No terminal access?** Do not forward the code or command, even to an assistant or administrator. If you have already requested a code, choose **Cancel** and wait for **Pairing request withdrawn**. Choose **Back to sign-in** and use your usual sign-in details. If the new browser then requests device approval, review that **separate request** in **Devices** on an already signed-in administrator browser with pairing permission. Verify it is your browser before approving. Browser codes never appear in the pending device list, so an empty list does not mean the code is invalid. Without terminal access or another trusted sign-in method, you cannot pair from this page.
 
 Code pairing is for a direct connection to the Gateway serving the page, not an OpenClaw ID tunnel or ID owner-browser enrollment. Gateways with `gateway.roles` configured require identity-aware sign-in and refuse this identity-less code flow; use the Gateway's normal sign-in method instead.
 

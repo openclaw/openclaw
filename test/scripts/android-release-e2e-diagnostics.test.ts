@@ -73,6 +73,52 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|artifact|detail|source|package|host|999/u);
 });
 
+it.each([
+  ["java.net.UnknownHostException: private-host", "dns"],
+  ["javax.net.ssl.SSLHandshakeException: private-certificate", "tls"],
+  ["java.net.ConnectException: Connection refused to private-host", "connection-refused"],
+  ["java.net.SocketTimeoutException: Read timed out from private-host", "timeout"],
+  ["No matching variant of private-group:private-artifact:1.0 was found", "variant"],
+  ["Could not find private-group:private-artifact:1.0", "missing-artifact"],
+])("retains the nested dependency-resolution cause without its contents: %s", (cause, expected) => {
+  const facts = commandFacts(
+    "node",
+    ["private-argument"],
+    `Could not resolve private-group:private-artifact:1.0.\n${cause}`,
+    "private-token",
+  );
+  expect(facts).toMatchObject({
+    buildFailure: "dependency-resolution",
+    buildResolutionCause: expected,
+  });
+  expect(JSON.stringify(facts)).not.toMatch(/private|certificate|argument/u);
+});
+
+it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
+  const facts = commandFacts(
+    "node",
+    [],
+    "Could not get resource 'https://dl.google.com/private-artifact?token=private-token'\n" +
+      "https://repo.maven.apache.org/maven2/private-group\n" +
+      "https://plugins.gradle.org/m2/private-group\n" +
+      "https://services.gradle.org/distributions/private-version\n" +
+      "https://api.nuget.org/v3-flatcontainer/private-group\n" +
+      "https://dl.google.com.private-host/private-artifact",
+    "",
+  );
+  expect(facts.buildRepositories).toEqual([
+    "google",
+    "maven-central",
+    "gradle-plugins",
+    "gradle-distribution",
+    "nuget",
+  ]);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https|token/u);
+  expect(
+    commandFacts("node", [], "https://dl.google.com.private-host/secret", "").buildRepositories,
+  ).toEqual([]);
+});
+
 it("drops unknown tool, operation, output and phase names", () => {
   expect(
     commandFacts("/private/unknown-secret", ["secret"], "private-token", "private-secret"),

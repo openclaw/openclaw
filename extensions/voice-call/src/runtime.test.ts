@@ -492,8 +492,6 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(runAgentTurn).toHaveBeenCalledOnce();
     const consultParams = consultParamsFrom(runAgentTurn);
     expect(agentRuntime.runEmbeddedAgent).not.toHaveBeenCalled();
-    // The consult is a turn of the call session: no responseModel applies to this outbound
-    // call, so the agent's own model selection (and its runtime) decides.
     expect(consultParams).toMatchObject({
       agentId: "support",
       sessionKey: "agent:support:voice:15550009999",
@@ -546,7 +544,6 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
       text: "Answer.",
     });
-    // toolsBySender rules (including "*") see the caller, not an anonymous turn.
     expect(consultParamsFrom(runAgentTurn).runContext).toMatchObject({ senderId });
   });
 
@@ -567,6 +564,36 @@ describe("createVoiceCallRuntime lifecycle", () => {
       model: "gpt-5.5",
       thinkingOnce: undefined,
     });
+  });
+
+  it("holds a required call's realtime consult to a stamped session", async () => {
+    const sessionCreation = {
+      actor: { type: "human", source: "profile", id: "guest" },
+      sandbox: "required",
+    };
+    const sessionKey = "agent:main:voice:15550009999";
+    const sessionStore: Record<string, { sessionId?: string }> = {};
+    const runAgentTurn = answeringAgent("Use the sandbox.");
+    setConsultCall({ direction: "outbound", metadata: { sessionCreation } });
+    const handler = await startConsult(
+      createRealtimeConfig(),
+      createConsultRuntime(runAgentTurn, sessionStore),
+    );
+
+    await expect(handler({ question: "What now?" }, "call-1", {})).resolves.toEqual({
+      text: "Use the sandbox.",
+    });
+    expect(sessionStore[sessionKey]).toMatchObject({
+      createdActor: sessionCreation.actor,
+      sandbox: "required",
+    });
+
+    runAgentTurn.mockClear();
+    sessionStore[sessionKey] = { sessionId: "created-without-sandbox" };
+    await expect(handler({ question: "What now?" }, "call-1", {})).rejects.toThrow(
+      "requires a sandboxed session",
+    );
+    expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
   it("always exposes the built-in end-call tool without allowing configured replacement", async () => {

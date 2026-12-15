@@ -12,7 +12,6 @@ export function McpAppSettingsForm(props: {
   onSave: (changes: McpAppSettings["values"]) => void;
   onTool: (name: string) => void;
 }) {
-  // Accepted settings replace the local draft; busy/notice updates preserve edits.
   const [values, setValues] = createStore(() => ({ ...props.settings.values }), {});
   const changes = createMemo(() =>
     Object.fromEntries(

@@ -11,21 +11,20 @@ export function createSessionObserverDigestPersister(params: {
   onMissingEntry: (state: SessionObserverState) => void;
   onError: (state: SessionObserverState, error: unknown) => void;
 }) {
-  const preamblePersistedAt = new WeakMap<SessionObserverState, number>();
   return async (
     state: SessionObserverState,
     digest: SessionObserverDigest,
     final: boolean,
     kind: "model" | "preamble" = "model",
   ) => {
-    const lastPersistedAt =
-      kind === "preamble" ? preamblePersistedAt.get(state) : state.lastPersistedAt;
-    const due =
-      lastPersistedAt === undefined || Date.now() - lastPersistedAt >= PERSIST_INTERVAL_MS;
-    if (!final && !due) {
+    if (
+      kind === "model" &&
+      !final &&
+      state.lastPersistedAt !== undefined &&
+      Date.now() - state.lastPersistedAt < PERSIST_INTERVAL_MS
+    ) {
       return;
     }
-    // The writer owns outcome reconciliation; a failed reply never authorizes replay.
     try {
       const accepted = await params.persistDigest({
         ...(state.reader ? { reader: state.reader } : {}),
@@ -37,12 +36,8 @@ export function createSessionObserverDigestPersister(params: {
       });
       if (accepted === null) {
         params.onMissingEntry(state);
-      } else if (accepted) {
-        if (kind === "preamble") {
-          preamblePersistedAt.set(state, Date.now());
-        } else {
-          state.lastPersistedAt = Date.now();
-        }
+      } else if (accepted && kind === "model") {
+        state.lastPersistedAt = Date.now();
       }
     } catch (error) {
       params.onError(state, error);

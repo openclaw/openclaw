@@ -58,6 +58,7 @@ describe("sanitizeUserFacingText", () => {
       "LLM request failed: provider returned an invalid streaming response. Please try again.",
     ],
     ["400 Incorrect role information", expect.stringContaining("Message ordering conflict")],
+    ["roles must alternate", expect.stringContaining("Message ordering conflict")],
     ["billing: please upgrade your plan", expect.stringContaining("billing problem")],
     [
       'Codex error: {"type":"error","error":{"type":"invalid_request_error","message":"Request size exceeds model context window"}}',

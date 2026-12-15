@@ -68,7 +68,6 @@ it.each([
     }, authority === "asserted"),
 );
 
-// The owner decision is fixed when the command starts; a started command may finish.
 it("lets a started native plugin command finish after the owner is demoted", () =>
   withTelegramNativeOwners(async ({ invoke, handler, admins, driver }) => {
     const entered = createDeferredCore();
@@ -104,7 +103,6 @@ it("lets a started native plugin command finish after the owner is demoted", () 
     }
   }));
 
-// Authority is checked once when /login starts; a started sign-in may finish (root AGENTS.md).
 it("lets a started login finish after the owner is demoted", () =>
   withTelegramNativeOwners(async ({ cfg, admins, driver }) => {
     cfg.agents = { defaults: { model: "openai/gpt-5.5" } };
@@ -170,7 +168,6 @@ it.each(["current", "capability lookup", "accepted control"])(
         }
         await pending;
         const after = manager.resolveSession(target);
-        // The owner decision is fixed when the command starts; a started command finishes.
         expect(effects).toEqual(["configure:model", "configure:thinking"]);
         expect(handler).toHaveBeenCalledOnce();
         expect(driver.deliveries()).toEqual([{ replies: [{ text: "TELEGRAM-OWNER-OK" }] }]);

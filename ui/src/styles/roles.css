@@ -1,4 +1,3 @@
-/* Settings → Team → Roles. Colors and radii come from base.css tokens. */
 .roles-raw {
   font-family: var(--mono);
   font-size: 11px;
@@ -358,6 +357,17 @@
   .roles-summary,
   .roles-presets {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .roles-picker__row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    row-gap: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .roles-picker__row > .roles-hint {
+    grid-column: 3;
   }
 
   .roles-list__people > span:last-child {

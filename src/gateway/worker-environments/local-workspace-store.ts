@@ -44,6 +44,7 @@ import type {
   LocalWorkspaceBaselineDocument,
   LocalWorkspaceManifestAction,
   LocalWorkspaceManifestMutation,
+  LocalWorkspaceManifestScan,
   LocalWorkspaceManifestValue,
   LocalWorkspaceMutation,
   LocalWorkspacePreparedUpdate,
@@ -147,10 +148,10 @@ export async function hasLocalWorkspaceProjection(id: string, env?: NodeJS.Proce
 }
 
 export type LocalWorkspaceStore = {
+  omissions?: LocalWorkspaceManifestScan["oversizedFiles"];
   signal: AbortSignal;
   workerAuthority: WorktreeWorkerAuthority;
   assertCurrent: () => void;
-  /** Custody-owned row; projection callers separately check their selected session/worktree owner. */
   get: () => LocalWorkspaceProjection | undefined;
   manifest: (
     row: LocalWorkspaceProjection,
@@ -179,7 +180,6 @@ export type LocalWorkspaceStore = {
   ) => Promise<LocalWorkspaceProjection>;
 };
 
-/** The reconciliation lease owns present and absent rows through effects and settlement. */
 export function withLocalWorkspaceStore<T>(
   params: {
     worktreeId: string;
@@ -239,10 +239,12 @@ export function withLocalWorkspaceStore<T>(
               async () => {
                 const reply = await executeExistingOpenClawStateRead(
                   { path: context.admission.databasePath, env: context.environment },
-                  {
-                    type: params.requireAbsent ? "localWorkspace.exists" : "localWorkspace.get",
-                    input: { id: params.worktreeId },
-                  },
+                  params.requireAbsent
+                    ? { type: "localWorkspace.exists", input: { id: params.worktreeId } }
+                    : {
+                        type: "localWorkspace.get",
+                        input: { id: params.worktreeId, checkLegacy: true },
+                      },
                   { context, current: true, live: true },
                 );
                 assertCurrent();
@@ -259,7 +261,6 @@ export function withLocalWorkspaceStore<T>(
                   if (!row?.tree_root_digest) {
                     return;
                   }
-                  // Resume retirement after a crash between root publication and row cleanup.
                   let more: boolean;
                   do {
                     assertCurrent();
@@ -274,8 +275,9 @@ export function withLocalWorkspaceStore<T>(
                     );
                   } while (more);
                 };
-                await pruneLegacy();
-                // Observations may commit while a scan still owns unaccepted packs.
+                if (reply?.type === "localWorkspace.get" && reply.hasLegacyNodes !== false) {
+                  await pruneLegacy();
+                }
                 let preparationEpoch: number | undefined;
                 const prepare = async (preparations: readonly Uint8Array[]) => {
                   for (const preparation of preparations) {
@@ -301,7 +303,6 @@ export function withLocalWorkspaceStore<T>(
                 ) => {
                   assertCurrent();
                   if (mutation.kind === "update" && mutation.manifest) {
-                    // Checkpoints also carry recovery documents; the writer only publishes roots.
                     const {
                       previousRoot,
                       resultingRoot,
@@ -331,7 +332,6 @@ export function withLocalWorkspaceStore<T>(
                     const paths = prepareLocalWorkspaceSourcePathSet(source.source_paths_json);
                     await prepare([deflateRawSync(serialize({ paths }))]);
                     source.source_paths_digest = localWorkspaceDigestBytes(paths.digest);
-                    // The writer stores this placeholder; host publication keeps the admitted JSON.
                     if (mutation.kind === "create") {
                       wireMutation = {
                         ...mutation,
@@ -364,7 +364,6 @@ export function withLocalWorkspaceStore<T>(
                       patch: { ...wireMutation.patch, journal_pack: undefined },
                     };
                   }
-                  // Commit receipts and acknowledgement reuse the same decoded fingerprint bytes.
                   let pending:
                     | {
                         mutation: LocalWorkspaceMutation;
@@ -383,9 +382,7 @@ export function withLocalWorkspaceStore<T>(
                         : mutation,
                     previous: row,
                   };
-                  // Projection owns mutation bytes through settlement; authority is captured separately.
                   const predicates = structuredClone(guard.predicates);
-                  // Reconcile checkpoints can retain MB of inputs below the broker queue limit.
                   let serializedBytes = preparedMutation?.byteLength ?? 0;
                   if (!preparedMutation) {
                     const serialized = serialize(wireMutation);
@@ -504,7 +501,6 @@ export function withLocalWorkspaceStore<T>(
                       throw error;
                     }
                   } finally {
-                    // A retained admission must not retain completed workspace payloads.
                     pending = undefined;
                     wireMutation = undefined;
                   }

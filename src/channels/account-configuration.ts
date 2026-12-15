@@ -14,7 +14,6 @@ export function resolveChannelAccountEnabled(params: {
   return enabled !== false;
 }
 
-/** Preserve the account owner's released default unless it declares configured=false. */
 export function readChannelAccountConfigured(params: {
   plugin: ChannelPlugin;
   account: unknown;

@@ -1,6 +1,3 @@
-/**
- * Gateway post-attach startup task tests.
- */
 import "./server-worker-free.test-support.js";
 import "./server-startup-module-mocks.test-support.js";
 import { performance } from "node:perf_hooks";
@@ -210,7 +207,6 @@ function startGatewayPostAttachRuntime(
   if (runtimeDeps) {
     const refresh = runtimeDeps.refreshLatestUpdateRestartSentinel;
     if (refresh !== restartSentinelMocks.prepareLatestUpdateRestartSentinel) {
-      // Dynamic imports retain this hoisted callable, not a replaced namespace slot.
       restartSentinelMocks.prepareLatestUpdateRestartSentinel.mockImplementation(refresh);
     }
     installGatewayStartupModuleMocks(runtimeDeps, startupModuleRestorers);
@@ -682,8 +678,6 @@ describe("startGatewayPostAttachRuntime", () => {
       createPostAttachRuntimeDeps(),
     );
 
-    // Publication is synchronous, so shutdown can observe ownership even
-    // while the first CA/plugin startup await has not completed.
     const earlySidecar = onGatewayLifetimeSidecars.mock.calls
       .flat()
       .find((sidecar) => sidecar.name === "sidecars.control-ui-assets");
@@ -1191,7 +1185,6 @@ describe("startGatewayPostAttachRuntime", () => {
             measure: async <T>(name: string, run: () => T | Promise<T>) => {
               const operation = run();
               if (name === "sidecars.plugin-services") {
-                // The final eligibility check runs after the lazy import yields.
                 if (action === "close") {
                   closing = true;
                 } else {
@@ -1969,7 +1962,6 @@ describe("startGatewayPostAttachRuntime", () => {
 
     expect(hoisted.createInternalHookEvent).not.toHaveBeenCalled();
     expect(hoisted.triggerInternalHook).not.toHaveBeenCalled();
-    expect(trace.measures).not.toContain("sidecars.session-locks");
     expect(trace.measures).not.toContain("sidecars.restart-sentinel");
   });
 
@@ -2394,4 +2386,3 @@ function createPostAttachParams(overrides: Partial<PostAttachParams> = {}): Post
     ...overrides,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

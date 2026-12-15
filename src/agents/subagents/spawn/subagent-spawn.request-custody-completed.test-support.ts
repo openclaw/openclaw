@@ -11,15 +11,18 @@ import { handleStopCommand } from "../../../auto-reply/reply/commands-session-ab
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { drainFormattedSystemEvents } from "../../../auto-reply/reply/session-system-events.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import {
   canRequesterAbortChatRun,
   resolveChatAbortRequester,
 } from "../../../gateway/server-methods/chat-abort-authorization.js";
 import { handleChatAbortRequestWithLifecycle } from "../../../gateway/server-methods/chat-abort-handler.js";
+import * as abortSnapshot from "../../../gateway/server-methods/chat-aborted-partial.js";
 import { requireLastRespondCall } from "../../../gateway/server-methods/chat.abort-authorization.test-helpers.js";
 import { invokeChatAbortHandler } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../../../gateway/session-utils.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import {
   captureExecRequestOwners,
@@ -53,7 +56,6 @@ import {
   captureExecRequestSubagentSelection,
   resolveSubagentController,
 } from "../registry/subagent-control-scope.js";
-import * as nativeSession from "../registry/subagent-control-session.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import {
@@ -82,7 +84,7 @@ export async function retainOriginalRequest(
   text: string,
   lifecycleRevision?: string,
 ) {
-  const original = {
+  const target = {
     runId,
     sessionId,
     sessionKey: "agent:main:main",
@@ -90,13 +92,22 @@ export async function retainOriginalRequest(
     ownerConnId: "request-owner",
   };
   await replaceSessionEntry(
-    { storePath: bound.storePath, sessionKey: original.sessionKey },
+    { storePath: bound.storePath, sessionKey: target.sessionKey },
     {
-      sessionId: original.sessionId,
+      sessionId: target.sessionId,
       updatedAt: Date.now(),
       ...(lifecycleRevision ? { lifecycleRevision } : {}),
     },
   );
+  const session = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: bound.cfg,
+    key: target.sessionKey,
+    agentId: target.agentId,
+  });
+  const original = {
+    ...target,
+    storePath: expectDefined(session.readSource, "original request store").path,
+  };
   const owners = await withExecRequestTurn({ identity: original }, async () =>
     expectDefined(captureExecRequestOwners(original), "original request owners"),
   );
@@ -160,10 +171,12 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
     "consumed-channel",
     "consumed-command-handler",
     "consumed-generation-replaced",
+    "consumed-channel-generation-replaced",
     "consumed-active-revoked",
   ] as const)(
     "preserves routed native Stop authority and existing receipts (%s)",
     async (mode, { signal }) => {
+      const replacedGeneration = mode.endsWith("generation-replaced");
       const bound = await options.createBoundParent();
       const { runtime } = await options.createBoundGateway(bound);
       if (mode !== "consumed-active-revoked") {
@@ -182,6 +195,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         agentId: original.agentId,
         sessionKey: original.sessionKey,
         sessionId: original.sessionId,
+        storePath: original.storePath,
       };
       const telegramContext = {
         Provider: "telegram",
@@ -379,12 +393,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             completion: { resultText: "Completed child result" },
           });
           await withinTest(waitForExecSession(runningCommand), signal);
-          // Process exit can precede retirement of the native request owner.
           await withinTest(
             expectDefined(nativeCompletion, "native child completion"),
             signal,
           ).catch(reportNativeFailure);
-          // Native completion can precede its detached requester-settlement wake.
           await withinTest(options.settleRootWork(true), signal);
           expect(runningCommand.exited).toBe(true);
           expect(
@@ -397,7 +409,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         expect(captureExecRequestCancellation(original).owners).toEqual(owners);
         const stop = createCustodyStop(bound, original);
         if (mode !== "retained-exact") {
-          // Retire the occurrence through prompt adoption, bypassed by this parent fixture.
           const admittedContext = await drainFormattedSystemEvents({
             cfg: bound.cfg,
             agentId: original.agentId,
@@ -467,7 +478,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             sessionOrigin: {
               target: {
                 ...originalTarget,
-                storePath: bound.storePath,
                 lifecycleRevision: "original-request-generation",
               },
               acceptsRequest: (identity) =>
@@ -512,37 +522,59 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           expect(subagentRuns.get(childRunId)?.killIntent).toBeDefined();
           releaseCleanup.resolve();
           const stopped = await withinTest(activeStop, signal);
-          // The requester was revoked after this Stop was admitted; it finishes and reports ok.
           expect(stopped).toMatchObject({ status: "ok", killed: 1 });
-        } else if (mode === "consumed-generation-replaced") {
-          const prepare = nativeSession.prepareSubagentKillSession;
+        } else if (replacedGeneration) {
           let replaced = false;
-          const preparation = vi
-            .spyOn(nativeSession, "prepareSubagentKillSession")
-            .mockImplementation(async (...args) => {
-              const session = await prepare(...args);
-              if (!replaced && args[1] === childSessionKey) {
-                try {
-                  await replaceSessionEntry(
-                    { storePath: bound.storePath, sessionKey: original.sessionKey },
-                    {
-                      sessionId: original.sessionId,
-                      lifecycleRevision: "replacement-request-generation",
-                      updatedAt: Date.now(),
-                    },
-                  );
-                  replaced = true;
-                } catch (error) {
-                  await session.release();
-                  throw error;
+          const replaceGeneration = async () => {
+            if (!replaced) {
+              await replaceSessionEntry(
+                { storePath: bound.storePath, sessionKey: original.sessionKey },
+                {
+                  sessionId: original.sessionId,
+                  lifecycleRevision: "replacement-request-generation",
+                  updatedAt: Date.now(),
+                },
+              );
+              replaced = true;
+            }
+          };
+          const prepareSnapshot = abortSnapshot.prepareChatAbortSessionSnapshot;
+          const resolveTarget = sessionAccessor.resolveSessionAbortTarget;
+          const preparations = [
+            vi
+              .spyOn(abortSnapshot, "prepareChatAbortSessionSnapshot")
+              .mockImplementation(async (...args) => {
+                const snapshot = await prepareSnapshot(...args);
+                if (args[0].key === original.sessionKey) {
+                  await replaceGeneration();
                 }
-              }
-              return session;
-            });
-          restorePreparation = () => preparation.mockRestore();
-          await expect(stop(original.ownerConnId, false)).rejects.toThrow(
-            /original session generation/,
-          );
+                return snapshot;
+              }),
+            vi
+              .spyOn(sessionAccessor, "resolveSessionAbortTarget")
+              .mockImplementation(async (...args) => {
+                const target = await resolveTarget(...args);
+                if (args[0].sessionKey === original.sessionKey) {
+                  await replaceGeneration();
+                }
+                return target;
+              }),
+          ];
+          restorePreparation = () => preparations.forEach((spy) => spy.mockRestore());
+          const stopped =
+            mode === "consumed-channel-generation-replaced"
+              ? tryFastAbortFromMessage({
+                  cfg: bound.cfg,
+                  ctx: buildTestCtx({
+                    CommandBody: "/stop",
+                    RawBody: "/stop",
+                    CommandAuthorized: true,
+                    ...telegramContext,
+                    AgentId: original.agentId,
+                  }),
+                })
+              : stop(original.ownerConnId, false);
+          await expect(stopped).rejects.toThrow(/original session generation/);
           expect(replaced).toBe(true);
           expect(runningCommand.exited).toBe(true);
           expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
@@ -566,7 +598,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             },
             true,
           );
-          // The consumed request left nothing to stop, as the channel fast path reports.
           expect(stopped).toMatchObject({
             shouldContinue: false,
             reply: { text: "⚙️ Nothing was running." },
@@ -599,10 +630,12 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           );
           expect(stopped.slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: mode === "retained-exact", runIds: [] },
+            mode === "retained-exact"
+              ? { ok: true, aborted: true, runIds: [original.runId] }
+              : { ok: true, aborted: false, runIds: [] },
           ]);
         }
-        if (mode !== "consumed-generation-replaced") {
+        if (!replacedGeneration) {
           expect(runningCommand).toMatchObject({ exited: true, exitReason: "manual-cancel" });
           expect(isPidDefinitelyDead(expectDefined(runningCommand.pid, "child command pid"))).toBe(
             true,

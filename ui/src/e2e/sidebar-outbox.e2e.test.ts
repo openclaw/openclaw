@@ -132,7 +132,6 @@ suite.define(() => {
       await incident.getByRole("link", { name: "Review in chat" }).click();
       await delivery.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-      // Review clears the notification but preserves the draft for explicit recovery.
       await expectReservedInbox(page);
       await delivery.getByRole("button", { name: "Discard", exact: true }).click();
       await delivery.waitFor({ state: "detached" });

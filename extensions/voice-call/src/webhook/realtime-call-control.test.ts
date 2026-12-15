@@ -57,13 +57,11 @@ async function connectCall(
   const fixture = makeHandler({ ...options, call, createBridge });
   const connection = await openCall(call, fixture.handler);
   const request = await created.promise;
-  // Admission pauses socket reads; pong also proves its finally block resumed them.
   await flushCarrier(connection.ws);
   vi.useFakeTimers();
   return { ...fixture, ...connection, call, request, triggerGreeting };
 }
 async function flushCarrier(ws: WebSocket) {
-  // Media handlers are synchronous after admission; the following pong is a FIFO barrier.
   const pong = once(ws, "pong");
   ws.ping();
   await pong;
@@ -154,7 +152,6 @@ it("pauses speech-idle hang-up while an agent consult is in flight", async () =>
 });
 it("keeps the call alive while buffered assistant audio is still playing out", async () => {
   const { endCall, request } = await connectCall("CA-playout", { idleHangupMs: 1_000 });
-  // Three seconds of loud 8 kHz mu-law arrive at once; the pacer plays them out over time.
   request.onAudio(Buffer.alloc(24_000, Buffer.from([0x00, 0x80])));
   await vi.advanceTimersByTimeAsync(2_500);
   expect(endCall).not.toHaveBeenCalled();
@@ -232,17 +229,17 @@ it.each([false, true])(
     });
     request.onReady?.();
     if (nativeConsult) {
-      expect(request.instructions).toContain(`Answer: ${JSON.stringify(opening)}`);
-      expect(request.instructions).toContain("Then stop and listen.");
+      expect(request.instructions).toContain(JSON.stringify(opening));
       expect(triggerGreeting).not.toHaveBeenCalled();
       request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(triggerGreeting).not.toHaveBeenCalled();
     } else {
       expect(request.instructions).toBe("Be helpful.");
-      expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(
-        `Be helpful.\n\nStart the call by greeting the caller naturally. Include this greeting in your first spoken reply: "${opening}"`,
-      );
+      expect(triggerGreeting).toHaveBeenCalledOnce();
+      const greeting = triggerGreeting.mock.calls[0]?.[0];
+      expect(greeting).toMatch(/^Be helpful\.\n\n/);
+      expect(greeting).toContain(JSON.stringify(opening));
     }
   },
 );

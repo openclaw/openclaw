@@ -4,7 +4,6 @@ import type {
   AcpSessionControlBinding,
 } from "./session-meta-control.types.js";
 
-/** Runtime names are opaque backend locators; ordinary metadata enrichment may continue. */
 export function matchesAcpSessionRuntimeLocator(
   current: AcpSessionRuntimeLocator | undefined,
   expected: AcpSessionRuntimeLocator,
@@ -15,7 +14,6 @@ export function matchesAcpSessionRuntimeLocator(
   );
 }
 
-/** ACP task control keeps the spawner authoritative over a navigation parent. */
 export function resolveAcpSessionControlOwner(
   entry: Pick<SessionEntry, "spawnedBy" | "parentSessionKey"> | undefined,
 ): string | undefined {

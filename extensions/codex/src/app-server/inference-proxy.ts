@@ -12,11 +12,11 @@ import {
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
-  type RawData,
   rejectWebSocketUpgrade,
   WebSocket,
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
+import { splitCacheRoute } from "./inference-cache-route.js";
 import { createCodexInferenceContext } from "./inference-context.js";
 import {
   authorizationFailure,
@@ -55,7 +55,6 @@ import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 const MAX_WEBSOCKETS = 64;
-// Preserve the former 64 WS + 16 HTTP envelope; uploads no longer own response slots.
 const MAX_RESIDENTS = MAX_WEBSOCKETS + MAX_UPLOADS;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const IDLE_WEBSOCKET_MS = 60_000;
@@ -68,7 +67,6 @@ type ResidentTicket = {
   retiring: boolean;
 };
 
-/** Private, fixed-destination relay. Upstream credentials are never retained. */
 export async function createCodexInferenceProxy(
   params: CodexInferenceUpstreamOptions & {
     configurationIdentity?: string;
@@ -102,7 +100,6 @@ export async function createCodexInferenceProxy(
     let acquired = 0;
     let waiting = false;
     let retiring = false;
-    // A logically closed connection still owns its ticket until transport cleanup settles.
     for (const ticket of tickets) {
       retiring ||= ticket.retiring;
       if (ticket.release) {
@@ -116,8 +113,6 @@ export async function createCodexInferenceProxy(
     }
   };
   const reserveResident = (socket: Duplex, signal: AbortSignal, deadlineAtMs: number) => {
-    // Reserve synchronously: acquire() resolves even free grants asynchronously.
-    // Cancelled waiters remain charged while their socket/owner is still closing.
     if (tickets.size >= MAX_RESIDENTS + MAX_PENDING_REQUESTS) {
       return null;
     }
@@ -179,15 +174,11 @@ export async function createCodexInferenceProxy(
   });
   const resolveTarget = (request: IncomingMessage) => {
     assertCurrent();
-    if (
-      request.headers.origin ||
-      !request.url?.startsWith(pathPrefix + "/") ||
-      isBlockedHostnameOrIp(upstream.hostname)
-    ) {
+    const route = request.url ? splitCacheRoute(request.url, pathPrefix) : undefined;
+    if (request.headers.origin || !route || isBlockedHostnameOrIp(upstream.hostname)) {
       throw new Error(FAILURE);
     }
-    // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
-    const suffix = request.url.slice(pathPrefix.length);
+    const { suffix, cacheRoute } = route;
     const rawPath = suffix.split("?", 1)[0] ?? suffix;
     if (
       rawPath.startsWith("//") ||
@@ -209,6 +200,7 @@ export async function createCodexInferenceProxy(
       target,
       path: incoming.pathname,
       query: incoming.searchParams,
+      cacheRoute,
     };
   };
   const { prepare, prepareHttp } = createCodexInferenceDispatch({
@@ -219,8 +211,6 @@ export async function createCodexInferenceProxy(
   });
   const server = createServer((req, res) => {
     const socket = req.socket;
-    // Native creates a fresh HTTP transport per inference. Closing this response
-    // avoids retaining uncharged keepalive sockets after resident admission ends.
     res.setHeader("Connection", "close");
     const controller = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, controller.signal]);
@@ -233,12 +223,9 @@ export async function createCodexInferenceProxy(
     const abort = () => controller.abort();
     req.once("aborted", abort);
     res.once("close", abort);
-    // A fresh request owns its admission, not the listener's closed startup lease.
     void runInDetachedAsyncContext(async () => {
       try {
-        const { target, path, query } = resolveTarget(req);
-        // Discovery uses native account headers, but has no model execution or turn body.
-        // Keep it separate from inference admission and host-held OAuth funding.
+        const { target, path, query, cacheRoute } = resolveTarget(req);
         const catalog = !params.oauth && isCodexCatalogRequest(req, path, query);
         if (!catalog && req.method !== "POST") {
           rejectUnsupportedHttpOperation(res);
@@ -271,7 +258,7 @@ export async function createCodexInferenceProxy(
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
           const headers: Record<string, string> = {
-            ...relayHeaders(req.headers),
+            ...relayHeaders(req.headers, cacheRoute),
             "content-length": String(upload.length),
           };
           stage = "authorization";
@@ -290,7 +277,6 @@ export async function createCodexInferenceProxy(
               delete headers[key];
             }
             headers.authorization = `Bearer ${auth.token}`;
-            // Required by the OSS preview; remove when OpenAI retires this header.
             headers["x-openai-chatpass-test"] = "codex-direct";
           }
           const init: RequestInit & { duplex: "half" } = {
@@ -305,7 +291,6 @@ export async function createCodexInferenceProxy(
             url: target.toString(),
             init,
             signal: upload.signal,
-            // Refresh and DNS/proxy preparation await; revalidate both owners at physical I/O.
             beforeRequest: assertAuthorized,
             requireHttps: true,
             maxRedirects: 0,
@@ -331,10 +316,11 @@ export async function createCodexInferenceProxy(
         stage = "response";
         await relayHttpResponse(guarded.response, res, upload.signal);
       } catch (error) {
-        // Errors can contain headers, bodies, or the private URL: never log/reflect them.
         const denied = authorizationFailure(error);
         const tooLarge = requestTooLargeFailure(error);
-        if (!denied && !tooLarge) {
+        const clientClosedResponse =
+          stage === "response" && controller.signal.aborted && error === controller.signal.reason;
+        if (!denied && !tooLarge && !clientClosedResponse) {
           logInferenceTransportFailure(stage, error, res.headersSent);
         }
         if (!res.headersSent && !res.destroyed) {
@@ -359,8 +345,6 @@ export async function createCodexInferenceProxy(
       }
     });
   });
-  // Leave HTTP/failure-response headroom beyond the separately bounded WS pool.
-  // This last-resort TCP ceiling must not be the normal inference admission limit.
   server.maxConnections = MAX_WEBSOCKETS + MAX_UPLOADS * 4;
   server.requestTimeout = REQUEST_TIMEOUT_MS;
   server.headersTimeout = HANDSHAKE_TIMEOUT_MS;
@@ -373,8 +357,6 @@ export async function createCodexInferenceProxy(
       const { promise: setupSettled, resolve: finishSetup } = createDeferred();
       let resident: ReturnType<typeof reserveResident> = null;
       const controller = new AbortController();
-      // Permit-pool admission uses epoch time; handshake timers and callbacks
-      // share an elapsed-time deadline so wall-clock jumps cannot skew the budget.
       const deadlineAtMs = Date.now() + HANDSHAKE_TIMEOUT_MS;
       const deadlineAtMonotonicMs = performance.now() + HANDSHAKE_TIMEOUT_MS;
       let releasePermit: (() => void) | null = null;
@@ -399,8 +381,6 @@ export async function createCodexInferenceProxy(
         remote?.terminate();
         local?.terminate();
         proxyAgent?.destroy();
-        // A bare EOF before 101 hides the relay failure as "Handshake not finished"
-        // in native Codex. Flush an HTTP failure, but never write HTTP after upgrade.
         if (status && !local && !socket.destroyed && !socket.writableEnded) {
           rejectWebSocketUpgrade(socket, {
             status,
@@ -409,8 +389,6 @@ export async function createCodexInferenceProxy(
         } else {
           socket.destroy();
         }
-        // ws can emit close before a CONNECTING request's socket actually closes.
-        // Keep residency until the public request/socket teardown has settled too.
         void setupSettled
           .then(() => upstreamClosed)
           .then(() => {
@@ -422,7 +400,7 @@ export async function createCodexInferenceProxy(
       const close = () => finish();
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
-        const { target, path } = resolveTarget(req);
+        const { target, path, cacheRoute } = resolveTarget(req);
         if (params.oauth) {
           throw new Error(FAILURE);
         }
@@ -430,7 +408,6 @@ export async function createCodexInferenceProxy(
           throw new Error(FAILURE);
         }
         if (connections.size >= MAX_WEBSOCKETS) {
-          // Prefer reclaiming the oldest proven-idle transport to rejecting new work.
           idleConnections.values().next().value?.();
         }
         if (connections.size >= MAX_WEBSOCKETS) {
@@ -440,8 +417,6 @@ export async function createCodexInferenceProxy(
         connections.add(close);
         socket.once("close", close);
         socket.once("error", close);
-        // Raw HTTP upgrades stay half-open after FIN until ws owns the socket.
-        // Cancel pending admission before it can dial for a disconnected caller.
         socket.once("end", close);
         const signal = AbortSignal.any([lifetime.signal, controller.signal]);
         resident = reserveResident(socket, signal, deadlineAtMs);
@@ -452,8 +427,6 @@ export async function createCodexInferenceProxy(
           rejectBusyUpgrade(socket);
           return;
         }
-        // Admission precedes the upstream dial. Complete the real upstream handshake
-        // before local 101 so native auth errors and negotiated headers stay intact.
         releasePermit = await acquireUpload(signal, deadlineAtMs);
         signal.throwIfAborted();
         assertCurrent();
@@ -461,7 +434,6 @@ export async function createCodexInferenceProxy(
           rejectBusyUpgrade(socket);
           return;
         }
-        // Queueing, DNS and the remote handshake share one native-compatible deadline.
         handshakeTimer = setTimeout(
           () => finish(504),
           Math.max(1, deadlineAtMonotonicMs - performance.now()),
@@ -474,7 +446,6 @@ export async function createCodexInferenceProxy(
             throw new Error(FAILURE);
           }
         };
-        // Trusted proxies own destination DNS; direct connections retain DNS pinning.
         proxyAgent = createNodeProxyAgent({ mode: "env", targetUrl: target.href });
         const lookup = proxyAgent
           ? undefined
@@ -486,7 +457,7 @@ export async function createCodexInferenceProxy(
             ).lookup;
         assertHandshakeCurrent();
         target.protocol = "wss:";
-        const headers = relayHeaders(req.headers);
+        const headers = relayHeaders(req.headers, cacheRoute);
         for (const key of Object.keys(headers)) {
           if (key.startsWith("sec-websocket-")) {
             delete headers[key];
@@ -511,7 +482,6 @@ export async function createCodexInferenceProxy(
                 void socketClosed.then(resolve);
               });
             });
-            // finishRequest replaces ws's default end(), including proxy-agent requests.
             request.end();
           },
         });
@@ -520,13 +490,11 @@ export async function createCodexInferenceProxy(
         });
         remote.once("error", failHandshake);
         remote.once("close", failHandshake);
-        // Native auth/retry classification consumes the complete HTTP failure, not only status.
         remote.once("unexpected-response", (_request, response) => {
           void (async () => {
             try {
               const body = await readProxyBody(response, MAX_ERROR_BODY_BYTES);
               assertHandshakeCurrent();
-              // The complete response won the deadline; allow its downstream flush.
               clearTimeout(handshakeTimer);
               const failureHeaders = Object.entries(relayHeaders(response.headers)).map(
                 ([key, value]) => key + ": " + value,
@@ -573,8 +541,6 @@ export async function createCodexInferenceProxy(
               };
               releasePermit?.();
               releasePermit = null;
-              // A fresh 101 still awaits native's first frame. Pressure may reclaim
-              // cached completed responses, not the handshake it just admitted.
               idle(false);
               const forward = async (prepared: Awaited<ReturnType<typeof prepare>>) => {
                 let releaseUpload: (() => void) | null = null;
@@ -599,8 +565,6 @@ export async function createCodexInferenceProxy(
                   }
                   const release = releaseUpload;
                   remote.send(prepared.bytes, { binary: false }, (error) => {
-                    // Capture this frame's lease: terminal delivery can allow the next
-                    // frame before an earlier send callback runs.
                     release();
                     if (error) {
                       close();
@@ -612,7 +576,6 @@ export async function createCodexInferenceProxy(
                 }
               };
               accepted.on("message", (data, binary) => {
-                // Reserve before awaiting native admission; only one response.create may own it.
                 if (framePending) {
                   close();
                   return;
@@ -662,24 +625,22 @@ export async function createCodexInferenceProxy(
                 })();
               });
               accepted.once("close", () => releaseFrame());
-              remote!.on("message", (data: RawData, binary: boolean) => {
-                if (
-                  accepted.readyState !== WebSocket.OPEN ||
-                  accepted.bufferedAmount + codexWebSocketDataToBuffer(data).length > MAX_BODY_BYTES
-                ) {
+              remote!.on("message", (data, binary) => {
+                const bytes =
+                  accepted.readyState === WebSocket.OPEN
+                    ? codexWebSocketDataToBuffer(data)
+                    : undefined;
+                if (!bytes || accepted.bufferedAmount + bytes.length > MAX_BODY_BYTES) {
                   close();
                   return;
                 }
-                // Upload completion does not prove response quiescence. Only a
-                // delivered terminal event makes this retained transport reclaimable.
-                const terminal = !binary && isTerminalResponse(codexWebSocketDataToBuffer(data));
-                const releaseCompletedFrame = terminal ? settleFrame : undefined;
+                const releaseCompletedFrame =
+                  !binary && isTerminalResponse(bytes) ? settleFrame : undefined;
                 accepted.send(data, { binary }, (error) => {
                   if (error) {
                     close();
-                  } else if (terminal && connections.has(close)) {
-                    // Release completed work after delivery; its context still owns this socket.
-                    releaseCompletedFrame?.();
+                  } else if (releaseCompletedFrame && connections.has(close)) {
+                    releaseCompletedFrame();
                     idle();
                   }
                 });
@@ -711,13 +672,16 @@ export async function createCodexInferenceProxy(
     wss.close();
   };
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
+    await runInDetachedAsyncContext(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", () => {
+            server.off("error", reject);
+            resolve();
+          });
+        }),
+    );
     assertCurrent();
     server.on("error", close);
     const address = server.address();

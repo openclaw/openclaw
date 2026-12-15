@@ -3,14 +3,12 @@ import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import * as records from "./session-row-projection-record.js";
 
-// Exact reads retain a small cache; larger list pages need their whole backfill window.
 const DEFAULT_ARCHIVED_MATERIALIZED_ROWS = 100;
 
 export function isColdArchivedSessionRow(row: records.Row) {
   return row.entry?.archivedAt !== undefined && !row.materialized;
 }
 
-/** Archived metadata outlives its bounded, reader-populated materialization cache. */
 export function createSessionRowProjectionArchive(params: {
   rows: ReadonlyMap<string, records.Row>;
   indexes: {
@@ -19,7 +17,6 @@ export function createSessionRowProjectionArchive(params: {
   };
   dirty: Set<string>;
   publishFacts: (row: records.Row) => void;
-  invalidateTranscript: (id: string) => void;
   put: (row: records.Row) => void;
   release: (id: string) => void;
   invalidateFacts: (row: records.Row) => void;
@@ -44,7 +41,6 @@ export function createSessionRowProjectionArchive(params: {
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
-    // Eviction releases display custody, not unresolved database-fact preparation.
     if (cold.unresolvedDatabaseFacts === "category") {
       params.dirty.add(id);
     }
@@ -55,7 +51,6 @@ export function createSessionRowProjectionArchive(params: {
       return;
     }
     if (orderChanged) {
-      // Rows released by readers keep the recency of their last display touch.
       evictable = new Set(
         [...evictable].toSorted((a, b) => materialized.get(a)! - materialized.get(b)!),
       );
@@ -111,7 +106,6 @@ export function createSessionRowProjectionArchive(params: {
             continue;
           }
           if (current.materialized.rowPatched) {
-            // Full refresh restores the builder's wire field order after incremental patches.
             params.dirty.add(id);
           } else if (current.subagentRevision !== undefined) {
             current.subagentRevision = undefined;
@@ -125,7 +119,6 @@ export function createSessionRowProjectionArchive(params: {
     }
     const related = new Set(records.dependents(row, byParent));
     if (parseAgentSessionKey(row.key)) {
-      // A new literal parent must wake children still indexed under its absent-row alias.
       const alias = records.parentReference(params.config(), row.key, row.agentId);
       for (const id of byParent.get(alias) ?? []) {
         related.add(id);
@@ -147,7 +140,6 @@ export function createSessionRowProjectionArchive(params: {
         if (current.parents === lineage.parents && current.entry === lineage.entry) {
           continue;
         }
-        // Cold children retain metadata/indices; both parents must drop stale child links.
         const next = {
           ...current,
           ...lineage,
@@ -182,7 +174,6 @@ export function createSessionRowProjectionArchive(params: {
           params.invalidateFacts(row);
         }
         if (change.runtimeOwnershipChanged && resolveSessionPinnedHarnessId(row.entry)) {
-          // Completed policy changes expire native ownership; queued work keeps accepted facts.
           records.invalidateDatabaseFacts(
             row,
             row.retainedDatabaseFacts && {
@@ -209,7 +200,6 @@ export function createSessionRowProjectionArchive(params: {
           if (!catalogOnly) {
             records.invalidateDatabaseFacts(current);
           }
-          // Catalog policy can expire native ownership while retaining ACP and Board facts.
           if (
             current.preparedAcpMeta === undefined ||
             current.preparedRuntimeOwnership === undefined ||
@@ -220,20 +210,12 @@ export function createSessionRowProjectionArchive(params: {
           continue;
         }
         params.dirty.add(records.identity(row));
-        if (
-          typeof change.scope !== "string" ||
-          change.factsInvalidated ||
-          ((change.scope === "config" || change.scope === "catalog") && row.entry?.fallbackNotice)
-        ) {
-          params.invalidateTranscript(records.identity(row));
-        }
       }
     },
     setPageSize: (size: number) => {
       limit = Math.max(DEFAULT_ARCHIVED_MATERIALIZED_ROWS, size);
       trim();
     },
-    // Disjoint prepared pages retain their own rows across worker and placement yields.
     retainRows(this: void) {
       const reader = Symbol("archive read");
       return {

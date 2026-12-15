@@ -3,7 +3,6 @@ import { observeFontLoading } from "../../../lib/reactive/font-loading.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { findMessageDisclosureLine, type MessageTextRect } from "./chat-message-disclosure.ts";
 
-// Character length owns normal disclosure; this high line cap only bounds newline-heavy prompts.
 const USER_MESSAGE_COLLAPSED_CHAR_LIMIT = 1_200;
 const USER_MESSAGE_COLLAPSED_LINE_LIMIT = 40;
 const USER_MESSAGE_PREVIEW_LINES = 5;
@@ -16,8 +15,6 @@ export function shouldCollapseUserMessage(markdown: string): boolean {
       USER_MESSAGE_COLLAPSED_LINE_LIMIT
   );
 }
-
-const FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT = 3;
 
 type MessageOverflowMeasurement = {
   element: HTMLElement;
@@ -36,8 +33,6 @@ function scheduleOverflowMeasurement(measurement: MessageOverflowMeasurement): v
     overflowMeasurementQueued = false;
     const measurements = [...pendingOverflowMeasurements];
     pendingOverflowMeasurements.clear();
-    // Restore every full preview before reading layout, then apply every cut.
-    // Interleaving these phases forces a separate page layout for each message.
     for (const entry of measurements) {
       entry.element.style.removeProperty("--chat-disclosure-clamp");
     }
@@ -49,7 +44,11 @@ function scheduleOverflowMeasurement(measurement: MessageOverflowMeasurement): v
 }
 
 export function messageOverflowRef(
-  readOptions: () => { expanded: boolean; forwarded: boolean; connected: boolean },
+  readOptions: () => {
+    expanded: boolean;
+    connected: boolean;
+    plainTextPreview?: boolean;
+  },
   getNodes: () => { toggle?: HTMLButtonElement; text?: HTMLElement },
 ) {
   let current: HTMLElement | undefined;
@@ -65,9 +64,7 @@ export function messageOverflowRef(
     return connected && current ? [current, ...(text ? [text] : [])] : [];
   }, update);
   onSettled(() => {
-    // Sibling toggle refs are attached before the initial batched measurement.
     update();
-    // Font metrics can change without resizing tightly spaced retained text.
     const stopFontsLoaded = observeFontLoading(document.fonts, update);
     return () => {
       stopFontsLoaded?.();
@@ -83,7 +80,7 @@ export function messageOverflowRef(
     }
     current = element;
     const read = () => {
-      const { expanded, forwarded, connected } = readOptions();
+      const { expanded, connected, plainTextPreview } = readOptions();
       if (!connected) {
         return undefined;
       }
@@ -93,10 +90,9 @@ export function messageOverflowRef(
       }
       let clamp: string | undefined;
       let fadeSize: string | undefined;
-      // Test the full preview before a partial-line cut can create its own overflow.
       const scrollHeight = element.scrollHeight;
       const overflows = scrollHeight > element.clientHeight + 1;
-      if (!forwarded && !expanded && overflows && text && element.clientWidth > 0) {
+      if (!expanded && overflows && text && element.clientWidth > 0) {
         const origin = element.getBoundingClientRect().top - element.scrollTop;
         const defaultLineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
         const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
@@ -106,7 +102,6 @@ export function messageOverflowRef(
           if (
             !node.textContent?.trim() ||
             !node.parentElement?.checkVisibility() ||
-            // Escaped HTML can be direct body text; the closed details itself stays visible.
             node.parentElement.matches("details:not([open])")
           ) {
             continue;
@@ -115,7 +110,6 @@ export function messageOverflowRef(
             Number.parseFloat(getComputedStyle(node.parentElement).lineHeight) || defaultLineHeight;
           range.selectNodeContents(node);
           for (const rect of range.getClientRects()) {
-            // Range bounds cover glyphs; account for the line's rounded half-leading.
             const leading = Math.floor((lineHeight - rect.height) / 2);
             rects.push({
               top: rect.top - origin - leading,
@@ -126,7 +120,6 @@ export function messageOverflowRef(
             });
           }
         }
-        // Native fallback summaries live in a closed shadow tree, outside the text walker.
         for (const details of text.querySelectorAll("details:not(:has(> summary))")) {
           if (!details.checkVisibility()) {
             continue;
@@ -153,14 +146,7 @@ export function messageOverflowRef(
           fadeSize = `${lastLine.clamp - lastLine.top - lastLine.lineHeight * MESSAGE_PREVIEW_FADE_START_FRACTION}px`;
         }
       }
-      const hidden =
-        !expanded &&
-        (forwarded && text
-          ? scrollHeight <=
-            Number.parseFloat(getComputedStyle(text).lineHeight) *
-              FORWARDED_MESSAGE_COLLAPSE_LINE_LIMIT +
-              1
-          : !overflows);
+      const hidden = !expanded && !overflows;
       return () => {
         for (const [property, value] of [
           ["--chat-disclosure-clamp", clamp],
@@ -172,7 +158,11 @@ export function messageOverflowRef(
             element.style.setProperty(property, value);
           }
         }
-        toggle.hidden = hidden;
+        if (plainTextPreview) {
+          element.toggleAttribute("data-preview-overflow", !expanded && overflows);
+        } else {
+          toggle.hidden = hidden;
+        }
       };
     };
     measurement = { element, read };

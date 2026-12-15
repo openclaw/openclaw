@@ -133,12 +133,11 @@ it("runs built-in turn validation on in-place edits after a nullish provider res
   });
   const validated = await validateReplayTurns({
     provider: "demo",
-    modelApi: "anthropic-messages",
+    modelApi: "bedrock-converse-stream",
     messages,
     policy: {
-      ...resolveTranscriptPolicy({ modelApi: "anthropic-messages" }),
+      ...resolveTranscriptPolicy({ modelApi: "bedrock-converse-stream" }),
       validateAnthropicTurns: true,
-      appendOnlyRuntimeContext: false,
     },
   });
   expect(validated).toHaveLength(1);

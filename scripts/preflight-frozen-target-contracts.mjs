@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-// Installed only after the immutable bootstrap admits the adapter import closure.
 /** @type {(value: unknown, label: string, limit?: number) => string} */
 let text;
 
@@ -31,6 +30,7 @@ const toolingClosure = [
   "scripts/lib/frozen-target-compat.sh",
   "scripts/lib/trusted-native-typescript.mjs",
   "scripts/lib/native-typescript.mts",
+  "scripts/lib/local-check-runtime.mts",
   "scripts/resolve-frozen-codex-live-suite.mjs",
   "scripts/resolve-fs-safe-native-contract.mjs",
   "scripts/e2e/lib/upgrade-survivor/config-recipe.mts",
@@ -85,7 +85,6 @@ const shellOwners = {
   ],
 };
 
-// These are the existing wrappers' generic resolver arguments, not new dialect rules.
 const targetFiles = {
   "npm-onboard-channel-agent": [
     ["scripts/e2e/lib/npm-onboard-channel-agent/assertions.mjs"],
@@ -144,7 +143,6 @@ const supportFiles = {
   ],
 };
 
-// Acquisition inputs only. Dialect decisions remain in the shared resolver owners.
 const selectedMetadata = {
   "release-typed-onboarding": [
     "scripts/e2e/lib/release-typed-onboarding/scenario.sh",
@@ -321,7 +319,6 @@ async function planWorkflowAdmission(input) {
       text(value, "requested baseline");
     }
   }
-  // Planning precedes selected-object acquisition; only tooling is read here.
   const verified = await loadVerifiedTooling(input.tooling, true);
   const {
     createPackageAcceptanceSelection,
@@ -486,6 +483,7 @@ async function planWorkflowAdmission(input) {
     sourcePaths.add("src/cli/update-cli/update-command-git.ts");
     sourcePaths.add("src/cli/update-cli/update-command-target.ts");
     sourcePaths.add("src/infra/update-global.ts");
+    sourcePaths.add("src/update/run.ts");
   }
   if (allow) {
     for (const consumer of consumers) {
@@ -509,10 +507,8 @@ async function planWorkflowAdmission(input) {
   const fsSafeNative = selections.some((selection) => selection.fsSafeNative);
   if (fsSafeNative && allow) {
     sourcePaths.add("package.json");
-    // Older frozen contracts still inspect this retired shim; absent paths need no hydration.
     sourcePaths.add("src/infra/fs-safe-defaults.ts");
   }
-  // The recorded inventory stays optional: targets predating it keep the postbuild check.
   if (possibleLanes.some(isUpdateFirstHopCompatLane)) {
     sourcePaths.add("scripts/lib/update-compat-inventory.json");
     sourcePaths.add("scripts/runtime-postbuild.mts");
@@ -528,7 +524,6 @@ async function planWorkflowAdmission(input) {
   ) {
     sourcePaths.add("scripts/lib/upgrade-survivor-scenarios.json");
     sourcePaths.add("scripts/e2e/lib/upgrade-survivor/assertions.mjs");
-    // Legacy-operator planning stages the candidate's official providers for prepublish.
     sourcePaths.add("scripts/lib/official-external-provider-catalog.json");
   }
   if (docker.length > 256) {
@@ -571,13 +566,11 @@ async function preflightWorkflow(input) {
     tooling: input.tooling,
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
   };
-  // Share verified evidence, not the reader's deadline or cumulative read set.
   const verifiedTooling = {
     sha: input.tooling.sha,
     createFrozenTargetSource: verified.createFrozenTargetSource,
     identities: Object.freeze(verified.source.blobIdentities().map(Object.freeze)),
   };
-  // Evaluate each baseline/scenario group without collapsing the execution owner's pairing.
   const evaluations = [];
   for (const docker of plan.docker) {
     evaluations.push(
@@ -688,7 +681,6 @@ function tokenListText(value, label) {
   if (typeof value !== "string") {
     throw new Error(`invalid ${label}`);
   }
-  // Preserve list whitespace for the owning parser without admitting other controls.
   text(value.replace(/[\t\r\n]/gu, " "), label);
   return value;
 }
@@ -755,7 +747,6 @@ function verifyReaderBootstrap(sha) {
       if (timeout <= 0) {
         throw new Error("bootstrap read limit exceeded");
       }
-      // Unsupported no-lazy-fetch flags fail closed before the reader can load.
       return execFileSync(
         "git",
         ["--no-lazy-fetch", "--no-replace-objects", "-C", ownRoot, ...args],
@@ -770,9 +761,6 @@ function verifyReaderBootstrap(sha) {
       throw new Error("unable to read committed tooling bootstrap");
     }
   };
-  // The launched bootstrap and checkout are trusted; this binds their working
-  // bytes, not hostile bootstrap code or concurrent writers. The verified reader
-  // still owns Git version, HEAD, commit/tree hashes, and all other source reads.
   for (const path of [
     entryPath,
     readerPath,
@@ -1213,9 +1201,7 @@ if (process.argv[1]) {
   try {
     invokedAsMain =
       realpathSync.native(fileURLToPath(import.meta.url)) === realpathSync.native(process.argv[1]);
-  } catch {
-    // Inline and stdin importers need not have a filesystem entrypoint.
-  }
+  } catch {}
 }
 
 if (invokedAsMain) {

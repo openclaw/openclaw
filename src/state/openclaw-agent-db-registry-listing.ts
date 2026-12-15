@@ -46,8 +46,6 @@ import {
 } from "./openclaw-state-db-readonly.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
-// Registry metadata is process-stable: registry writes invalidate after each commit;
-// other-process changes take effect on restart. Polling here puts schema probes back on hot reads.
 type AgentDatabaseRegistrySource = {
   agentId: string;
   path: string;
@@ -61,6 +59,11 @@ export type AgentDatabaseRegistryMutation = {
   sources: readonly AgentDatabaseRegistrySource[];
 };
 
+type AgentDatabaseRegistryMutationFilter = (
+  mutation: AgentDatabaseRegistryMutation,
+  entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
+) => boolean;
+
 function registeredPathKey(source: {
   agentId: string;
   path: string;
@@ -73,7 +76,6 @@ function registeredPathKey(source: {
   };
 }
 
-/** Physical schema admission does not register a newly used lexical alias. */
 export function hasRegisteredOpenClawAgentDatabasePath(
   database: { db: EngineConnection; agentId: string; path: string },
   options: OpenClawStateDatabaseOptions,
@@ -102,8 +104,6 @@ type AgentDatabaseRegistryMemo = {
   next?: AgentDatabaseRegistryMemo;
 };
 
-// A plugin may first open a hot-created agent; its registration must invalidate
-// native discovery even when subsequent callers reuse the shared connection.
 const registry = resolveGlobalSingleton<{
   memo?: AgentDatabaseRegistryMemo;
   pending: Map<symbol, RegistryTransition & { pathname: string }>;
@@ -113,7 +113,6 @@ const registry = resolveGlobalSingleton<{
   publications: new WeakSet(),
 }));
 
-/** Registry facts retain their owner through deferred COMMIT publication. */
 export function emitOpenClawAgentDatabaseRegistryChange(
   agentId: string,
   database?: EngineConnection,
@@ -132,14 +131,11 @@ function activateRegisteredAgentDatabasesMemo(
 ): AgentDatabaseRegistryMemo {
   const pathname = resolveDatabasePath(options);
   if (registry.memo?.pathname !== pathname) {
-    // One active pathname keeps registry metadata process-stable without retaining
-    // an unbounded generation map. Switching back creates a fresh generation.
     registry.memo = { pathname, token: Symbol(pathname) };
   }
   return registry.memo;
 }
 
-/** Return the process-stable generation for the active agent database registry. */
 export function readOpenClawAgentDatabaseRegistryToken(
   options: OpenClawStateDatabaseOptions = {},
 ): symbol {
@@ -169,7 +165,6 @@ function advanceRegisteredAgentDatabasesMemo(
     return undefined;
   }
   const memo = { pathname, token: Symbol(pathname), transition };
-  // Only captured readers retain older nodes; the owner never keeps a backward history.
   previous.next = memo;
   registry.memo = memo;
   return { previous: previous.token, current: memo.token };
@@ -201,12 +196,10 @@ function captureRegistryMutation(
     }
     return { kind, sources: captured };
   } catch {
-    // An uninspectable publication cannot certify an unrelated selection.
     return undefined;
   }
 }
 
-/** Retain physical sources before deletion removes their files; COMMIT still owns publication. */
 export async function prepareOpenClawAgentDatabaseRegistryRemoval(
   agentId: string,
   options: OpenClawStateDatabaseOptions,
@@ -220,7 +213,6 @@ export async function prepareOpenClawAgentDatabaseRegistryRemoval(
     throw new Error("OpenClaw agent database registry is unavailable during deletion.");
   }
   const sources = read.result.entries.filter((entry) => entry.agentId === agentId);
-  // Unregistered stores do not establish which retained selections deletion can affect.
   const mutation = sources.length > 0 ? captureRegistryMutation("remove", sources) : undefined;
   const pathname = resolveDatabasePath(options);
   return () => {
@@ -233,7 +225,6 @@ export async function prepareOpenClawAgentDatabaseRegistryRemoval(
   };
 }
 
-/** Stage exact registry facts at the same native transaction boundary as their rows. */
 export function recordOpenClawAgentDatabaseRegistryMutation(
   database: { db: EngineConnection; path: string },
   kind: AgentDatabaseRegistryMutation["kind"],
@@ -277,7 +268,6 @@ export async function settleAgentRegistration<T>(
     result = { ok: false, error };
   }
   try {
-    // Native exit and queued receipts settle before registration publication.
     registration.finish(await registration.nativeSettlement);
   } catch (error) {
     if (!result.ok) {
@@ -295,7 +285,6 @@ export async function settleAgentRegistration<T>(
   return result.value;
 }
 
-/** Fence native registry settlement under its original shared generation. */
 export function captureOpenClawAgentDatabaseRegistration(params: {
   kind?: AgentDatabaseRegistryMutation["kind"];
   agentId: string;
@@ -359,7 +348,6 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       try {
         params.admission.assertCurrent();
       } catch (error) {
-        // A witnessed COMMIT invalidates old readers even when its publication scope has ended.
         invalidateRegisteredAgentDatabasesMemo(options);
         if (isStateDatabaseReadAdmissionInvalidatedError(error)) {
           return;
@@ -378,7 +366,6 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       try {
         try {
           if (uncertain) {
-            // Lost native receipts cannot certify rollback, even after the caller's scope ends.
             const change = invalidateRegisteredAgentDatabasesMemo(options);
             if (change) {
               params.onRegistryChange?.(change);
@@ -468,7 +455,6 @@ export function readRegisteredAgentDatabases(
     : finish(withExistingOpenClawStateDatabaseReadOnly(read, options));
 }
 
-/** Inspect a copied registry without creating SQLite artifacts or runtime memo state. */
 export async function inspectOpenClawRegisteredAgentDatabases(
   options: AgentDatabaseRegistryListOptions = {},
 ): Promise<OpenClawRegisteredAgentDatabase[]> {
@@ -490,8 +476,6 @@ export function listOpenClawRegisteredAgentDatabases(
   options: AgentDatabaseRegistryListOptions = {},
 ): OpenClawRegisteredAgentDatabase[] {
   const memo = activateRegisteredAgentDatabasesMemo(options);
-  // Discovery runs per row in list hot paths, so the legacy-schema gate and the
-  // query share one process-held state handle instead of opening two connections.
   const entries = (memo.entries ??= readRegisteredAgentDatabases(
     { ...options, includeIncompatibleSchemaVersions: true },
     false,
@@ -499,7 +483,6 @@ export function listOpenClawRegisteredAgentDatabases(
   return cloneRegisteredAgentDatabases(entries, options);
 }
 
-/** Runtime discovery loads the registry through its existing read worker. */
 export async function listOpenClawRegisteredAgentDatabasesAsync(
   options: AgentDatabaseRegistryListOptions = {},
 ): Promise<OpenClawRegisteredAgentDatabase[]> {
@@ -517,18 +500,19 @@ type AgentDatabaseRegistryWitness = {
   acceptEntries: (entries: readonly OpenClawRegisteredAgentDatabase[]) => void;
 };
 
-// Only the lazy reader retains the discovery async context; publication guards outlive it.
 function createRegistrySnapshotReader(
   options: AgentDatabaseRegistryListOptions & { path: string; fresh?: true },
   scopedWitness: AgentDatabaseRegistryWitness | undefined,
-  prepareWitness: () => AgentDatabaseRegistryWitness,
+  prepareWitness: (
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ) => AgentDatabaseRegistryWitness,
   assertAdmissionCurrent: () => void,
 ): ReturnType<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>["read"] {
   const inCapturedScope = AsyncLocalStorage.snapshot();
-  return async (signal?: AbortSignal) => {
+  return async (signal, unchangedBy) => {
     for (;;) {
       signal?.throwIfAborted();
-      const witness = prepareWitness();
+      const witness = prepareWitness(unchangedBy);
       const { memo, assertCurrent, followRegistration } = witness;
       const assertReadCurrent = scopedWitness ? assertCurrent : assertAdmissionCurrent;
       assertReadCurrent();
@@ -542,7 +526,6 @@ function createRegistrySnapshotReader(
           ),
         );
         const result = reply?.result;
-        // Only a newer owner publication warrants another read; scoped witnesses keep their fence.
         if (!scopedWitness && memo.next) {
           continue;
         }
@@ -570,21 +553,19 @@ function createRegistrySnapshotReader(
   };
 }
 
-/** Scoped publication witnesses are immediate; native registry rows remain demand-driven. */
 export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
   inputOptions: AgentDatabaseRegistryListOptions & {
-    /** Destructive inspection reads current rows without retiring runtime witnesses. */
     fresh?: true;
   } = {},
-  unchangedBy?: (
-    mutation: AgentDatabaseRegistryMutation,
-    entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
-  ) => boolean,
+  unchangedBy?: AgentDatabaseRegistryMutationFilter,
 ): {
   assertAdmissionCurrent: () => void;
   assertCurrent: () => void;
   followRegistration: (change: AgentDatabaseRegistryChange) => void;
-  read(signal?: AbortSignal): Promise<{
+  read(
+    signal?: AbortSignal,
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ): Promise<{
     result: OpenClawAgentDatabaseRegistryReadResult;
     assertCurrent: () => void;
     followRegistration: (change: AgentDatabaseRegistryChange) => void;
@@ -600,17 +581,17 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
     };
     const assertAdmissionCurrent = captureOpenClawStateReadContext(options.path).admission
       .assertCurrent;
-    const captureWitness = () => {
+    const captureWitness = (filter = unchangedBy) => {
       const memo = activateRegisteredAgentDatabasesMemo(options);
       let cursor = memo;
       let invalidated = false;
       let referenceEntries = memo.entries;
       const followedRegistrations = new Set<symbol>();
       const unchanged = (mutation: AgentDatabaseRegistryMutation | undefined) => {
-        if (!mutation || !unchangedBy) {
+        if (!mutation || !filter) {
           return false;
         }
-        return unchangedBy(mutation, referenceEntries);
+        return filter(mutation, referenceEntries);
       };
       const assertCurrent = () => {
         assertAdmissionCurrent();
@@ -618,7 +599,7 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         if (invalidated) {
           throw new AgentDatabaseRegistryChangedError();
         }
-        const pending = unchangedBy
+        const pending = filter
           ? [...registry.pending.values()].filter(
               (registration) =>
                 registration.pathname === options.path &&
@@ -634,7 +615,7 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         while (cursor !== current) {
           const next = cursor.next;
           if (
-            !unchangedBy ||
+            !filter ||
             !next?.transition ||
             (next.transition.phase === "commit" && !unchanged(next.transition.mutation))
           ) {
@@ -672,8 +653,6 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
           (cursor.token !== change.previous && cursor.token !== change.current) ||
           next?.token !== change.current
         ) {
-          // Shared preparation replays its receipts to late joiners. Older receipts
-          // cannot advance a newer witness; a gap at the current receipt still refuses it.
           if (change.current !== registry.memo.token) {
             return;
           }
@@ -695,7 +674,6 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         },
       };
     };
-    // Scoped readers retain publication authority even when native discovery needs no registry rows.
     const scopedWitness = unchangedBy ? captureWitness() : undefined;
     let preparedWitness = scopedWitness;
     return {
@@ -710,9 +688,8 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
       read: createRegistrySnapshotReader(
         options,
         scopedWitness,
-        () => {
-          // Install before the first await, including a read that later rejects.
-          return (preparedWitness = scopedWitness ?? captureWitness());
+        (filter) => {
+          return (preparedWitness = scopedWitness ?? captureWitness(filter));
         },
         assertAdmissionCurrent,
       ),

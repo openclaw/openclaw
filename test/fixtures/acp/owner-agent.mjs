@@ -12,14 +12,24 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
 const loadSession = !process.argv.slice(3).includes("--no-session-load");
+const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
+const antigravity = process.argv.slice(3).includes("--antigravity");
+const backendError = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--backend-error="))
+  ?.slice("--backend-error=".length)
+  .split(":");
+let backendFailures = Number(backendError?.[0] ?? 0);
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -37,6 +47,18 @@ const configOptions = (state) => [
       { value: "brief", name: "Brief" },
     ],
   },
+  ...(modelControls && state.currentModelId === "selected"
+    ? [
+        {
+          id: "thinking_level",
+          category: "thought_level",
+          name: "Effort",
+          type: "select",
+          currentValue: state.effort,
+          options: ["low", "high"].map((value) => ({ value, name: value })),
+        },
+      ]
+    : []),
   ...(modelControls
     ? [
         {
@@ -84,19 +106,26 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      loadSession,
+      sessionCapabilities: { close: {} },
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
+      ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+      ...(antigravity ? { _meta: { antigravity: { tier: true } } } : {}),
+    },
     authMethods: [],
   }))
-  .onRequest(methods.agent.session.new, async ({ params: { mcpServers } }) => {
+  .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {
     const sessionId = randomUUID();
     const state = {
+      cwd,
       history: [],
       tone: "plain",
       mode: "normal",
       mcpServers,
       argv: process.argv.slice(3),
       ...(captureWorkerEnv ? { workerThreads: process.env.TOKIO_WORKER_THREADS ?? null } : {}),
-      ...(modelControls ? { currentModelId: "initial", modelChanges: [] } : {}),
+      ...(modelControls ? { currentModelId: "initial", modelChanges: [], effort: "high" } : {}),
     };
     sessions.set(sessionId, state);
     await save(sessionId);
@@ -108,6 +137,12 @@ agent()
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
     state.loadedMcpServers = mcpServers;
+    if (forgetConfigOnLoad) {
+      Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
+      if (modelControls) {
+        Object.assign(state, { currentModelId: "initial", effort: "high" });
+      }
+    }
     sessions.set(sessionId, state);
     return describe(state);
   })
@@ -115,7 +150,9 @@ agent()
     if (holdModeControl && modeId === "review") {
       await holdControl("mode-control", modeId);
     }
-    sessions.get(sessionId).mode = modeId;
+    const state = sessions.get(sessionId);
+    state.mode = modeId;
+    state.controlsAfterLoad?.push(`mode:${modeId}`);
     await save(sessionId);
     return {};
   })
@@ -123,12 +160,19 @@ agent()
     methods.agent.session.setConfigOption,
     async ({ params: { sessionId, configId, value } }) => {
       const state = sessions.get(sessionId);
+      state.controlsAfterLoad?.push(`${configId}:${value}`);
       if (modelControls && configId === "model") {
         if (value !== "initial" && value !== "selected") {
           throw new Error("unknown model");
         }
         state.currentModelId = value;
         state.modelChanges.push(value);
+      } else if (
+        configId === "thinking_level" &&
+        state.currentModelId === "selected" &&
+        (value === "low" || value === "high")
+      ) {
+        state.effort = value;
       } else if (configId === "tone") {
         state.tone = value;
       } else {
@@ -151,6 +195,19 @@ agent()
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
+    if (backendFailures > 0) {
+      backendFailures -= 1;
+      for (const text of [
+        "Checking.",
+        `\n⚠ ${backendError[1]} (code ${backendError[2]}): Requested entity was not found.\n`,
+      ]) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      }
+      return { stopReason: "end_turn" };
     }
     await client.notify(methods.client.session.update, {
       sessionId,
@@ -189,5 +246,9 @@ agent()
     await fs.rm(file(sessionId), { force: true });
     return {};
   })
-  .onNotification(methods.agent.session.cancel, () => {})
+  .onNotification(methods.agent.session.cancel, () => {
+    if (holdPromptReply) {
+      receipts?.sendReceipt(path.join(directory, "cancelled"), "received");
+    }
+  })
   .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));

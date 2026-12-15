@@ -1,14 +1,3 @@
-/**
- * Warm reconnect binding lookup through the production profile owner, with 65 synthetic users.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/connect-profile-binding-measure.ts
- *   [--source <saved user-profile-reads.ts>] [--iterations 3000] [--users 65] [--allocation]
- *
- * The saved owner loads at its original module URL. Alternate base/candidate timing runs;
- * sample allocations separately. Setup and warmup are excluded. Acceptance: identical
- * account/email bindings, fewer worker reads and lower CPU/allocation, with no material
- * latency regression. CPU reports main-thread and whole-process cost; sampled allocations
- * cover the main isolate only. This is owner proof, not connect-to-hello or Gateway load proof.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -1,5 +1,3 @@
-// Gateway call tests cover connection detail resolution, local/remote URL choice,
-// auth token assembly, device identity, and client command metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -394,8 +392,6 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.url).toBe(expected);
     expect(lastClientOptions?.token).toBe("fixture-local-token");
 
-    // The user's snapshot names the first endpoint; a later CLI invocation
-    // reloads configuration before applying its selected-session edit.
     setGatewayConfig({
       mode: "remote",
       remote: { url: "wss://replacement.example/ws", token: "fixture-replacement-token" },
@@ -918,6 +914,8 @@ describe("buildGatewayConnectionDetails", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).not.toContain("user:pass");
       expect((error as Error).message).not.toContain("secret-token");
+      expect((error as Error).message).toContain("Tailscale Serve for HTTPS remote access");
+      expect((error as Error).message).not.toContain("Funnel");
     }
   });
 });
@@ -1601,4 +1599,3 @@ describe("callGateway password resolution", () => {
     expect(lastClientOptions).toMatchObject({ token, password });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

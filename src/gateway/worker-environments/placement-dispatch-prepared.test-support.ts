@@ -45,6 +45,7 @@ export async function preparedHarness(
     lifecycleFailure?: boolean;
     project?: WorkerProjectSnapshot;
     preparation?: WorkerProjectPreparationIdentity;
+    intent?: WorkerProviderPreparedIntent;
     provider?: WorkerProvider;
     serviceOptions?: Parameters<typeof support.createService>[1];
     boundWorkspace?: Pick<
@@ -66,6 +67,8 @@ export async function preparedHarness(
       ? {
           requiresNodeEnrollment: true,
           resolveWorkspace: async () => ({ kind: "repository", repository: options.repository! }),
+          runReclaimBarrier: async ({ begin, reclaim }) =>
+            reclaim({ kind: "repository", repository: options.repository! }, await begin()),
         }
       : {}),
     isCurrentNodePlacement: (proof, requirement, mode) =>
@@ -114,7 +117,7 @@ export async function preparedHarness(
     ...(options.runSetupScript === undefined ? {} : { runSetupScript: options.runSetupScript }),
   };
   const profile = { settings, executionMode };
-  const intent: WorkerProviderPreparedIntent = {
+  const intent: WorkerProviderPreparedIntent = options.intent ?? {
     providerId: "fake",
     profileSnapshot: options.emptyWorkspace
       ? { ...profile, runtimePreparation: { ...preparation, source: "empty" } }
@@ -284,10 +287,14 @@ ${options.lifecycleFailure ? "echo fixture failure >&2; exit 1" : ""}
   onTestFinished(() => {
     nodeRegistry.unregister(node.connId);
   });
-  const resolveAvailability = vi.fn(async () => ({
-    available: true,
-    node: (await transport.listCurrentNodes())[0],
-  }));
+  const resolveAvailability = vi.fn(async () => {
+    const currentNode = (await transport.listCurrentNodes())[0];
+    return {
+      available: Boolean(currentNode),
+      node: currentNode,
+      ...(!currentNode ? { unavailableReason: "disconnected" as const } : {}),
+    };
+  });
   bindDeviceWorkerAvailability(harness.environments, resolveAvailability);
   const request = {
     ...REQUEST,
@@ -306,6 +313,7 @@ ${options.lifecycleFailure ? "echo fixture failure >&2; exit 1" : ""}
     ready,
     request,
     transport,
+    nodeRegistry,
     resolveAvailability,
     setHostingAvailable,
     revokeNode: () => {

@@ -7,7 +7,6 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 
 export function useChatSendBrowserFixture(): void {
   beforeEach(() => {
-    // Child hosts and storage retire before their browser globals.
     onTestFinished(() => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
@@ -43,11 +42,8 @@ function createDocumentLocks() {
   };
 }
 
-// The cached tab claim and its lock share the document's lifetime, even when a
-// test replaces storage. Reinstall the same manager for the same navigator.
 const documentLocks = new WeakMap<Navigator, ReturnType<typeof createDocumentLocks>>();
 
-/** Node send tests exercise IDB transactions and lock ownership; native FileReader lives in E2E. */
 export function installOutboxBrowserStorage(): void {
   const factory = new IDBFactory();
   vi.stubGlobal("indexedDB", factory);

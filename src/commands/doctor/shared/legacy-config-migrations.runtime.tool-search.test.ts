@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveToolSearchConfig } from "../../../agents/tool-search-config.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
 describe("Tool Search structured config migration", () => {
@@ -44,7 +45,10 @@ describe("Tool Search structured config migration", () => {
         },
       ]);
     }
-    const migrated = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const migrated = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(migrated.partiallyValid).toBeUndefined();
     expect(migrated.config?.tools?.toolSearch).toEqual(expected);
     expect(resolveToolSearchConfig(migrated.config ?? undefined).enabled).toBe(enabled);
@@ -60,6 +64,7 @@ describe("Tool Search structured config migration", () => {
     expect(
       migrateLegacyConfig(migrated.sourceConfig, {
         sourceConfigBeforeMigrations: migrated.sourceConfig,
+        pluginCompatibility: createPluginDoctorConfigContractsFixture(),
       }).changes,
     ).toEqual([]);
   });

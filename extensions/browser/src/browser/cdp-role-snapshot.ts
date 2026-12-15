@@ -199,7 +199,6 @@ async function readScopedAXNodes(
   send: CdpProtocolSend,
   backendNodeId: number,
 ): Promise<RawAXNode[]> {
-  // Chromium queryAXTree omits an ignored root, including its visible descendants.
   // SAFETY: queryAXTree returns native AXNodes in its protocol-defined nodes array.
   const queried = (await send("Accessibility.queryAXTree", { backendNodeId })) as {
     nodes: RawAXNode[];
@@ -264,8 +263,6 @@ async function buildCdpRoleSnapshot(params: {
   const nodes = Array.isArray(res.nodes) ? res.nodes : [];
   await redactSensitiveAXNodeValues(params.send, nodes);
   const { tree, roots } = buildRoleTree(nodes, params.rootBackendNodeId);
-  // Scoped captures preserve role-snapshot membership; page-wide cursor discovery
-  // would add controls outside the selected root or from another frame.
   const cursorElements =
     params.rootBackendNodeId !== undefined
       ? new Map<number, CursorInteractiveInfo>()
@@ -386,12 +383,27 @@ type CdpRoleSnapshotRequest = {
   options?: RoleSnapshotOptions;
   urls?: boolean;
   recurseIframes?: boolean;
+  assertFramesAllowed?: (urls: string[]) => Promise<void>;
   timeoutMs?: number;
   maxChars?: number;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 };
 
-/** Capture and format refs with their backend identities on the caller-owned CDP session. */
+type CdpFrameTreeNode = { frame?: { url?: unknown }; childFrames?: CdpFrameTreeNode[] };
+
+async function readChildFrameUrls(send: CdpProtocolSend): Promise<string[]> {
+  const { frameTree } = (await send("Page.getFrameTree")) as { frameTree?: CdpFrameTreeNode }; // SAFETY: Browser-owned CDP reply; url fields are type-checked below.
+  const urls: string[] = [];
+  const pending = [...(frameTree?.childFrames ?? [])];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (typeof node.frame?.url === "string") {
+      urls.push(node.frame.url);
+    }
+    pending.push(...(node.childFrames ?? []));
+  }
+  return urls;
+}
+
 export async function snapshotRoleViaCdpSession(
   opts: CdpRoleSnapshotRequest & {
     send: CdpProtocolSend;
@@ -399,6 +411,9 @@ export async function snapshotRoleViaCdpSession(
   },
 ): Promise<RoleSnapshotResult<CdpRoleRef>> {
   await prepareCdpPageSession(opts.send);
+  if (opts.assertFramesAllowed && (opts.recurseIframes ?? true)) {
+    await opts.assertFramesAllowed(await readChildFrameUrls(opts.send));
+  }
   const built = await buildCdpRoleSnapshot({
     send: opts.send,
     rootBackendNodeId: opts.rootBackendNodeId,

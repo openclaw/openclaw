@@ -162,7 +162,6 @@ describe("Slack action adapter", () => {
     async ({ atom, rendered, bytes, size }) => {
       const count = Math.floor((size - 2) / bytes);
       const padding = "x".repeat(size - 2 - count * bytes);
-      // Sentinels keep the repeated symbols out of Markdown block syntax.
       const message = `A${atom.repeat(count)}${padding}Z`;
       const expected = `A${rendered.repeat(count)}${padding}Z`;
       if (size > 4_000) {
@@ -176,7 +175,7 @@ describe("Slack action adapter", () => {
       await edit({ message });
 
       expect(invoke).toHaveBeenCalledOnce();
-      expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: expected });
+      expect(firstAction(invoke)).toMatchObject({ action: "editMessage", content: message });
       expect(firstInvokeCall(invoke)[2]).toMatchObject({ preparedEditText: expected });
     },
   );
@@ -205,9 +204,8 @@ describe("Slack action adapter", () => {
           },
         },
       );
-      expect(firstAction(invoke)).toMatchObject({
-        action: "editMessage",
-        content:
+      expect(firstInvokeCall(invoke)[2]).toMatchObject({
+        preparedEditText:
           tables === "off"
             ? paddedMarkdownTable
             : Array.from({ length: 20 }, () => "*x*\n• Value: 2").join("\n\n"),

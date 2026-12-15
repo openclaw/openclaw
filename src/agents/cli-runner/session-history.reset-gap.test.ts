@@ -9,6 +9,7 @@ import {
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { withContextHandoff } from "../harness/context-handoff.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
 import { cliBackendLog } from "./log.js";
@@ -52,6 +53,44 @@ describe("Claude session gaps after a reset", () => {
     timestamp,
   });
 
+  it.each([true, false])(
+    "keeps a switch view on a later fresh Claude session only when it was recorded (%s)",
+    async (recorded) => {
+      const { target, params, manager } = await createSession();
+      await manager.appendMessageAsync(makeUserMessage("ORIGINAL_GOAL", 1));
+      await manager.appendMessageAsync(assistant("mock", 2));
+      await manager.appendMessageAsync(makeUserMessage("界".repeat(30_000), 3));
+      await manager.appendMessageAsync(assistant("mock", 4));
+      await manager.appendMessageAsync(makeUserMessage("LATEST_REQUEST", 5));
+      await manager.appendMessageAsync(assistant("mock", 6));
+      const load = () =>
+        loadCliSessionPromptContext({
+          ...params,
+          sessionKey: target.sessionKey,
+          provider: "claude-cli",
+          switchRoute: "claude-cli/test-model",
+          contextTokens: 200_000,
+          allowRawTranscriptReseed: true,
+          rawTranscriptReseedReason: "missing-transcript",
+        });
+      const switched = await load();
+      expect(switched.contextHandoff).toMatchObject({ previousModel: "mock/test-model" });
+      expect(JSON.stringify(switched.reseedMessages)).toContain("[OpenClaw context handoff]");
+      expect(JSON.stringify(switched.reseedMessages)).not.toContain("界");
+      // The switched turn's reply records the view only when it was served one.
+      await manager.appendMessageAsync(makeUserMessage("OWN_TURN", 7));
+      const reply = assistant("claude-cli", 8);
+      await manager.appendMessageAsync(
+        recorded ? withContextHandoff(reply, switched.contextHandoff!) : reply,
+      );
+      await manager.appendMessageAsync(makeUserMessage("NEXT_TURN", 9));
+      await manager.appendMessageAsync(assistant("claude-cli", 10));
+      const later = JSON.stringify((await load()).reseedMessages);
+      expect(later.includes("[OpenClaw context handoff]")).toBe(recorded);
+      expect(later.includes("界")).toBe(!recorded);
+    },
+  );
+
   it.each([
     ["new", false],
     ["new", true],
@@ -83,17 +122,14 @@ describe("Claude session gaps after a reset", () => {
             tools: [{ name: "sessions_history" }],
           })
         ).sessionGapContext;
-      // The first turn after the reset has no earlier messages in this chat.
       await expect(load()).resolves.toBeUndefined();
       await manager.appendMessageAsync(makeUserMessage("POST-RESET", 5000));
       await manager.appendMessageAsync(assistant("mock", 6000));
-      // Persisted row timestamps are wall-clock, so the window is asserted by count and models.
       const after =
         /^\[OpenClaw: 2 (earlier messages in this chat|messages occurred outside this Claude session) from \S+ to \S+, using "mock\/test-model"\. /;
       expect(await load()).toMatch(after);
       expect(await load()).toContain("earlier messages in this chat");
       if (!memory) {
-        // A durable native session resumed across the reset counts the same closed window.
         expect(await load("native-session")).toMatch(after);
         expect(await load("native-session")).toContain("outside this Claude session");
       }

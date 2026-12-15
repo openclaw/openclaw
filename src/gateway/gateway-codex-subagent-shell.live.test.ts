@@ -43,8 +43,6 @@ describeLive("gateway live (Codex hidden subagent native shell)", () => {
       instance.state.applyEnv();
       const workspace = instance.state.workspaceDir;
       await createCodexHarnessWorkspace(workspace);
-      // Mirror a dedicated OpenClaw Enterprise Gateway: the Gateway-local
-      // replacements for Codex native tools are excluded.
       const cfg: OpenClawConfig = {
         gateway: {
           mode: "local",
@@ -74,6 +72,7 @@ describeLive("gateway live (Codex hidden subagent native shell)", () => {
             model: { primary: MODEL_KEY },
             models: { [MODEL_KEY]: { agentRuntime: { id: "codex" } } },
             sandbox: { mode: "off" },
+            subagents: { maxSpawnDepth: 1 },
           },
           entries: {
             dev: {
@@ -105,7 +104,6 @@ describeLive("gateway live (Codex hidden subagent native shell)", () => {
       });
       await assertGatewayAgentsAdmitted(client, ["dev"]);
       const sessionKey = "agent:dev:live-codex-subagent-shell";
-      // Create the parent session with one ordinary turn before spawning.
       await client.request(
         "agent",
         {

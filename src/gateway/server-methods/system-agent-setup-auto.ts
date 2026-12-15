@@ -53,7 +53,6 @@ function present(candidate: SetupInferenceCandidate) {
   };
 }
 
-/** Accepted setup belongs to the Gateway; disconnecting a joining caller does not cancel it. */
 export function runGatewayAutomaticSetup(
   context: GatewayRequestContext,
 ): Promise<SystemAgentSetupAutoResult> {
@@ -200,14 +199,11 @@ async function autoSetup(): Promise<SystemAgentSetupAutoResult> {
       (activation.status === "unavailable" ||
         activation.error.includes("Cannot inspect Codex processes."))
     ) {
-      // Terminal runs carry inspection failures as text. Model rejections still
-      // follow the ordinary candidate ladder; runtime inspection must stay visible.
       codexFailed = true;
     }
     attempts.push({ kind: candidate.kind, label: candidate.label, error: activation.error });
     return false;
   };
-  // Reserve the fourth attempt for Codex after managed installation and re-detection.
   for (const candidate of ranked.slice(0, 3)) {
     if (await activate(candidate)) {
       return result("activated", candidate);

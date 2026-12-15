@@ -1,4 +1,5 @@
 import type {
+  BackupStatusResult,
   ChannelsStatusResult,
   EnvironmentsListResult,
   UserProfile,
@@ -116,10 +117,9 @@ export function createControlUiDefaultResponses(scenario: {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
   return {
-    // Unbound catalog fixtures retain native identity; bound/error scenarios
-    // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
     "openclaw.setup.options": {
@@ -143,6 +143,7 @@ export function createControlUiDefaultResponses(scenario: {
         costDaily: [],
       },
     } satisfies SessionsUsageResult,
+    "environments.session.status": { attachment: null },
     "environments.list": {
       environments: [],
       profiles: [],
@@ -151,6 +152,7 @@ export function createControlUiDefaultResponses(scenario: {
       current: true,
       worktree: true,
     } satisfies ProjectsCheckoutOptionsResult,
+    "backup.status": { targets: [], schedules: [], locations: [] } satisfies BackupStatusResult,
     "doctor.memory.status": {
       agentId: "main",
       provider: "none",

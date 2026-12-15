@@ -1,4 +1,3 @@
-// Gateway Protocol schemas for durable user profiles and email aliases.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import {
@@ -68,11 +67,8 @@ export const UserProfileSchema = closedObject({
   createdAt: Type.Integer({ minimum: 0 }),
   updatedAt: Type.Integer({ minimum: 0 }),
   emails: Type.Array(NonEmptyString),
-  // Display primary only; null does not disable profile-wide consent or host-selected credit.
   githubIdentity: Type.Union([UserProfileGitHubIdentitySchema, Type.Null()]),
-  // users.self only: verified GitHub credit for the configured host, independent of supplied pairs/consent.
   gitCoauthorAvailable: Type.Optional(Type.Boolean()),
-  // users.self only: public-GitHub credit details; never an Enterprise commit address.
   gitCoauthorIdentity: Type.Optional(
     closedObject({
       name: Type.String({ minLength: 1, maxLength: 256 }),
@@ -82,9 +78,11 @@ export const UserProfileSchema = closedObject({
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
   effectiveRole: Type.Optional(UserProfileRoleSchema),
+  isGuest: Type.Optional(Type.Boolean()),
   roleSource: Type.Optional(
     Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
   ),
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
 export const UsersListParamsSchema = closedObject({
@@ -108,7 +106,6 @@ export const UsersListResultSchema = closedObject({
   ),
 });
 
-// The profile and relative path are derived from the authenticated connection.
 export const UsersPersonalFileGetParamsSchema = closedObject({ agentId: NonEmptyString });
 export const UsersPersonalFileSetParamsSchema = closedObject({
   agentId: NonEmptyString,
@@ -329,7 +326,6 @@ export const UsersPrefsGetResultSchema = Type.Union([
 ]);
 export const UsersPrefsSetParamsSchema = closedObject({
   entries: UserPreferenceSetEntriesSchema,
-  // JSON null expects an absent key, matching the null-as-removal write contract.
   expectedEntries: Type.Optional(UserPreferenceSetEntriesSchema),
 });
 export const UsersPrefsSetResultSchema = Type.Union([
@@ -468,13 +464,11 @@ export type UsersGitHubStatusResult = Static<typeof UsersGitHubStatusResultSchem
 export type UsersGitHubAuthorizeStartResult = Static<typeof UsersGitHubAuthorizeStartResultSchema>;
 export type UsersGitHubAuthorizePollResult = Static<typeof UsersGitHubAuthorizePollResultSchema>;
 
-// Self-service proof never accepts a target profile or a claimed provider user ID.
 const ChannelIdentityTarget = {
   channelId: Type.String({ minLength: 1, maxLength: 64 }),
   accountId: Type.String({ minLength: 1, maxLength: 128 }),
 };
 export const UsersChannelIdentityParamsSchema = Type.Union([
-  // Without a channel, status covers every configured channel.
   closedObject({
     action: Type.Literal("status"),
     channelId: Type.Optional(ChannelIdentityTarget.channelId),
@@ -497,7 +491,6 @@ export const UsersChannelIdentityParamsSchema = Type.Union([
     requestId: NonEmptyString,
   }),
   closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
-  // A short-lived code the member sends to the bot in a direct message.
   closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
 ]);
 export const UsersChannelIdentityResultSchema = closedObject({
@@ -516,7 +509,6 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
-        /** Linked senders notifications cannot reach, with the reason shown to the person. */
         unreachable: Type.Optional(
           Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
         ),

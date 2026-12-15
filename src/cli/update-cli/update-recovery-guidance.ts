@@ -17,10 +17,6 @@ import {
 } from "../../shared/update-outcome.js";
 import { formatCliCommand } from "../command-format.js";
 
-/**
- * A data-at-risk mark is recorded when a step fails, usually before anything checked the
- * state. Say what was observed and name repair, which verifies the mark before it acts.
- */
 function describeUnverifiedDataAtRisk(params: {
   result: UpdateRunResult;
   dataAtRisk: string;
@@ -60,7 +56,6 @@ export function resolveUpdateResultNextAction(params: {
   verifiedServingVersion?: string;
   verificationFailure?: string;
   env: NodeJS.ProcessEnv;
-  /** Prepared before ledger writes so formatting performs no filesystem discovery. */
   environment?: { container: boolean; stateDir: string };
 }): string | undefined {
   const { result, env } = params;
@@ -179,7 +174,6 @@ export function resolveUpdateResultNextAction(params: {
         ? failedStep?.stderrTail
         : undefined;
     const foreignDestination = result.reason === UPDATE_FOREIGN_DESTINATION_REASON;
-    // The typed pre-admission refusal identifies npm even before result.mode is available.
     const containerPackageFailure =
       (foreignDestination ||
         ((result.mode === "npm" || result.mode === "pnpm" || result.mode === "bun") &&
@@ -192,8 +186,6 @@ export function resolveUpdateResultNextAction(params: {
               ) &&
               /\beacces\b/i.test(failedStep.stderrTail ?? ""))))) &&
       (params.environment?.container ?? isContainerEnvironment());
-    // Record deployment-specific advice here so CLI output and later reports agree.
-    // Keep the recovery constraints: an image change must not roll back migrated state.
     const deployment = containerPackageFailure
       ? `Detected ${foreignDestination ? "a foreign npm destination" : "package update permission failure"} inside a container. Pull or build an OpenClaw image with the target version, then recreate or redeploy the container with the same state/config mounts. In-container package changes are not durable.`
       : "";
@@ -207,7 +199,6 @@ export function resolveUpdateResultNextAction(params: {
       servingVersion && !hostLinkFailure
         ? `Fix ${truncateUtf16Safe(result.reason ?? "the update failure", 240)} then run \`${formatCliCommand("openclaw update", env)}\` again.`
         : undefined,
-      // Repair owns a recorded risk: it verifies the mark before it changes anything.
       !servingVersion && !dataAtRisk && (reason || !detail) ? triageGuidance : undefined,
     ]
       .filter(Boolean)
@@ -218,6 +209,9 @@ export function resolveUpdateResultNextAction(params: {
     return `This OpenClaw install isn't a git checkout, and the package manager couldn't be detected. Update via your package manager, then run \`${command("openclaw doctor")}\` and \`${command("openclaw gateway restart")}\`. Examples: \`npm i -g openclaw@latest\` or \`pnpm add -g openclaw@latest\`.`;
   }
   if (result.status === "ok") {
+    if (result.reason === "manual-gateway-start") {
+      return `To start the Gateway, run \`${command("openclaw gateway start")}\`.`;
+    }
     if (result.recovery?.serviceRestartSafe === true && result.recovery.service === "healthy") {
       return `Gateway recovery is healthy. Retained update warnings and backups need repair; run \`${command("openclaw update repair")}\`.`;
     }

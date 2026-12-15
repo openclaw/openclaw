@@ -34,8 +34,6 @@ function createFixture(root: string, baseline = false) {
   }
   const head = f.prepGit("rev-parse", "HEAD");
   const tree = f.prepGit("rev-parse", "HEAD^{tree}");
-  // Only this completed prep.env retains the GraphQL alias. There is no
-  // push/sync result from which a successor could reconstruct its authority.
   const hosted = f.prepGit("commit-tree", "-S", tree, "-p", f.incoming, "-m", "Hosted alias");
   f.git(f.repo, "update-ref", "refs/heads/topic", hosted);
   f.preparePublication();
@@ -69,8 +67,6 @@ complete_prepare_push "$2" "$3" "$4" "$4" "$2"
   f.git(f.repo, "add", "workflow-version");
   f.git(f.repo, "commit", "-qm", "fix: workflow successor fixture");
   const current = f.git(f.repo, "rev-parse", "HEAD");
-  // Authenticate the official source spelling while keeping every transport
-  // inside the fixture's real local Git repository.
   f.git(
     f.repo,
     "config",
@@ -136,8 +132,6 @@ function advanceSuccessorMain(
   }).stdout.trim();
   const handoff = join(f.root, "handoff-reached");
   const fetched = join(f.root, "qualification-fetched");
-  // Change external Git state before selection, at the descriptor reader or private fetch;
-  // selection, supervision, fetching and locked admission remain native.
   if (phase === "initial") {
     for (const ref of ["refs/remotes/origin/main", "refs/heads/main"]) {
       const result = spawnSync(realGit, ["-C", f.repo, "update-ref", ref, advanced, f.current], {
@@ -256,7 +250,6 @@ describePosix("workflow successor selection handoff", () => {
     ),
   )("refuses $fault during $phase without retiring qualification", ({ phase, fault }) => {
     const f = fixture();
-    // An eager component outside pr-lib catches incomplete closure comparisons.
     const component = "scripts/lib/record-shared.mjs";
     const inventory = "scripts/pr-lib/wrapper-components.txt";
     if (fault === "content") {
@@ -582,8 +575,6 @@ describePosix("incoming READY workflow succession", () => {
     for (const name of Object.keys(f.files)) {
       expect(reachable, name).toContain(f.prepGit("hash-object", "--no-filters", f.local(name)));
     }
-    // A newer canonical inventory prevents matching-code substitution: the
-    // next ordinary operation must extract the still-bound selected workflow.
     writeFileSync(
       f.cache,
       readFileSync(f.cache, "utf8") + "\n// Later canonical workflow fixture.\n",
@@ -694,8 +685,26 @@ exec '${process.execPath}' "$@"
 });
 
 describePosix("ordinary READY workflow succession", () => {
-  it("upgrades the published READY workflow through the real entrypoint without changing source", () => {
+  it("upgrades the READY workflow across an owner profile-name change without rewriting evidence", () => {
     const f = readyFixture();
+    mkdirSync(join(f.repo, ".local"), { recursive: true });
+    writeFileSync(
+      join(f.repo, ".local", "live.json"),
+      JSON.stringify({
+        head: {
+          ref: "topic",
+          sha: f.head,
+          repo: {
+            id: 1,
+            node_id: "R_fixture",
+            full_name: "fixture/repo",
+            name: "repo",
+            html_url: "https://github.com/fixture/repo",
+            owner: { login: "fixture", name: "Profile Name" },
+          },
+        },
+      }),
+    );
     const result = f.run("prepare-workflow-successor", f.args);
     expectExit(result, 0);
     f.expectSnapshot(f.files);
@@ -937,7 +946,6 @@ describePosix("ordinary READY workflow succession", () => {
       expect(existsSync(f.local("gates.env"))).toBe(phase === "archive");
       if (phase === "after CAS") {
         expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`)).version).toBe(3);
-        // A lost return does not authorize replay or restore the archived gate.
         expect(f.run("prepare-workflow-successor", f.args).status).not.toBe(0);
         f.expectAbsent("gates.env");
       }
@@ -982,7 +990,6 @@ describePosix("correction-only workflow succession", () => {
       expect(readFileSync(f.local(`${archive}/prep.env`)).equals(f.readLocal("prep.env"))).toBe(
         true,
       );
-      // These are the normal command owners, not a substitute gate checker.
       for (const command of ["prepare-push", "prepare-sync-head", "merge-verify"]) {
         const denied = f.run(command);
         expect(denied.status, denied.stdout + denied.stderr).not.toBe(0);
@@ -1417,7 +1424,6 @@ describePosix("pending-proof correction publication", () => {
       expect(receipt).toContain("PUSH_PENDING_FINDINGS=I1\n");
       expectExit(f.run("prepare-publish-for-proof"), 0);
       expect(f.readLocal("prepare-push-result.env").toString()).toBe(receipt);
-      // A forged gate stamp cannot turn a proof-only review into landing authority.
       expectExit(
         spawnSync(
           process.platform === "darwin" ? "/bin/bash" : "bash",
@@ -1484,7 +1490,6 @@ describePosix("pending-proof correction publication", () => {
       f.writeReview();
       const review = f.readLocal("correction-review.json");
       const retainedReceipt = f.readLocal("prepare-push-result.env");
-      // Invalid new authority must not consume or rewrite the prior receipt.
       if (change === "revised evidence") {
         f.review.correction.proofPublication.pendingFindings = [];
         f.writeReview();
@@ -1712,6 +1717,7 @@ process.exit(result.status??1);
         "Unsigned correction",
       );
       f.review.pr.headSha = f.prepGit("rev-parse", "HEAD");
+      f.review.simplification.head = f.review.pr.headSha;
       f.review.correction.proofPublication.headSha = f.review.pr.headSha;
       f.writeReview();
     }
@@ -1763,8 +1769,6 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
       const observed = f.git(f.repo, "rev-parse", "topic");
       expect(observed).toBe(fault === "permission" ? f.incoming : f.head);
       if (fault === "lost response") {
-        // Reconcile the independently observed exact OID; the failed invocation
-        // never retries, and this explicit continuation must perform no write.
         expectExit(f.run("prepare-publish-for-proof", [], { OPENCLAW_PR_GIT: proxy }), 0);
         expect(readFileSync(join(f.root, "push-attempts"), "utf8")).toBe("push\n");
         expect(f.readLocal("prepare-push-result.env").toString()).toContain("PUSH_PURPOSE=proof\n");
@@ -1878,6 +1882,7 @@ process.exit(result.status??1);
       const head = f.prepGit("rev-parse", "HEAD");
       f.prepGit("verify-commit", head);
       f.review.pr.headSha = head;
+      f.review.simplification.head = head;
       f.review.correction.proofPublication.headSha = head;
       f.writeReview();
       f.git(f.repo, "update-ref", "refs/heads/topic", head);
@@ -1918,8 +1923,6 @@ process.exit(result.status??1);
         "correction-review.json",
         "correction-incoming-review.json",
       ]);
-      // The existing real-Git transaction fault owner applies to the same exact
-      // binding/head tuple; proof admission does not get a second CAS path.
       const result = f.run(
         "prepare-workflow-successor",
         [...f.args(), "--for-proof"],
@@ -1928,8 +1931,6 @@ process.exit(result.status??1);
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();
       expectExit(result, 1);
-      // The injected fault must complete through the native drain owner; an
-      // unrelated nonzero exit cannot prove the intended interruption boundary.
       expect(result.stderr).toContain(
         "its process group and every notification-pipe holder exited.",
       );

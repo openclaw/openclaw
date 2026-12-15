@@ -452,7 +452,6 @@ describe("plugin session store maintenance", () => {
         });
       };
       await seed(expiredKey, "expired");
-      // A live target exposes an incorrect fallback to the process environment.
       const execution = captureOpenClawAgentDatabaseExecution(scope);
       try {
         await seed(retainedKey, "retained");

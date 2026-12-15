@@ -5,17 +5,13 @@ description: Run, watch, debug, extend, or explain OpenClaw qa-lab and qa-channe
 
 # OpenClaw QA Testing
 
-Use this skill for `qa-lab` / `qa-channel` work. Repo-local QA only.
+Repo-local QA only.
 
-## Read first
+## Select the task
 
-- `docs/concepts/qa-e2e-automation.md`
-- `docs/help/testing.md`
-- `docs/channels/qa-channel.md`
-- `qa/README.md`
-- `qa/scenarios/index.yaml`
-- `extensions/qa-lab/src/suite.ts`
-- `extensions/qa-lab/src/character-eval.ts`
+- To explain a scenario, read its YAML and `qa/README.md`. For suite design, see `docs/concepts/qa-e2e-automation.md`; for QA Channel behavior, see `docs/channels/qa-channel.md`.
+- To watch or report on an existing run, use its current outputs and watch URL. A status request does not start a run or authorize repairs.
+- To run, debug, or extend a lane, use the workflow below and the references for that lane.
 
 ## Model policy
 
@@ -45,7 +41,7 @@ pnpm openclaw qa suite \
    - summary: `.artifacts/qa-e2e/run-all-live-frontier-<tag>/qa-suite-summary.json`
    - report: `.artifacts/qa-e2e/run-all-live-frontier-<tag>/qa-suite-report.md`
 5. If the user wants to watch the live UI, find the current `openclaw-qa` listen port and report `http://127.0.0.1:<port>`.
-6. If a scenario fails, fix the product or harness root cause, then rerun the full lane.
+6. Report failures against the requested scope. For an authorized repair, fix the cause and rerun the affected scenario; run the full lane when full-lane proof is requested or affected.
 
 ## OTEL smoke
 
@@ -78,8 +74,6 @@ and credential material out of the repository and proof artifacts.
 
 For style, persona, or vibe comparisons, read [character evals](references/character-evals.md)
 in full before choosing models, building the QA lane, or writing scenarios.
-The reference owns candidate/judge defaults, source-build requirements, scenario
-format, and persona setup.
 
 ## Codex CLI model lane
 
@@ -99,12 +93,7 @@ the reference also covers live versus mock environment handling and auth triage.
 
 ## What “done” looks like
 
-- Full suite green for the requested lane.
-- User gets:
-  - watch URL if applicable
-  - pass/fail counts
-  - artifact paths
-  - concise note on what was fixed
+Report requested scope, pass/fail counts, artifact paths, watch URL if applicable and any fixes. Claim full-lane success only when the entire lane ran and passed.
 
 ## Common failure patterns
 

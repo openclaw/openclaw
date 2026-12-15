@@ -37,7 +37,6 @@ function hasUnstreamedContent(payload: ReplyPayload): boolean {
   return Boolean(payload.presentation || payload.mediaUrl || payload.mediaUrls?.length);
 }
 
-/** Bridge reply callbacks to the SDK stream; shared conversations use block delivery. */
 export function createTeamsReplyStreamController(params: {
   allowProviderPreview: boolean;
   conversationType?: string;
@@ -46,7 +45,6 @@ export function createTeamsReplyStreamController(params: {
   log?: MSTeamsMonitorLogger;
   msteamsConfig?: MSTeamsConfig;
   tableMode?: MarkdownTableMode;
-  /** Stable label rotation across reconnects, typically `${accountId}:${convId}`. */
   progressSeed?: string;
 }) {
   const isPersonal = normalizeOptionalLowercaseString(params.conversationType) === "personal";
@@ -62,8 +60,6 @@ export function createTeamsReplyStreamController(params: {
   let nativeDeliveryClaimed = false;
   let streamFinalizationPending = false;
   let pendingFinalPayload: ReplyPayload | undefined;
-  // The SDK appends deltas to cumulative pipeline text. Retain the text, not just
-  // its length, because later snapshots can normalize trailing whitespace.
   let emittedText = "";
   let acknowledgedText = "";
   let acknowledgedLogicalText = "";
@@ -76,8 +72,6 @@ export function createTeamsReplyStreamController(params: {
   const streamEvents = (stream as { events?: TeamsStreamChunkEvents } | undefined)?.events;
   let streamChunkSubscription: number | undefined;
 
-  // The SDK emits `chunk` only after Teams acknowledges a cumulative typing
-  // activity. Never infer delivered text from emit(), queued bytes, or errors.
   if (typeof streamEvents?.on === "function" && typeof streamEvents.off === "function") {
     streamChunkSubscription = streamEvents.on("chunk", (activity) => {
       const replacementAcknowledgementPending =
@@ -110,8 +104,6 @@ export function createTeamsReplyStreamController(params: {
     });
   }
 
-  // SDK emit/update check this same flag synchronously; no cancellation can
-  // arrive between this check and those calls without yielding.
   const wasCanceled = () => Boolean(stream?.canceled);
 
   const releaseStreamChunkSubscription = (): void => {
@@ -210,10 +202,8 @@ export function createTeamsReplyStreamController(params: {
     };
   };
 
-  // Teams cannot delete an empty interim card; final delivery settles it.
   const progressDraft = createChannelProgressDraftCompositor({
     preparedItems: true,
-    // Informative Teams activities are already plain text, unlike Markdown draft transports.
     formatPlainText: (text) => text,
     entry: params.msteamsConfig,
     mode: streamMode,
@@ -230,25 +220,16 @@ export function createTeamsReplyStreamController(params: {
 
   return {
     onPartialReply(payload: { text?: string }): void {
-      // Partial-token streaming only fires in "partial" mode. Progress-mode
-      // final payloads arrive at preparePayload instead.
       if (!stream || !payload.text || wasCanceled() || streamMode !== "partial") {
         return;
       }
       if (replacementSettlementPending && replacementFinalPending) {
-        // Keep the newest partial as the replacement candidate until the
-        // authoritative final payload arrives. Never append it into the SDK
-        // accumulator that clearText() reset.
         pendingFinalPayload = { text: payload.text };
         return;
       }
-      // Closing the first segment does not grant another native delivery claim.
       if (streamFinalizationPending || nativeDeliveryClaimed) {
         return;
       }
-      // Convert cumulative-text from the pipeline into deltas for the SDK's
-      // appending sink. Without this, "Here's a" → "Here's a sonnet" → ...
-      // gets emitted as full repeats and the SDK concatenates the lot.
       const fullText = payload.text;
       let prefixLength = 0;
       while (
@@ -260,18 +241,11 @@ export function createTeamsReplyStreamController(params: {
       }
       const previousRemainder = emittedText.slice(prefixLength);
       const delta = fullText.slice(prefixLength);
-      // Duplicate or prefix-only out-of-order snapshots produce no delta.
       if (!delta) {
         return;
       }
-      // Non-whitespace rewrites are not safe to append into Teams. Clear the
-      // SDK's local accumulator, then replace the same streamed activity with
-      // the authoritative final so a late provider Stop is still observed.
       if (previousRemainder.trim()) {
         stream.clearText();
-        // The SDK can replace the same streamed activity after clearText().
-        // Defer the authoritative final to preparePayload so this provider
-        // round-trip also discovers a Stop before any fallback can escape.
         replacementFinalPending = true;
         replacementSettlementPending = true;
         pendingFinalPayload = { text: fullText };
@@ -296,10 +270,6 @@ export function createTeamsReplyStreamController(params: {
       if (!stream) {
         return payload;
       }
-      // User pressed Stop (or Teams ended the stream) — the streamed prefix
-      // is already visible to the user. Dropping the payload here prevents a
-      // second block message from re-delivering the rest, which would override
-      // the explicit cancel intent.
       if (wasCanceled()) {
         return undefined;
       }
@@ -308,9 +278,6 @@ export function createTeamsReplyStreamController(params: {
       }
       if (replacementSettlementPending) {
         if (!replacementFinalPending || !payload.text) {
-          // The native stream activity was created before final payloads and
-          // remains the provider-visible root. Preserve deferred block order
-          // after that root; sending early would leak content after Stop.
           deferredReplacementEntries.push({ kind: "payload", payload });
           return undefined;
         }
@@ -319,15 +286,9 @@ export function createTeamsReplyStreamController(params: {
         pendingFinalPayload = fallbackPayloadForSuppressedFinal(payload);
         queueFinalReplacement(stream, payload.text);
         tokensEmitted = false;
-        // Replacement delivery owns all later payloads until close() proves
-        // that Teams accepted the replacement or did not receive a Stop.
         return undefined;
       }
-      // A native stream owns one final segment. Later progress payloads use
-      // block delivery, just like later partial-mode segments after tools.
       if (streamMode === "progress" && payload.text && !nativeDispatchStarted) {
-        // Teams requires close() to extend the accepted text. Render before the
-        // first emission and retain the logical text for acknowledgement accounting.
         queueFinalReplacement(stream, payload.text);
         nativeDispatchStarted = true;
         tokensEmitted = true;
@@ -340,7 +301,6 @@ export function createTeamsReplyStreamController(params: {
         if (!hasMedia) {
           return undefined;
         }
-        // Cards must wait for close() to observe Stop; media keeps its existing delivery path.
         const {
           presentation: _presentation,
           presentationTextMode: _mode,
@@ -360,7 +320,6 @@ export function createTeamsReplyStreamController(params: {
     },
 
     async finalize(): Promise<MSTeamsNativeDeliveryFinalization> {
-      // The SDK reopens closed streams on update; retire progress before close.
       progressDraft.markFinalReplyStarted();
       if (!stream || !nativeDispatchStarted) {
         releaseStreamChunkSubscription();
@@ -371,9 +330,6 @@ export function createTeamsReplyStreamController(params: {
         if (wasCanceled() || !streamFinalizationPending) {
           return acknowledgedNativeDelivery();
         }
-        // A media-only replacement payload may arrive before its text payload.
-        // If no authoritative text followed, re-emit the latest divergent
-        // partial so close() still performs the Stop-discovering round-trip.
         if (replacementSettlementPending && replacementFinalPending && pendingFinalPayload?.text) {
           replacementFinalPending = false;
           deferredReplacementEntries.push({
@@ -390,13 +346,8 @@ export function createTeamsReplyStreamController(params: {
         const finalActivity = queuedFinalActivity ?? finalStreamActivity(logicalText);
         const content = finalActivity.text;
         logicalContent ??= content !== logicalText ? logicalText : undefined;
-        // The replacement path already queued text and final metadata as one
-        // activity. Other paths add metadata here so the SDK can merge it into
-        // the closing activity without duplicating the replacement chunk.
         if (!queuedFinalActivity) {
           if (content !== undefined && content !== emittedText) {
-            // The SDK appends text. Replace its buffer once the complete Markdown
-            // is known; retain logical text separately for acknowledged fallback.
             stream.clearText();
             replacementTextAwaitingAcknowledgement = { text: content, logicalText: logicalText! };
             stream.emit(finalActivity);
@@ -422,18 +373,12 @@ export function createTeamsReplyStreamController(params: {
           ...(postNativePayloads.length > 0 ? { postNativePayloads } : {}),
         };
       } catch (err) {
-        // Match SDK Stop failures by name: tsgo cannot resolve its error re-export
-        // chain, and the SDK retry helper uses the same check.
         if (err instanceof Error && err.name === "StreamCancelledError") {
           return acknowledgedNativeDelivery();
         }
-        // Non-cancel failure during the closing emit/close. Preserve only a
-        // prefix acknowledged by Teams; queued bytes alone do not prove visibility.
-        // Preserve the receipt and recover the unacknowledged suffix.
         params.log?.warn?.(`msteams stream finalize failed: ${coerceErrorMessage(err)}`);
         return finalizeWithoutReceipt(logicalContent);
       } finally {
-        // This segment's acknowledged-prefix fallback has been consumed.
         pendingFinalPayload = undefined;
         streamFinalizationPending = false;
         queuedFinalActivity = undefined;

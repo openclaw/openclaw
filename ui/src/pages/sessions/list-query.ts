@@ -12,6 +12,8 @@ export function buildSessionsListQuery(
     includeUnknown: boolean;
     statusFilter: SessionArchivedFilter;
     searchQuery?: string;
+    groupFilter?: string | null;
+    ownerFilter?: string | null;
   },
   linkedSessionKey?: string | null,
   search = filters.searchQuery,
@@ -27,7 +29,6 @@ export function buildSessionsListQuery(
     source: "sessions-page",
     excludeDock: !deepLinkSessionKey,
     rowMode: "compact",
-    // Invalid form input uses the page default, not the shared roster's page size.
     limit: deepLinkSessionKey
       ? SESSIONS_PAGE_DEFAULT_LIMIT
       : (parseStrictPositiveInteger(filters.limit) ?? SESSIONS_PAGE_DEFAULT_LIMIT),
@@ -35,10 +36,11 @@ export function buildSessionsListQuery(
     ...(querySearch ? { search: querySearch } : {}),
     includeGlobal: deepLinkSessionKey ? true : filters.includeGlobal,
     includeUnknown: deepLinkSessionKey ? true : filters.includeUnknown,
-    // Titles are already materialized for the selected rows; keep previews out of the roster.
     includeDerivedTitles: true,
     includeLastMessage: false,
     archivedFilter: filters.statusFilter,
     ...(scopeAgentId ? { agentId: scopeAgentId } : {}),
+    ...(!deepLinkSessionKey && filters.groupFilter ? { group: filters.groupFilter } : {}),
+    ...(!deepLinkSessionKey && filters.ownerFilter ? { ownerId: filters.ownerFilter } : {}),
   };
 }

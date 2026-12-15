@@ -1,4 +1,3 @@
-// Qa Lab tests cover Windows system tool path resolution.
 import { describe, expect, it, vi } from "vitest";
 import { resolveQaWindowsPowerShellExePath, runQaWindowsTaskkill } from "./windows-system-tools.js";
 

@@ -27,9 +27,6 @@ describe("Darwin tooling event scope", () => {
     [["scripts/lib/ci-native-generated-scope.mjs"], false],
     [["test/scripts/pr-ci-sweeper.test.ts"], false],
     [["test/scripts/pr-ci-sweeper.test-support.ts"], false],
-    [["test/scripts/pr-prepare-gates.test.ts"], false],
-    [["test/scripts/pr-review-artifact-validation.test.ts"], false],
-    [["test/scripts/pr-main-refresh.test.ts"], false],
     [["test/scripts/pr-future.test.ts"], false],
     ...["test/helpers", "src/test-utils"].flatMap<[string[], boolean]>((directory) => [
       [[`${directory}/example.test.ts`], false],
@@ -38,7 +35,6 @@ describe("Darwin tooling event scope", () => {
       [[`${directory}/future/nested.ts`], true],
       [[`${directory}/example.test.ts`, `${directory}/other.ts`], true],
       [[`${directory}/example.test.ts`, "test/scripts/pr-wrappers.test.ts"], true],
-      [[`${directory}/example.test.ts`, `${directory}/other.test.ts`], false],
     ]),
     [["test/scripts/pr-dependency-cache.test.ts"], true],
     [["test/scripts/pr-wrappers.test.ts"], true],
@@ -84,7 +80,6 @@ describe("native locale refresh event scope", () => {
   it.each([
     [["apps/ios/README.md"], false],
     [["apps/ios/AGENTS.md"], false],
-    [["apps/ios/README.md", "apps/ios/AGENTS.md"], false],
     [["apps/ios/README.md", "apps/ios/Sources/App.swift"], true],
     [["apps/ios/Info.plist"], true],
     [["apps/ios/Localizable.xcstrings"], true],
@@ -636,7 +631,6 @@ describe("pull request node contract owners", () => {
       files: [
         { filename: "test/vitest/vitest.ui-paths.mjs", status: "modified" },
         { filename: "ui/src/pages/model-providers/view.tsx", status: "modified" },
-        { filename: "config/test-lines-allocations/ui-coverage.txt", status: "added" },
       ],
       expected: [true, false],
     },
@@ -669,18 +663,10 @@ describe("pull request node contract owners", () => {
     },
     {
       files: [
-        { filename: "package.json", status: "modified" },
-        { filename: ".cargo/config.toml", status: "modified" },
-      ],
-      expected: [true, true],
-    },
-    {
-      files: [
         { filename: "scripts/new.mjs", previous_filename: ".cargo/config.toml", status: "renamed" },
       ],
       expected: [true, true],
     },
-    { files: [{ filename: "scripts/old.mjs", status: "removed" }], expected: [true, true] },
     { files: [{ filename: "docs/intro.md", status: "modified" }], expected: [true, true] },
     { files: [{ status: "modified" }], expected: [true, true] },
     { files: [{ filename: "scripts/new.mjs", status: "renamed" }], expected: [true, true] },

@@ -26,6 +26,7 @@ import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import type { AgentContext } from "../../lib/agents/display.ts";
 import type { AgentsPanel } from "../../lib/agents/index.ts";
+import { getCronFeedback } from "../../lib/cron/index.ts";
 import { createCronSessionTargetLabel } from "../../lib/cron/session-target-label.ts";
 import type { CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -44,7 +45,6 @@ import { renderAgentContextSection } from "./panels-overview.tsx";
 registerEnglishCatalog(registerSettingsEnglish);
 registerEnglishCatalog(registerCronEnglish);
 
-/** Only transient notices and controls live here; cached rows keep their DOM lifetime. */
 function CronReadBoundary(props: {
   read: AgentCronRead | null;
   reportError?: boolean;
@@ -80,7 +80,6 @@ function CronReadBoundary(props: {
   );
 }
 
-/** Initial reads explain missing values without replacing accepted sibling data. */
 function CronValue(props: { read: AgentCronRead | null; ready: boolean; value: JSX.Element }) {
   return (
     <CronReadBoundary read={props.read}>
@@ -145,7 +144,7 @@ export function AgentCron(
           message ? <InlineAlert tone="danger">{message}</InlineAlert> : undefined
         }
       </CronReadBoundary>
-      <Show when={params.read().command && params.readState().cronNotice}>
+      <Show when={params.read().command && getCronFeedback(params.readState(), "cronNotice")}>
         {(notice) => (
           <div class="callout" role="status">
             {notice()}

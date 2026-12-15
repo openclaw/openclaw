@@ -9,7 +9,6 @@ function enterAsyncStore<T, R>(
   return run();
 }
 
-/** Enter once; the resource restores the caller's frame without copying it again. */
 export function runWithAsyncStore<T, R>(
   storage: Pick<AsyncLocalStorage<T>, "getStore" | "enterWith">,
   value: T,

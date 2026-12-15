@@ -10,7 +10,6 @@ import { createPendingSettingsTarget } from "../settings-target-arrival.ts";
 import { useOptionalApplication } from "./context.ts";
 import { projectOwner } from "./projection.ts";
 
-/** How long a page may take to render the linked setting before the link is dropped. */
 const TARGET_WAIT_MS = 10_000;
 
 function decodeTarget(hash: string): string | null {
@@ -21,7 +20,6 @@ function decodeTarget(hash: string): string | null {
   }
 }
 
-/** The linked row, for lazy lists that must render its contents before arrival. */
 export function createSettingsTargetId(): () => string | null {
   const context = useOptionalApplication();
   return context
@@ -33,28 +31,21 @@ export function createSettingsTargetId(): () => string | null {
     : () => null;
 }
 
-/**
- * Brings the setting named by the route's `#<setting-id>` into view inside `host` once the
- * page has rendered it. The Settings shell mounts one for every Settings page.
- */
 export function SettingsTargetArrival(props: {
   router: ApplicationContext["router"];
   host: () => HTMLElement | undefined;
 }): null {
   onSettled(() => {
     const root = props.host();
-    // The route outlet mounts before Settings content; without it there is nothing to watch.
     if (!root) {
       return () => {};
     }
     const pending = createPendingSettingsTarget(() => root);
-    // Rows that depend on Gateway reads render after the route does.
     const observer = new MutationObserver(() => pending.commit());
     let timer: ReturnType<typeof setTimeout> | undefined;
     let previous: RouteLocation | undefined;
     const follow = () => {
       const next = props.router.getState().location;
-      // Ignore loader-only notifications, not another agent or panel with the same row ID.
       if (sameRouteLocation(next, previous)) {
         return;
       }
@@ -84,10 +75,6 @@ export function SettingsTargetArrival(props: {
   return null;
 }
 
-/**
- * Whether the route's `#<setting-id>` names a setting inside `disclosure`, so the disclosure
- * opens for the link instead of hiding its target. Outside the application it never opens.
- */
 export function createSettingsTargetReveal(disclosure: ControlUiSettingId): () => boolean {
   const target = createSettingsTargetId();
   return createMemo(() => {

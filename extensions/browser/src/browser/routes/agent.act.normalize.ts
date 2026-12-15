@@ -47,17 +47,10 @@ function readRequiredElementTarget(body: Record<string, unknown>, kind: string) 
   return { ref, selector };
 }
 
-/**
- * KeyboardEvent.key for Space is the literal " ". Map that exact whole value
- * before trim so Browser panel Space presses survive. Keep trim-first chord
- * splitting for every other input so whitespace-padded Plus (`" + "`, `"+ "`)
- * still normalizes to `"+"`; use named `Ctrl+Space` for Space chords.
- */
 function normalizePressKeyChord(raw: unknown): string {
   if (raw === " ") {
     return "Space";
   }
-  // Empty chord segments represent a literal plus key and must survive normalization.
   return toStringOrEmpty(raw)
     .split("+")
     .map((part) => KEY_ALIASES.get(part.toLowerCase()) ?? part)
@@ -75,7 +68,6 @@ function countBatchActions(actions: BrowserActRequest[]): number {
   return count;
 }
 
-/** Keep nested action overrides inside the route-selected tab. */
 export function canonicalizeActTargetIds(
   action: BrowserActRequest,
   tab: { targetId: string; suggestedTargetId?: string; tabId?: string; label?: string },
@@ -89,7 +81,6 @@ export function canonicalizeActTargetIds(
         ? "batched action targetId must match request targetId"
         : "action targetId must match request targetId";
     }
-    // The Playwright executor treats action.targetId as an exact override.
     action.targetId = tab.targetId;
   }
   if (action.kind === "batch") {
@@ -239,7 +230,6 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
     case "select": {
       const ref = toStringOrEmpty(body.ref) || undefined;
       const selector = toStringOrEmpty(body.selector) || undefined;
-      // Option values are content: empty strings and surrounding whitespace can identify a choice.
       const values = filterStringEntries(body.values);
       if ((!ref && !selector) || !values.length) {
         throw new Error("select requires ref/selector and values");
@@ -311,8 +301,6 @@ export function normalizeActRequest(body: Record<string, unknown>, depth = 0): B
       return finish({ kind });
     }
     case "batch": {
-      // Bound nesting before recursing: oversized bodies parse fine, but
-      // unbounded recursion overflows the stack before the count check runs.
       if (depth > ACT_MAX_BATCH_DEPTH) {
         throw new Error(`batch nesting exceeds maximum depth of ${ACT_MAX_BATCH_DEPTH}`);
       }

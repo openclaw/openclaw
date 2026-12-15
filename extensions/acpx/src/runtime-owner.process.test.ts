@@ -184,14 +184,12 @@ it.for([true, false])(
 );
 
 beforeAll(async () => {
-  // Load the lazy host-test runtime before any case registers its ACP backend.
   const admission = await createAdmittedHostCapabilityTestFixture({ runId: "acpx-owner-setup" });
   admission.closeHost();
   admission.closeAdmission();
 });
 
 afterEach(async (context) => {
-  // Join timed-out cases before shared hooks reset plugin state, preserving the test failure.
   const run = fixtureRuns.get(context);
   fixtureRuns.delete(context);
   await run?.catch(() => {});
@@ -229,7 +227,10 @@ it.for(["global", "shared-project"])(
             );
             const first = await turn(handle, `${agentId}-first`);
             expect(first).toMatchObject({ history: [`${agentId}-first`] });
-            expect(first.mcpServers).toEqual(mcpServers(agentId, expectedSessionKey));
+            // Classic sessions get OpenClaw tool servers only from a turn's own grant.
+            expect(first.mcpServers).toEqual(
+              mcpServers(agentId, expectedSessionKey).filter(({ name }) => name === "user-server"),
+            );
             await manager.setSessionRuntimeMode({ ...target(agentId), runtimeMode: "review" });
             await manager.setSessionConfigOption({
               ...target(agentId),

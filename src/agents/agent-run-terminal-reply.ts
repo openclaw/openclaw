@@ -21,7 +21,6 @@ function isMessageToolNotCalledTerminalReply(
   return reply?.disposition === "empty" && reply.code === "message-tool-not-called";
 }
 
-/** Sanitizes and caps known-visible text without classifying silence. */
 export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminalReplySnapshot {
   const visibleText = stripInternalMetadataForDisplay(rawText).trim();
   const text = truncateWithMarker(visibleText, AGENT_RUN_TERMINAL_REPLY_MAX_CHARS, {
@@ -32,7 +31,6 @@ export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminal
   if (!text) {
     return { disposition: "empty" };
   }
-  // Retained previews must not pin the full reply through a sliced/concatenated string.
   return { disposition: "visible", text: Buffer.from(text, "utf16le").toString("utf16le") };
 }
 
@@ -41,7 +39,6 @@ export type PreparedAgentRunTerminalReply = {
   terminalReply: AgentRunTerminalReplySnapshot;
 };
 
-/** Projects payloads through the shared message-presentation acknowledgement rule. */
 export function filterAgentRunTerminalPayloadsForPresentation(params: {
   payloads: ReplyPayload[] | undefined;
 }): ReplyPayload[] | undefined {
@@ -54,7 +51,6 @@ export function filterAgentRunTerminalPayloadsForPresentation(params: {
       return true;
     }
     const presentation = stripHeartbeatToken(text, { mode: "message" });
-    // Keep this wrapper-extracted terminal helper independent of the outbound delivery graph.
     const hasMedia =
       payload.mediaUrls?.some((mediaUrl) => mediaUrl.trim()) === true ||
       Boolean(payload.mediaUrl?.trim());
@@ -62,16 +58,22 @@ export function filterAgentRunTerminalPayloadsForPresentation(params: {
   });
 }
 
-/** Returns full prepared text, or undefined for an explicitly silent reply. */
+const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
+
 export function prepareAgentRunReplyText(rawText: string): string | undefined {
   if (isSilentReplyText(rawText)) {
     return undefined;
   }
-  return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(/[\r\n]\s*NO_REPLY\s*$/iu, "");
+  return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(TRAILING_SILENT_REPLY_LINE, "");
 }
 
-// An exact token after reasoning the model closed is silent (#203424); the reducer decides
-// what was reasoning. Stored-history readers keep their raw exact contract.
+export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
+  return (
+    rawText !== undefined &&
+    (isSilentReplyText(rawText) || TRAILING_SILENT_REPLY_LINE.test(rawText))
+  );
+}
+
 function isSilentAfterClosedReasoning(rawText: string): boolean {
   const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
   return (
@@ -98,7 +100,6 @@ export function prepareAgentRunTerminalReply(params: {
   };
 }
 
-/** Normalizes lifecycle/RPC evidence without allowing raw or unbounded text through. */
 export function normalizeAgentRunTerminalReplySnapshot(
   value: unknown,
 ): AgentRunTerminalReplySnapshot | undefined {
@@ -132,7 +133,6 @@ export function normalizeAgentRunTerminalReplySnapshot(
   return snapshot;
 }
 
-/** Reply evidence merges independently from sticky timeout/cancellation precedence. */
 export function mergeAgentRunTerminalReplySnapshot(
   existing: AgentRunTerminalReplySnapshot | undefined,
   incoming: AgentRunTerminalReplySnapshot | undefined,

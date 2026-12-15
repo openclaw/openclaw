@@ -28,6 +28,14 @@ enum ShareSendAdmissionError: LocalizedError, Equatable {
             NSLocalizedString(
                 "The message is too long. Shorten it and try again.",
                 comment: "Share extension oversized message rejection")
+        case .rejected("attachment_too_large"):
+            NSLocalizedString(
+                "The file is too large for this Gateway. Share a smaller file.",
+                comment: "Share extension Gateway size limit")
+        case .rejected("unsupported_attachment_type"):
+            NSLocalizedString(
+                "This Gateway does not accept that file type. Choose another file.",
+                comment: "Share extension unsupported document type")
         case .rejected("invalid_attachments"):
             NSLocalizedString(
                 "The Gateway could not accept the attachments. Remove them and share again.",
@@ -58,14 +66,14 @@ struct ShareComposeControlState: Equatable {
     var isCancelEnabled: Bool
     var isEditable: Bool
 
-    static func resolve(status: ShareComposeStatus, hasDraftText: Bool) -> Self {
+    static func resolve(status: ShareComposeStatus, hasDraftText: Bool, hasAttachments: Bool = false) -> Self {
         switch status {
         case .preparing:
             // Editing stays locked until extraction lands; prepareDraft() replaces
             // the draft wholesale and must not discard text typed mid-preparation.
             Self(isSendEnabled: false, isCancelEnabled: true, isEditable: false)
         case .ready, .failed:
-            Self(isSendEnabled: hasDraftText, isCancelEnabled: true, isEditable: true)
+            Self(isSendEnabled: hasDraftText || hasAttachments, isCancelEnabled: true, isEditable: true)
         case .blocked:
             Self(isSendEnabled: false, isCancelEnabled: true, isEditable: true)
         case .sending, .sent:

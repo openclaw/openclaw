@@ -2,13 +2,9 @@ import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking
 
 const INTERNAL_SEPARATOR_RE = /(?:#\+){2,}#?/;
 const ASSISTANT_ROLE_MARKER_RE = /\bassistant\s+to\s*=\s*\w+/i;
-// Require closing `>` to avoid false-positives on phrases like "<thought experiment>".
-// Keep known provider namespaces aligned with the public reasoning-tag contract
-// so reflected hidden reasoning cannot re-enter the agent loop.
 const THINKING_TAG_RE =
   /<\s*\/?\s*(?:(?:antml:|mm:)?(?:think(?:ing)?|thought)|antthinking)\b[^<>]*>/i;
 const RELEVANT_MEMORIES_TAG_RE = /<\s*\/?\s*relevant[-_]memories\b[^<>]*>/i;
-// Require closing `>` to avoid false-positives on phrases like "<final answer>".
 const FINAL_TAG_RE = /<\s*\/?\s*final\b[^<>]*>/i;
 const ACP_ERROR_RE = /\bACP error\s*\(\s*ACP_[A-Z0-9_]+\s*\):/i;
 const GATEWAY_MISSING_API_KEY_RE = /\bMissing API key for\b.+\bon the gateway\b/i;
@@ -39,10 +35,6 @@ function hasMatchOutsideCode(
   return false;
 }
 
-/**
- * Check whether an inbound message appears to be a reflection of
- * assistant-originated content. Returns matched pattern labels for telemetry.
- */
 export function detectReflectedContent(text: string) {
   if (!text) {
     return { isReflection: false, matchedLabels: [] };

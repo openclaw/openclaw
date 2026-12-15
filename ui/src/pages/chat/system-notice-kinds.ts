@@ -11,22 +11,15 @@ export type PendingInputStatus =
   | "cancelled";
 
 type SystemNoticeKind = {
-  // Plugin steering omits this: the plugin's own name is the label.
   labelKey?: string;
   icon?: IconName;
-  // Explicit status copy, never the model-facing instruction. Other kinds retain
-  // their detailed context or actionable update outcomes unchanged.
   summaryKey?: string;
-  // Show the label and leave the variable body behind a disclosure.
   collapsedBody?: true;
   showTimestamp?: true;
-  // Injected mid-run context does not begin a new operator turn; kinds that do
-  // start a turn omit this field.
   startsTurn?: false;
 };
 
 const systemNoticeKinds: Readonly<Record<string, SystemNoticeKind>> = {
-  // Older scheduled conversation turns lack the run metadata for an activity row.
   cron: {
     labelKey: "chat.messages.forwardedAutomation",
     collapsedBody: true,
@@ -61,9 +54,6 @@ export function resolveSystemNoticeKind(
   return sourceTool === undefined ? undefined : systemNoticeKinds[sourceTool];
 }
 
-/** Explicit status copy has a 64-character total budget, not a wrap width.
- * Oversized copy becomes a bounded summary with intact details, never clipping.
- */
 export function projectSystemNoticeSummary(params: {
   label: string;
   text: string;

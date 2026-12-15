@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
@@ -10,6 +10,7 @@ import {
 import { writeRunSummary } from "../../scripts/test-docker-all.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  evaluateWorkflow,
   readWorkflow,
   readWorkflowOutputs as readOutputs,
   runWorkflowShellScript,
@@ -117,11 +118,6 @@ function runLiveArtifactTupleValidation(packageEnv: Record<string, string>) {
   const step = workflowStep(workflow, "validate_selected_ref", "Validate selected ref");
   const f = workflowFixture("openclaw-live-artifact-tuple-");
   const selectedSha = "a".repeat(40);
-  mkdirSync(f.file(".release-harness", "scripts"), { recursive: true });
-  copyFileSync(
-    path.resolve("scripts/resolve-fs-safe-native-contract.mjs"),
-    f.file(".release-harness", "scripts/resolve-fs-safe-native-contract.mjs"),
-  );
   f.executable(
     "git",
     `if [[ "$1" == "rev-parse" && "$2" == "--verify" ]]; then
@@ -165,7 +161,6 @@ function createReleaseInputCapture() {
   ]);
   const { sha: toolingSha } = commitFixture(tooling);
   return (params: { candidateArtifactJson?: string; releasePackageSpec?: string }) => {
-    // Each real invocation owns fresh outputs while reusing only immutable tooling.
     writeFileSync(f.file("output"), "");
     const result = f.run(
       step,
@@ -421,6 +416,33 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   expect(preflight.run).toContain('if [[ "$RELEASE_REF" =~ ^[0-9a-fA-F]{40}$ ]]');
   before(checkout, preflight);
   before(preflight, setup, build);
-  // The pack skips prepack's build:package, so this build must run the package profile's checks.
   expect(build.run).toBe("pnpm build:package");
+  expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });
+
+it.each([undefined, "2025-01-02T03:04:05.000Z"])(
+  "uses the source commit time for npm release outputs unless overridden (%s)",
+  (override) => {
+    const { step, before } = jobSteps("openclaw-npm-preflight", "prepare_openclaw_npm");
+    const identity = step("Resolve preflight build cache key");
+    const cache = step("Restore preflight build outputs");
+    const build = step("Build");
+    const ui = step("Ensure Control UI release artifact");
+    before(identity, cache, build, ui);
+
+    const f = workflowFixture("openclaw-npm-build-identity-");
+    writeFileSync(f.file("package.json"), rootManifest());
+    const { git } = commitFixture(f.file());
+    git("commit", "--amend", "--no-edit", "--date=2001-02-03T12:34:56-08:00");
+    const expected =
+      override ?? new Date(Number(git("show", "-s", "--format=%ct")) * 1000).toISOString();
+    const result = f.run(identity, { OPENCLAW_BUILD_TIMESTAMP: override, TZ: "Pacific/Honolulu" });
+    expect(result.status, result.stderr).toBe(0);
+    const outputs = readOutputs(f.file("output"));
+    const context = { steps: { preflight_cache_key: { outputs } } };
+    for (const consumer of [build, ui]) {
+      expect(evaluateWorkflow(consumer.env?.OPENCLAW_BUILD_TIMESTAMP, context)).toBe(expected);
+    }
+    expect(String(cache.with?.key)).toContain("steps.preflight_cache_key.outputs.timestamp");
+  },
+);

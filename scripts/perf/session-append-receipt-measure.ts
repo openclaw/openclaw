@@ -1,30 +1,3 @@
-/**
- * Actual SessionManager appends across --sessions retained readers (default 2), followed by
- * a separate main-thread native-receipt delivery benchmark. Synthetic state only.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-append-receipt-measure.ts \
- *   --output .local/append-receipt/base --mode timing --iterations 2000
- * Repeat counterbalanced with --mode allocation. --owner-file substitutes a saved
- * session-actor-replica.ts on main only; native workers always use this checkout.
- * Each arm warms up one round; --text-repeats 1500 exercises an individually oversized
- * context. Use --sessions 100 --rows 4 for entry-only pool pressure. --check-compact asserts receipts stay below 64 KiB for the default small appends.
- * Acceptance: identical model-context bytes, proportional receipts, lower allocation
- * or CPU, no material latency/GC regression. Census includes capture overhead; replay
- * excludes fixture preparation and sender-thread CPU. This is not Gateway load proof.
- * --authority replays all native authority frames per append through the byte counter;
- * Use --sessions 2 --rows 4 for resident and --sessions 100 --rows 4 for evicted entries.
- * Each replay arm warms 8192 appends; compare timing and allocation separately, >=2000 measured appends/arm.
- * --compare-metrics-file <baseline> runs AB/BA plus A/A in one process on the same captured frames.
- * The saved baseline must export the same recordWorkerAuthorityMessage contract.
- * --extra-pair runs only one additional AB pair after a mixed-sign result.
- * Authority acceptance: unchanged frames, <=3% added main/worker CPU per append.
- * --sample-all measures the sampled path on every replay operation. Component census
- * always samples all captured frames and reports byte deltas, never payload content.
- * --fixture-agent-db and --workspace use an existing synthetic fixture. Use a fresh
- * fixture copy per run. --save-authority saves synthetic frames for interleaved replay
- * using --compare-authority-file <base-output>/authority.v8 on the candidate.
- * --writer-profile replaces replay with native writer profiling after warmup.
- * Use --mode timing for CPU and --mode allocation for a collected heap profile.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -131,7 +104,7 @@ registerHooks({
         ...result,
         source: result.source.replace(
           anchor,
-          `$& globalThis[Symbol.for("openclaw.benchmark.authorityCapture")](wire, admission.requestClass);`,
+          `$& globalThis[Symbol.for("openclaw.benchmark.authorityCapture")]?.(wire, admission.requestClass);`,
         ),
       };
     }
@@ -519,7 +492,6 @@ for (const [operation, frames] of authorityFrames.entries()) {
 }
 const replays: Record<string, unknown>[] = [];
 if (values["save-authority"]) {
-  // Decisions are shared mutable control cells. This receive-only replay needs their shape.
   writeFileSync(
     path.join(output, "authority.v8"),
     serialize(
@@ -547,7 +519,6 @@ const baselineAuthorityFrames = values["compare-authority-file"]
 async function measureReplay(arm: string): Promise<Record<string, unknown>> {
   const replayMetrics = (arm === "base" && baselineMetrics) || workerMetrics;
   assert(replayMetrics);
-  // The separate sender isolates native structured-clone decoding and allocation on main.
   const worker = new Worker(
     `const { parentPort, workerData } = require('node:worker_threads');
     let sent = 0;
@@ -572,7 +543,7 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
       eval: true,
       workerData: {
         receipts: values.authority
-          ? (arm === "base" && baselineAuthorityFrames) || authorityFrames
+          ? (arm !== "candidate" && baselineAuthorityFrames) || authorityFrames
           : captured,
         iterations,
         authority: values.authority,
@@ -676,15 +647,20 @@ if (values.mode !== "census" && !values["writer-profile"]) {
   for (const arm of baselineAuthorityFrames
     ? [
         "base",
+        "control",
         "candidate",
+        "candidate",
+        "control",
+        "base",
+        "control",
         "candidate",
         "base",
         "base",
         "candidate",
+        "control",
         "candidate",
         "base",
-        "base",
-        "candidate",
+        "control",
       ]
     : baselineMetrics
       ? values["extra-pair"]

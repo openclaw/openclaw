@@ -89,7 +89,6 @@ it("preserves scoped group allowlists and diagnoses references without granting 
       expect(scope, output).not.toHaveProperty("allowFrom");
     }
 
-    // The root has references only: concrete senders in another account cannot cover it.
     for (const prefix of ["channels.line", "channels.line.accounts.mixed"]) {
       expect(output).toContain(`${prefix}.groups: group "${groupId}" uses access-group references`);
       expect(output).toContain(

@@ -99,7 +99,6 @@ export async function runPublicMessageActionsScenario(context: MatrixQaScenarioC
   };
 
   try {
-    // Room v12 omits creators from power_levels. The real pin below checks authorization.
     const creation = await read("state/m.room.create?format=event");
     assert.equal(creation.sender, context.sutUserId, "the SUT must be the actual room creator");
     assert(await observer.prime(), "Matrix observer needs a pre-action sync cursor");

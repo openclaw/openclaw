@@ -15,7 +15,6 @@ export function isSyntheticGatewayCaller(client: GatewayClient | null): boolean 
   return isSyntheticGatewayConnection(client) || Boolean(getGatewayToolCallerIdentity());
 }
 
-/** Creation-only defaults require a direct profiled operator, not a delegated transport. */
 export function isAttendedSessionCreator(client: GatewayClient | null): boolean {
   return Boolean(
     client?.authenticatedUserProfile?.profileId &&
@@ -26,21 +25,23 @@ export function isAttendedSessionCreator(client: GatewayClient | null): boolean 
   );
 }
 
-/** Handshake-attested person identity; callers still own current request and target authority. */
-export function resolveAuthenticatedPersonalGatewayProfileId(
+export function resolveAuthenticatedGatewayOperatorProfileId(
   client: GatewayClient | null,
 ): string | undefined {
-  const profileId = client?.authenticatedUserProfile?.profileId;
   return client?.internal?.authenticatedOperator === true &&
     client.connect.role === "operator" &&
-    !isSyntheticGatewayCaller(client) &&
-    profileId &&
-    profileId !== GATEWAY_OWNER_PROFILE_ID
-    ? profileId
+    !isSyntheticGatewayCaller(client)
+    ? client.authenticatedUserProfile?.profileId
     : undefined;
 }
 
-/** A named display profile alone cannot establish a plugin publisher's individual identity. */
+export function resolveAuthenticatedPersonalGatewayProfileId(
+  client: GatewayClient | null,
+): string | undefined {
+  const profileId = resolveAuthenticatedGatewayOperatorProfileId(client);
+  return profileId && profileId !== GATEWAY_OWNER_PROFILE_ID ? profileId : undefined;
+}
+
 export function resolvePluginRequestPersonProfileId(client: GatewayClient): string | undefined {
   const profileId = resolveAuthenticatedPersonalGatewayProfileId(client);
   if (!profileId) {
@@ -50,8 +51,6 @@ export function resolvePluginRequestPersonProfileId(client: GatewayClient): stri
   if (ingress) {
     return ingress.kind !== "owner" && ingress.profileId === profileId ? profileId : undefined;
   }
-  // Owner-device enrollment authenticates the owner's OpenClaw ID account.
-  // Shared secrets and unlinked devices have no individual login or linked owner profile.
   return client.authenticatedUserId || client.internal?.openclawIdPrincipal?.kind === "owner"
     ? profileId
     : undefined;
@@ -80,15 +79,12 @@ export function isIneligiblePersonalGatewayCaller(client: GatewayClient): boolea
         : actor?.kind !== "system")
     );
   }
-  // Shared-secret owner sockets and host-bound person grants retain their own
-  // profile authority; other delegated actors cannot authorize personal accounts.
   return (
     isSyntheticGatewayCaller(client) ||
     Boolean(actor && (actor.kind !== "system" || !client.authenticatedUserProfile))
   );
 }
 
-/** Personal actions retain either the exact registered socket or the live host-bound grant. */
 export function hasCurrentPersonalGatewaySource(
   client: GatewayClient | null,
   context: Pick<GatewayRequestContext, "getClientConnIds">,

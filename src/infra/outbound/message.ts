@@ -102,9 +102,7 @@ type MessageSendParams = Pick<
     | "requesterSenderE164"
   > & {
     content: string;
-    /** Originating session key used for requester-scoped outbound media policy. */
     requesterSessionKey?: string;
-    /** Actual producing turn; requester identity may instead scope media access only. */
     session?: OutboundSessionContext;
     channel?: string;
     mediaUrl?: string;
@@ -113,7 +111,6 @@ type MessageSendParams = Pick<
     filename?: string;
     contentType?: string;
     asVoice?: boolean;
-    /** Known destination conversation kind prepared by the caller. */
     conversationType?: ChatType;
     replyToId?: string;
     threadId?: string | number;
@@ -141,7 +138,6 @@ export type MessageSendResult = {
   result?: OutboundDeliveryResult | { messageId: string };
   deliveryStatus?: "sent" | "suppressed" | "partial_failed" | "failed";
   suppressionReason?: Extract<DurableMessageBatchSendResult, { status: "suppressed" }>["reason"];
-  /** Formatted send error when deliveryStatus is "failed" or "partial_failed". */
   error?: string;
   sentBeforeError?: boolean;
   payloadOutcomes?: SerializedDurableMessagePayloadOutcome[];
@@ -210,8 +206,6 @@ async function callMessageGateway<T>(params: {
   assertDirectAdapterHandoff?: () => void;
 }): Promise<T> {
   const gateway = resolveOutboundMessageGatewayOptions(params.gateway);
-  // Mint before the local dispatch fence so revocation during RPC is enforced
-  // by the Gateway's live operational-run validator, not token freshness.
   const agentRuntimeIdentityToken = params.gateway?.request
     ? undefined
     : await params.gateway?.resolveAgentRuntimeIdentityToken?.();
@@ -240,8 +234,6 @@ async function callMessageGateway<T>(params: {
     if (params.method !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
       throw error;
     }
-    // A slow upload can outlive the caller's timer without cancelling the send.
-    // Reattach once with the unchanged idempotency key so the Gateway joins it.
     assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
     return await request(Math.max(gateway.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS));
   }
@@ -301,7 +293,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             audioAsVoice: params.asVoice === true,
           },
         ];
-  const outboundPlan = createOutboundPayloadPlan(outboundPayloads);
+  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg, surface: channel });
   const normalizedPayloads = projectOutboundPayloadPlanForDelivery(outboundPlan);
   const mirrorProjection = projectOutboundPayloadPlanForMirror(outboundPlan);
   const mirrorMediaUrls = mirrorProjection.mediaUrls;
@@ -334,8 +326,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         requesterSenderUsername: params.requesterSenderUsername,
         requesterSenderE164: params.requesterSenderE164,
       });
-    // Public queuePolicy:"required" is the exact-delivery contract preflighted below.
-    // Lower-level queue-required callers must leave this internal opt-in unset.
     const requireUnknownSendReconciliation =
       params.requireUnknownSendReconciliation ?? params.queuePolicy === "required";
     if (requireUnknownSendReconciliation) {
@@ -423,8 +413,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             .find((error) => error !== undefined) ?? findOutboundHandoffRejectedError(send.error))
         : undefined;
     if (handoffRejection) {
-      // Keep the final host handoff fact intact for both ordinary and
-      // best-effort callers instead of normalizing it into a provider result.
       throw handoffRejection;
     }
     const shouldThrowFailure =
@@ -485,7 +473,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
   }).then(
     (result): MessageSendResult => ({ ...baseResult, result }),
     (error: unknown): MessageSendResult => {
-      // The send RPC reports a hook cancel as an error so older clients never read it as sent.
       const details =
         isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.INVALID_REQUEST
           ? asNullableRecord(error.details)

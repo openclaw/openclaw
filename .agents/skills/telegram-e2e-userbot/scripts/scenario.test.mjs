@@ -152,6 +152,17 @@ test("photo sends allow an empty caption and replyToPrevious targets an earlier 
   rejects({ type: "send", atMs: 0 }, /text/);
 });
 
+test("replyToSut quotes a SUT message and excludes replyToPrevious", () => {
+  const replyToSut = { text: "Drop", quote: "Linen, 4890", quoteBold: ["Linen"] };
+  const send = { type: "send", atMs: 0, text: "which?", replyToSut };
+  assert.deepEqual(actions(send), [send]);
+  rejects({ ...send, replyToPrevious: true }, /not both/);
+  rejects({ ...send, replyToSut: { text: "Drop", quoteBold: ["Linen"] } }, /quoteBold/);
+  rejects({ ...send, replyToSut: { ...replyToSut, quoteBold: "Linen" } }, /quoteBold/);
+  rejects({ ...send, replyToSut: { ...replyToSut, extra: 1 } }, /extra/);
+  rejects({ ...send, photo: "/tmp/a.png" }, /text sends only/);
+});
+
 test("album sends normalize photos with an optional caption and enforce Telegram bounds", () => {
   const album = { type: "send", atMs: 0, photos: ["/tmp/a.png", "/tmp/b.png"] };
   assert.deepEqual(actions(album), [{ ...album, text: "" }]);

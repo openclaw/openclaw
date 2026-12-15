@@ -372,8 +372,6 @@ it.each([
           buildSqliteMemoryBodyFtsSchema({ tableName: "memory_index_chunks_fts", tokenizer }),
         );
         db.exec(buildSqliteMemoryPathFtsSchema({ tokenizer }));
-        // The lazy index can already carry the current body triggers. They
-        // address chunk_rowid before this published table has that column.
         ensureMemoryChunkFtsTriggers(db);
         ensureMemoryPathFtsTriggers(db);
         db.prepare(
@@ -609,7 +607,6 @@ it("keeps media bytes and v16 markers when registered coverage rejects before co
       expect.stringContaining("Recovery backup coverage is no longer current"),
     ]);
     using db = openFixtureDatabase(dbPath, true);
-    // The v14→v16 prerequisite commits independently of media retirement.
     expectVersion(db, 16);
     for (const [table, json] of [
       ["transcript_events", eventJson],

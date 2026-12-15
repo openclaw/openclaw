@@ -555,16 +555,20 @@ it("compresses small route boot modules while leaving deferred modules lazy", as
   await missingOutput(`${lazy.fileName}.br`);
 });
 
-it.each(["login", "attachment"] as const)(
+it.each(["login", "saved transcript", "attachment"] as const)(
   "prepares %s assets offline without preloading the wrong modules",
   async (kind) => {
     const attachment = kind === "attachment";
     const entry = uiPath(
-      attachment ? "components/app-sidebar.tsx" : "components/login-gate-solid.tsx",
+      {
+        attachment: "components/app-sidebar.tsx",
+        login: "components/login-gate-solid.tsx",
+        "saved transcript": "lib/protocol-validators.generated/history-state.js",
+      }[kind],
     );
     const dependency = attachment
       ? path.join(root, "resize.js")
-      : uiPath("components/login-offline-fixture.ts");
+      : uiPath("components/offline-fixture.ts");
     const modules = new Map<string, string>();
     if (attachment) {
       await fs.writeFile(dependency, 'self.onmessage = () => self.postMessage("resized");');
@@ -692,7 +696,6 @@ it("reports completed compression work before build completion at a bounded cade
       ).size,
       sidecars: emitted.filter((name) => /\.(br|gz)$/u.test(name)).length,
     });
-    // The logger observes real disk writes while build() is still finalizing.
     expect(fsSync.existsSync(path.join(outDir, "sw.js"))).toBe(false);
   });
   config.plugins = [
@@ -729,7 +732,6 @@ it("reports completed compression work before build completion at a bounded cade
   for (let index = 1; index < activity.length - 1; index++) {
     const elapsed = activity[index]!.elapsed - activity[index - 1]!.elapsed;
     expect(elapsed).toBeGreaterThanOrEqual(10_000);
-    // One completed asset can cross the reporting interval by one sidecar write.
     expect(elapsed).toBeLessThanOrEqual(12_500);
   }
   expect(activity[0]?.message).toMatch(/starting/u);
@@ -873,9 +875,6 @@ it("does not count an asset or report completion when its second sidecar write f
 });
 
 it("consolidates shared boot without pulling in the chat route or optional panels", () => {
-  // Recursive inclusion is a correctness requirement for this group: merging
-  // the lazy boot graph without it emitted chunks whose execution order broke
-  // at application start.
   const sharedGroup = controlUiCodeSplitting.groups.find(
     (group) => group.name === "control-ui-boot-shared",
   );
@@ -884,25 +883,23 @@ it("consolidates shared boot without pulling in the chat route or optional panel
     test: (id: string) => boolean;
   };
   const repoRoot = new URL("../../..", import.meta.url).pathname.replace(/\/$/, "");
-  // Representative always-loaded boot surface and a lazy island that must
-  // keep its own chunk (terminal runtime is not part of the default boot).
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar.tsx`)).toBe(true);
-  // Chat reaches narration through a dynamic import without a request of its own.
+  expect(bootGroup.test(`${repoRoot}/ui/src/lib/chat/composer-draft-store.runtime.ts`)).toBe(true);
+  expect(
+    bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-narration-subscriptions.ts`),
+  ).toBe(true);
   expect(bootGroup.test(`${repoRoot}/ui/src/components/app-sidebar-session-narration.ts`)).toBe(
-    true,
+    false,
   );
-  // Provider account labels belong to the opened picker, not either route's boot.
   expect(bootGroup.test(`${repoRoot}/ui/src/lib/model-provider-auth-label.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-page.tsx`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/cron/cron-page.tsx`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/plugins/plugins-page.tsx`)).toBe(false);
-  // Fetched shared chunks once co-located the chat view with modules New Session needs.
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/chat/chat-view.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/styles/chat.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/components/assistant-panel-content-solid.tsx`)).toBe(
     false,
   );
-  // Opening state stays cheap; rendering the debug overlay belongs to its lazy graph.
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-state.ts`)).toBe(true);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay-content.ts`)).toBe(false);
   expect(bootGroup.test(`${repoRoot}/ui/src/pages/debug/debug-overlay.ts`)).toBe(false);

@@ -1,15 +1,17 @@
 #if os(iOS)
 import SwiftUI
 
-/// The owner decides a suggestion: dismiss it, take it into the composer to edit, queue it, or
-/// send it now. One close button at the top; dismissing the suggestion is a labeled action, so the
-/// two never look alike.
+/// The owner decides a suggestion: send it now or queue it, take it into the composer to edit, or
+/// dismiss it. Every decision floats at the bottom: Dismiss and Edit as round buttons on the left,
+/// Queue and Send now on the right. Swiping the sheet down leaves the suggestion waiting.
 @available(iOS 26.0, *)
 struct ChatSuggestionSheet: View {
     let viewModel: OpenClawChatViewModel
     let suggestionID: String
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric(relativeTo: .footnote) private var avatarSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var avatarSize: CGFloat = 18
+    /// The resolution waiting for the Gateway, so its button shows the wait.
+    @State private var pending: String?
     /// The sheet's height with all of its content shown; a long suggestion grows up to the large detent.
     @State private var fittedHeight: CGFloat?
 
@@ -23,14 +25,9 @@ struct ChatSuggestionSheet: View {
                 if let suggestion {
                     ScrollView {
                         Text(verbatim: suggestion.text)
-                            .font(OpenClawChatTypography.body)
-                            .foregroundStyle(OpenClawChatTheme.assistantText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(
-                                OpenClawChatTheme.subtleCard,
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .textSelection(.enabled)
+                            .chatReadingText()
+                            .chatSectionSurface()
                             .padding(.horizontal, 16)
                             .padding(.top, 4)
                     }
@@ -46,7 +43,6 @@ struct ChatSuggestionSheet: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                OpenClawSheetCloseItem(identifier: "chat-suggestion-sheet-close") { self.dismiss() }
                 ToolbarItem(placement: .principal) { self.header }
             }
         }
@@ -63,65 +59,116 @@ struct ChatSuggestionSheet: View {
             Text("Suggestion")
                 .font(OpenClawChatTypography.headline)
             if let author = self.suggestion?.author {
-                HStack(spacing: 5) {
-                    Text(verbatim: String(author.displayName.prefix(1)).uppercased())
-                        .font(OpenClawChatTypography.avatar(size: 8))
-                        .foregroundStyle(.white)
-                        .frame(width: self.avatarSize, height: self.avatarSize)
-                        .background(Circle().fill(OpenClawChatTheme.muted))
-                        .accessibilityHidden(true)
-                    Text(String(format: String(localized: "From %@"), author.displayName))
-                        .font(OpenClawChatTypography.caption)
-                        .foregroundStyle(OpenClawChatTheme.muted)
+                // "From <avatar> <name>", the avatar centered on the line, as over the author's messages.
+                HStack(spacing: 4) {
+                    Text("From")
+                    // Drawn as its own layer: the toolbar's vibrancy otherwise lightens the disc in dark
+                    // mode and darkens it in light, away from the color the chat shows.
+                    OpenClawChatPersonInitials(
+                        name: author.displayName,
+                        hue: OpenClawChatParticipantColors.hue(for: author.id),
+                        size: self.avatarSize)
+                        .drawingGroup()
+                    Text(verbatim: author.displayName)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+                .font(OpenClawChatTypography.caption)
+                .foregroundStyle(OpenClawChatTheme.muted)
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
+    /// Dismiss and Edit on the left, Queue and Send now on the right; Send now is the prominent one.
+    /// When the titles don't fit on one line, as at accessibility text sizes, Queue and Send now take
+    /// a full-width row each under Dismiss and Edit, in the same order.
     private func actions(_ suggestion: OpenClawSessionSuggestion) -> some View {
-        let busy = self.viewModel.sessionParticipation.suggestions.resolving.contains(suggestion.id)
-        return GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                Button { self.resolve(suggestion, "dismiss") } label: { Self.title("Dismiss") }
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("chat-suggestion-dismiss")
-                Button { self.resolve(suggestion, "edit") } label: {
-                    Image(systemName: "pencil")
-                        .accessibilityLabel(Text("Edit"))
+        GlassEffectContainer(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    self.dismissButton(suggestion)
+                    self.editButton(suggestion)
+                    Spacer(minLength: 0)
+                    self.queueButton(suggestion, fills: false)
+                    self.sendButton(suggestion, fills: false)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityIdentifier("chat-suggestion-edit")
-                Spacer(minLength: 0)
-                Button { self.resolve(suggestion, "queue") } label: { Self.title("Queue") }
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("chat-suggestion-queue")
-                Button { self.resolve(suggestion, "send") } label: { Self.title("Send now") }
-                    .buttonStyle(.glassProminent)
-                    .tint(OpenClawChatTheme.prominentFill)
-                    .foregroundStyle(OpenClawChatTheme.prominentForeground)
-                    .accessibilityIdentifier("chat-suggestion-send")
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        self.dismissButton(suggestion)
+                        self.editButton(suggestion)
+                        Spacer(minLength: 0)
+                    }
+                    self.queueButton(suggestion, fills: true)
+                    self.sendButton(suggestion, fills: true)
+                }
             }
-            .controlSize(.large)
-            .font(OpenClawChatTypography.body)
-            .disabled(busy)
+            .disabled(self.isResolving(suggestion))
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
     }
 
-    /// One line, at its full width: the four actions share the row and none wraps.
-    private static func title(_ key: LocalizedStringKey) -> some View {
-        Text(key).lineLimit(1).fixedSize()
+    private func dismissButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "dismiss") } label: {
+            self.symbol("xmark", resolution: "dismiss")
+        }
+        .accessibilityLabel(Text("Dismiss suggestion"))
+        .accessibilityIdentifier("chat-suggestion-dismiss")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func editButton(_ suggestion: OpenClawSessionSuggestion) -> some View {
+        Button { self.resolve(suggestion, "edit") } label: {
+            self.symbol("pencil", resolution: "edit")
+        }
+        .accessibilityLabel(Text("Edit in composer"))
+        .accessibilityIdentifier("chat-suggestion-edit")
+        .openClawFloatingAction(.circle)
+    }
+
+    private func queueButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "queue") } label: {
+            self.label("Queue", resolution: "queue")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction()
+        .accessibilityIdentifier("chat-suggestion-queue")
+    }
+
+    private func sendButton(_ suggestion: OpenClawSessionSuggestion, fills: Bool) -> some View {
+        Button { self.resolve(suggestion, "send") } label: {
+            self.label("Send now", resolution: "send")
+                .frame(maxWidth: fills ? .infinity : nil)
+        }
+        .openClawFloatingAction(prominent: true)
+        .accessibilityIdentifier("chat-suggestion-send")
+    }
+
+    /// The tapped action keeps its width and shows a spinner in place of its title while it waits.
+    private func label(_ title: LocalizedStringKey, resolution: String) -> some View {
+        Text(title)
+            .opacity(self.pending == resolution ? 0 : 1)
+            .overlay { if self.pending == resolution { ProgressView() } }
+    }
+
+    private func symbol(_ systemName: String, resolution: String) -> some View {
+        OpenClawFloatingActionSymbol(systemName: systemName)
+            .opacity(self.pending == resolution ? 0 : 1)
+            .overlay { if self.pending == resolution { ProgressView() } }
+    }
+
+    private func isResolving(_ suggestion: OpenClawSessionSuggestion) -> Bool {
+        self.viewModel.sessionParticipation.suggestions.resolving.contains(suggestion.id)
     }
 
     private func resolve(_ suggestion: OpenClawSessionSuggestion, _ resolution: String) {
+        self.pending = resolution
         Task {
-            if await self.viewModel.resolveSessionSuggestion(suggestion, resolution: resolution) {
-                self.dismiss()
-            }
+            let resolved = await self.viewModel.resolveSessionSuggestion(suggestion, resolution: resolution)
+            self.pending = nil
+            if resolved { self.dismiss() }
         }
     }
 }

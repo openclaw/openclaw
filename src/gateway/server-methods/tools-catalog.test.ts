@@ -5,7 +5,7 @@ import {
   listCoreToolFactoryDescriptors,
   resolveCoreToolProfiles,
 } from "../../agents/tool-catalog.js";
-import { filterToolsByPolicy } from "../../agents/tool-policy-match.js";
+import { filterToolsByPolicy } from "../../agents/tool-operation-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadAndActivateRootPluginRegistry } from "../../plugins/loader.js";

@@ -2,12 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
+import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
+import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
+import { resolveGlobalManager } from "./shared.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
@@ -103,16 +108,86 @@ describe("update command admission with fresh state", () => {
       name: "openclaw",
       version: "2026.9.3",
     });
+    fixture.root = selected;
+    vi.mocked(resolveGlobalManager).mockRestore();
+    const npmPrefix = path.join(path.dirname(prefix), "npm");
+    vi.stubEnv("npm_config_prefix", npmPrefix);
+    const frontend = path.join(
+      resolveNpmGlobalPrefixLayoutFromPrefix(npmPrefix).globalRoot,
+      "openclaw",
+    );
+    fs.mkdirSync(frontend, { recursive: true });
+    writeFreshJson(path.join(frontend, "package.json"), { name: "openclaw", version: "2026.9.1" });
+    const launcher = path.join(prefix, "openclaw-launcher.mjs");
+    fs.writeFileSync(launcher, "");
+    await markForwarding(frontend, launcher, prefix);
     const bytes = fs.readFileSync(manifest);
     const slot = path.join(prefix, "openclaw");
     fs.symlinkSync(selected, slot, "junction");
+    const status = () => checkUpdateStatus({ root: slot, includeRegistry: false });
+    await expect(status()).resolves.toMatchObject({
+      root: slot,
+      installKind: "package",
+      packageManager: "npm",
+      deps: { manager: "npm" },
+    });
 
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
 
-    expectJson({ dryRun: true, currentVersion: "2026.9.3", targetVersion: "2026.9.2" });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+    });
     expectFreshStatePreserved(fixture);
     expect(fs.readlinkSync(slot)).toBe(selected);
     expect(fs.readFileSync(manifest)).toEqual(bytes);
     expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    writeFreshJson(manifest, { name: "openclaw", version: "2026.9.2" });
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      actions: [
+        expect.stringMatching(/already current.*plugin/i),
+        expect.stringMatching(/restart.*only if plugins change/i),
+      ],
+    });
+
+    await markForwarding(frontend, manifest, prefix);
+    await expect(status()).resolves.toMatchObject({ packageManager: "unknown" });
+    fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
+    await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });
+    expectJson({ status: "skipped", mode: "unknown" });
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "previews the refusal for a live sibling Gateway that runs from the release slot",
+    async () => {
+      const prefix = resolvePrefix();
+      const selected = path.join(prefix, "releases", "selected", "openclaw");
+      fs.mkdirSync(path.join(selected, "dist"), { recursive: true });
+      writeFreshJson(path.join(selected, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.3",
+      });
+      fs.writeFileSync(path.join(selected, "dist", "index.js"), "");
+      fixture.root = selected;
+      const slot = path.join(prefix, "openclaw");
+      fs.symlinkSync(selected, slot, "junction");
+      mockSiblingSystemdGateway({ prefix, unitDir: path.dirname(prefix) });
+
+      await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
+
+      const refusal = 'Gateway "sibling" still uses this installation.';
+      expectJson({
+        dryRun: true,
+        notes: expect.arrayContaining([expect.stringContaining(`Would refuse update: ${refusal}`)]),
+        failures: expect.arrayContaining([
+          expect.objectContaining({ reason: "runtime-artifact-publication" }),
+        ]),
+      });
+      expect(fs.readlinkSync(slot)).toBe(selected);
+      expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    },
+  );
 });

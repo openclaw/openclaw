@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   filterVisibleSessionRows,
   sessionMatchesArchivedFilter,
@@ -34,9 +35,13 @@ import {
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import {
+  sidebarInitialChildLoading,
+  type SidebarProjectionMemo,
+} from "./sidebar-projection-cache.ts";
 
 type AgentSessionRowsHost = {
+  effectiveSessionsGrouping(): SidebarSessionsGrouping;
   readonly sessionDataContext:
     | Pick<ApplicationContext, "agents" | "gateway" | "sessions">
     | undefined;
@@ -123,7 +128,6 @@ export function projectSidebarAgentSessionRows({
     rows,
     childRowsByParent: childSessionRowsByParent,
   });
-  // Home belongs to its navigation entry (the agent header in team mode), never a session row.
   const canonicalMainKeys = agentIds.map((agentId) => host.selectedAgentMainSessionKey(agentId));
   const isMainSession = (key: string) =>
     canonicalMainKeys.some((mainKey) => areUiSessionKeysEquivalent(key, mainKey));
@@ -137,8 +141,6 @@ export function projectSidebarAgentSessionRows({
   const lineageAgentId = normalizeAgentId(
     parseAgentSessionKey(lineageRoot?.key ?? "")?.agentId ?? "",
   );
-  // Selection supplements pagination, never Gateway-owned involvement membership.
-  // Owner filtering and catalog placement run after the complete tree is built.
   const selectedFallback = navigationState.visibleSessionRows.find(
     (session) =>
       (grouped ? inScope(session) : selected === routeAgentId || lineageAgentId === selected) &&
@@ -166,8 +168,6 @@ export function projectSidebarAgentSessionRows({
   ) {
     scopedRootRows.push(lineageRoot);
   }
-  // Supplemental children obey Gateway-owned involvement in every sidebar mode;
-  // the shared window also includes archives that need the selected status filter.
   const visibleRowsByKey = new Map(
     [...sessionRowsByKey].filter(
       ([key, row]) =>
@@ -175,8 +175,6 @@ export function projectSidebarAgentSessionRows({
         (!host.sessionInvolvingMeFilterActive || rowsByKey.has(key)),
     ),
   );
-  // A directly opened Home can live only in the accepted lineage descriptor,
-  // outside the bounded roster. Its links still own loading and child placement.
   if (
     lineageRoot &&
     isMainSession(lineageRoot.key) &&
@@ -186,8 +184,6 @@ export function projectSidebarAgentSessionRows({
     visibleRowsByKey.set(lineageRoot.key, lineageRoot);
   }
   if (grouped) {
-    // Keep the existing current-route/lineage exceptions independently of the
-    // bounded shared window and its ordinary status-filtered members.
     for (const row of [...scopedRootRows, ...(selectedFallback ? [selectedFallback] : [])]) {
       visibleRowsByKey.set(row.key, row);
     }
@@ -204,31 +200,33 @@ export function projectSidebarAgentSessionRows({
       }
     }
   }
-  const currentRootKeys = new Set(
-    [
-      ...rowsByKey.keys(),
-      ...scopedRootRows.map((row) => row.key),
-      ...(selectedFallback ? [selectedFallback.key] : []),
-      ...(lineageRoot &&
-      areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
-        ? [lineageRoot.key]
-        : []),
-    ].map(normalizeDefaultMainSessionAliasForUi),
-  );
+  const reachableKeys = grouped
+    ? new Set(
+        [
+          ...rowsByKey.keys(),
+          ...scopedRootRows.map((row) => row.key),
+          ...(selectedFallback ? [selectedFallback.key] : []),
+          ...(lineageRoot &&
+          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+            ? [lineageRoot.key]
+            : []),
+        ].map(normalizeDefaultMainSessionAliasForUi),
+      )
+    : null;
   const childKeysByParent = collectSidebarSessionChildKeys(visibleRowsByKey, mainSessionKeys);
-  // Detail caches supplement the current forest, including parent-owned links,
-  // rather than every Home/category root previously visited in chip mode.
-  const reachableKeys = new Set(currentRootKeys);
-  for (const key of reachableKeys) {
-    for (const child of childKeysByParent.get(key) ?? []) {
-      reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+  if (reachableKeys) {
+    for (const key of reachableKeys) {
+      for (const child of childKeysByParent.get(key) ?? []) {
+        reachableKeys.add(normalizeDefaultMainSessionAliasForUi(child));
+      }
     }
   }
   const sessionCandidateRows = [...visibleRowsByKey.values()].filter(
     (row) =>
+      !isSubagentSessionKey(row.key) &&
       !isMainSession(row.key) &&
       inScope(row) &&
-      (!grouped || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
+      (!reachableKeys || reachableKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))),
   );
   const categorizedChildRows = collectCategorizedChildRootRows({
     rows: sessionCandidateRows,
@@ -256,13 +254,14 @@ export function projectSidebarAgentSessionRows({
     promotedRows.length > 0 || categorizedChildRows.length > 0
       ? scopedRootRows.toSorted(compareSessions)
       : scopedRootRows;
-  // Owner filtering and catalog placement consume the complete tree;
-  // dropping a parent first would orphan or lose matching descendants.
   const projected = projectSessionTree({
+    previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
     mainSessionKeys,
+    grouping: host.effectiveSessionsGrouping(),
     roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
     rowsByKey: visibleRowsByKey,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    childKeysByParent,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible,
     compareSessions,
     resolveAttention,
@@ -280,12 +279,12 @@ export function projectSidebarAgentSessionRows({
 }
 
 export type SidebarHomeSession = SidebarRecentSession & {
-  /** Filtered metadata is distinct from the always-available Home navigation and child discovery. */
   metadataVisible: boolean;
 };
 
 type ReferenceHost = Pick<
   AgentSessionRowsHost,
+  | "effectiveSessionsGrouping"
   | "sessionDataContext"
   | "sessionData"
   | "gatewayTimeForSavedPin"
@@ -299,9 +298,11 @@ function prepareReferenceScope(
   agentId: string,
   result: SessionsListResult | null,
   involvingMe: boolean,
+  mainSessionKeys: ReadonlySet<string>,
   involvedChildren?: readonly GatewaySessionRow[],
 ) {
   const sourceRows = result?.sessions ?? [];
+  const now = Date.now();
   const visibility = projectSidebarAgentVisibility(
     host,
     agentId,
@@ -310,12 +311,60 @@ function prepareReferenceScope(
       : sourceRows,
   );
   const involvedKeys = involvingMe ? new Set(visibility.rows.map((row) => row.key)) : null;
-  return { visibility, involvedKeys };
+  const rowsByKey = collectSidebarSessionRowsByKey({
+    rows: visibility.rows,
+    childRowsByParent: visibility.childSessionRowsByParent,
+  });
+  let until = Infinity;
+  for (const rows of [
+    sourceRows,
+    involvedChildren ?? [],
+    ...Object.values(host.sessionData.childSessionRowsByParent),
+  ]) {
+    for (const row of rows) {
+      for (const deadline of [row.snoozedUntil, row.agentStatus?.expiresAt]) {
+        if (deadline !== undefined && deadline > now) {
+          until = Math.min(until, deadline);
+        }
+      }
+    }
+  }
+  let childKeysByParent: ReturnType<typeof collectSidebarSessionChildKeys> | undefined;
+  return {
+    until,
+    visibility,
+    involvedKeys,
+    rowsByKey,
+    childKeys: () =>
+      (childKeysByParent ??= collectSidebarSessionChildKeys(rowsByKey, mainSessionKeys)),
+  };
 }
 
 export type SidebarReferenceMemo = SidebarProjectionMemo<ReturnType<typeof prepareReferenceScope>>;
 
-/** Explicit references use the same tree and lifecycle visibility as Home. */
+export function sidebarReferenceScope(
+  host: ReferenceHost,
+  agentId: string,
+  result: SessionsListResult | null | undefined,
+  referenceMemo?: SidebarReferenceMemo,
+  involvingMe = false,
+  involvedChildren?: readonly GatewaySessionRow[],
+  mainSessionKeys: ReadonlySet<string> = new Set([host.selectedAgentMainSessionKey(agentId)]),
+) {
+  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
+  const children = involvedChildren?.length ? involvedChildren : undefined;
+  const prepare = () =>
+    prepareReferenceScope(host, agentId, roster, involvingMe, mainSessionKeys, children);
+  return referenceMemo
+    ? referenceMemo.read(
+        () => [agentId, roster, involvingMe, children, ...mainSessionKeys],
+        prepare,
+        undefined,
+        (cached) => Date.now() < cached.until,
+      )
+    : prepare();
+}
+
 export function projectSidebarSessionReference({
   host,
   row,
@@ -323,7 +372,7 @@ export function projectSidebarSessionReference({
   result,
   navigationState,
   resolveAttention,
-  mainSessionKeys,
+  mainSessionKeys = new Set([host.selectedAgentMainSessionKey(agentId)]),
   involvingMe = false,
   involvedChildren,
   referenceMemo,
@@ -341,26 +390,38 @@ export function projectSidebarSessionReference({
   referenceMemo?: SidebarReferenceMemo;
   ownerId?: string | null;
 }) {
-  const roster = result !== undefined ? result : host.sessionData.resultForAgent(agentId);
-  const children = involvedChildren?.length ? involvedChildren : undefined;
-  const prepare = () => prepareReferenceScope(host, agentId, roster, involvingMe, children);
-  const { visibility, involvedKeys } = referenceMemo
-    ? referenceMemo.read(() => [agentId, roster, involvingMe, children], prepare)
-    : prepare();
-  const { rows, childSessionRowsByParent, isChildSessionVisible } = visibility;
+  const scope = sidebarReferenceScope(
+    host,
+    agentId,
+    result,
+    referenceMemo,
+    involvingMe,
+    involvedChildren,
+    mainSessionKeys,
+  );
+  const { visibility, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
   const own = navigationState.toSidebarSession(scopedRow);
-  const rowsByKey = collectSidebarSessionRowsByKey({
-    rows: [...rows, scopedRow],
-    childRowsByParent: childSessionRowsByParent,
-  });
+  const listedChildren = scope.rowsByKey.get(row.key)?.childSessions;
+  const sharedLinks =
+    row.archived === true ||
+    listedChildren === row.childSessions ||
+    ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
+      (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
+  const rowsByKey = sharedLinks
+    ? scope.rowsByKey
+    : new Map(scope.rowsByKey).set(row.key, scopedRow);
   const projected = projectSessionTree({
     roots: [scopedRow],
-    mainSessionKeys: mainSessionKeys ?? new Set([host.selectedAgentMainSessionKey(agentId)]),
+    grouping: host.effectiveSessionsGrouping(),
+    mainSessionKeys,
     rowsByKey,
-    loadingChildKeys: host.sessionData.loadingChildSessionKeys,
+    childKeysByParent: row.archived ? undefined : sharedLinks ? scope.childKeys() : undefined,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible: (parent, key, child) =>
-      (!involvedKeys || involvedKeys.has(key)) && isChildSessionVisible(parent, key, child),
+      key !== row.key &&
+      (!involvedKeys || involvedKeys.has(key)) &&
+      visibility.isChildSessionVisible(parent, key, child),
     resolveAttention,
     toSidebarSession: (session, isChild) =>
       isChild ? navigationState.toSidebarSession(session, true) : own,
@@ -372,10 +433,14 @@ export function projectSidebarSessionReference({
         selectedOwnerId: ownerId,
       }).rows[0]!
     : projected;
-  return { session, own, visibility, rowsByKey };
+  return {
+    session,
+    own,
+    visibility,
+    getRow: (key: string) => (key === row.key ? scopedRow : rowsByKey.get(key)),
+  };
 }
 
-/** Home is a navigation root even when its persisted lineage points to itself. */
 export function projectSidebarHomeSession({
   host,
   row,
@@ -420,13 +485,10 @@ export function projectSidebarHomeSession({
       selectedOwnerId: host.sessionOwnerFilterId,
       self: host.sessionDataContext?.gateway.snapshot.selfUser,
     }).rows.length > 0;
-  // Team mode promotes persistent Home children, so the header must not count them twice.
   return {
     ...home,
     ...home.subagentSummary,
     metadataVisible,
-    // The agent avatar is the header identity: no session icon, channel avatar,
-    // or creator/archiver chip beside it. Ownership still drives the owner filter above.
     icon: undefined,
     channelAvatarUrl: undefined,
     owner: undefined,

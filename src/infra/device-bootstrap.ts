@@ -62,7 +62,6 @@ function warnIfIssuedBootstrapScopesWereStripped(params: {
 }
 
 type DeviceBootstrapTokenIssueParams = {
-  /** Revalidate caller authority at the worker's transaction and commit boundaries. */
   assertCurrent?: () => void;
   baseDir?: string;
   profile?: DeviceBootstrapProfileInput;
@@ -78,7 +77,6 @@ async function issueDeviceBootstrapTokenRecord(
     const input =
       params.profile ||
       (params.roles || params.scopes ? { roles: params.roles, scopes: params.scopes } : undefined);
-    // Explicit profiles retain only the handoff allowlist; generic callers stay least-privilege.
     const profile = input
       ? normalizeDeviceBootstrapHandoffProfile(input)
       : PAIRING_SETUP_BOOTSTRAP_PROFILE;
@@ -90,19 +88,12 @@ async function issueDeviceBootstrapTokenRecord(
   });
 }
 
-/** Issue a short-lived generic bootstrap token with a bounded role/scope handoff profile. */
 export async function issueDeviceBootstrapToken(
   params: DeviceBootstrapTokenIssueParams = {},
 ): Promise<{ token: string; expiresAtMs: number }> {
   return await issueDeviceBootstrapTokenRecord(params);
 }
 
-/**
- * Issue a setup bootstrap token plus an opaque correlation id. `setupId` is
- * minted here, beside the credential, so the presenting client can follow one
- * exact credential without ever handling the bearer token. Generic bootstrap
- * handoffs stay uncorrelated: only setup codes have a presenting client.
- */
 export async function issueDevicePairSetupBootstrapToken(params: {
   baseDir?: string;
   profile: DeviceBootstrapProfileInput;
@@ -125,7 +116,6 @@ function runBootstrapMutation<Key extends keyof DeviceBootstrapOperations>(
   return withLock(() => executeDevicePairingMutation({ type, input: input(Date.now()) }, options));
 }
 
-/** Reuse one environment-owned setup credential across provider replay. */
 export async function ensureDevicePairSetupBootstrapToken(
   params: BootstrapParams<"bootstrap.ensure">,
 ): Promise<DeviceBootstrapOperations["bootstrap.ensure"]["output"]> {
@@ -135,7 +125,6 @@ export async function ensureDevicePairSetupBootstrapToken(
   });
 }
 
-/** Consume only while the bound device and its live handoff authority remain current. */
 export async function consumeDeviceBootstrapTokenWithSetupCompletion(
   params: BootstrapParams<"bootstrap.consume"> & {
     pairedDeviceMatches?: (device: PairedDevice | null) => boolean;
@@ -160,7 +149,6 @@ export async function consumeDeviceBootstrapTokenWithSetupCompletion(
   });
 }
 
-/** Confirm that the pairing client received the credential-bearing handoff response. */
 export async function confirmDevicePairSetupCompletionDelivery(
   params: BootstrapParams<"bootstrap.confirm">,
 ): Promise<DeviceBootstrapOperations["bootstrap.confirm"]["output"]> {
@@ -170,7 +158,6 @@ export async function confirmDevicePairSetupCompletionDelivery(
   });
 }
 
-/** Read the terminal outcome and prune expired completions under the settlement lock. */
 export async function readDevicePairSetupCompletion(
   params: BootstrapParams<"bootstrap.readCompletion">,
 ): Promise<DeviceBootstrapOperations["bootstrap.readCompletion"]["output"]> {
@@ -190,7 +177,6 @@ export async function clearDeviceBootstrapTokens(
   });
 }
 
-/** Revoke a bootstrap token unless its cloud-worker environment is already bound to the token's device. */
 export async function revokeDeviceBootstrapToken(params: {
   token: string;
   baseDir?: string;
@@ -201,14 +187,12 @@ export async function revokeDeviceBootstrapToken(params: {
   });
 }
 
-/** Restore an uncorrelated bootstrap bearer after an undelivered credential response. */
 export async function restoreGenericDeviceBootstrapToken(params: {
   record: DeviceBootstrapTokenRecord;
 }): Promise<DeviceBootstrapOperations["bootstrap.restore"]["output"]> {
   return await runBootstrapMutation("bootstrap.restore", (nowMs) => ({ ...params, nowMs }), {});
 }
 
-/** Record one role/scope leg of a multi-role bootstrap handoff. */
 export async function redeemDeviceBootstrapTokenProfile(
   params: BootstrapParams<"bootstrap.redeem">,
 ): Promise<DeviceBootstrapOperations["bootstrap.redeem"]["output"]> {
@@ -224,7 +208,6 @@ export async function redeemDeviceBootstrapTokenProfile(
   });
 }
 
-/** Verify a bootstrap token, bind its first device identity, and stage requested scopes. */
 export async function verifyDeviceBootstrapToken(
   params: BootstrapParams<"bootstrap.verify">,
 ): Promise<DeviceBootstrapOperations["bootstrap.verify"]["output"]> {
@@ -258,7 +241,6 @@ onDevicePairSetupChange((path) => {
   }
 });
 
-/** Remove retained setup outcomes independently of status requests or later pairings. */
 async function pruneExpiredDevicePairSetupCompletions(
   params: { nowMs?: number; baseDir?: string } = {},
 ): Promise<number> {
@@ -287,7 +269,6 @@ async function pruneExpiredDevicePairSetupCompletions(
         { type: "bootstrap.prune", input: { nowMs } },
         { context },
       );
-      // A receipt received during the read remains dirty for the next pass.
       observation.result = result;
       return result.removed;
     } catch (error) {
@@ -297,7 +278,6 @@ async function pruneExpiredDevicePairSetupCompletions(
   });
 }
 
-/** Rebuild retained deadlines at startup, then wake only for setup writes or expiry. */
 export function startDevicePairSetupMaintenance(params: {
   scheduler: GatewaySchedulerScope;
   onError: (error: unknown) => void;
@@ -350,7 +330,6 @@ export function startDevicePairSetupMaintenance(params: {
   schedule(scheduler.now());
 }
 
-/** Read already-bound context only after verifying the same credential and identity. */
 export async function getBoundDeviceBootstrapContext(params: {
   token: string;
   deviceId: string;

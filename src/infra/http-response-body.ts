@@ -1,4 +1,3 @@
-// Response readers do not depend on inbound request lifecycle or logging policy.
 import { consumeResponseBytes, decodeTextPrefix } from "@openclaw/normalization-core";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
@@ -6,10 +5,8 @@ import {
   withResponseBodyTimeout,
 } from "./http-response-body-timeout.js";
 
-/** Requests cancellation only when no consumer has started reading the body. */
 export async function cancelUnreadResponseBody(response: Response | undefined): Promise<void> {
   if (response && !response.bodyUsed) {
-    // A capture tee must not delay errors or the caller's bounded dispatcher release.
     void response.body?.cancel().catch(() => undefined);
   }
 }
@@ -18,7 +15,6 @@ export type ReadResponseTextPrefixOptions = {
   signal?: AbortSignal;
   chunkTimeoutMs?: number;
   onIdleTimeout?: (params: { chunkTimeoutMs: number }) => Error;
-  /** Static timeout or lazy resolver evaluated immediately before body consumption. */
   timeoutMs?: number | (() => number);
   onTimeout?: (params: { timeoutMs: number }) => Error;
 };
@@ -72,14 +68,11 @@ async function readResponsePrefix(
               },
               onChunk: (chunk) => chunks.push(chunk),
               onLimit: () => {
-                // Capture tees must not delay bounded dispatcher release.
                 void reader.cancel().catch(() => undefined);
               },
             }),
         );
         return {
-          // Full-body readers reject overflow before allocating a contiguous copy.
-          // MiB limits can yield fractional bytes; retained slices contain only whole bytes.
           materializeBuffer: () =>
             Buffer.concat(chunks, Math.floor(Math.min(result.size, maxBytes))),
           ...result,
@@ -91,7 +84,6 @@ async function readResponsePrefix(
   }
 }
 
-/** Reads and decodes a bounded text prefix while cancelling unread overflow. */
 export async function readResponseTextPrefix(
   response: Response,
   maxBytes: number,
@@ -105,7 +97,6 @@ export async function readResponseTextPrefix(
   };
 }
 
-/** Reads a response body under byte, idle, and overall timeout bounds. */
 export async function readResponseWithLimit(
   response: Response,
   maxBytes: number,
@@ -123,7 +114,6 @@ export async function readResponseWithLimit(
   return prefix.materializeBuffer();
 }
 
-/** Reads a small collapsed text prefix from a response body for diagnostics/errors. */
 export async function readResponseTextSnippet(
   response: Response,
   options?: ReadResponseTextPrefixOptions & {

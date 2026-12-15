@@ -44,7 +44,6 @@ export type ReusableTalkAgentConsult = (
   signal: AbortSignal,
   assertCurrent?: () => void,
   source?: TalkAgentConsultSource,
-  /** Mailbox input reserved when the tool call arrived; the run adopts it. */
   sourceInput?: SessionControllerInput,
 ) => Promise<{ text: string }>;
 
@@ -53,6 +52,7 @@ type GatewayTalkAgentConsultRunner = (
 ) => ReturnType<RealtimeVoiceAgentConsultRunner>;
 
 export type GatewayControlOwner = {
+  readonly brain: "none" | "agent-consult";
   readonly signal: AbortSignal;
   adoptProvider: (closeProvider: () => Promise<void>) => Promise<void>;
   activate: () => void;
@@ -78,7 +78,7 @@ export type TalkClientGatewayControlOptions = {
   voiceSessionId: string;
   providerId?: string;
   supportsToolCalls?: boolean;
-  controlSource?: "delegation" | "transcript";
+  controlSource?: "none" | "delegation" | "transcript";
   sessionTarget: PreparedTalkSessionTarget;
   connId: string;
   context: Pick<GatewayRequestContext, "broadcastToConnIds" | "logGateway"> & TalkRunCancelContext;

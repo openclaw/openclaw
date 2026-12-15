@@ -1,11 +1,3 @@
-/**
- * Diagnostic-owner cost only; no SQL, worker scheduling, or Gateway latency claim.
- * node --expose-gc scripts/perf/sqlite-domain-classification-measure.mjs [classifier.ts]
- * Run two A/A controls then five alternating A/B pairs with the same Node binary.
- * A baseline snapshot needs only its relative import URL adjusted to the original owner.
- * Acceptance: known commands stop collapsing; unknown inputs remain bounded;
- * no additional payload traversal and no material CPU/allocation regression.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

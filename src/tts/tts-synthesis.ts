@@ -3,10 +3,12 @@ import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { truncateUtf16Safe } from "../utils.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
 import { resolveTtsSynthesisTarget, shouldDeliverTtsAsVoice } from "./tts-delivery.js";
 import type { TtsDirectiveOverrides, TtsResult, TtsSynthesisResult } from "./tts-runtime-types.js";
+import { resolveTtsConfig } from "./tts-settings.js";
 import {
   executeTtsProviderAttempts,
   sanitizeTtsErrorForLog,
@@ -55,8 +57,6 @@ export async function textToSpeechCore(
           fileExtension = `.${preferred}`;
           outputFormat = preferred;
         } else if (outcome.reason === "transcoder-failed") {
-          // Surface only the case where the host actually attempted the transcode
-          // and it broke. The other reasons are by-design skips and would just be log noise.
           logVerbose(
             `TTS: pre-transcode ${sourceExt}->${preferred} for channel=${transcodeChannel ?? "?"} failed: ${outcome.detail ?? "unknown"}`,
           );
@@ -121,23 +121,33 @@ type SpeechSynthesisParams = {
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
   assertSpeechRuntimeAvailable();
-  return synthesizeSpeechInternal(params);
+  return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
 
-/** Host-only Talk synthesis retains its own capability boundary instead of bypassing public TTS. */
 export async function synthesizeTalkSpeech(
   params: SpeechSynthesisParams,
 ): Promise<TtsSynthesisResult> {
   assertSecretOwnerAvailable("capability", "talk:speech");
-  return synthesizeSpeechInternal(params);
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: params.agentId,
+    channelId: params.channel,
+    accountId: params.accountId,
+  });
+  const spoken = normalizeSpeechText(params.text);
+  const text =
+    spoken.length > maxTextLength ? `${truncateUtf16Safe(spoken, maxTextLength - 3)}...` : spoken;
+  return synthesizeSpeechInternal(params, text, text, true);
 }
 
 async function synthesizeSpeechInternal(
   params: SpeechSynthesisParams,
+  requestText: string,
+  synthesisText: string,
+  isTalk = false,
 ): Promise<TtsSynthesisResult> {
   return await withOwnedTtsRequest(
     {
-      text: params.text,
+      text: requestText,
       cfg: params.cfg,
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
@@ -154,7 +164,8 @@ async function synthesizeSpeechInternal(
       const target = resolveTtsSynthesisTarget(params.channel);
       return await executeTtsProviderAttempts({
         ...setup,
-        synthesisText: normalizeSpeechText(params.text),
+        isTalk,
+        synthesisText,
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,
         target,

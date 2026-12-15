@@ -17,6 +17,7 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
@@ -58,14 +59,9 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 vi.mock("./one-shot-exit.js", () => ({
   exitCliAfterOutput: (runtime: typeof mocks.runtime, code: number) => runtime.exit(code),
 }));
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.gateway,
-  isGatewayClientRequestError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayClientRequestError",
-  isGatewayCredentialsRequiredError: (error: unknown) =>
-    error instanceof Error && error.name === "GatewayCredentialsRequiredError",
-  isImplicitLocalGatewayTarget: async ({ config }: { config?: { gateway?: { mode?: string } } }) =>
-    !process.env.OPENCLAW_GATEWAY_URL && config?.gateway?.mode !== "remote",
 }));
 vi.mock("../utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils.js")>()),
@@ -97,10 +93,8 @@ vi.mock("../skills/lifecycle/clawhub.js", () => ({
   resolveClawHubSkillVerificationTarget: mocks.target,
   verifySkillWithClawHub: mocks.verify,
 }));
-vi.mock("../infra/clawhub-skills.js", () => ({
-  CLAWHUB_SKILLS_SH_REF_PREFIX: "skills-sh:",
-  CLAWHUB_SKILLS_SH_TRUST_LABEL: "Not scanned by ClawHub",
-  CLAWHUB_SKILLS_SH_TRUST_STATE: "not-scanned-by-clawhub",
+vi.mock("../infra/clawhub-skills.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-skills.js")>()),
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.
@@ -177,6 +171,82 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("lints the selected agent’s skills across non-Git source directories", async () => {
+    await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
+      const extra = path.join(workspace, "installed");
+      const skillDir = path.join(extra, "sample");
+      const peer = path.join(extra, "peer");
+      const installed = path.join(workspace, "skills", "sample");
+      const file = path.join(installed, "SKILL.md");
+      mocks.workspace.mockReturnValue(workspace);
+      const otherCheckout = path.join(workspace, "other-checkout");
+      mocks.bestEffortConfig.mockReturnValue({
+        agents: { entries: { reader: { skills: ["sample", "peer", "foreign"] } } },
+        plugins: { enabled: false },
+        skills: { load: { extraDirs: [extra], allowSymlinkTargets: [skillDir] } },
+      });
+      mocks.explicitAgent.mockReturnValue("reader");
+      const bundled = path.join(otherCheckout, "skills");
+      vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundled);
+      await fs.mkdir(path.join(bundled, "foreign"), { recursive: true });
+      await fs.writeFile(path.join(otherCheckout, "package.json"), '{"name":"openclaw"}');
+      await fs.mkdir(path.join(otherCheckout, "src"));
+      await fs.writeFile(path.join(otherCheckout, "src", "foreign.ts"), "");
+      await fs.writeFile(
+        path.join(bundled, "foreign", "SKILL.md"),
+        "---\nname: foreign\ndescription: Foreign.\n---\nRead `src/foreign.ts`.",
+      );
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.mkdir(path.dirname(installed), { recursive: true });
+      await fs.symlink(skillDir, installed, "junction");
+      await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.mkdir(path.join(skillDir, "directory.md"));
+      await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
+      await fs.mkdir(path.join(workspace, "src"));
+      await fs.writeFile(path.join(workspace, "src", "present.ts"), "");
+      await fs.writeFile(path.join(peer, "scripts", "tool.rb"), "");
+      await fs.writeFile(path.join(peer, "SKILL.md"), "---\nname: peer\ndescription: Peer.\n---\n");
+      await fs.writeFile(
+        file,
+        [
+          "---",
+          "name: sample",
+          "description: Sample.",
+          "---",
+          "Read [peer](../peer/SKILL.md), `src/present.ts`, and `peer`’s `scripts/tool.rb`.",
+          "Use **that directory's** `scripts/external.py`. Inspect&#10;src/missing.ts.",
+          "Read ./settings.json, `./helpers/check.sh`, and `src/foreign.ts`.",
+          "[missing](../gone/SKILL.md)",
+          "Generate the file at `./diagram.html` using `./scripts/render.py`.",
+          "Config default: `./config/example.json`.",
+          "Read [installed](../installed.md) and `{baseDir}/guide#v2.md`. Read `./guide#v2.md` in peer.",
+          "Read [directory](directory.md). Read `referencez/gone.md`.",
+          "[Examples](directory.md/#examples) [missing](gone/) [not a folder](SKILL.md/)",
+          "![icon][assets]",
+          "",
+          "[assets]: directory.md/",
+        ].join("\r\n"),
+      );
+      await expectFailure(["lint", "--agent", "reader", "--json"]);
+      expect(JSON.parse(stdout.join(""))).toEqual({
+        skills: 3,
+        findings: [
+          { skill: "sample", file, line: 6, target: "src/missing.ts" },
+          { skill: "sample", file, line: 7, target: "./settings.json" },
+          { skill: "sample", file, line: 7, target: "./helpers/check.sh" },
+          { skill: "sample", file, line: 7, target: "src/foreign.ts" },
+          { skill: "sample", file, line: 8, target: "../gone/SKILL.md" },
+          { skill: "sample", file, line: 9, target: "./scripts/render.py" },
+          { skill: "sample", file, line: 12, target: "directory.md" },
+          { skill: "sample", file, line: 13, target: "gone/" },
+          { skill: "sample", file, line: 13, target: "SKILL.md/" },
+          { skill: "sample", file, line: 16, target: "directory.md/" },
+        ],
+      });
+    });
+  });
+
   it.each(["check --json", "info calendar"])("keeps interrupted %s quiet", async (args) => {
     const work = new AsyncWorkScope();
     mocks.gateway.mockImplementation(async (options) => {

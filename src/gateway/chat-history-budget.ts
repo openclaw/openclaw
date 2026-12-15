@@ -21,7 +21,7 @@ import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
-const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024; // keep history responses comfortably under client WS limits
+const DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES = 6 * 1024 * 1024;
 
 export const getMaxChatHistoryMessagesBytes = () => DEFAULT_MAX_CHAT_HISTORY_MESSAGES_BYTES;
 
@@ -86,7 +86,6 @@ export function chatHistoryActivityBytes(activity: readonly AgentHistoryActivity
   return activity.length > 0 ? jsonUtf8Bytes({ activity }) - 1 : 0;
 }
 
-/** Delta envelopes share one prepared plain-data snapshot throughout their synchronous projection. */
 export function createChatHistoryDeltaByteCounter(sessionSnapshot: Record<string, unknown>) {
   let snapshot: { bytes: number; keys: Set<string> } | undefined;
   return (envelope: Record<string, unknown>): number => {
@@ -96,13 +95,11 @@ export function createChatHistoryDeltaByteCounter(sessionSnapshot: Record<string
     };
     const fields: Record<string, unknown> = {};
     for (const key in envelope) {
-      // The snapshot is the final writer, including keys whose undefined value omits a field.
       if (!snapshot.keys.has(key) && Object.hasOwn(envelope, key)) {
         fields[key] = envelope[key];
       }
     }
     const fieldsBytes = jsonUtf8BytesOrInfinity(fields);
-    // Merge the object bodies with one brace pair and, when both have fields, one comma.
     return snapshot.bytes + fieldsBytes - 2 + (snapshot.bytes > 2 && fieldsBytes > 2 ? 1 : 0);
   };
 }
@@ -120,8 +117,6 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
   const role = typeof entry.role === "string" ? entry.role : "assistant";
   const timestamp = typeof entry.timestamp === "number" ? entry.timestamp : Date.now();
   const metadata = asOptionalRecord(entry["__openclaw"]) ?? {};
-  // A bounded placeholder still identifies the tool so callers can reopen its
-  // durable row. The caller checks this envelope against the byte cap as well.
   const toolIdentity = Object.fromEntries(
     ["toolCallId", "tool_call_id", "toolUseId", "tool_use_id", "toolName", "tool_name", "name"]
       .filter((key) => typeof entry[key] === "string")
@@ -187,7 +182,6 @@ export function reportOmittedChatHistory(params: {
     return 0;
   }
   chatHistoryOmittedEmitCount += omittedCount;
-  // Sizing discarded input here would undo bounded page selection.
   logLargePayload({
     surface: "gateway.chat.history",
     action: "truncated",
@@ -264,8 +258,6 @@ export function boundInFlightRunSnapshotForChatHistory(
     boundedJson = json;
     return true;
   };
-  // A smaller page may lose its input anchor. Keep the first page's proof only if the
-  // fresh run still marks the same call beside the same delivered native row.
   const retried = params.preambleSource
     ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
     : undefined;
@@ -273,13 +265,9 @@ export function boundInFlightRunSnapshotForChatHistory(
   if (retainIfWithinBudget(full)) {
     return reply();
   }
-  // Recovery priority is run adoption, authoritative timing, active progress,
-  // plan replay, and opportunistic text. Explicit empty projections
-  // authoritatively clear stale client state when a richer snapshot cannot fit.
   const minimum: InFlightRunSnapshot = {
     runId: params.snapshot.runId,
     text: "",
-    ...(params.snapshot.sessionAbortable ? { sessionAbortable: true } : {}),
     ...(params.snapshot.events ? { events: [] } : {}),
     ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
   };
@@ -293,7 +281,6 @@ export function boundInFlightRunSnapshotForChatHistory(
     const events = params.snapshot.events;
     let start = 0;
     let end = events.length;
-    // Try all progress first, then search suffixes instead of serializing each eviction.
     let middle = 0;
     while (start < end) {
       if (retainIfWithinBudget({ ...bounded, events: events.slice(middle) })) {
@@ -318,7 +305,6 @@ export function boundInFlightRunSnapshotForChatHistory(
     } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
       completeTail = true;
     } else {
-      // The next raw delta needs this receipt even when the answer itself cannot fit.
       const { text, textFromMessage } = preamble.wire;
       const receipt = { ...minimum, textFromMessage };
       completeTail = retainIfWithinBudget({ ...receipt, text });
@@ -327,7 +313,6 @@ export function boundInFlightRunSnapshotForChatHistory(
       }
     }
   }
-  // An omitted suffix is not an authoritative text baseline for a live client.
   if (completeTail && params.snapshot.textThroughEventSeq !== undefined) {
     retainIfWithinBudget({ ...bounded, textThroughEventSeq: params.snapshot.textThroughEventSeq });
   }

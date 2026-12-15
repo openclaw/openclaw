@@ -59,6 +59,7 @@ export class AdmissionCase {
   readonly firstReached = createDeferred();
   readonly releaseFirst = createDeferred();
   readonly enqueued = createDeferred();
+  readonly replayEnqueued = createDeferred();
   readonly finalAdmissionSettled = createDeferred();
   readonly recoveredReached = createDeferred();
   readonly releaseRecovered = createDeferred();
@@ -233,7 +234,6 @@ export class AdmissionFixture {
     this.config = next;
     const c = this.current;
     if (c?.claw && next.gateway?.openclawId?.enabled !== false) {
-      // Reload republishes daemon I/O; this fixture's signed claw remains that owner.
       const authority = c.claw.authority;
       setOpenClawIdTunnelPrincipalResolver((key) => authority.resolvePeer(key));
       setOpenClawIdTunnelPrincipalLookup((key) => authority.currentPeer(key));
@@ -260,14 +260,12 @@ export class AdmissionFixture {
         c.row.credential === "channel"
           ? await admin.request("sessions.abort", { key: c.sessionKey })
           : await admin.request("chat.abort", { sessionKey: c.sessionKey });
-      // sessions.abort reports session status; chat.abort reports a run cancellation.
       expect(stopped).toMatchObject(
         c.row.credential === "channel" ? { ok: true, status: "aborted" } : { aborted: true },
       );
       if (c.row.credential === "channel") {
         const claim = c.original?.controllerInput?.claim;
         assert(claim);
-        // Stop must cancel the real provider while its response is still held.
         await c.wait(c.providerCancelled.promise);
         c.releaseRecovered.resolve();
         await c.wait(claim.settlement.promise);

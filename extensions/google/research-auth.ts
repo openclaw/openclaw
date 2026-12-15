@@ -17,7 +17,6 @@ export type GoogleResearchAuthContext = {
 type Auth = Awaited<ReturnType<typeof resolveApiKeyForProvider>>;
 type Store = NonNullable<Parameters<typeof resolveApiKeyForProvider>[0]["store"]>;
 
-/** Retain the selected credential owner through DNS preparation and the paid effect. */
 export async function withGoogleResearchAuth<T>(
   profileId: string,
   context: GoogleResearchAuthContext,

@@ -1,7 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
-import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import {
+  formatRawProviderLabel,
+  providerDisplayLabel,
+} from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
@@ -18,11 +21,8 @@ export type LoginProvider = {
   label: string;
   choices: LoginChoice[];
   authProviders: string[];
-  /** Each provider whose key form this card offers; combined groups can hold several. */
   apiKeyProviders: string[];
-  /** Provider-declared name of its key option (for example "Gemini API key"). */
   apiKeyLabel?: string;
-  /** Setup suggests this provider first. */
   featured?: true;
 };
 
@@ -62,7 +62,6 @@ export function buildLoginProviders({
     if (providers && !providers.includes(capability.provider)) {
       continue;
     }
-    // Providers that declare one manifest group share one card; each keeps its own auth owner.
     const groupId = capability.groupId?.trim();
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
@@ -80,8 +79,6 @@ export function buildLoginProviders({
         ? loginOptions.map((option) => option.brandId)
         : [groupId || capability.provider],
     );
-    // Quick-key support is independent of wizard choices. Keep the exact
-    // capability owner for the key form even when its login brand is an alias.
     if (!pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
@@ -99,11 +96,14 @@ export function buildLoginProviders({
     }
   }
   for (const group of groups.values()) {
-    // One declared name labels the card; providers declaring different names share the brand name.
     const names = labels.get(group.id);
-    group.label = names?.size === 1 ? [...names][0]! : providerDisplayLabel(group.id);
+    group.label =
+      names?.size === 1
+        ? [...names][0]!
+        : group.authProviders.length > 1
+          ? formatRawProviderLabel(group.id)
+          : providerDisplayLabel(group.id);
   }
-  // Browser sign-in needs no key to paste, so those providers lead.
   return [...groups.values()].toSorted(
     (a, b) =>
       Number(b.choices.some((choice) => choice.kind !== "secret")) -
@@ -169,7 +169,6 @@ export function connectAction(
   return undefined;
 }
 
-/** Saved accounts this agent can already use with one login provider. */
 export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
   return authStatus
     ? buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter((card) =>
@@ -191,7 +190,6 @@ export function filterLoginProviders(groups: LoginProvider[], query: string): Lo
   );
 }
 
-/** One way in and nothing saved: the method step would be a single button, so skip it. */
 export function directEntry(
   group: LoginProvider,
   authStatus?: ModelAuthStatusResult | null,

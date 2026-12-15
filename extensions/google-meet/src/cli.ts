@@ -272,6 +272,7 @@ export function registerGoogleMeetCli(params: {
       const code = await waitForGoogleMeetAuthCode({
         state,
         manual: Boolean(options.manual),
+        interactive: process.stdin.isTTY,
         timeoutMs: resolveGoogleMeetOAuthCallbackTimeoutMs(options.timeoutSec),
         authUrl,
         promptInput,

@@ -37,7 +37,6 @@ export type ControlUiPublicSessionRequestGate = {
     requestKey: string;
     config: OpenClawConfig;
     work: () => Promise<string | Buffer | null>;
-    /** Return false only when the representation changed before the synchronous response frame. */
     consume: (value: PublicSessionRepresentation | null) => T | false | Promise<T | false>;
   }): Promise<PublicSessionAdmissionResult<T>>;
 };
@@ -61,8 +60,6 @@ function admitRateWindow(
       }
     }
     if (windows.size >= maxEntries) {
-      // Anonymous identities are attacker-controlled. Evict the oldest bucket
-      // instead of letting map saturation deny every previously unseen viewer.
       pruneMapToMaxSize(windows, maxEntries - 1);
     }
     window = { timestamps: [] };
@@ -77,7 +74,6 @@ function admitRateWindow(
   return undefined;
 }
 
-/** Creates the fixed, process-local abuse boundary for anonymous transcript reads. */
 export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessionRequestGate {
   const clientWindows = new Map<string, RateWindow>();
   const publicationWindows = new Map<string, RateWindow>();
@@ -111,8 +107,6 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
       } else {
         activeByPublication.delete(publicationKey);
       }
-      // Preserve arrival order within each publication without letting one hot
-      // thread occupy slots that can serve unrelated readers.
       for (let index = 0; index < queued.length;) {
         if (!active || activeReads >= PUBLIC_SESSION_MAX_CONCURRENT_READS) {
           break;
@@ -208,7 +202,6 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
             if (!existing.signal?.aborted || signal?.aborted) {
               throw error;
             }
-            // A disconnected initiator does not cancel the remaining readers.
             return prepare();
           }
         }
@@ -218,7 +211,6 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
             return undefined;
           }
           try {
-            // Keep the admitted slot while committed changes supersede a render.
             for (;;) {
               if (!active) {
                 return undefined;
@@ -233,7 +225,6 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
                 }
                 const representation = build.complete(body);
                 if (representation) {
-                  // Oversized results cannot enter this cache; rebuilding cannot make them fit.
                   return representation.isCurrent() ? representation : undefined;
                 }
               } catch (error) {

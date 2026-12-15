@@ -1,4 +1,3 @@
-// Register native mocks before migration modules load.
 // oxfmt-ignore
 import {
   appServerRequest,
@@ -1559,5 +1558,3 @@ function chatGptAccount(): CodexGetAccountResponse {
     requiresOpenaiAuth: false,
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -18,15 +18,22 @@ import {
   type PluginSdkResolutionPreference,
 } from "./sdk-alias.js";
 
-/** Select the same operation closure for inline and worker preparation. */
-export function resolveBundledPluginStateOperationCapture(params: {
+type OperationCaptureSource = {
   rootDir: string;
   source: string;
-}) {
+};
+
+function resolveOperationDirectory({ rootDir, source }: OperationCaptureSource) {
+  return isTypeScriptPackageEntry(source) ? rootDir : path.dirname(source);
+}
+
+function selectBundledPluginStateOperationCapture(
+  params: OperationCaptureSource,
+  operationDirectory: string,
+  directoryEntries: fs.Dirent[],
+) {
   const sourceFamily = isTypeScriptPackageEntry(params.source);
-  const operationDirectory = sourceFamily ? params.rootDir : path.dirname(params.source);
-  const entries = fs
-    .readdirSync(operationDirectory, { withFileTypes: true })
+  const entries = directoryEntries
     .filter(
       (entry) =>
         entry.isFile() &&
@@ -38,7 +45,6 @@ export function resolveBundledPluginStateOperationCapture(params: {
   if (entries.length === 0) {
     return undefined;
   }
-  // Keep shared build chunks in scope without making the capture an SDK host package.
   const hostRoot = !sourceFamily && resolveLoaderPackageRoot({ modulePath: params.source });
   const buildRoot =
     hostRoot &&
@@ -53,7 +59,26 @@ export function resolveBundledPluginStateOperationCapture(params: {
   };
 }
 
-/** Bundled worker modules share captured bytes across logical recovery of the same host code. */
+export function resolveBundledPluginStateOperationCapture(params: OperationCaptureSource) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    fs.readdirSync(directory, { withFileTypes: true }),
+  );
+}
+
+export async function resolveBundledPluginStateOperationCaptureAsync(
+  params: OperationCaptureSource,
+) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    await fs.promises.readdir(directory, { withFileTypes: true }),
+  );
+}
+
 export function captureBundledPluginStateOperationModules(params: {
   rootDir: string;
   source: string;

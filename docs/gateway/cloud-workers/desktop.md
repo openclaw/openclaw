@@ -52,8 +52,10 @@ from the Gateway are not portable to the temporary machine: an allowlist policy
 with approval disabled refuses remote commands rather than bypassing that policy.
 macOS and native Windows profiles require the image preparation described below.
 
-Follow-ups reuse the conversation's attached machine. Closing the side panel
-hides its view; background apps remain available under the profile's lifetime.
+Follow-ups reuse the conversation's attached machine. In a chat running locally
+without an assigned device, opening **Desktop** shows its attached machine
+rather than the host computer. Closing the side panel hides its view; background
+apps remain available under the profile's lifetime.
 Ask to stop a particular app or stop the entire Crabbox when finished. The
 machine is disposable: save required outputs before stopping it. Attaching a
 machine does not automatically synchronize the primary workspace; the agent

@@ -1,6 +1,3 @@
-/* The standalone page hands the shell's bounded content height down to the
-   rail + preview, so a tall window is used instead of stopping at the layout
-   minimum. Embedded presentation keeps its own full-height rules below. */
 main.content:where(.content--portals-page) {
   display: flex;
   flex-direction: column;
@@ -25,7 +22,6 @@ main.content:where(.content--portals-page) .portals-empty {
   flex: 1 1 auto;
 }
 
-/* Match the header column; the shell already supplies the gutter on phones. */
 openclaw-portals-page:not([embedded]) > .portals-empty,
 openclaw-portals-page:not([embedded]) > .portals-layout {
   width: 100%;
@@ -34,13 +30,51 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   padding-inline: var(--settings-header-inline-padding, var(--space-4));
 }
 
-/* The preview's own 480px frame floor keeps the layout tall enough to scroll in
-   short windows; there is no viewport-offset cap. */
 .portals-layout {
   display: grid;
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
   gap: var(--space-4);
   flex: 1 1 auto;
+}
+
+.portals-opened {
+  --portals-opened-inset: 8px;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.portals-opened .portals-preview {
+  flex: 1 0 auto;
+  gap: var(--portals-opened-inset);
+  padding: var(--portals-opened-inset);
+  border-radius: var(--composer-radius);
+}
+
+.portals-opened .portals-preview__header {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.portals-opened .portals-preview__url {
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: var(--radius-full);
+  background: var(--surface-hover);
+}
+
+.portals-opened .portals-preview__error {
+  margin: 0;
+}
+
+.portals-opened .portals-preview__frame,
+.portals-opened .portals-preview__notice,
+.portals-opened .portals-preview__state {
+  border-radius: max(calc(var(--composer-radius) - var(--portals-opened-inset)), 0px);
+}
+
+.portals-opened .portals-preview__frame {
+  border: 1px solid var(--border);
 }
 
 .portals-rail {
@@ -102,6 +136,25 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.35;
+}
+
+.portals-rail__port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.portals-rail__permanent {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text);
+}
+
+.portals-rail__permanent svg {
+  width: 12px;
+  height: 12px;
 }
 
 .portals-rail__description {
@@ -168,6 +221,53 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   margin: 10px;
 }
 
+.portals-preview__title {
+  min-width: 0;
+  max-width: 45%;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portals-preview__pin--pinned {
+  color: var(--accent);
+}
+
+main.content:where(.content--portal-expanded) {
+  padding: 0;
+}
+
+openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
+  max-width: none;
+  padding-inline: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.portals-layout--expanded .portals-preview {
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.portals-layout--expanded .portals-preview__frame,
+.portals-layout--expanded .portals-preview__notice {
+  min-height: 0;
+}
+
+.portals-layout--expanded .portals-preview__title {
+  max-width: none;
+  flex: 1 1 auto;
+}
+
+.portals-rail__item--closed .portals-rail__title {
+  color: var(--muted);
+}
+
 .portals-preview__state {
   flex: 1;
   min-height: 480px;
@@ -193,6 +293,10 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   color: var(--text);
   font-size: 0.95rem;
   font-weight: 650;
+}
+
+.portals-preview__notice-title {
+  overflow-wrap: anywhere;
 }
 
 .portals-preview__notice p {
@@ -350,6 +454,10 @@ openclaw-portals-page[embedded] .portals-empty {
   display: block;
   font-size: var(--control-ui-text-md);
   line-height: max(20px, 1.3em);
+}
+
+.portals-page--embedded[data-mobile] .portals-embedded__name:dir(ltr) {
+  text-align: left;
 }
 
 .portals-page--embedded[data-mobile] .portals-preview__frame {

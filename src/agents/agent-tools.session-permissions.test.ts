@@ -87,7 +87,6 @@ it("logs required-root containment without exposing policy advice in full mode",
     },
   });
   const definition = expectDefined(toToolDefinitions([patch])[0], "patch definition");
-  // The core tool does not consume extension context.
   const context = {} as Parameters<typeof definition.execute>[4];
   const logError = vi.spyOn(logger, "logError").mockImplementation(() => {});
   try {
@@ -199,7 +198,6 @@ describe.runIf(process.platform !== "win32")("trusted workspace aliases", () => 
       }
       await fs.symlink(escapedFile, path.join(root, "escape.txt"));
       await fs.symlink("..", path.join(root, "sub/up"), "dir");
-      // Preserve raw '..' bytes: native traversal escapes while normalization hits the decoy.
       const canonicalInput = `${root}/${relativeEscape}`;
       await expect(fs.realpath(canonicalInput)).resolves.toBe(escapedFile);
       const tools = aliasTools();

@@ -33,7 +33,6 @@ export function runStateOwnerCli(env: NodeJS.ProcessEnv, args: string[], input?:
   return runCliProcessChild({ nodeArgs: [...entrypoint, ...args], env, input });
 }
 
-// Keep Commander and exit finalization real; replace only the scenario's external producers.
 export function cliOutputScript(options: {
   registration: [url: string, name: string];
   exitUrl: string;

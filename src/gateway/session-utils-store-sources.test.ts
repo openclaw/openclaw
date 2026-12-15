@@ -15,7 +15,10 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
 import { invalidateRegisteredAgentDatabasesMemo } from "../state/openclaw-agent-db-registry-listing.js";
-import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
+import {
+  registerOpenClawAgentDatabase,
+  unregisterOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -37,7 +40,6 @@ const { observedDirectories, releasedDirectories } = vi.hoisted(() => ({
     notify: (filename?: string, event?: string) => void;
     active: boolean;
   }>,
-  // The shared owner closes a native watch when a directory's last observation leaves.
   releasedDirectories: [] as string[],
 }));
 // mock-isolation: Deliver directory changes deterministically without native watcher timing.
@@ -143,8 +145,8 @@ function holdRegistryRead() {
       const prepared = prepare(...args);
       return {
         ...prepared,
-        async read(signal) {
-          const result = await prepared.read(signal);
+        async read(signal, unchangedBy) {
+          const result = await prepared.read(signal, unchangedBy);
           entered.resolve();
           await resume.promise;
           return result;
@@ -191,7 +193,6 @@ it.each([false, true])(
         entryReads = 0;
         const captured = await prepareSourcesAsync(sourceParams(currentSource, cfg));
         const request = expectDefined(captured.request, "source routing request");
-        // Keep the resolver's original discovery budget separate from host candidate capture.
         readdir.mockClear();
         realpath.mockClear();
         const prepared = resolveSources(request);
@@ -282,7 +283,6 @@ it("captures fixed, missing, and retired routing without main-thread SQL", async
     const params = sourceParams(currentSource, cfg);
     const registryPath = params.registryPath;
     invalidateRegisteredAgentDatabasesMemo({ path: registryPath });
-    // Retire fixture writers so their checkpoint timers cannot enter the read-only SQL probe.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     const sql = observeMainThreadSql();
@@ -381,7 +381,6 @@ it("retains source preparation until directory or registry ownership changes", a
             !input.observePaths.paths &&
             !input.observePaths.inventory
           ) {
-            // An unchanged path notification can arrive after native validation completed.
             notifyAlias(alias);
             notified = true;
           }
@@ -394,7 +393,6 @@ it("retains source preparation until directory or registry ownership changes", a
       expect(warm.request).toEqual(first.request);
       expect([realpath, stat, readdir].map((spy) => spy.mock.calls)).toEqual([[], [], []]);
 
-      // Registry commits publish their own revision; file activity must not rescan agent paths.
       for (const entry of observedDirectories) {
         if (entry.active && entry.directory === path.dirname(params.registryPath)) {
           entry.notify(path.basename(params.registryPath));
@@ -413,7 +411,6 @@ it("retains source preparation until directory or registry ownership changes", a
         directory!.notify(`${path.basename(main.path)}-wal`, "change");
       }
       expect([realpath, stat, readdir].map((spy) => spy.mock.calls)).toEqual([[], [], []]);
-      // Separate turns must not repeatedly resolve the same unchanged source paths.
       for (let turn = 0; turn < 5; turn++) {
         directory!.notify(path.basename(main.path), "rename");
         for (const entry of observedDirectories) {
@@ -544,7 +541,6 @@ it.each(["inventory", "registry", "registered-extension", "validation"] as const
           "Source preparation not reached",
         );
         if (phase === "validation") {
-          // A notification during validation requires replacement preparation, not warm reuse.
           notifyAlias(params.currentSource.path);
         }
         await closeOpenClawStateDatabaseAsync();
@@ -564,6 +560,49 @@ it.each(["inventory", "registry", "registered-extension", "validation"] as const
         gate.resume.resolve();
         registry.mockRestore();
         preparations.mockRestore();
+        await pending.catch(() => undefined);
+      }
+    });
+  },
+);
+
+it.each(process.platform === "win32" ? ["renewed", "added"] : ["renewed", "added", "replaced"])(
+  "keeps discovery across registration renewals but refuses other registry changes (%s)",
+  async (change) => {
+    await withState(async () => {
+      const { main, params } = mainSources();
+      const { entered, resume, spy } = holdRegistryRead();
+      const pending = prepareSourcesAsync(params);
+      void pending.catch(() => undefined);
+      try {
+        await awaitGateBeforeSettlement(entered.promise, pending, "Registry read not reached");
+        if (change === "added") {
+          openOpenClawAgentDatabase({ agentId: "added", env: state.env });
+        } else {
+          if (change === "replaced") {
+            fs.copyFileSync(main.path, `${main.path}.replacement`);
+            fs.renameSync(`${main.path}.replacement`, main.path);
+          }
+          registerOpenClawAgentDatabase({
+            agentId: "main",
+            path: main.path,
+            env: state.env,
+            ...(change === "renewed" ? { admittedDb: main.db } : {}),
+          });
+        }
+        resume.resolve();
+        if (change === "renewed") {
+          expectRegistered(await pending, main);
+        } else if (change === "added") {
+          await expect(pending).rejects.toMatchObject({
+            name: "AgentDatabaseRegistryChangedError",
+          });
+        } else {
+          await expect(pending).rejects.toThrow();
+        }
+      } finally {
+        resume.resolve();
+        spy.mockRestore();
         await pending.catch(() => undefined);
       }
     });

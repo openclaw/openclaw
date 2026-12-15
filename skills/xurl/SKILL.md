@@ -35,7 +35,7 @@ Use `xurl` for X API work. Shortcut commands return JSON; raw mode works for any
 ## Auth
 
 - `~/.xurl` holds tokens; check auth with `xurl auth status` instead of reading it.
-- Pass secrets to auth commands through the prompt, not inline, so they stay out of shell history.
+- Have the operator enter credentials in the local CLI prompt, not chat, captured tool input, or shell arguments.
 - `--verbose` prints auth headers into tool output.
 
 ## Common shortcuts
@@ -80,7 +80,7 @@ xurl media status MEDIA_ID
 xurl post "caption" --media-id MEDIA_ID
 ```
 
-Videos may need processing; poll `media status`.
+For video, wait for successful processing before posting. Stop and report a failed status or timeout instead of posting an unready upload.
 
 ## Auth/app management
 

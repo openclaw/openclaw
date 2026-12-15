@@ -31,7 +31,6 @@ const ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT = "ulaw_8000";
 const ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
 const ELEVENLABS_REALTIME_DEFAULT_COMMIT_STRATEGY: "manual" | "vad" = "vad";
 
-// Use audio duration rather than packet count or wall time: queued frames can arrive in a burst.
 const MANUAL_COMMIT_PAUSE_SECONDS = 0.8;
 const MANUAL_SPEECH_RMS = 0.01;
 
@@ -134,11 +133,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A key saved for ElevenLabs (the store voice notes read) counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -158,6 +153,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
       const pauseBytes = MANUAL_COMMIT_PAUSE_SECONDS * sampleRate * (mulaw ? 1 : 2);
       let trailingQuietBytes: number | undefined;
       let pendingTimestampEcho: string | undefined;
+      let pendingSegmentCommits = 0;
       let closing = false;
 
       return createRealtimeTranscriptionWebSocketSession<ElevenLabsRealtimeTranscriptionEvent>({
@@ -190,7 +186,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -220,16 +215,18 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               }
             }
           }
-          transport.sendJson({
+          const sent = transport.sendJson({
             message_type: "input_audio_chunk",
             audio_base_64: audio.toString("base64"),
             sample_rate: sampleRate,
             commit,
           });
+          if (sent && commit) {
+            pendingSegmentCommits++;
+          }
         },
         onClose: (transport) => {
-          closing = true;
-          transport.sendJson({
+          closing = transport.sendJson({
             message_type: "input_audio_chunk",
             audio_base_64: "",
             sample_rate: sampleRate,
@@ -239,6 +236,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         onMessage: (event, transport) => {
           if (event.message_type === "session_started") {
             closing = false;
+            pendingSegmentCommits = 0;
             trailingQuietBytes = undefined;
             pendingTimestampEcho = undefined;
             transport.markReady();
@@ -256,20 +254,23 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               }
               return;
             case "committed_transcript":
-            case "committed_transcript_with_timestamps":
-              if (event.text) {
-                // A committed segment can have one matching timestamp companion, never another turn.
-                const hasTimestamps = event.message_type !== "committed_transcript";
-                const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
-                pendingTimestampEcho = hasTimestamps ? undefined : event.text;
-                if (!isEcho) {
-                  req.onTranscript?.(event.text);
-                }
+            case "committed_transcript_with_timestamps": {
+              const hasTimestamps = event.message_type !== "committed_transcript";
+              const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
+              pendingTimestampEcho = hasTimestamps ? undefined : event.text;
+              if (isEcho) {
+                return;
               }
-              if (closing) {
+              if (event.text) {
+                req.onTranscript?.(event.text);
+              }
+              if (pendingSegmentCommits > 0) {
+                pendingSegmentCommits--;
+              } else if (closing) {
                 transport.closeNow();
               }
               return;
+            }
             default:
               if (isError) {
                 req.onError?.(new Error(readErrorDetail(event)));

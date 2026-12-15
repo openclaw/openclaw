@@ -9,6 +9,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -20,6 +21,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -87,6 +89,7 @@ jobs:
                     "scripts/install-policy.sh",
                     "scripts/build-installers.mjs",
                     "scripts/lib/standalone-installers.mjs",
+                    "src/daemon/launchd-system-probe.mjs",
                     ".github/workflows/website-installer-sync.yml",
                   ],
                   windows: [
@@ -608,7 +611,7 @@ jobs:
           git diff --exit-code "$GITHUB_SHA" origin/main -- \
             scripts/install.sh scripts/install-cli.sh scripts/install.ps1 \
             scripts/install-policy.sh scripts/build-installers.mjs \
-            scripts/lib/standalone-installers.mjs \
+            scripts/lib/standalone-installers.mjs src/daemon/launchd-system-probe.mjs \
             .github/workflows/website-installer-sync.yml
 
       - name: Record validated website tree
@@ -671,7 +674,8 @@ jobs:
           # The action may rebase onto a newer website base. Only the built tree
           # is admitted; preserve the PR for a fresh run if that base changed.
           git diff --exit-code "$VALIDATED_TREE" "$PR_HEAD"
-          for attempt in {1..30}; do
+          # Leave 30 seconds of the 10-minute step for final merge verification.
+          while (( SECONDS < 570 )); do
             record=$(gh pr view "$PR_NUMBER" --repo "$repo" \
               --json headRefOid,mergeStateStatus,state \
               --jq '[.headRefOid, .mergeStateStatus, .state] | @tsv')

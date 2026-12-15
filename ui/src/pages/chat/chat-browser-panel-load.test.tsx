@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
+import { browserPanelSurfaceUnavailableReason } from "../../app/panel-availability.ts";
 import { sidebarPanelFixtureParams } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -56,4 +57,25 @@ it("starts the scoped tab read when Browser opens", async () => {
     });
   });
   expect(open).toHaveBeenCalledExactlyOnceWith("browser");
+});
+
+it.each([
+  ["reconnecting", "This Browser panel needs a Gateway connection to open."],
+  ["connected", "Browser isn’t available on this Gateway."],
+] as const)("explains Browser panel unavailability while %s", (phase, copy) => {
+  preserveDocumentStyle();
+  const { state } = createTestChatPane();
+  state.connected = phase === "connected";
+  state.hello = gatewayHelloForMethods(["chat.history"]);
+  const reason = browserPanelSurfaceUnavailableReason({ phase, hello: state.hello });
+  state.browserPanelAvailable = reason === null;
+  state.browserPanelUnavailableReason = reason;
+  const definitions = sidebarPanelDefinitions(sidebarPanelFixtureParams(state));
+  const open = vi.fn();
+  const view = mountSolid(() => <SidebarPanelLauncher definitions={definitions} onOpen={open} />);
+  const option = view.getByRole("button", { name: /Browser/ });
+  expect(option.getAttribute("aria-disabled")).toBe("true");
+  expect(option.closest("openclaw-tooltip")?.content).toBe(copy);
+  option.click();
+  expect(open).not.toHaveBeenCalled();
 });

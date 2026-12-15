@@ -90,6 +90,8 @@ An enabled install policy is informational. Static policy configuration errors o
 
 ## Session state and cron
 
+- When moving a session between stores, `doctor --fix` leaves both copies in place if it cannot read a saved input result it needs to compare. It repairs unrelated sessions before reporting that the repair is incomplete.
+
 - `doctor --fix` removes obsolete usage-cost cache rows under its database maintenance ownership. Current usage caches, refresh locks, and session history are preserved; clean stores do not produce native-owner warnings.
 - State integrity checks detect orphan transcript files in the sessions directory. Archiving them as `.deleted.<timestamp>` requires interactive confirmation; `--fix`, `--yes`, and headless runs leave them in place.
 - Doctor scans historical `~/.openclaw/cron/jobs.json` stores and previously configured legacy store locations for old cron job shapes, imports jobs and quarantine records into SQLite, and archives the migrated JSON files.
@@ -121,6 +123,7 @@ Doctor prepares valid runtime config before inspecting context-engine plugins, s
 
 ## Plugins and skills
 
+- If a bundled plugin's saved install path is missing, Doctor shows the path. Run `openclaw plugins install --bundled <id>` to select the copy included with OpenClaw.
 - Doctor migrates legacy plugin manifest capability keys only when the manifest is valid UTF-8. It leaves undecodable files unchanged and prints a warning naming the file; preserve the original bytes and convert a copy to UTF-8 before retrying. Other plugin manifests can still be repaired.
 - `doctor --fix` reclaims abandoned legacy plugin captures and retained updater runtimes during maintenance. Standalone scripts without any ancestor `package.json`, inline Node commands (`-e`/`-p`), REPLs, and stdin processes do not block cleanup merely because they lack package metadata. Unrelated non-runtime commands, such as `gpg-agent` and `fusermount3`, do not block cleanup solely because their cwd is unreadable. OpenClaw package identities, launchers, service markers, and capture/runtime paths in executable, arguments, or working-directory evidence still preserve artifacts. An unavailable cwd for a runtime process, denied package metadata, or an inspection timeout retains any runtime the process could hold, with one warning naming its PID and reason. A holder with known runtime paths preserves only those candidates; unscoped uncertainty preserves all candidates. An unparseable native process environment leaves that PID unknown with a warning instead of aborting the census. The census continues, so independently proven-unused runtimes can still be reclaimed. Incomplete process enumeration or ancestry leaves cleanup skipped with a warning. Update-repair handoff verification keeps its separate process-identity and ancestry requirements.
 - First-write native session catalog privacy preferences do not enable plugins or expand `plugins.allow`. Doctor warns when an enabled Codex entry contains only the catalog opt-out and matches the possible accidental enablement from OpenClaw 2026.9.3/9.4. This signature cannot distinguish the old automatic write from an intentional choice, so `--fix` preserves it. If you did not enable Codex, set `plugins.entries.codex.enabled` to `false` and remove `codex` from `plugins.allow` if present, preserving the other entries.

@@ -1,7 +1,6 @@
 import {
   prepareHarnessNativeMcpAppPreview,
   loadAgentHarnessMcpConfig,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type McpToolCatalog,
   type SessionMcpRuntime,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -17,6 +16,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { jsonObjectSchema, jsonValueSchema } from "./json-schema.js";
@@ -50,9 +50,6 @@ function readMcpToolResult(item: CodexThreadItem): ToolCallResult | undefined {
       ? { structuredContent: result.structuredContent as JsonValue }
       : {}),
     ...(result.isError === true ? { isError: true } : {}),
-    // Codex serializes absent MCP result metadata as null. The MCP SDK accepts
-    // only an object when `_meta` is present, so forwarding null makes Apps
-    // discard the complete tool-result notification during schema validation.
     ...(resultMeta ? { _meta: resultMeta as JsonValue } : {}),
   };
 }
@@ -67,7 +64,7 @@ export function createNativeMcpRuntime(params: {
   client: CodexAppServerClient;
   threadId: string;
   attempt: Pick<
-    EmbeddedRunAttemptParams,
+    CodexRunAttemptParams,
     "sessionId" | "sessionKey" | "workspaceDir" | "senderId" | "config" | "toolOverrides"
   >;
   originCallId: string;
@@ -75,17 +72,13 @@ export function createNativeMcpRuntime(params: {
   connectorId?: string;
   assertCurrent?: () => void;
 }): SessionMcpRuntime {
-  // App interactions must stay on the thread-owned Codex MCP connection; opening
-  // a second client here would lose server-local state between render and click.
   let catalog: McpToolCatalog | null = null;
   let statuses: CodexMcpServerStatus[] | undefined;
   const createdAt = Date.now();
   let localFileOwner: (() => void) | undefined;
   try {
     localFileOwner = captureCodexAppServerClientLifetime(params.client, "native-process");
-  } catch {
-    /* Remote transports do not support host-local uploads. */
-  }
+  } catch {}
   let localServerNames: Set<string> | undefined;
   const loadStatuses = async () => {
     params.assertCurrent?.();
@@ -178,8 +171,6 @@ export function createNativeMcpRuntime(params: {
     },
     createdAt,
     lastUsedAt: createdAt,
-    // Each live view outlives the turn, so retain the shared app-server client
-    // until the view store releases its lease.
     acquireLease: () => {
       params.assertCurrent?.();
       const releaseClient = retainSharedCodexAppServerClientIfCurrent(params.client);
@@ -214,8 +205,6 @@ export function createNativeMcpRuntime(params: {
             arguments: (asOptionalRecord(input) ?? {}) as JsonObject,
             ...(options?._meta ? { _meta: jsonObjectSchema.parse(options._meta) } : {}),
           },
-          // The client also checks authority after overload backoff, before
-          // each retry write; cancellation alone cannot detect policy changes.
           { signal: elicitation?.signal, assertCurrent },
         )) as never;
       if (!elicitation) {
@@ -258,8 +247,6 @@ export function createNativeMcpRuntime(params: {
           "This Codex connection does not support metadata-selected remote resource representations",
         );
       }
-      // Codex scopes and echoes originCallId only for its shared codex_apps server.
-      // Ordinary MCP servers intentionally return no origin correlation.
       const isCodexAppsServer = serverName === CODEX_APPS_MCP_SERVER;
       const response = await params.client.request(
         "mcpServer/resource/read",
@@ -287,8 +274,6 @@ export function createNativeMcpRuntime(params: {
       const status = (await loadStatuses()).find((entry) => entry.name === serverName);
       return { resourceTemplates: status?.resourceTemplates ?? [] } as never;
     },
-    // This facade owns no MCP transport. The retained app-server client owns
-    // process cleanup, including refusal to retire while another view holds it.
     joinCleanup: async () => {},
     dispose: async () => {},
   };
@@ -298,7 +283,7 @@ export function createNativeMcpRuntime(params: {
 export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
 }): ((item: CodexThreadItem) => Promise<unknown>) | undefined {
   if (params.attempt.config?.mcp?.apps?.enabled !== true) {
     return undefined;
@@ -355,11 +340,10 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
   };
 }
 
-/** The per-turn projector, not a client-supplied resource id, selects the native origin. */
 export async function prepareCodexNativeMcpFormResourceContext(params: {
   client: CodexAppServerClient;
   threadId: string;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: CodexRunAttemptParams;
   request: { requestId: string | number; snapshot: Record<string, unknown>; signal: AbortSignal };
   readOrigin: (serverName: string) => { id: string; server: string; tool: string } | undefined;
 }) {

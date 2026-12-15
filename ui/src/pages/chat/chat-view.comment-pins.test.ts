@@ -128,7 +128,6 @@ it("relayouts for pin and geometry changes but not unrelated pane renders", asyn
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
   const resizes: Array<() => void> = [];
   stubResize((notify) => resizes.push(notify));
-  // A loading transcript stays static, so only pin inputs and observers vary.
   const { container, draw } = mount({ attachments: [comment("first")], loading: true });
   const pins = container.querySelector<HTMLElement & { updateComplete: Promise<unknown> }>(
     "openclaw-chat-comment-pins",
@@ -137,7 +136,6 @@ it("relayouts for pin and geometry changes but not unrelated pane renders", asyn
   await waitForSolid(() => expect(resizes.length).toBeGreaterThan(0));
   const settle = async () => {
     await pins.updateComplete;
-    // Observer callbacks run as microtasks after the committed render.
     await Promise.resolve();
     flush();
     for (const frame of frames.splice(0)) {

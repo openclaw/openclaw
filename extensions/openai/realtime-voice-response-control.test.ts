@@ -327,17 +327,63 @@ describe("OpenAI realtime voice response control", () => {
     ]);
   });
 
+  it("keeps an automatic response playing after an uncorrelated duplicate create rejection", async () => {
+    const onAudio = vi.fn();
+    const onError = vi.fn();
+    const onEvent = vi.fn();
+    const onResponseDone = vi.fn();
+    const { bridge, socket } = await ready({
+      providerConfig: { apiKey: "fixture-key", baseUrl: "wss://relay.example.test/v1/realtime" },
+      onAudio,
+      onError,
+      onEvent,
+      onResponseDone,
+    });
+    const responseId = "resp_1";
+    emitServerEvent(socket, { type: "response.created", response: { id: responseId } });
+    emitServerEvent(socket, {
+      type: "error",
+      event_id: "server-event-id",
+      error: {
+        type: "invalid_request_error",
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: resp_1",
+        param: null,
+        event_id: null,
+      },
+    });
+    const audio = Buffer.from("assistant audio");
+    emitServerEvent(socket, {
+      type: "response.output_audio.delta",
+      delta: audio.toString("base64"),
+    });
+    emitServerEvent(socket, {
+      type: "response.done",
+      response: { id: responseId, status: "completed" },
+    });
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+    expect(onAudio.mock.calls.map(([chunk]) => chunk)).toEqual([audio]);
+    expect(onResponseDone).toHaveBeenCalledExactlyOnceWith({ responseId, status: "completed" });
+    expect(sentOfType(socket, "response.create")).toHaveLength(0);
+    await bridge.close();
+  });
+
   it("turns active-response errors into a deferred response.create retry", async () => {
     const onError = vi.fn();
     const onResponseDone = vi.fn();
     const { bridge, socket } = await ready({ onError, onResponseDone });
     bridge.sendUserMessage?.("trigger active-response retry");
     const responseCreateEvent = eventId(socket, "response.create");
-    emitError(
-      socket,
-      "Conversation already has an active response in progress: resp_1",
-      responseCreateEvent,
-    );
+    emitServerEvent(socket, {
+      type: "error",
+      error: {
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: resp_1",
+        event_id: responseCreateEvent,
+      },
+    });
     const afterError = parseSent(socket);
     expect(onResponseDone).not.toHaveBeenCalled();
     expect(afterError.filter((event) => event.type === "session.update")).toHaveLength(2);
