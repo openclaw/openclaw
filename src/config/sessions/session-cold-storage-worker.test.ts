@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { constants, DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
+import { SqliteQueryCompiler } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { compareValidSemver } from "../../infra/semver.js";
@@ -191,6 +192,7 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         if (options?.operationLabel !== "cold transcript selection") {
           return snapshot(database, run, options);
         }
+        using compile = vi.spyOn(SqliteQueryCompiler.prototype, "compileQuery");
         const work = trackSqliteStatementExecutions(
           requireNativeSqliteDatabase(database),
           ["archives", "events"],
@@ -210,6 +212,15 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
             blobBytes: work.blobBytes.events,
           });
           work.restore();
+          const spans = compile.mock.results.flatMap((result) =>
+            result.type === "return" && result.value.sql.includes('as "scanned"')
+              ? [result.value.sql]
+              : [],
+          );
+          if (streamsFilteredPages && counts.length === 1) {
+            expect(spans).toHaveLength(2);
+          }
+          expect(spans.length).toBe(new Set(spans).size);
         }
       },
     );

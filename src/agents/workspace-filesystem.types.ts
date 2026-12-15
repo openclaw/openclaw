@@ -97,16 +97,14 @@ export type WorkspaceGuardedReadResult =
 export type WorkspaceFilesystemReadCommand = {
   type: "workspace-read";
   nativeMode: FsSafeNativeMode;
-  input: {
-    filePath: string;
-    workspaceDir: string;
-    rejectAliases?: boolean;
-  };
+  workspaceDir: string;
+  filePaths: string[];
+  rejectAliases?: boolean;
 };
 
 export type WorkspaceFilesystemReadReply = {
   type: "workspace-read";
-  result:
+  results: Array<
     | Extract<WorkspaceGuardedReadResult, { ok: true }>
     | {
         ok: false;
@@ -114,5 +112,6 @@ export type WorkspaceFilesystemReadReply = {
         error?: NativeWorkerFailure;
         fsCode?: FsSafeErrorCode;
         details?: Readonly<Record<string, unknown>>;
-      };
+      }
+  >;
 };
