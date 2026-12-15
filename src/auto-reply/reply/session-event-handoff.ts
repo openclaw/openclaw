@@ -181,6 +181,7 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
+  let execWake: SessionEventOutcome["execWake"];
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -491,6 +492,7 @@ export function enqueueSessionEventForHost(
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
+        ...(execWake ? { execWake } : {}),
         previouslyCommitted,
         terminalOutcome,
         errorReason: status === "failed" ? errorReason : undefined,
@@ -804,6 +806,11 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            if (options.source === "exec" && outcome === "completed") {
+              execWake = deliveryEvidence?.meta?.yielded
+                ? { yieldedRunId: runId }
+                : { silent: deliveryEvidence?.meta?.terminalReply?.disposition === "silent" };
+            }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

@@ -291,7 +291,12 @@ export class SessionFollowupCompletion<
           if (this.ownsExecution(runId)) {
             this.result.resolve(
               completed
-                ? { status: "ok", terminalReply: { disposition: worker ? "empty" : "silent" } }
+                ? {
+                    status: "ok",
+                    terminalReply: {
+                      disposition: worker && completed !== "silent" ? "empty" : "silent",
+                    },
+                  }
                 : {
                     status: "error",
                     error:

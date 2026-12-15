@@ -155,6 +155,44 @@ it("does not finish an independent worker when the first command wakes it and it
   }
 });
 
+it.each([true, false])(
+  "tracks a new command started during the worker wake (silent: %s)",
+  async (silent) => {
+    owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
+    const command = async (id: string, runId: string) => {
+      const session = createProcessSessionFixture({ id });
+      session.notifySessionTarget = { sessionKey: "B", sessionId: "worker", generation: "worker" };
+      await markProcessAwaitedByYield(session, runId);
+      beginNotifyOnExit(session);
+      return session;
+    };
+    const first = await command("initial-command", "first");
+    expect(await owner.settle("first", yielded)).toEqual({ kind: "yielded" });
+    owner.finishExecution("first");
+    let returned = false;
+    const result = owner.take().then((reply) => {
+      returned = true;
+      return reply;
+    });
+    const next = await command("followup-command", "resumed");
+    try {
+      markExitNoticeAdopted(first, { yieldedRunId: "resumed" });
+      settleNotifyOnExit(first);
+      await nextTurn();
+      expect(returned).toBe(false);
+      markExitNoticeAdopted(next, { silent });
+      settleNotifyOnExit(next);
+      await expect(result).resolves.toMatchObject({
+        status: "ok",
+        terminalReply: { disposition: silent ? "silent" : "empty" },
+      });
+    } finally {
+      settleNotifyOnExit(first);
+      settleNotifyOnExit(next);
+    }
+  },
+);
+
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {
     runId: "C",

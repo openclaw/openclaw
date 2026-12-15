@@ -36,6 +36,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
+  execWake?: { yieldedRunId?: string; silent?: boolean };
   status: "completed" | "failed" | "cancelled";
   executionStarted: boolean;
   previouslyCommitted?: true;

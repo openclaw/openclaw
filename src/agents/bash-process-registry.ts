@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventTarget,
+  SessionEventOutcome,
+} from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecRequestOwner } from "../infra/exec-request-context.js";
@@ -92,6 +95,7 @@ export interface ProcessSession {
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  execWake?: SessionEventOutcome["execWake"];
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -306,29 +310,55 @@ export function waitForExecYieldWake(
   ) {
     return undefined;
   }
-  const listenerSets: Set<(adopted: boolean) => void>[] = [];
-  const wake = createDeferredCore<boolean>();
-  let pending = sessions.size;
-  const finish = (adopted: boolean) => {
+  const wake = createDeferredCore<boolean | "silent">();
+  const pending = new Map<ProcessSession, (adopted: boolean) => void>();
+  const finish = (outcome: boolean | "silent") => {
     abortListener[Symbol.dispose]();
-    for (const listeners of listenerSets) {
-      listeners.delete(settled);
+    for (const [session, listener] of pending) {
+      session.yieldWakeListeners?.delete(listener);
     }
-    wake.resolve(adopted);
+    pending.clear();
+    wake.resolve(outcome);
   };
   let allAdopted = true;
-  const settled = (adopted: boolean) => {
-    allAdopted &&= adopted;
-    pending -= 1;
-    if (pending === 0 || (adopted && waitFor === "first")) {
-      finish(waitFor === "all" ? allAdopted : adopted);
+  const observe = (session: ProcessSession) => {
+    if (pending.has(session)) {
+      return;
     }
+    const listener = (adopted: boolean) => {
+      pending.delete(session);
+      if (waitFor === "first") {
+        if (adopted || !pending.size) {
+          finish(adopted);
+        }
+        return;
+      }
+      allAdopted &&= adopted;
+      const next = session.execWake?.yieldedRunId;
+      if (next) {
+        const successors = yieldWaiters.get(next);
+        if (
+          successors?.size &&
+          Array.from(successors.values()).every((key) => key === sessionKey)
+        ) {
+          for (const successor of successors.keys()) {
+            observe(successor);
+          }
+        } else {
+          allAdopted = false;
+        }
+      }
+      if (!pending.size) {
+        finish(allAdopted && session.execWake?.silent ? "silent" : allAdopted);
+      }
+    };
+    pending.set(session, listener);
+    session.yieldWakeListeners ??= new Set();
+    session.yieldWakeListeners.add(listener);
   };
   const abortListener = addAbortListener(signal, () => finish(false));
   for (const session of sessions.keys()) {
-    const listeners = (session.yieldWakeListeners ??= new Set());
-    listeners.add(settled);
-    listenerSets.push(listeners);
+    observe(session);
   }
   return wake.promise;
 }
@@ -843,7 +873,13 @@ export function listFinishedSessions() {
 
 const adoptedExitNotices = new WeakSet<ProcessSession>();
 
-export function markExitNoticeAdopted(session: ProcessSession): void {
+export function markExitNoticeAdopted(
+  session: ProcessSession,
+  wake?: SessionEventOutcome["execWake"],
+): void {
+  if (wake && session.yieldWakeListeners?.size) {
+    session.execWake = wake;
+  }
   adoptedExitNotices.add(session);
 }
 
