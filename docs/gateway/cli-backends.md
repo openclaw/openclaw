@@ -66,7 +66,12 @@ When a switch or fallback into Claude CLI starts a fresh native session, its rec
 
 When an account change starts a fresh native Claude session in an existing chat, its first turn receives the same kind of note about earlier messages in the chat. Claude can read that history on demand through `sessions_history` when tool policy allows it; OpenClaw never automatically replays raw transcript content or durable context to a different account than the one recorded for the session. A brand-new chat has no earlier-message note.
 
-The gateway service must have the CLI on its `PATH`. If a deployment needs a
+The bundled Claude backend prefers the Gateway user's private installation at
+`~/.openclaw/tools/claude-code/bin/claude` on macOS, Linux and WSL or
+`$HOME\.openclaw\tools\claude-code\claude.cmd` on Windows. That copy needs no
+`PATH` change. To update or repair it, reinstall the npm package with the same
+prefix as the Gateway user. See [platform commands](/providers/anthropic#maintain-the-guided-installation).
+Other CLIs normally need to be on the service's `PATH`. If a deployment needs a
 nonstandard executable path or arguments, register that adapter in a
 [CLI backend plugin](/plugins/cli-backend-plugins) instead of putting launch
 mechanics in `openclaw.json`.
@@ -554,7 +559,7 @@ order preserves native Claude login.
 
 Docker installs need Claude Code and the chosen credentials inside the persisted container home, not only on the host. See [Claude CLI backend in Docker](/install/docker#claude-cli-backend-in-docker).
 
-The gateway service must resolve `claude` on `PATH`. For a nonstandard path,
+If there is no private installation, put `claude` on the Gateway service’s `PATH`. For a nonstandard path,
 register a small wrapper backend plugin.
 
 ## Sessions

@@ -28,6 +28,36 @@ That chat stops if Claude Code is unavailable instead of automatically trying
 a different provider. Choosing a different model or runtime manually ends this
 restriction. Other chats keep their own fallback settings.
 
+## Maintain the guided installation
+
+When you approve installation in Models, OpenClaw installs Claude Code for the
+Gateway user without changing `PATH`. The bundled backend prefers this private
+copy over a separate `claude` on `PATH`. For commands below, use the launcher
+shown here instead of bare `claude` when the private copy exists.
+
+Run these commands on the Gateway computer as the Gateway user, with the same
+`CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` settings as the service.
+Use the npm command only to update or repair the private copy, then check its
+version and retry Connect. Updating a different installation has no effect.
+
+**macOS, Linux, or WSL:**
+
+```bash
+npm install --global --prefix "$HOME/.openclaw/tools/claude-code" @anthropic-ai/claude-code@latest
+~/.openclaw/tools/claude-code/bin/claude --version
+~/.openclaw/tools/claude-code/bin/claude auth status --text
+```
+
+**Windows PowerShell:**
+
+```powershell
+npm.cmd install --global --prefix "$HOME\.openclaw\tools\claude-code" "@anthropic-ai/claude-code@latest"
+& "$HOME\.openclaw\tools\claude-code\claude.cmd" --version
+& "$HOME\.openclaw\tools\claude-code\claude.cmd" auth status --text
+```
+
+If signed out, replace `auth status --text` with `auth login` on the same launcher.
+
 ## Choose a model route
 
 The model picker shows each Claude model once per route. API and Claude CLI are
@@ -171,7 +201,7 @@ OpenClaw release:
       <Step title="Install Claude CLI and log in">
         <a id="ensure-claude-cli-is-installed-and-logged-in" />
         OpenClaw communicates directly with the installed Claude Code executable.
-        Verify that Claude Code is installed and up to date:
+        For a [guided installation](/providers/anthropic#maintain-the-guided-installation), use its private launcher and npm update instructions instead. For a native installation on `PATH`, verify the version and login:
 
         ```bash
         claude --version
@@ -203,8 +233,7 @@ OpenClaw release:
         native login tokens. Claude owns the login and token refresh lifecycle.
         Gateway startup shares the native login check across agent workspaces using
         the same config and environment. Checks use `claude auth status --json`;
-        an explicit logged-out response or a `claude` executable missing from
-        `PATH` blocks the native route, while a timeout or unreadable response
+        an explicit logged-out response or a missing executable blocks the native route, while a timeout or unreadable response
         allows Claude to try the request. Captures expire
         after one minute. Model lists, chat model pickers, and `/model` recheck an
         expired capture, and spawn admission rechecks an unavailable native login
