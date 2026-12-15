@@ -140,8 +140,6 @@ export function createManager(
     getEnvironment: () => record,
     listEnvironments: () => [record],
     getTransport: transport,
-    launchNodeWorker: vi.fn(),
-    validateWorkerTurn: () => true,
     workspaceTransfer: workspaceTransfer(),
     ...overrides,
   });
