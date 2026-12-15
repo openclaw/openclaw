@@ -29,11 +29,13 @@ import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import { splitCommandAction } from "./commands-slash-parse.js";
 import {
   isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
   resolveReplyDirectiveCommand,
 } from "./directive-handling.parse.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
+import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
 import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
@@ -107,11 +109,17 @@ export async function prepareReplySourceInput(
     }
     const directive =
       commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
-    if (
-      directive &&
-      !isModelIndependentDirectiveCommand(directive, splitCommandAction(body).args)
-    ) {
-      return false;
+    if (commandTurn.kind === "text-slash") {
+      const { action, args } = splitCommandAction(body);
+      if (directive && !isModelIndependentDirectiveCommand(directive, args)) {
+        return false;
+      }
+      if (args && (extractInlineSimpleCommand(action) || stripInlineStatus(action).didStrip)) {
+        const { cleaned } = stripInlineStatus(parseInlineSessionDirectives(body).cleaned);
+        if (extractInlineSimpleCommand(cleaned)?.cleaned ?? cleaned) {
+          return false;
+        }
+      }
     }
     if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
       return "concurrent";
