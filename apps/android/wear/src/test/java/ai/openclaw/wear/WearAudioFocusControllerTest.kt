@@ -28,7 +28,6 @@ class WearAudioFocusControllerTest {
   private var gainChanges = 0
   private val controller = WearAudioFocusController(RuntimeEnvironment.getApplication(), onFocusLost = { lostCount += 1 })
 
-  // Talk's mode: transient interruptions change the playback gain instead of ending speech.
   private val talkFocus =
     WearAudioFocusController(
       RuntimeEnvironment.getApplication(),
@@ -143,7 +142,6 @@ class WearAudioFocusControllerTest {
       lostCount = 0
       assertTrue(talkFocus.request())
       val audio = shadowOf(manager)
-      // The watch's own Talk microphone is not a call.
       audio.setActiveRecordingConfigurations(
         listOf(audio.createActiveRecordingConfiguration(7, MediaRecorder.AudioSource.VOICE_RECOGNITION, "self")),
         true,

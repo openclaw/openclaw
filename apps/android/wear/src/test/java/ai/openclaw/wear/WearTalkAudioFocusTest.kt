@@ -58,7 +58,6 @@ class WearTalkAudioFocusTest {
         request.listener.onAudioFocusChange(change)
         audioScheduler.runCurrent()
         assertEquals(gain, client.trackVolume(), 0f)
-        // More reply audio neither restarts the reply nor takes focus back from the other app.
         client.callTalkTestMethod("writeOutput", fixture.attempt, replyFrame())
         assertSame(request, shadowOf(manager).lastAudioFocusRequest)
         assertNull(shadowOf(manager).lastAbandonedAudioFocusRequest)
@@ -138,7 +137,6 @@ class WearTalkAudioFocusTest {
 
   private fun WearRealtimeTalkClient.trackVolume(): Float {
     val track = checkNotNull(talkTestField("audioTrack")) as AudioTrack
-    // AudioTrack has no volume getter; PlayerBase keeps the value handed to setVolume.
     return Class
       .forName("android.media.PlayerBase")
       .getDeclaredField("mLeftVolume")
@@ -157,7 +155,6 @@ class WearTalkAudioFocusTest {
       fixture.rpcReply.complete(Unit)
       (vm.talkTestField("loadJob") as? Job)?.cancel()
       (client.talkTestField("scope") as CoroutineScope).cancel()
-      // Keep the client's audio work separate from the ViewModel startup path.
       val audioDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
       client.setTalkTestField("scope", CoroutineScope(SupervisorJob() + audioDispatcher))
       try {
@@ -168,7 +165,6 @@ class WearTalkAudioFocusTest {
         client.callTalkTestMethod("writeOutput", fixture.attempt, replyFrame())
         assertTrue(client.isPlaying.value)
         assertFalse(client.isCapturing.value)
-        // An interrupted reply must not reopen the microphone; a restart fails instead of going unnoticed.
         FailingRestartAudioRecord.failStart = true
         test(vm, fixture, audioDispatcher.scheduler)
       } finally {

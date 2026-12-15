@@ -17,13 +17,6 @@ internal val wearSpeechAudioAttributes: AudioAttributes =
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
 
-/**
- * One owner's transient audio focus for watch speech.
- *
- * Without [onPlaybackGainChanged] every loss ends the owner's speech. With it the owner keeps
- * playing at [playbackGain] while another app holds transient focus (navigation prompt,
- * notification sound) and only a permanent loss or a call reports the focus as lost.
- */
 internal class WearAudioFocusController(
   context: Context,
   private val onFocusLost: () -> Unit,
@@ -41,7 +34,6 @@ internal class WearAudioFocusController(
         if (onPlaybackGainChanged == null) {
           setOnAudioFocusChangeListener(::onFocusChange)
         } else {
-          // The owner lowers its own gain, so it must hear about every duckable loss.
           setWillPauseWhenDucked(true)
           setOnAudioFocusChangeListener(::onFocusChange, handler)
         }
@@ -63,7 +55,6 @@ internal class WearAudioFocusController(
 
   @Volatile private var focusChange = AudioManager.AUDIOFOCUS_GAIN
 
-  /** Volume for the owner's player: full with focus, lowered or silent while another app has it. */
   val playbackGain: Float
     get() =
       when (focusChange) {
@@ -75,7 +66,6 @@ internal class WearAudioFocusController(
   fun request(): Boolean =
     synchronized(lock) {
       if (hasFocus) return true
-      // Held across the call so a loss delivered right after the grant waits for this state.
       val granted =
         audioManager.requestAudioFocus(focusRequest) ==
           AudioManager.AUDIOFOCUS_REQUEST_GRANTED
@@ -118,8 +108,6 @@ internal class WearAudioFocusController(
     synchronized(lock) {
       if (!hasFocus) return
       focusChange = change
-      // Calls take transient focus too. One can show up before or after the loss, so its
-      // signals are watched for as long as the request is held.
       if (loss) watchForCalls()
     }
     gainChanged()
@@ -129,8 +117,6 @@ internal class WearAudioFocusController(
   private fun endIfCalled() {
     val interrupted = synchronized(lock) { hasFocus && focusChange != AudioManager.AUDIOFOCUS_GAIN }
     if (!interrupted) return
-    // Telephony mode, a ringtone, or another app's voice-communication capture (VoIP). The
-    // watch's own Talk capture uses the voice-recognition source and is paused during playback.
     val call =
       audioManager.mode in telephonyModes ||
         audioManager.activePlaybackConfigurations.any { it.audioAttributes.usage == AudioAttributes.USAGE_NOTIFICATION_RINGTONE } ||
@@ -138,7 +124,6 @@ internal class WearAudioFocusController(
     if (call) reportLost()
   }
 
-  // Several call signals can follow one focus loss; the owner hears about it once.
   private fun reportLost() {
     synchronized(lock) {
       if (!hasFocus) return
@@ -149,7 +134,6 @@ internal class WearAudioFocusController(
 
   private fun watchForCalls() {
     if (watchingForCalls) return
-    // Set first: abandon() unregisters each listener independently if a later registration throws.
     watchingForCalls = true
     audioManager.addOnModeChangedListener({ command -> handler.post(command) }, modeListener)
     audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
