@@ -287,7 +287,7 @@ struct ChatReadingPolicy {
     mutating func turnSent(_ id: UUID, rest: ChatSentTurnRest, follows: Bool, glides: Bool) {
         self.setMode(follows ? .latest : .turn(id))
         self.jump = nil
-        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows)
+        self.sentTurn = SentTurn(key: .cell(.row(id)), rest: rest, alignsAtBottom: follows && rest != .anchor)
         self.glide = glides ? Glide() : nil
     }
 
@@ -1059,7 +1059,7 @@ final class ChatReadingPosition {
         self.turnSent(
             messages[index].presentationID,
             rest: isFirstMessage ? .anchor : .aboveComposer(reserve: Self.replyRoom),
-            follows: keyboardUp && !isFirstMessage,
+            follows: keyboardUp,
             travels: ChatSendEntrance.takeComposerSend() && !isFirstMessage)
     }
 
