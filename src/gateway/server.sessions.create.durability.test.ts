@@ -520,6 +520,12 @@ test("sessions.create pins only subscription-only chats until a manual runtime c
       }),
       { session: { subscriptionOnly: true } },
     );
+    await accepted(rpcReq(ws, "sessions.patch", { key, model, agentRuntime: "claude-cli" }));
+    expect(read(key)).toMatchObject({
+      subscriptionOnly: true,
+      modelOverride: "claude-sonnet-4-6",
+      agentRuntimeOverride: "claude-cli",
+    });
     const ordinary = await accepted(rpcReq<{ key: string }>(ws, "sessions.create", selection));
     expect(read(ordinary.key).subscriptionOnly).toBeUndefined();
     const adopted = await rpcReq(ws, "sessions.create", {

@@ -165,14 +165,23 @@ export function listSetupInferenceManualProviders(
   });
 }
 
+export function isClaudeSubscriptionChoice(choice: ProviderAuthChoiceMetadata) {
+  return (
+    choice.pluginId === "anthropic" &&
+    choice.providerId === "anthropic" &&
+    choice.methodId === "cli"
+  );
+}
+
 export function listSetupInferenceAuthOptions(
   authChoices: readonly ProviderAuthChoiceMetadata[],
 ): SetupInferenceAuthOption[] {
   return listSetupInferenceChoices({
     choices: authChoices,
     include: (choice) =>
-      Boolean(choice.appGuidedAuth) ||
-      (choice.appGuidedSecret !== true && choice.appGuidedDiscovery !== true),
+      !isClaudeSubscriptionChoice(choice) &&
+      (Boolean(choice.appGuidedAuth) ||
+        (choice.appGuidedSecret !== true && choice.appGuidedDiscovery !== true)),
     project: (choice, id) => ({
       ...projectChoicePresentation(choice, id),
       ...(choice.groupLabel?.trim() ? { groupLabel: choice.groupLabel.trim() } : {}),

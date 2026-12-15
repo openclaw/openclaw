@@ -79,7 +79,13 @@ export function applyModelOverrideToSessionEntry(params: {
   let selectionUpdated: boolean;
   let profileUpdated = false;
 
-  if (selection.isDefault) {
+  const retainSubscriptionPin =
+    entry.subscriptionOnly &&
+    selection.provider &&
+    entry.providerOverride === selection.provider &&
+    entry.modelOverride === selection.model &&
+    !profileOverride;
+  if (selection.isDefault && !retainSubscriptionPin) {
     selectionUpdated = params.explicitDefaultSelection
       ? setField(entry, "modelOverrideSource", "default")
       : clearDefinedFields(entry, "modelOverrideSource");

@@ -28,6 +28,7 @@ import { WizardCancelledError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
   findSetupCredentialChoice,
+  isClaudeSubscriptionChoice,
   supportsSetupManualSecret,
   supportsSetupTextInference,
 } from "./setup-inference-auth-options.js";
@@ -283,12 +284,11 @@ async function stagePreparedCandidate(
     profile = saved.profile;
     preparedConfig = saved.config;
   }
+  const subscriptionOnly =
+    params.credentialState === "new" && params.choice && isClaudeSubscriptionChoice(params.choice);
   const config = projectSetupInferenceConfig({
     base: ctx.cfg,
-    prepared:
-      ctx.params.selectModel === false && !profile && agentRuntimeId === "claude-cli"
-        ? params.config
-        : preparedConfig,
+    prepared: subscriptionOnly ? params.config : preparedConfig,
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,
@@ -303,6 +303,7 @@ async function stagePreparedCandidate(
     config,
     agentRuntimeId,
     authProfileId: profile?.profileId,
+    subscriptionOnly,
     pluginId,
     pendingPluginInstalls: preparedConfig.plugins?.installs ?? params.pendingPluginInstalls,
   };
@@ -503,6 +504,12 @@ export async function stageProviderAuthCandidate(
         includeWorkspacePlugins: false,
       })
     : undefined;
+  if (choice && isClaudeSubscriptionChoice(choice) && params.selectModel !== false) {
+    return {
+      error:
+        "Connect your Claude subscription in Settings → Models to start a chat without changing the default.",
+    };
+  }
   const installEntry = authChoice
     ? resolveProviderInstallCatalogEntry(authChoice, {
         config: ctx.cfg,

@@ -440,6 +440,7 @@ export async function resolveSetupInferenceWinnerError(
 }
 
 export type StagedCandidate = {
+  subscriptionOnly?: boolean;
   modelRef: string;
   modelTarget?: "utility";
   agentRuntimeId?: string;

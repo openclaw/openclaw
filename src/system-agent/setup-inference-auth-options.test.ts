@@ -56,6 +56,18 @@ describe("setup inference install options", () => {
     expect(resolveCandidatePresentation({ kind, modelRef }, [])).toEqual({ brandId });
   });
 
+  it("does not offer a verification-only Claude connection as first-run activation", () => {
+    const choice = {
+      ...metaEntry,
+      pluginId: "anthropic",
+      providerId: "anthropic",
+      methodId: "cli",
+      choiceId: "anthropic-cli",
+      appGuidedAuth: "oauth" as const,
+    };
+    expect(listSetupInferenceAuthOptions([choice])).toEqual([]);
+  });
+
   it("offers a provider-owned wizard without app-specific auth metadata", () => {
     expect(listSetupInferenceAuthOptions([metaEntry])).toEqual([
       expect.objectContaining({ id: "meta-api-key", kind: "install" }),
