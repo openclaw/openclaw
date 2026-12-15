@@ -200,7 +200,8 @@
   color: var(--text);
 }
 
-:is(.file-view, .code-highlight) {
+.file-view,
+.code-highlight {
   .tok-comment {
     color: var(--muted);
     font-style: italic;
