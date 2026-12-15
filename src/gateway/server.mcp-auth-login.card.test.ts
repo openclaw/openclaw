@@ -136,10 +136,15 @@ describe("MCP sign-in from a chat card", () => {
       ctx: {
         AgentId: origin.agentId,
         SessionKey: origin.sessionKey,
-        Body: expect.stringContaining("docs"),
+        Body: expect.stringContaining("Sign-in to the MCP server docs"),
       },
       replyOptions: { queueModeOverride: "followup" },
     });
+    const instructions = dispatchInboundMessageMock.mock.calls[0]?.[0].ctx.Body;
+    expect(instructions).toContain(
+      "If the user only picked the plugin, suggest two or three concise actions",
+    );
+    expect(instructions).toContain("This sign-in does not grant access to a separate app account");
   });
 
   it.each(["absent", "replaced"] as const)(
