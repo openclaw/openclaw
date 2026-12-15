@@ -25,6 +25,7 @@ import {
 } from "../../bootstrap-budget.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
+import { canInvokePromptCatalog } from "../../harness/prompt-tool-policy.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -40,7 +41,7 @@ import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
-import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import {
   buildRunGrantedToolDirectory,
@@ -305,11 +306,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
     );
     const catalogEntries = params.toolSearchCatalogRef?.current?.entries;
-    const catalogReachable = params.codeModeActive
-      ? tools.some((tool) => tool.name === "exec")
-      : !params.toolSearchDirectoryEnabled ||
-        params.deferredToolsDirectlyCallable === true ||
-        tools.some((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
+    const catalogReachable =
+      (!params.codeModeActive && !params.toolSearchDirectoryEnabled) ||
+      canInvokePromptCatalog(
+        tools,
+        params.codeModeActive === true,
+        params.deferredToolsDirectlyCallable === true,
+      );
     const capabilities = new Set(params.capabilityToolNames);
     if (!catalogReachable) {
       const direct = new Set(tools.map((tool) => tool.name));

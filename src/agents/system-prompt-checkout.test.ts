@@ -35,3 +35,12 @@ it.each([
   const prompt = render();
   expect(prompt).toContain("git worktree add");
 });
+
+it("keeps checkout and edit safeguards for sandbox shells but not tool-free harnesses", () => {
+  const sandbox = buildAgentHarnessBasePrompt({ toolNames: ["read", "sandbox_exec"] });
+  const restricted = buildAgentHarnessBasePrompt({ toolNames: [] });
+  for (const rule of ["git worktree add", "Read existing config"]) {
+    expect(sandbox).toContain(rule);
+    expect(restricted).not.toContain(rule);
+  }
+});

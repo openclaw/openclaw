@@ -514,6 +514,7 @@ async function runEmbeddedAttemptOwned(
         tools: preparedBundleTools.tools,
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
+        deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
         onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
         onApplied: (surface) => {
           const allowedNames = new Set([

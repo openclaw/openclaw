@@ -47,7 +47,8 @@ export function buildCareSection(
   availableTools: ReadonlySet<string>,
   backendOwnsTools = false,
 ): string[] {
-  const hasExec = backendOwnsTools || availableTools.has("exec");
+  const hasExec =
+    backendOwnsTools || availableTools.has("exec") || availableTools.has("sandbox_exec");
   const canEdit =
     hasExec || ["edit", "write", "apply_patch"].some((name) => availableTools.has(name));
   return [

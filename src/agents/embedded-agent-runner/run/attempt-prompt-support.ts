@@ -139,6 +139,7 @@ export function applyPromptBuildToolsAllow<
   tools: TTool[];
   catalogRef?: ToolSearchCatalogRef;
   codeModeControlsEnabled: boolean;
+  deferredToolsDirectlyCallable?: boolean;
   forceToolNames?: readonly string[];
   diagnosticIdentity?: Parameters<
     typeof createAgentHarnessPromptToolPolicy
@@ -158,6 +159,7 @@ export function applyPromptBuildToolsAllow<
     catalogRef: params.catalogRef,
     catalogEntries: params.baseline.catalogEntries,
     codeModeControlsEnabled: params.codeModeControlsEnabled,
+    deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
   }).apply(policyInput);
   const directToolNames = promptPolicy.tools.map((tool) => tool.name);
   const allowedToolNames = [...directToolNames];

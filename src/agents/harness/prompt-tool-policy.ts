@@ -159,12 +159,25 @@ function filterTools<T extends NamedTool>(
     : applyEmbeddedAttemptToolsAllow([...tools], toolsAllow, { toolMeta });
 }
 
+export function canInvokePromptCatalog(
+  callableTools: readonly NamedTool[],
+  codeMode: boolean,
+  directDirectory: boolean,
+): boolean {
+  if (!codeMode && directDirectory) {
+    return true;
+  }
+  const route = codeMode ? CODE_MODE_EXEC_TOOL_NAME : TOOL_CALL_RAW_TOOL_NAME;
+  return callableTools.some((tool) => normalizeToolPolicyName(tool.name) === route);
+}
+
 export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: {
   diagnosticIdentity?: CatalogDiagnosticIdentity;
   tools: readonly T[];
   catalogRef?: ToolSearchCatalogRef;
   catalogEntries?: readonly ToolSearchCatalogEntry[];
   codeModeControlsEnabled: boolean;
+  deferredToolsDirectlyCallable?: boolean;
   catalogPrompt?: {
     config?: OpenClawConfig;
     agentId?: string;
@@ -237,17 +250,16 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
           .map((tool) => normalizeToolPolicyName(tool.name))
           .filter((name) => catalog.controlNames.has(name)),
       );
+      const directDirectory =
+        params.deferredToolsDirectlyCallable ??
+        (params.catalogPrompt !== undefined &&
+          (
+            params.catalogPrompt.toolSearchConfig ??
+            resolveToolSearchConfig(params.catalogPrompt.config)
+          ).mode === "directory");
       const catalogReachable =
         catalogCount > 0 &&
-        (params.codeModeControlsEnabled
-          ? controlNames.has(CODE_MODE_EXEC_TOOL_NAME)
-          : controlNames.has(TOOL_CALL_RAW_TOOL_NAME) ||
-            (params.catalogPrompt
-              ? (
-                  params.catalogPrompt.toolSearchConfig ??
-                  resolveToolSearchConfig(params.catalogPrompt.config)
-                ).mode === "directory"
-              : controlNames.size > 0));
+        canInvokePromptCatalog(callableTools, params.codeModeControlsEnabled, directDirectory);
       warnLargeCatalog(
         catalogReachable
           ? tools.filter((tool) => !catalog.controlNames.has(normalizeToolPolicyName(tool.name)))

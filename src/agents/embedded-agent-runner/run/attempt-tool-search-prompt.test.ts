@@ -140,6 +140,33 @@ it("does not recommend a deferred skill through a refused dispatcher", async () 
   expect(prepared.promptCapabilities?.has("skills_read")).toBe(true);
 });
 
+it.each(["tools", "directory"] as const)(
+  "reports only reachable hook capabilities without rendering another %s catalog",
+  async (mode) => {
+    const { runtime, surface, sourceTools } = await promptFixture(false, mode);
+    const tools = surface.tools.map((tool) =>
+      tool.name === "tool_search" ? tool : markAgentToolExecutionUnavailable(tool),
+    );
+    const definitions = toToolDefinitions(tools);
+    const policy = createPromptBuildToolPolicy({
+      session: {
+        getActiveToolNames: () => tools.map((tool) => tool.name),
+        getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+        setActiveToolsByName: () => {},
+      },
+      effectiveTools: tools,
+      uncompactedEffectiveTools: sourceTools,
+      tools: sourceTools,
+      catalogRef: runtime.toolSearchCatalogRef,
+      codeModeControlsEnabled: false,
+      deferredToolsDirectlyCallable: mode === "directory",
+    });
+    expect(policy.apply(undefined).callableToolNames.includes("fixture_allowed")).toBe(
+      mode === "directory",
+    );
+  },
+);
+
 it("does not recommend an ambiguous deferred reader by name", async () => {
   const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
   const foreign = createMcpStubTool("remote", "lookup");
