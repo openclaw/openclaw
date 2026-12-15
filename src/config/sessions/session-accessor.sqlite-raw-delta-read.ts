@@ -36,7 +36,8 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 
-function readTranscriptRawDeltaFromProjection(
+/** @public Pinned-source benchmarks import this from older history-query modules. */
+export function readTranscriptRawDeltaFromProjection(
   projection: CurrentTranscriptProjection,
   limits: SessionTranscriptRawDeltaLimits = {},
 ): SessionTranscriptRawDeltaResult {
