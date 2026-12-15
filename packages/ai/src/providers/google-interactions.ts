@@ -73,6 +73,18 @@ function joinTextParts(value: unknown): string {
     : "";
 }
 
+function readInteractionModelObservation(value: unknown) {
+  const interaction = asOptionalRecord(value);
+  const id = interaction?.id;
+  if (!interaction || (id !== undefined && typeof id !== "string")) {
+    return undefined;
+  }
+  return {
+    id: id?.trim() ? id : undefined,
+    model: readStringField(interaction, "model")?.trim() || undefined,
+  };
+}
+
 function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInteractionsRequestBody {
   const record = asOptionalRecord(value);
   if (!record) {
@@ -508,27 +520,11 @@ export const streamGoogleInteractions: StreamFunction<
         return toolCall;
       };
 
+      let sawCreation = false;
       let sawCompletion = false;
-      let completedModel: string | undefined;
-      let observedInteractionId: string | undefined;
-      let observedModel: string | undefined;
-      let conflictingInteraction = false;
-      const observeInteraction = (interaction: Record<string, unknown> | undefined): boolean => {
-        const id = readStringField(interaction, "id");
-        if (!id?.trim()) {
-          return false;
-        }
-        const reportedModel = readStringField(interaction, "model")?.trim() || undefined;
-        if (
-          (observedInteractionId && observedInteractionId !== id) ||
-          (observedModel && reportedModel && observedModel !== reportedModel)
-        ) {
-          conflictingInteraction = true;
-        }
-        observedInteractionId ??= id;
-        observedModel ??= reportedModel;
-        return true;
-      };
+      let ambiguousInteraction = false;
+      let creationModel: ReturnType<typeof readInteractionModelObservation>;
+      let completionModel: ReturnType<typeof readInteractionModelObservation>;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
@@ -568,7 +564,9 @@ export const streamGoogleInteractions: StreamFunction<
           });
           throw error;
         } else if (eventType === "interaction.created") {
-          observeInteraction(asOptionalRecord(event.interaction));
+          ambiguousInteraction ||= sawCreation || sawCompletion;
+          sawCreation = true;
+          creationModel = readInteractionModelObservation(event.interaction);
         } else if (eventType === "step.delta") {
           const delta = asOptionalRecord(event.delta);
           const deltaType = delta?.type;
@@ -657,10 +655,10 @@ export const streamGoogleInteractions: StreamFunction<
           latestUsage = asOptionalRecord(event.usage) ?? latestUsage;
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
+          ambiguousInteraction ||= sawCompletion;
           sawCompletion = true;
-          const terminalInteraction = asOptionalRecord(event.interaction);
-          completedModel = observeInteraction(terminalInteraction) ? observedModel : undefined;
-          const interaction = terminalInteraction ?? event;
+          completionModel = readInteractionModelObservation(event.interaction);
+          const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
           const usage = interactionUsage ?? latestUsage ?? {};
           const promptTokens = Number(usage.total_input_tokens ?? 0);
@@ -728,8 +726,20 @@ export const streamGoogleInteractions: StreamFunction<
         });
       }
 
-      if (completedModel && !conflictingInteraction) {
-        output.responseModel = completedModel;
+      if (
+        !ambiguousInteraction &&
+        completionModel &&
+        (!sawCreation || (creationModel && creationModel.id === completionModel.id))
+      ) {
+        const created = creationModel?.model;
+        const completed = completionModel.model;
+        const reported = completed ?? created;
+        if (
+          reported &&
+          (created === completed || (completionModel.id && (!created || !completed)))
+        ) {
+          output.responseModel = reported;
+        }
       }
 
       if (latestThoughtSignature) {

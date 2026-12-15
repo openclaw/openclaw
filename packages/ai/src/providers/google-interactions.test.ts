@@ -97,6 +97,65 @@ describe("google-interactions provider", () => {
       expected: "gemini-other",
     },
     {
+      name: "same model on an ID-less creation and completion",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { id: "", model: "gemini-3-flash-preview" },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "different requested model consistently reported without IDs",
+      created: { id: "", model: "gemini-other" },
+      completed: { model: "gemini-other" },
+      expected: "gemini-other",
+    },
+    {
+      name: "conflicting ID-less model reports",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-other" },
+    },
+    {
+      name: "creation alone supplies a model without IDs",
+      created: { model: "gemini-3-flash-preview" },
+      completed: {},
+    },
+    {
+      name: "completion alone supplies a model without IDs",
+      created: {},
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "ID-less completion without a creation event",
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "creation lacks an ID but completion has one",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "malformed ID is not a missing ID",
+      created: { id: 42, model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "duplicate ID-less creation",
+      created: { model: "gemini-3-flash-preview" },
+      duplicateCreated: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "duplicate ID-less completion",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+      duplicateCompleted: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "an unrelated creation competes with ID-less evidence",
+      created: { model: "gemini-3-flash-preview" },
+      duplicateCreated: { id: "int_other", model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
       name: "missing and blank model reports",
       created: { id: "int_1" },
       completed: { id: "int_1", model: " " },
@@ -128,11 +187,29 @@ describe("google-interactions provider", () => {
     },
   ])(
     "preserves only provider-confirmed models: $name",
-    async ({ created, completed, expected, trailingCreated }) => {
+    async ({
+      created,
+      completed,
+      duplicateCreated,
+      duplicateCompleted,
+      expected,
+      trailingCreated,
+    }) => {
       const events = [
         ...(created ? [{ event_type: "interaction.created", interaction: created }] : []),
+        ...(duplicateCreated
+          ? [{ event_type: "interaction.created", interaction: duplicateCreated }]
+          : []),
         { event_type: "step.delta", delta: { type: "text", text: "reply" } },
         { event_type: "interaction.completed", interaction: { ...completed, status: "completed" } },
+        ...(duplicateCompleted
+          ? [
+              {
+                event_type: "interaction.completed",
+                interaction: { ...duplicateCompleted, status: "completed" },
+              },
+            ]
+          : []),
         ...(trailingCreated
           ? [{ event_type: "interaction.created", interaction: trailingCreated }]
           : []),
