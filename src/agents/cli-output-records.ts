@@ -152,54 +152,101 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
 }
 
 export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, unknown>) {
-  const started = new Map<string, { runId?: string; current: boolean }>();
-  const pending = new Map<string, { runId?: string; current: boolean }>();
+  type Task = { runId?: string; current: boolean; foreground: boolean };
+  const started = new Map<string, Task>();
+  const pending = new Map<string, Task>();
+  let currentQuery = true;
   return (record: Record<string, unknown>): boolean => {
-    if (
-      record.type === "system" &&
-      !isClaudeSubagentRecord(record) &&
-      typeof record.task_id === "string"
-    ) {
-      const id = record.task_id;
-      const runId = typeof record.run_id === "string" ? record.run_id : undefined;
-      const hasTool = typeof record.tool_use_id === "string";
-      const parentTool =
-        typeof record.tool_use_id === "string" && parentTools.has(record.tool_use_id);
-      if (record.subtype === "task_started") {
-        started.set(id, { runId, current: parentTool });
-      } else if (record.subtype === "task_notification") {
-        const task = started.get(id);
-        const sameRun = !runId || !task?.runId || runId === task.runId;
-        pending.set(id, {
-          runId: runId ?? task?.runId,
-          current: sameRun && (hasTool ? parentTool : task?.current === true),
-        });
+    if (record.type === "system" && !isClaudeSubagentRecord(record)) {
+      if (record.subtype === "background_tasks_changed" && Array.isArray(record.tasks)) {
+        for (const entry of record.tasks) {
+          const task =
+            isRecord(entry) && typeof entry.task_id === "string"
+              ? started.get(entry.task_id)
+              : undefined;
+          if (task) {
+            task.foreground = false;
+          }
+        }
+      }
+      if (typeof record.task_id === "string") {
+        const id = record.task_id;
+        const runId = typeof record.run_id === "string" ? record.run_id : undefined;
+        const hasTool = typeof record.tool_use_id === "string";
+        const parentTool =
+          typeof record.tool_use_id === "string" && parentTools.has(record.tool_use_id);
+        if (record.subtype === "task_started") {
+          started.set(id, {
+            runId,
+            current: parentTool,
+            foreground: record.is_backgrounded === false,
+          });
+        } else if (record.subtype === "task_notification") {
+          const task = started.get(id);
+          const sameRun = !runId || !task?.runId || runId === task.runId;
+          if (record.status === "stopped" || (sameRun && task?.foreground)) {
+            pending.delete(id);
+          } else {
+            pending.set(id, {
+              runId: runId ?? task?.runId,
+              current: sameRun && (hasTool ? parentTool : task?.current === true),
+              foreground: false,
+            });
+          }
+        }
       }
     }
-    if (
-      record.type !== "result" ||
-      !isRecord(record.origin) ||
-      record.origin.kind !== "task-notification"
-    ) {
-      return true;
+    const origin = isRecord(record.origin) ? record.origin : undefined;
+    if (record.type === "user" && record.isReplay === true && !isClaudeSubagentRecord(record)) {
+      const content = isRecord(record.message) ? record.message.content : undefined;
+      const first = Array.isArray(content) ? content[0] : undefined;
+      const text =
+        typeof content === "string"
+          ? content
+          : isRecord(first) && first.type === "text" && typeof first.text === "string"
+            ? first.text
+            : "";
+      const taskId = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/u.exec(text)?.[1];
+      if (taskId || origin?.kind === "task-notification") {
+        const task = taskId ? started.get(taskId) : undefined;
+        currentQuery =
+          typeof record.openclaw_current_input_task === "boolean"
+            ? record.openclaw_current_input_task
+            : origin?.subkind === undefined && task?.current === true;
+        if (taskId && task && currentQuery) {
+          pending.set(taskId, task);
+        }
+      } else {
+        currentQuery = true;
+      }
+      return currentQuery;
     }
-    if (
-      record.origin.subkind !== undefined ||
-      isClaudeSubagentRecord(record) ||
-      record.openclaw_current_input_task === false
-    ) {
-      return false;
+    if (record.type !== "result") {
+      return currentQuery || !["assistant", "stream_event", "user"].includes(String(record.type));
     }
-    const originRunId = record.origin.runId;
+    const taskNotification = origin?.kind === "task-notification";
+    const originRunId = origin?.runId;
     const match =
-      typeof originRunId === "string"
-        ? [...pending].find(([, receipt]) => receipt.runId === originRunId)
-        : pending.entries().next().value;
+      taskNotification && origin.subkind === undefined
+        ? typeof originRunId === "string"
+          ? [...pending].find(([, receipt]) => receipt.runId === originRunId)
+          : pending.entries().next().value
+        : undefined;
     if (match) {
       pending.delete(match[0]);
       started.delete(match[0]);
     }
-    return record.openclaw_current_input_task === true || match?.[1].current === true;
+    const accepted =
+      !isClaudeSubagentRecord(record) &&
+      (typeof record.openclaw_current_input_task === "boolean"
+        ? record.openclaw_current_input_task
+        : taskNotification
+          ? match?.[1].current === true
+          : currentQuery);
+    if (!isClaudeSubagentRecord(record)) {
+      currentQuery = true;
+    }
+    return accepted;
   };
 }
 

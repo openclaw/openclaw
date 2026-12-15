@@ -166,6 +166,156 @@ describe("parseCliJsonl", () => {
     });
   });
 
+  describe("notification stream ownership", () => {
+    const task = (background: boolean) => [
+      {
+        type: "assistant",
+        message: {
+          id: "launch-message",
+          role: "assistant",
+          usage: zero,
+          content: [{ type: "tool_use", id: "launch", name: "Agent", input: {} }],
+        },
+      },
+      {
+        type: "system",
+        subtype: "task_started",
+        task_id: "owned",
+        run_id: "owned-run",
+        tool_use_id: "launch",
+        is_backgrounded: background,
+      },
+      {
+        type: "system",
+        subtype: "task_notification",
+        task_id: "owned",
+        run_id: "owned-run",
+        status: "completed",
+      },
+    ];
+    const replay = (id: string, fields: Record<string, unknown> = {}) => ({
+      type: "user",
+      isReplay: true,
+      parent_tool_use_id: null,
+      origin: { kind: "task-notification" },
+      message: {
+        role: "user",
+        content: `<task-notification><task-id>${id}</task-id></task-notification>`,
+      },
+      ...fields,
+    });
+
+    it.each([false, true])(
+      "attributes replayed assistant and stream frames before emission: %s",
+      (owned) => {
+        const emitted: string[] = [];
+        const parser = createClaudeParser({ onAssistantDelta: ({ text }) => emitted.push(text) });
+        parser.push(
+          joinJsonlFrames(
+            ...task(true),
+            replay(owned ? "owned" : "foreign"),
+            claudeStreamEvent({
+              type: "message_start",
+              message: { id: "notice", usage: { input_tokens: 40, output_tokens: 0 } },
+            }),
+            claudeTextDelta("notification text"),
+            claudeStreamEvent({
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage: { output_tokens: 2 },
+            }),
+            claudeMessageStop(),
+            measuredCall("notice", { input_tokens: 40, output_tokens: 2 }),
+            resultFrame("notification text", {
+              origin: { kind: "task-notification", runId: owned ? "owned-run" : "foreign-run" },
+              openclaw_interim_result: true,
+              usage: { input_tokens: 40, output_tokens: 2 },
+            }),
+            measuredCall("parent", positive),
+            resultFrame("parent answer", { openclaw_source_reply: true }),
+            "",
+          ),
+        );
+        parser.finish();
+        expect(emitted.some((text) => text.includes("notification text"))).toBe(owned);
+        expect(settled(parser.getOutput()!)).toBe(owned ? 54 : 12);
+        expect(parser.getOutput()?.text).not.toContain(
+          owned ? "never present" : "notification text",
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "queues only notifications awaiting a separate result: background=%s",
+      (background) => {
+        const parser = createClaudeParser();
+        parser.push(
+          joinJsonlFrames(
+            ...task(background),
+            resultFrame("notification text", {
+              origin: { kind: "task-notification" },
+              usage: positive,
+            }),
+            "",
+          ),
+        );
+        expect(parser.hasTerminalResult()).toBe(background);
+        if (!background) {
+          parser.push(joinJsonlFrames(resultFrame("parent answer", { usage: positive }), ""));
+        }
+        parser.finish();
+        expect(parser.getOutput()?.text).toBe(background ? "notification text" : "parent answer");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
+    it.each([false, true])(
+      "honors native prompt attribution before custom result projection: %s",
+      (owned) => {
+        const projected: string[] = [];
+        const parser = createClaudeParser({
+          parseJsonlEvent: (line) => {
+            const frame = JSON.parse(line) as { type: string; result?: string };
+            if (frame.type !== "result" || frame.result !== "raw tool protocol") {
+              return null;
+            }
+            projected.push(frame.result ?? "");
+            return { kind: "result", errorText: "malformed raw tool output" };
+          },
+        });
+        parser.push(
+          joinJsonlFrames(
+            resultFrame("raw tool protocol", {
+              origin: { kind: "task-notification", subkind: "scheduled-trigger" },
+              openclaw_current_input_task: owned,
+              ...(owned ? {} : { openclaw_interim_result: true }),
+            }),
+            "",
+          ),
+        );
+        expect(parser.hasTerminalResult()).toBe(owned);
+        if (!owned) {
+          parser.push(joinJsonlFrames(resultFrame("parent answer", { usage: positive }), ""));
+        }
+        parser.finish();
+        expect(projected).toEqual(owned ? ["raw tool protocol"] : []);
+        expect(parser.getOutput()?.errorText).toBe(owned ? "malformed raw tool output" : undefined);
+      },
+    );
+
+    it("accepts a scheduled result when native attribution confirms it answered the prompt", () => {
+      const output = readClaude(
+        resultFrame("parent answer", {
+          origin: { kind: "task-notification", subkind: "scheduled-trigger" },
+          openclaw_current_input_task: true,
+          usage: positive,
+        }),
+      );
+      expect(output.text).toBe("parent answer");
+      expect(settled(output)).toBe(12);
+    });
+  });
+
   describe("Claude turn measurement boundaries", () => {
     const interim = resultFrame("accepted", { openclaw_interim_result: true, usage: positive });
     const sourceReply = resultFrame("delivered", { openclaw_source_reply: true });

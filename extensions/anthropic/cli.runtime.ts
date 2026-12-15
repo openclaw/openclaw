@@ -503,19 +503,38 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let completesTurn = false;
   let holdsForInput = false;
   let priorInputResult = false;
-  let projectedMessage = message;
+  const replayOrigin = isRecord(message.origin) ? message.origin : undefined;
+  const notificationReplay =
+    message.type === "user" &&
+    message.isReplay === true &&
+    (replayedTaskId !== undefined || replayOrigin?.kind === "task-notification");
+  let projectedMessage = notificationReplay
+    ? {
+        ...message,
+        openclaw_current_input_task:
+          (typeof message.uuid === "string" && turn.submittedInputUuids.has(message.uuid)) ||
+          (replayedTaskId !== undefined &&
+            session.taskOwners.get(replayedTaskId) === turn.inputUuid),
+      }
+    : message;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
-    const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
-    const notifiedTaskId = taskNotification
-      ? typeof origin.runId === "string"
-        ? session.taskRuns.get(origin.runId)
-        : turn.taskNotifications.keys().next().value
-      : undefined;
+    const taskNotification = origin?.kind === "task-notification";
+    const answersSubmittedInput = [
+      message.user_message_uuid,
+      ...(Array.isArray(message.user_message_uuids) ? message.user_message_uuids : []),
+    ].some((uuid) => typeof uuid === "string" && turn.submittedInputUuids.has(uuid));
+    const notifiedTaskId =
+      taskNotification && origin.subkind === undefined
+        ? typeof origin.runId === "string"
+          ? session.taskRuns.get(origin.runId)
+          : turn.taskNotifications.keys().next().value
+        : undefined;
     const currentInputTask =
-      notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid;
+      answersSubmittedInput ||
+      (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
     if (taskNotification) {
       projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
     }

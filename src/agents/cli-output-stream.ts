@@ -311,7 +311,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
-    if (parseErrorText || (claudeStreamJson && !acceptsTaskResult(parsed))) {
+    if (parseErrorText) {
       return;
     }
     const attributedParentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
@@ -660,10 +660,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       accountOutput(rawLine.length + 1);
       return;
     }
-    if (handleCustomJsonlLine(line, rawLine)) {
+    const decodedRecords = claudeStreamJson ? decodeCliRecords(line) : undefined;
+    const acceptedRecords = decodedRecords?.filter(acceptsTaskResult);
+    if (
+      acceptedRecords?.length === decodedRecords?.length &&
+      handleCustomJsonlLine(line, rawLine)
+    ) {
       return;
     }
-    const parsedRecords = decodeCliRecords(line);
+    const parsedRecords = acceptedRecords ?? decodeCliRecords(line);
     if (claudeStreamJson) {
       const record = parsedRecords.length === 1 ? parsedRecords[0] : undefined;
       const charge = chargeClaudeStreamJsonLine(record, rawLine);
