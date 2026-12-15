@@ -95,7 +95,7 @@ suite.define(() => {
         await draft.fill("Keep this unsent draft");
       }
       const summary = nativeGuidance
-        ? "The previous conversation process did not confirm shutdown; the conversation was preserved."
+        ? "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation."
         : "No answer was returned. Ask again if you still need one.";
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {

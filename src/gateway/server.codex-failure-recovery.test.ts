@@ -107,7 +107,7 @@ function originalMethod<T, K extends keyof T>(owner: T, key: K): T[K] {
 
 const CODEX_UNLOAD_CONFIRMATION_MS = 10_000;
 const SHUTDOWN_FAILURE_DETAIL =
-  "The previous conversation process did not confirm shutdown; the conversation was preserved.";
+  "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
 
 const cases: Array<{
   name: string;
