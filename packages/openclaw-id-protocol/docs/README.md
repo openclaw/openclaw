@@ -3,6 +3,10 @@
 **Status: v1-draft.** Nothing here is a stable or shipped contract. Field names, codes and
 paths can still change; every change lands in this package first, with its tests.
 
+The [v2 proposal](v2-proposal.md) describes the planned cutover. The package exports
+[browser device proofs](v2-proposal.md#browser-device-identity-decision) separately;
+v1 callers do not use them.
+
 This package is the shared contract for the OpenClaw ID remote access work (Linear
 initiative I-8). Gateway core, the tunnel child, the Discovery Worker and the loader build
 against it. It runs unchanged in Node (>= 24), browsers and Workers: WebCrypto only, no

@@ -1,0 +1,181 @@
+# OpenClaw ID v2: remote trust and recovery
+
+**Proposal, not deployed.** The package implements the browser device proof API below.
+The [v1 draft](README.md) still describes the active protocol. Other sections describe
+proposed semantics, not assigned fields, endpoints or error codes.
+
+## Cutover and recovery decisions
+
+Cut over before launch. Accounts can stay, but each claw enrolls afresh under a new root.
+Replace kits, approve devices and nodes again, and invite members again. Retire v1 admission
+and close existing v1 sessions at cutover. Never translate a v1 pin, signature, grant or
+session into v2 authority. An unsupported peer must update and enroll, not negotiate down.
+
+Choose the operation by what the owner still trusts:
+
+- **Approve another device** when a trusted approver is available. Confirm the new device
+  against the request on both ends. Grant only the approved scope; keep existing access.
+- **Recover with a trusted kit** when an approver is unavailable. Add a device for the kit's
+  existing principal without replacing the root or removing anyone. A member kit cannot
+  exceed current membership. Recovery does not neutralize a lost or copied kit.
+- **Reset all remote access** when trust is lost. Require a direct local owner connection
+  to the running Gateway and a one-time link code from the account that owns this claw.
+  Neither alone suffices. No old kit or working remote device required.
+
+Before reset, name the claw and require explicit confirmation: **All remote devices,
+including yours, lose access. All members, owner and member kits, invites, pending approvals,
+nodes and remote sessions become invalid. Work relying on that access stops until authorized
+again. The claw keeps its address and data. Independent local work continues.** Saving a
+replacement kit is a separate acknowledgment, not consent to these consequences.
+
+## Proposed trust model
+
+The local owner establishes the root. A client obtains its initial claw ID and root pin
+through local setup, a verified invitation or a trusted kit, never from an account lookup
+alone. The root binds the claw and hostname to a Gateway signing key and a trust generation
+(the lifetime of one remote trust configuration). The Gateway owns the current grants and
+checks them at admission and use. A valid signature proves who signed, not that the signer
+still has permission. Node keys never confer operator rights.
+
+Discovery checks account ownership for publication and mirrors signed state. It cannot
+confer membership or replace a client pin. Treat its responses and relay traffic as subject
+to replay, omission and reordering. Trust the host, client code and their update paths;
+this design cannot establish human presence on a compromised host or force a mirror to
+publish. A client without a recent checkpoint cannot infer freshness from a signature alone.
+
+An iroh endpoint identifies a transport peer, **not** a claw, device, person or node.
+Propose a Gateway-signed route binding with its own revision. Verify the pinned root binding
+and route before dialing. Before releasing credentials or application data, require fresh
+mutual proof by the bound Gateway and the admitted device or node over the same channel,
+covering both endpoints, roles, generation, profile and both challenges. Limit unapproved
+peers to enrollment. A route change needs new route evidence, not new membership. Keeping
+an endpoint through reset grants no continuity of access.
+
+## Browser device identity decision
+
+Enroll one browser device identity with two public keys: Ed25519 and ML-DSA-87. The
+Ed25519 private key must be a non-extractable WebCrypto key. For enrollment proof and
+every subsequent device signature, require **both** signatures over identical canonical
+bytes covering the algorithm-labeled public key pair, role, profile and statement context.
+Check both against the same approved pair. Neither key alone identifies an alternate signer.
+Missing capabilities or a failed signature must stop the operation, never trigger a
+single-signature mode or a different browser signer class.
+
+Keep key generation, persistence, signing and verification behind a replaceable provider
+interface. The protocol owns canonical bytes and the two-signature rule. A software
+ML-DSA-87 provider is allowed where necessary, but its key does not have the custody
+guarantees of a non-extractable WebCrypto key. Before removing it, prove native support
+across supported browser engines, interoperability with existing implementations and key
+persistence across restart and upgrade. Existing v2 devices must retain the same enrolled
+pair or complete explicit re-enrollment before losing provider support. Never silently
+replace a key. Native availability does not change signature policy.
+
+### Package API
+
+Call `createBrowserDevice(provider)` only for new enrollment. Store `handles` by structured
+clone, separately from the approved public `signer.keys`. On reload, call
+`restoreBrowserDevice(approvedKeys, handles, provider)`; it checks both keys against a fresh
+local challenge. Never create a replacement on restore failure. Use `nativeMlDsa87` where
+available or inject a pure ML-DSA-87 implementation through `softwareMlDsa87(ml_dsa87)`.
+The software adapter encrypts the expanded key with a per-device, non-extractable AES-GCM
+key. Signing still exposes plaintext to the software provider in memory.
+
+`signer.sign(context)` and `verifyBrowserDeviceProof(approvedKeys, context, proof, verifier)`
+use `browserDeviceSigningBytes`: UTF-8 of `openclaw/browser-device/v2` followed by a zero
+byte and UTF-8 JCS of `v` (2), `profile` (`Ed25519+ML-DSA-87`), `keys`, `clawId`,
+`generation`, `role` (`owner` or `member`), `purpose` (`enroll`, `channel` or `statement`)
+and `payload`. Keys and proofs each contain exactly `ed25519` and `mlDsa87`. Binary fields
+use unpadded base64url. The verifier supplies the expected context and enrolled keys,
+not values selected by the proof. Callers must construct the payload from the complete
+challenge or canonical statement and check freshness and current grants separately.
+
+## Proposed signed statements
+
+Sign a domain-separated, deterministic encoding of the entire unsigned statement: protocol
+and version, kind, crypto profile, signer key or key pair and role, claw ID, generation
+and typed body.
+Bind each mutation to its exact predecessor revision and digest and to a unique operation ID.
+Cover any validity bounds in the signature. Reject ambiguous encodings, duplicate or unknown
+fields, unsupported profiles, missing required signatures and wrong key classes before effects.
+Never select a weaker profile from unverified input.
+
+- **Binding:** root signs hostname, Gateway key and binding revision. **Route:** Gateway
+  signs the binding digest, endpoint and route revision. Pin revisions and digests per
+  stream; reject rollback or different content at the same revision.
+- **Grant or revoke:** a currently authorized approver signs the subject, device or node
+  key, scope and request digest or exact grant being revoked. Require proof of the new key
+  and consume the matching unexpired request once. An invitation alone is not a grant.
+  A kit signs only recovery for its registered subject under this proposal. Notify owners
+  on use. Check current authority again at commit, including after removal and re-addition.
+- **Snapshot:** Gateway signs the binding digest, membership revision and resulting grant
+  set digest. A mirror snapshot never overrides local revocations. A stale writer must
+  reload and obtain a new approval for changed content, not silently rebase a signature.
+- **Reset:** old Gateway signs the exact old binding digest and successor binding and
+  snapshot digests, preserving claw ID and hostname. Require a fresh root and Gateway key,
+  a new generation, a new root signature on the binding and new Gateway signature on the
+  publication. Old-key evidence explains discontinuity; it cannot authorize publication
+  alone. A pinned client stops and requests enrollment, never follows the new root.
+
+## Proposed reset and interruption behavior
+
+1. Serialize with moves and other authority changes. Refuse tunnel or proxy requests.
+   Check local owner authority, code validity and the published predecessor before changing
+   trust. If unavailable or superseded, stop. Prepare the replacement kit on the owner's
+   client; send only public evidence. Confirm impact and kit saved against this exact plan.
+   Recheck at commit. Cancellation before commit preserves existing authority.
+2. Commit the new generation, keys, empty remote grants and pending publication in one
+   durable change. As at initial enrollment, the new root binding registers the replacement
+   owner recovery public key. It can enroll the first owner device, not open a session.
+   From commit onward reject all old grants, tokens, resumptions and queued approvals,
+   even if disconnect or cleanup fails. Close remote sessions and suspend dependent runs,
+   schedules and retries before further effects. Check the authority work depends on, not
+   where it executes. Never resume under local owner authority by default.
+3. Discovery conditionally replaces the exact predecessor, retires the old key and spends
+   the owning account's code atomically with publishing the new binding and snapshot.
+   Keep the code out of public evidence. A repeated operation with identical content
+   returns its recorded outcome; reuse with different content fails.
+4. After a crash or lost reply, read local operation status before starting another reset.
+   If committed, report **reset complete locally, publication pending** until confirmed.
+   Reconcile the exact successor before resubmitting; request a fresh code if needed.
+   A conflicting successor requires local reconciliation, never overwrite or roll back.
+   Keep remote access closed while pending. Re-enroll after publication. Local revocation
+   cannot erase copies of data or immediately update disconnected clients.
+
+## Cross-language acceptance gate
+
+Before freezing bytes, share fixtures across browser, Worker, Node and native consumers.
+Each case supplies raw input bytes, expected signing bytes, fixed keys, clock, prior pins
+and grants, expected decision and resulting state. Run independent producers and verifiers
+in both directions. Include these cases, not just successful signature checks:
+
+- Same statement across runtimes; reject duplicate fields, invalid text, out-of-range
+  counters, changed kind, claw, generation, role or profile, partial proofs and v1 input.
+- Verify software and native browser proofs across engines and native clients in both
+  directions. Reject either signature alone, either invalid signature, mixed device keys,
+  signatures over different bytes and attempts to switch signer class. Confirm Ed25519
+  private key export fails. With either provider unavailable, do not downgrade.
+- Reload, restart and upgrade with stored keys. Verify both public keys remain unchanged
+  and can sign after a provider change, or require explicit re-enrollment. Test loss of
+  either key and verify native support alone never changes the required signatures.
+- Accept a newer bound route with fresh channel proof; reject a swapped endpoint, replayed
+  proof, stale route or same-revision fork. No credentials released on failure.
+- Accept scoped approval and same-member recovery; reject replay, expired request, removed
+  member kit, node-as-owner and stale revocation against a newly issued grant.
+- Reject remote reset, missing confirmation, wrong account, unchanged keys and stale
+  predecessor. Valid reset preserves address and data, not pins or grants. Exercise every
+  revoked class, dependent work and an independent local schedule.
+- Interrupt before and after local commit and after publication before acknowledgment.
+  Check restart, duplicate submission, expired code and competing publication. Expect at
+  most one transition and no restoration of old authority after commit.
+
+## Decisions still open
+
+- Choose provider implementations, signature profiles for other key classes, key exchange,
+  channel binding and size limits. Identity signatures alone
+  do not provide post-quantum transport confidentiality. Specify canonical bytes and key IDs.
+- Choose recovery-only keys versus root-bearing owner kits, kit replacement policy and
+  proof of local human presence. A root-bearing kit cannot be constrained like a scoped key.
+- Decide whether to rotate iroh endpoints on reset, how to prove freshness after backup
+  restore, and how to recover when the old Gateway key or predecessor is unavailable.
+- Decide between local-first commit above and a Discovery reservation before commit;
+  specify durable outcome lookup, code expiry and conflict resolution across both stores.

@@ -15,3 +15,5 @@ export * from "./enrollment/sas.js";
 export * from "./enrollment/owner-cert.js";
 export * from "./enrollment/rebind.js";
 export * from "./authority/index.js";
+export * from "./v2/browser-device.js";
+export * from "./v2/software-ml-dsa.js";
