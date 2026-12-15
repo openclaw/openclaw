@@ -229,6 +229,7 @@ Notes:
 - Requires an interactive TTY.
 - Targets secret-bearing fields in `openclaw.json` plus the selected agent's auth profile store. The supported fields are listed in [SecretRef Credential Surface](/reference/secretref-credential-surface).
 - Supports creating new auth profile mappings directly in the picker flow.
+- For an API-key profile, choose `Reuse models.providers.<provider>.apiKey reference` under **Secret source** to use the same SecretRef as the matching model provider. Both read the same secret when you rotate its value. Changing the reference in Models later does not change the profile.
 - Runs preflight resolution before apply.
 - Generated plans enable `scrubEnv` and `scrubAuthProfilesForProviderTargets`. `scrubLegacyAuthJson` stays disabled, because Doctor owns legacy `auth.json` migration. Apply is one-way for scrubbed plaintext values.
 - `--plan-out` refuses to create a plan whose UTF-8 serialized form exceeds 16 MiB (16,777,216 bytes), matching the `apply --from` input limit.

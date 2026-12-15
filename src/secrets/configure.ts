@@ -768,25 +768,46 @@ export async function runSecretsConfigureInteractive(
           ? existingRef.source
           : undefined;
 
-      const source = assertNoCancel(
-        await select({
+      const provider = candidate.authProfileProvider;
+      const model =
+        provider && candidate.type === "auth-profiles.api_key.key"
+          ? snapshot.resolved.models?.providers?.[provider]
+          : undefined;
+      const modelRef =
+        model && (model.auth === undefined || model.auth === "api-key")
+          ? coerceSecretRef(model.apiKey, stagedConfig.secrets?.defaults)
+          : null;
+      const choice = assertNoCancel(
+        await select<SecretRefSource | SecretRef>({
           message: "Secret source",
-          options: sourceChoices,
+          options: modelRef
+            ? [
+                ...sourceChoices,
+                {
+                  value: modelRef,
+                  label: terminalText`Reuse models.providers.${provider}.apiKey reference`,
+                },
+              ]
+            : sourceChoices,
           initialValue: sourceInitialValue,
         }),
       );
+      const reused = typeof choice === "string" ? undefined : choice;
+      const source = typeof choice === "string" ? choice : choice.source;
 
       const defaultAlias = resolveDefaultSecretProviderAlias(stagedConfig, source, {
         preferFirstProviderForSource: true,
       });
       const providerInitialValue =
         existingRef?.source === source ? existingRef.provider : defaultAlias;
-      const providerAlias = await promptRequiredText({
-        message: "Provider alias",
-        initialValue: providerInitialValue,
-        validate: (value) =>
-          isValidSecretProviderAlias(value) ? undefined : "Must match /^[a-z][a-z0-9_-]{0,63}$/",
-      });
+      const providerAlias =
+        reused?.provider ??
+        (await promptRequiredText({
+          message: "Provider alias",
+          initialValue: providerInitialValue,
+          validate: (value) =>
+            isValidSecretProviderAlias(value) ? undefined : "Must match /^[a-z][a-z0-9_-]{0,63}$/",
+        }));
       const suggestedIdFromExistingRef =
         existingRef?.source === source ? existingRef.id : undefined;
       let suggestedId = suggestedIdFromExistingRef;
@@ -799,18 +820,20 @@ export async function runSecretsConfigureInteractive(
           suggestedId = "value";
         }
       }
-      const id = await promptRequiredText({
-        message: "Secret id",
-        initialValue: suggestedId,
-        validate: (value) => {
-          if ((source === "env" || source === "store") && !isValidEnvSecretRefId(value)) {
-            return `${source} ids must match /^[A-Z][A-Z0-9_]{0,127}$/`;
-          }
-          return source === "exec" && !isValidExecSecretRefId(value)
-            ? formatExecSecretRefIdValidationMessage()
-            : undefined;
-        },
-      });
+      const id =
+        reused?.id ??
+        (await promptRequiredText({
+          message: "Secret id",
+          initialValue: suggestedId,
+          validate: (value) => {
+            if ((source === "env" || source === "store") && !isValidEnvSecretRefId(value)) {
+              return `${source} ids must match /^[A-Z][A-Z0-9_]{0,127}$/`;
+            }
+            return source === "exec" && !isValidExecSecretRefId(value)
+              ? formatExecSecretRefIdValidationMessage()
+              : undefined;
+          },
+        }));
       const ref: SecretRef = {
         source,
         provider: providerAlias,

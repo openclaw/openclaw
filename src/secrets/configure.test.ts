@@ -76,3 +76,53 @@ it("adds a plugin preset provider through providers-only configure", async () =>
   );
   expect(mocks.auth).not.toHaveBeenCalled();
 });
+
+it.each([
+  { provider: "mistral", auth: "api-key", literal: false, offered: true },
+  { provider: "other", auth: "api-key", literal: false, offered: false },
+  { provider: "mistral", auth: "oauth", literal: false, offered: false },
+  { provider: "mistral", auth: "api-key", literal: true, offered: false },
+])(
+  "offers a matching Models reference only for API keys: %o",
+  async ({ provider, auth, literal, offered }) => {
+    const ref = { source: "env", provider: "default", id: "TEST_MODEL_KEY" };
+    const config = {
+      models: { providers: { mistral: { auth, apiKey: literal ? "literal" : ref } } },
+    };
+    mocks.io.mockReturnValue({
+      readConfigFileSnapshotForWrite: async () => ({
+        snapshot: { valid: true, config, resolved: config },
+      }),
+    });
+    mocks.auth.mockReturnValue({
+      version: 1,
+      profiles: { work: { type: "api_key", provider, key: "old" } },
+    });
+    mocks.select.mockImplementationOnce(
+      ({ options }) =>
+        options.find(
+          ({ value }: { value: { path?: string } }) => value.path === "profiles.work.key",
+        ).value,
+    );
+    mocks.select.mockImplementationOnce(({ options }) => {
+      const reuse = options.find(({ label }: { label: string }) =>
+        label.includes("models.providers.mistral.apiKey"),
+      );
+      expect(Boolean(reuse)).toBe(offered);
+      return reuse?.value ?? Symbol("cancel");
+    });
+    vi.stubEnv("TEST_MODEL_KEY", "synthetic");
+    try {
+      const result = runSecretsConfigureInteractive({ skipProviderSetup: true });
+      if (!offered) {
+        await expect(result).rejects.toThrow("Secrets configure cancelled");
+        return;
+      }
+      await expect(result).resolves.toMatchObject({
+        plan: { targets: [{ path: "profiles.work.key", ref }] },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
