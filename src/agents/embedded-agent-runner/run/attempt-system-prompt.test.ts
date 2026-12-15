@@ -16,6 +16,7 @@ import { entryFixture } from "../../../config/sessions/session-entry-fixture.tes
 import * as historyWorker from "../../../config/sessions/session-transcript-worker-runtime.js";
 import {
   clearMemoryPluginState,
+  registerMemoryCapability,
   registerTestMemoryPromptBuilder,
 } from "../../../plugins/memory-state.test-fixtures.js";
 import * as sessionReader from "../../../sessions/session-controller.session-reader.js";
@@ -30,6 +31,7 @@ import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
@@ -182,7 +184,7 @@ async function preparePermissionPrompt({
   const capabilityToolNames = new Set(projected.callableToolNames);
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
-    activeContextEngine: undefined,
+    activeContextEngine: attempt.contextEngine,
     bootstrap: createEmptyPromptBootstrap(),
     capabilityToolNames,
     effectiveTools,
@@ -807,6 +809,22 @@ describe("buildAttemptSystemPrompt", () => {
       }
     },
   );
+
+  it("keeps minimal file guidance when a context engine assembles history", async () => {
+    registerMemoryCapability("test-memory", {
+      promptBuilder: () => ["Full recall instructions"],
+      minimalPromptBuilder: ({ availableTools }) =>
+        availableTools.has("write") ? ["File save instructions"] : [],
+    });
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: {
+        sessionKey: "agent:main:subagent:writer",
+        promptMode: "minimal",
+        contextEngine: createContextEngine(),
+      },
+    });
+    expectText(prepared.systemPromptText, ["File save instructions"], ["Full recall instructions"]);
+  });
 
   it("leaves project annotation guidance to the selected memory plugin", async () => {
     const seenProjectKeys: Array<string | undefined> = [];

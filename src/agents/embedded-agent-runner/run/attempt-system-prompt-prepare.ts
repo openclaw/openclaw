@@ -291,7 +291,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       });
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
-    !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
+    effectivePromptMode === "minimal" ||
+    !params.activeContextEngine ||
+    params.activeContextEngine.info.id === "legacy";
   const prepareToolContextSections = async (
     tools: PromptTools,
     capabilityToolNames: Iterable<string>,
