@@ -295,7 +295,7 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
       work.observe({ completed: [], readPage: page }),
     );
   };
-  const submit = async () => {
+  const submit = async (batch = items) => {
     const read = start();
     const inventory = await f.tool(progress, check);
     expect(inventory.completed).toEqual([]);
@@ -308,10 +308,11 @@ it("keeps submitted dates but leaves a filename-only date pending on re-import",
       operation: "complete",
       file: inventory.files[0],
       readReceipt,
-      result: { excerpt, items },
+      result: { excerpt, items: batch },
     });
   };
   expect(await submit()).toMatchObject({ saved: 3, completed: [], unresolvedDate: true });
+  expect(await submit(items.slice(0, 3))).toMatchObject({ completed: [], unresolvedDate: true });
   items[3]!.occurred_at = "2026-11-08";
   expect(await submit()).toMatchObject({ saved: 1, alreadyKnown: 3, completed: [note] });
   const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;

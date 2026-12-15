@@ -45,7 +45,10 @@ function statesNoteDay(text: string, day: string) {
   const [year, month, date] = day.split("-");
   const m = "0?" + Number(month);
   const d = "0?" + Number(date);
-  const numeric = `${year}[-./]${m}[-./]${d}|${d}[-./]${m}[-./]${year}|${m}[-./]${d}[-./]${year}`;
+  const unambiguous = Number(date) > 12 || month === date;
+  const numeric = unambiguous
+    ? `${year}[-./]${m}[-./]${d}|${d}[-./]${m}[-./]${year}|${m}[-/]${d}[-/]${year}`
+    : `${year}[-./]${m}[-./]${d}|${d}\\.${m}\\.${year}`;
   if (new RegExp(`(?<![\\p{L}\\d_/])(?:${numeric})(?![\\d_]|\\.md)`, "iu").test(text)) {
     return true;
   }
@@ -101,9 +104,10 @@ export function dailyNoteClaims(
         if (value.includes("T")) {
           const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
           if (instants) {
-            return instants.some(
-              (stamp) => validSourceDate(stamp) && Date.parse(stamp) === Date.parse(value),
-            );
+            return instants.some((stamp) => {
+              const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
+              return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
+            });
           }
         }
         if (statesNoteDay(text, day)) {
@@ -295,7 +299,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return;
+    return file.sha256;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -305,6 +309,7 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
+  return hash;
 }
 
 type SavedRow = Static<typeof LanceDbImportPage>["entries"][number];

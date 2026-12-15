@@ -422,6 +422,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let sourceHash = finishing?.file.sha256;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -431,7 +432,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              await verifyMemoryImportSource(
+              sourceHash = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -439,7 +440,9 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<string>(
+              const progress = api.runtime.state.openKeyedStoreV2<
+                string | { sourceHash?: string; pendingDates: string[] }
+              >(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
@@ -448,7 +451,8 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
+                const checkpoint = await progress.lookup(sourceKey);
+                if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
                 if (
@@ -480,6 +484,12 @@ export function createKnowledgeService(
                     };
                   }
                 }
+                const prior =
+                  typeof checkpoint === "object" &&
+                  (!sourceHash || !checkpoint.sourceHash || checkpoint.sourceHash === sourceHash)
+                    ? checkpoint.pendingDates
+                    : undefined;
+                const pending = new Set(prior);
                 let counts;
                 if (learning) {
                   const checked = dailyNoteClaims(path, learning);
@@ -503,17 +513,33 @@ export function createKnowledgeService(
                     ).length;
                     counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                   }
-                  if (checked.items.length !== learning.items.length) {
-                    return {
-                      completed: [],
-                      ...counts,
-                      unresolvedDate: true as const,
-                      nextAction:
-                        "Some items are still pending. Read the file again and resubmit all items. Use dates stated in the text and omit dates based only on the filename.",
-                    };
+                  if (pending.size || checked.items.length !== learning.items.length) {
+                    for (const item of learning.items) {
+                      const id = publicationRequestId(
+                        canonical([item.kind, item.text.trim().replace(/\s+/gu, " ")]),
+                      );
+                      if (checked.items.includes(item)) {
+                        pending.delete(id);
+                      } else {
+                        pending.add(id);
+                      }
+                    }
                   }
                 }
+                if (pending.size) {
+                  await progress.register(sourceKey, { sourceHash, pendingDates: [...pending] });
+                  return {
+                    completed: [],
+                    ...counts,
+                    unresolvedDate: true as const,
+                    nextAction:
+                      "Some items are still pending. Read the file again and resubmit the same claims with corrected dates. Omit dates based only on the filename.",
+                  };
+                }
                 if (finishing.operation === "save") {
+                  if (prior) {
+                    await progress.delete(sourceKey);
+                  }
                   return { completed: [], ...counts };
                 }
                 await progress.register(sourceKey, finishing.file.sha256);
