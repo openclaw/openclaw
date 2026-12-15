@@ -96,6 +96,7 @@ import {
   expectWatch,
   stopTranscripts,
 } from "./server-plugin-reload.transcripts.test-support.js";
+import { createReadinessChecker } from "./server/readiness.js";
 
 const mocks = vi.hoisted(() => ({
   resolveConfigWidePluginMetadataSnapshot: vi.fn(),
@@ -295,16 +296,20 @@ it.each([
         message: expect.stringContaining("Restart the Gateway"),
       });
       expect(fixture.firstStart).toHaveBeenCalledOnce();
-      if (scenario === "still live") {
-        await expect(fixture.reload()).rejects.toMatchObject({
-          details: { committed: false },
-          message: expect.stringContaining("1.0.0"),
-        });
-        expect(fixture.owner.getReloadStatus()).toMatchObject({
-          phase: "failed",
-          pluginIds: [pluginId],
-        });
-      }
+      const readiness = createReadinessChecker({
+        startedAt: Date.now(),
+        channelManager: fixture.runtime.channelManager,
+        shouldSkipChannelReadiness: () => true,
+        getPluginReloadStatus: fixture.owner.getReloadStatus,
+      });
+      expect(readiness().coreReady).toBe(disable);
+      await expect(
+        fixture.reload({ plugins: { allow: [pluginId, "sibling"] } }),
+      ).rejects.toMatchObject({
+        details: { committed: false },
+        message: expect.stringContaining("1.0.0"),
+      });
+      expect(readiness().coreReady).toBe(disable);
     } else {
       await expect(reload).resolves.toMatchObject({ runtime: { pluginIds: [pluginId] } });
     }

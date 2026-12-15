@@ -75,14 +75,11 @@ export function createGatewayPluginRuntimeGeneration(params: {
           failedIds.add(id);
         }
       }
-      for (const id of failedBuilds.keys()) {
-        failedIds.add(id);
-      }
       reloadStatus = failedIds.size
         ? {
             phase: "failed",
             pluginIds: [...failedIds].toSorted(),
-            reason: failedBuilds.size
+            reason: [...failedIds].some((id) => failedBuilds.has(id))
               ? "A plugin build did not finish retiring. Restart the Gateway to clear the failed retirement."
               : "Plugin activation or recovery failed. Retry openclaw plugins reload <id> after admitted work settles, or restart the Gateway. Inspect the Gateway log for the failure.",
           }

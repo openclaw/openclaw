@@ -482,13 +482,15 @@ export async function reloadGatewayPlugins(
             ),
           );
         });
+        if (!activationErrors.length) {
+          facts.phase = "dispose";
+        }
         const retired = await waitForPluginRegistryRetirement(previousRegistry, {
           deferConsumers: true,
         });
         recordCleanup(retired);
         activationErrors.push(...pluginRuntimeGeneration.recordBuildFailures(retired.failures));
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
-        facts.phase = "dispose";
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
         log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
