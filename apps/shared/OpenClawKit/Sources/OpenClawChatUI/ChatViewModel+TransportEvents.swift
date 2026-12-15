@@ -861,6 +861,15 @@ extension OpenClawChatViewModel {
         }
         guard rest.isEmpty || rest.first?.isWhitespace == true else { return nil }
         let tail = rest.drop(while: \.isWhitespace)
+        // A second occurrence leaves which copy was saved unknown; keep the buffer as sent.
+        let tailWords = tail.split(whereSeparator: \.isWhitespace)
+        if tailWords.count >= savedWords.count,
+           (0...(tailWords.count - savedWords.count)).contains(where: {
+               tailWords[$0..<($0 + savedWords.count)].elementsEqual(savedWords)
+           })
+        {
+            return nil
+        }
         var placed = false
         return content.compactMap { block in
             guard isText(block) else { return block }
