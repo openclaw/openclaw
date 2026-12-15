@@ -174,15 +174,19 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
   }
   const read = (node: Node, inheritedHidden: boolean, after: string): string => {
     if (node instanceof Text) {
-      return inheritedHidden ? "" : node.data;
+      return inheritedHidden ? " " : node.data;
     }
-    if (!(node instanceof Element) || node.localName === "mphantom") {
+    if (!(node instanceof Element)) {
       return "";
+    }
+    if (node.localName === "mphantom") {
+      const width = node.parentElement?.getAttribute("width");
+      return node.hasChildNodes() && Number.parseFloat(width ?? "") !== 0 ? " " : "";
     }
     const color = node.getAttribute("mathcolor");
     const hidden = color ? isTransparentMarkdownMathColor(color) : inheritedHidden;
     if (node.localName === "mspace") {
-      return !hidden && Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
+      return Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
     }
     const separator = /^(?:mfrac|mroot|mtable|msubsup|munder|mover|munderover)$/u.test(
       node.localName,

@@ -101,12 +101,10 @@ function matrixRows(matrix: HTMLElement): HTMLElement[][] {
   return rows;
 }
 
-function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number): BlockText {
-  const walker = container.ownerDocument.createTreeWalker(
-    container,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: acceptGlyph ?? readableNode },
-  );
+function readBlock(
+  container: HTMLElement,
+  acceptGlyph?: (node: Node, append: (text: string) => void) => number,
+): BlockText {
   const nodes: SearchTarget[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
@@ -121,6 +119,11 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
     parts.push(text);
     length += text.length;
   };
+  const walker = container.ownerDocument.createTreeWalker(
+    container,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    { acceptNode: acceptGlyph ? (child) => acceptGlyph(child, append) : readableNode },
+  );
   while (walker.nextNode()) {
     const node = walker.currentNode;
     let target: SearchTarget;
@@ -519,7 +522,7 @@ function matchesFor(
     if (!(node instanceof HTMLElement)) {
       return entry;
     }
-    const glyphs = readBlock(node, (child) => {
+    const glyphs = readBlock(node, (child, append) => {
       if (
         child.nodeName === "math" ||
         child.parentElement?.classList.contains("mtable") ||
@@ -550,6 +553,9 @@ function matchesFor(
         ) {
           if (parent.style.color) {
             if (isTransparentMarkdownMathColor(parent.style.color)) {
+              if (child instanceof Text && !parent.closest(".rlap")) {
+                append(" ");
+              }
               return NodeFilter.FILTER_SKIP;
             }
             break;

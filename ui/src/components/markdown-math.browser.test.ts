@@ -534,6 +534,24 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(range?.toString().replace(/\s/gu, "") ?? null).toBe(visible ? "25ms" : null);
   });
 
+  it("separates digits only when hidden math takes up horizontal space", async () => {
+    await loadMarkdownMath();
+    for (const [content, joined] of [
+      [String.raw`\(8\phantom{0000}3\)`, false],
+      [String.raw`\(8\vphantom{0000}3\)`, true],
+    ] as const) {
+      const host = mount(content);
+      await typeset(host);
+      for (const query of ["83", "8 3"]) {
+        const search = compileTranscriptSearch(query);
+        const expected = query === "83" ? joined : !joined;
+        expect(search.matches!({ role: "assistant", content }), content).toBe(expected);
+        const { nodes } = search.highlightMatcher!.matchBlock(host);
+        expect(nodes.map(({ node }) => node.textContent).join("")).toBe(expected ? "83" : "");
+      }
+    }
+  });
+
   it("keeps matrix rows separate while preserving cells and literal TeX", async () => {
     await loadMarkdownMath();
     const content = String.raw`\(\begin{matrix}25\\\text{ms}\end{matrix}\)`;
