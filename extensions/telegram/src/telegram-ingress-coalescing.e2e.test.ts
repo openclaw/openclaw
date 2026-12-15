@@ -2,10 +2,11 @@ import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TelegramTurnAdoptionLifecycle } from "./bot-handlers.types.js";
 import {
   holdTelegramMediaTimeouts,
   resolveFlushTimerForDelay,
@@ -30,7 +31,7 @@ const downstreamTurns = vi.hoisted(() =>
     async (
       _ctx: MsgContext,
       _abortSignal?: AbortSignal,
-      _turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"],
+      _turnAdoptionLifecycle?: TelegramTurnAdoptionLifecycle,
     ) => ({
       queuedFinal: false,
       counts: { block: 0, final: 0, tool: 0 },

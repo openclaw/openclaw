@@ -5,6 +5,7 @@ import type {
   TelegramAccountConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type {
   BuildTelegramMessageContextParams,
@@ -43,6 +44,9 @@ type TelegramMessageProcessorTurnContext = {
     error: unknown,
   ) => Promise<TelegramMessageProcessingResult> | TelegramMessageProcessingResult;
 };
+
+export type TelegramTurnAdoptionLifecycle = GetReplyOptions["turnAdoptionLifecycle"] &
+  Pick<TelegramMessageProcessorTurnContext, "readQueuedEdit">;
 
 type ProcessTelegramMessageOptions = Pick<
   BuildTelegramMessageContextParams,
