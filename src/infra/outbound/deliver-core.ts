@@ -523,11 +523,16 @@ export async function deliverOutboundPayloadsCore(
         let partialThreadId: string | undefined;
         const partialContents: string[] = [];
         const throwAggregatePartial = (cause: unknown): never => {
+          const accepted = createAcceptedChannelDeliveryResult({
+            results: results.slice(beforeCount),
+            content: partialContents.join("\n"),
+          });
+          accepted.receipt.parts = accepted.receipt.parts.map((part, index) => ({
+            ...part,
+            index,
+          }));
           throw createChannelPartialDeliveryError(cause, {
-            ...createAcceptedChannelDeliveryResult({
-              results: results.slice(beforeCount),
-              content: partialContents.join("\n"),
-            }),
+            ...accepted,
             ...(partialReplyToId ? { replyToId: partialReplyToId } : {}),
             ...(preparedTarget.threadId != null || partialThreadId
               ? { threadId: String(preparedTarget.threadId ?? partialThreadId) }
