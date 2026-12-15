@@ -139,6 +139,17 @@ vi.mock("../config/config.js", () => ({
 const opTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("system agent operations", () => {
+  it("keeps authored control escapes visible in configuration plans and history", () => {
+    const command = String.raw`config set messages.responsePrefix "safe\u202Etext"`;
+    const normalized = '"safe\\u202etext"';
+    expect(describeSystemAgentPersistentOperation(parseSystemAgentOperation(command))).toBe(
+      `set config messages.responsePrefix to ${normalized}`,
+    );
+    expect(redactSensitiveCommandText(command)).toBe(
+      `config set messages.responsePrefix ${normalized}`,
+    );
+  });
+
   let runtime: RuntimeEnv;
   let lines: string[];
   const run = (

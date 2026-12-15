@@ -1,3 +1,4 @@
+import { markdownToIR } from "@openclaw/markdown-core/ir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
@@ -410,6 +411,29 @@ describe("exec approval forwarder", () => {
         createdAtMs: 1000,
         expiresAtMs: 601_000,
       };
+
+      it("forwards command evidence as a literal fenced block", async () => {
+        const description =
+          String.raw`set config mcp.servers.docs to {"command":"C:\\tools\\runner.exe","args":["***","\u202e","\x60\x60\x60"]}`.replaceAll(
+            "\\x60",
+            "`",
+          );
+        const deliver = vi.fn(async () => []);
+        const { forwarder } = createForwarder({ cfg: unconfigured, resolveSessionTarget, deliver });
+        await expect(
+          forwarder.handleSystemAgentApprovalRequested?.({
+            ...systemAgentRequest,
+            request: { ...systemAgentRequest.request, description },
+          }),
+        ).resolves.toBe(true);
+        await flushPendingDelivery();
+        const text = getFirstDeliveryText(deliver);
+        expect(text).toContain(`Change:\n\x60\x60\x60\x60\n${description}\n\x60\x60\x60\x60\n`);
+        const markdown = markdownToIR(text);
+        const code = markdown.styles.find((span) => span.style === "code_block");
+        expect(code && markdown.text.slice(code.start, code.end)).toBe(description);
+        expect(text).toContain("/approve system-agent:req-1 allow-once|deny");
+      });
 
       it.each(["applied", "expired"] as const)(
         "reports the Gateway's %s terminal once after the deadline",

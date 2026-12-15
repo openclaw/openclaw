@@ -1,6 +1,7 @@
 import { listAgentRoles } from "../agents/agent-roles.js";
 import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
@@ -439,7 +440,7 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         path !== operation.path ||
         isSystemAgentSensitiveConfigValue(operation.path, operation.value)
           ? "<redacted>"
-          : JSON.stringify(parseConfigSetValue(operation.value, false));
+          : escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)));
       return `set config ${path} to ${value}`;
     }
     case "config-set-ref":
@@ -537,7 +538,7 @@ export function redactSensitiveCommandText(text: string): string {
     ) {
       return `config set ${displayPath} <redacted secret>`;
     }
-    return `config set ${displayPath} ${JSON.stringify(parseConfigSetValue(operation.value, false))}`;
+    return `config set ${displayPath} ${escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)))}`;
   }
   if (operation.kind === "config-get") {
     return `config get ${redactSystemAgentConfigPath(operation.path)}`;

@@ -48,12 +48,29 @@ type ReferenceChange = {
   root: "gateway.auth.token" | "gateway.remote.token";
   initial: SecretRef;
   field?: keyof SecretRef;
-  value: SecretInput;
+  value: SecretInput | { source: "env"; id: string; extra: string };
   unavailable: boolean;
+  invalid?: boolean;
+  unset?: boolean;
 };
 const fileRef: SecretRef = { source: "file", provider: "mounted", id: "/synthetic/original" };
 const execRef: SecretRef = { source: "exec", provider: "vault", id: "synthetic/original" };
 const referenceChanges: Record<string, ReferenceChange> = {
+  "malformed env reference": {
+    root: "gateway.auth.token",
+    initial: fileRef,
+    value: { source: "env", id: "SYNTHETIC_TOKEN", extra: "synthetic-reference-secret" },
+    unavailable: false,
+    invalid: true,
+  },
+  "file reference provider removal": {
+    root: "gateway.auth.token",
+    initial: fileRef,
+    field: "provider",
+    value: "",
+    unavailable: true,
+    unset: true,
+  },
   "file reference id": {
     root: "gateway.auth.token",
     initial: fileRef,
@@ -1023,15 +1040,17 @@ it.for([
                     ).value;
                   const command = pathIdentity
                     ? pathCommand
-                    : structuredCase
-                      ? `config set ${configPath} ${structuredRaw}`
-                      : rawJson
-                        ? `config set ${configPath} ${rawJsonText}`
-                        : rawUnset && rawKind !== "replacement"
-                          ? `config unset ${configPath}`
-                          : wholeArgv && (wholeKind === "env" || wholeKind === "store")
-                            ? `config set-ref ${configPath} ${wholeKind} OCF_663_SYNTHETIC_ARGV_REF`
-                            : `config set ${configPath} ${JSON.stringify(value)}`;
+                    : reference?.unset
+                      ? `config unset ${configPath}`
+                      : structuredCase
+                        ? `config set ${configPath} ${structuredRaw}`
+                        : rawJson
+                          ? `config set ${configPath} ${rawJsonText}`
+                          : rawUnset && rawKind !== "replacement"
+                            ? `config unset ${configPath}`
+                            : wholeArgv && (wholeKind === "env" || wholeKind === "store")
+                              ? `config set-ref ${configPath} ${wholeKind} OCF_663_SYNTHETIC_ARGV_REF`
+                              : `config set ${configPath} ${JSON.stringify(value)}`;
                   const proposalHash = hashSystemAgentOperation(parseSystemAgentOperation(command));
                   const pending = tool.execute("approve-config-change", {
                     message: command,
@@ -1291,7 +1310,8 @@ it.for([
                       urlMalformed ||
                       wholeArgv ||
                       malformed ||
-                      policyInvalid
+                      policyInvalid ||
+                      reference?.invalid
                     ) {
                       expect(record.request.description).toContain("<redacted>");
                       for (const secret of [
@@ -1300,6 +1320,7 @@ it.for([
                         "synthetic-argv-secret",
                         "synthetic-policy-secret",
                         "synthetic-scalar-secret",
+                        "synthetic-reference-secret",
                       ]) {
                         expect(record.request.description).not.toContain(secret);
                       }

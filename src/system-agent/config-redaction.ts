@@ -466,6 +466,36 @@ function describeConfigStringReferences(value: string): string | undefined {
     : undefined;
 }
 
+const CONFIG_SECRET_REF_FIELDS = ["source", "provider", "id"];
+
+function isConfigSecretRefDestination(
+  parts: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
+  return (
+    classifyConfigPath([...parts], metadata) === "always" &&
+    CONFIG_SECRET_REF_FIELDS.every(
+      (field) => classifyConfigSchemaPathSegment(metadata.schema, parts, field) === "property",
+    )
+  );
+}
+
+function isPartialConfigSecretRefPath(
+  parts: readonly string[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
+  const parent = parts.slice(0, -1);
+  return (
+    CONFIG_SECRET_REF_FIELDS.includes(parts.at(-1) ?? "") &&
+    !isConfigRecordDestination(parent, metadata) &&
+    Boolean(
+      configObjectSecretRef(
+        getAtPath(getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(), parent).value,
+      ) || isConfigSecretRefDestination(parent, metadata),
+    )
+  );
+}
+
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
 ): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
@@ -476,7 +506,11 @@ export function describeSystemAgentConfigApproval(
   if (operation.kind === "config-unset") {
     try {
       const parts = parseConfigSetPath(operation.path);
-      if (hasSensitiveConfigPathData(parts, resolveSystemAgentConfigRedactionMetadata())) {
+      const metadata = resolveSystemAgentConfigRedactionMetadata();
+      if (isPartialConfigSecretRefPath(parts, metadata)) {
+        return { unavailable: true, retry: "reference" };
+      }
+      if (hasSensitiveConfigPathData(parts, metadata)) {
         return { unavailable: true };
       }
       return contextualArgsConfigPathKind(parts) === "entry"
@@ -527,6 +561,14 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const secretRef = recordDestination ? null : configObjectSecretRef(value);
+    if (
+      !recordDestination &&
+      isRecord(value) &&
+      isConfigSecretRefDestination(parts, metadata) &&
+      (!secretRef || !isValidSecretRef(secretRef) || hasLegacySecretRefExtraFields(value))
+    ) {
+      return "<redacted>";
+    }
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -576,19 +618,7 @@ export function describeSystemAgentConfigApproval(
   if (contextualArgsConfigPathKind(parts) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
-  const referenceFields = ["source", "provider", "id"];
-  const parent = parts.slice(0, -1);
-  if (
-    referenceFields.includes(parts.at(-1) ?? "") &&
-    !isConfigRecordDestination(parent, metadata) &&
-    (configObjectSecretRef(
-      getAtPath(getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(), parent).value,
-    ) ||
-      (classifyConfigPath(parent, metadata) === "always" &&
-        referenceFields.every(
-          (field) => classifyConfigSchemaPathSegment(metadata.schema, parent, field) === "property",
-        )))
-  ) {
+  if (isPartialConfigSecretRefPath(parts, metadata)) {
     return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {

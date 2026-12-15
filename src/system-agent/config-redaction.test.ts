@@ -682,11 +682,29 @@ describe("configuration approval evidence", () => {
         unavailable: true,
         retry: "reference",
       });
+      expect(
+        describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.${field}` }),
+      ).toEqual({
+        unavailable: true,
+        retry: "reference",
+      });
     }
     for (const source of ["env", "store"] as const) {
       const ref = { source, provider: "default", id: "SYNTHETIC_TOKEN" };
       expect(configSet(path, ref)).toEqual({
         description: `set config ${path} to ${JSON.stringify(ref)}`,
+      });
+    }
+  });
+
+  it("redacts malformed references at declared SecretRef destinations", () => {
+    for (const value of [
+      { source: "env", id: "SYNTHETIC_TOKEN", extra: "synthetic-secret" },
+      { source: "env", provider: "default", id: "invalid-id" },
+      { source: "env", provider: "default" },
+    ]) {
+      expect(configSet("gateway.auth.token", value)).toEqual({
+        description: 'set config gateway.auth.token to "<redacted>"',
       });
     }
   });
