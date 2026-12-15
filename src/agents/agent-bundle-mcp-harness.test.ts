@@ -8,8 +8,13 @@ import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { catalogTool } from "./agent-bundle-mcp-fixture.test-support.js";
+import { catalogTool, fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { getMcpAppViewLease } from "./mcp-ui-resource.js";
 import { testing as mcpUiResourceTesting } from "./mcp-ui-resource.test-support.js";
 import { delegatedWorker } from "./test-helpers/delegated-worker.js";
@@ -175,7 +180,15 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   };
   const owner = await staticTools(sessionId, options);
   expect(toolNames(owner.tools)).toEqual(["linear__connect"]);
-  expect(await owner.tools[0]!.execute("connect", {})).toMatchObject({
+  const pin = {
+    entries: [],
+    routeKey: sessionId,
+    toolPolicy: "same",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  const [saved] = prepareSessionToolSurface({ ...pin, tools: owner.tools });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Sign in" }).commit();
+  expect(await saved!.execute("connect", {})).toMatchObject({
     content: [{ type: "text", text: expect.stringContaining("sign-in button for linear") }],
     details: { mcpConnect: { authorizationUrl: "https://linear.example/authorize" } },
   });
@@ -186,6 +199,19 @@ it("projects shared owner sign-in through the CLI harness with the same direct-c
   });
   expect(group.tools).toEqual([]);
   await group.dispose();
+  expect(startOperatorLink).toHaveBeenCalledOnce();
+  setCatalog(runtime, fixtureCatalog("linear", [{ toolName: "connect" }]));
+  const callTool = vi.spyOn(runtime, "callTool");
+  const after = await staticTools(sessionId, {
+    ...options,
+    autoApproveCodexAppServerApprovals: true,
+  });
+  onTestFinished(() => after.dispose());
+  const [restored] = prepareSessionToolSurface({ ...pin, tools: after.tools });
+  const result = await restored!.execute("saved-sign-in", {});
+  expect(callTool).not.toHaveBeenCalled();
+  expect(result.details).toMatchObject({ gated: true });
+  expect(JSON.stringify(result.content)).toContain("not available");
 });
 
 function approvalGate(deniedId = "denied") {

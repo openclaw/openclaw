@@ -328,8 +328,12 @@ export async function initializeDurableProcesses(
       independentService: true,
       cursorKeyMode: "normal",
     });
+    if (record.notificationSettled && !record.result && record.notifyOnExit) {
+      session.resumesYieldedRun = false;
+    }
     const prepareNotification = () => {
-      session.notifyOnExit = record.notifyOnExit && !record.notificationSettled;
+      session.notifyOnExit =
+        record.notifyOnExit && (!record.notificationSettled || (!session.exited && !record.result));
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
@@ -668,6 +672,14 @@ function bind(
         }
         session.startedByTaskRunId = task;
       }),
+    setWakeRetired: (retired) => {
+      pendingRestartWakes.delete(record);
+      if (session.exited || removal) {
+        return Promise.resolve();
+      }
+      record.notificationSettled = retired;
+      return enqueue(() => persistence.upsert(record));
+    },
     cancel: (assertSource) => {
       pendingRestartWakes.delete(record);
       void cancel("manual-cancel", assertSource).catch(warn);

@@ -544,6 +544,7 @@ export function wrapToolWithBeforeToolCallHook(
             getInternalToolResultContentSource(result) ?? tool.resultContentSource,
           toolCallOrdinal,
           terminalPresentation: preparedTerminalPresentation?.project?.(result),
+          completed: { params: executeParams, result },
         });
         if (!signal?.aborted) {
           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);

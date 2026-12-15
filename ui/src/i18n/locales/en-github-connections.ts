@@ -85,7 +85,7 @@ const enGitHubConnections = {
     githubStateVerified: "Verified",
     githubStateUnverified: "Not verified",
     githubStateRateLimited: "Rate limited",
-    githubStateUnavailable: "No account",
+    githubStateUnavailable: "Status unknown",
     githubStateConfiguredUnavailable: "Configured, but unavailable",
     githubAuthorization: "GitHub authorization",
     githubStarting: "Requesting code…",

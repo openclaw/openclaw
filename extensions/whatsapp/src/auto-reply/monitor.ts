@@ -223,6 +223,7 @@ export async function monitorWebChannel(
               groupMetadataCache,
               recentMessageKeys,
               baileysGroupMetaCache,
+              receiveGroupRevokes: true,
               onMessage: async (msg: WebInboundCallbackMessage) => {
                 const inboundAt = Date.now();
                 controller.noteInbound(inboundAt);

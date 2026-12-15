@@ -333,6 +333,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }
+            if (callerIdentity && boundClientGrant?.sessionEventSteerNarrowed) {
+              callerIdentity.sessionEventSteerNarrowed = true;
+            }
             return callerIdentity;
           };
           const toolCfg = boundClientGrant?.toolPolicyConfig ?? cfg;
@@ -352,6 +355,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   context: requestContext,
                   admittedRunContext: boundClientGrant?.admittedRunContext,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
+                  sessionEventSteerEligible: boundClientGrant?.sessionEventSteerEligible,
+                  sessionEventSteerNarrowed: boundClientGrant?.sessionEventSteerNarrowed,
                   preparedSandbox: boundClientGrant?.preparedSandbox,
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   memoryAudience: boundClientGrant?.memoryAudience,

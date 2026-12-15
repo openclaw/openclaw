@@ -55,7 +55,9 @@ import {
   versionedStateMigrations,
   runStateSchemaMigrationTransaction,
   executeCanonicalStateSchema,
+  getOpenClawStateReplaySchema,
   prepareStateDatabaseSchemaRepair,
+  resolveOpenClawStateCanonicalSchema,
 } from "./openclaw-state-db-maintenance.js";
 import * as operatorApprovalMigration from "./openclaw-state-db-operator-approval-migration.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
@@ -92,7 +94,6 @@ import {
 } from "./openclaw-state-db-task-delivery-recovery.js";
 import { describeAgentPathMigration } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
-import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
@@ -570,7 +571,7 @@ function* repairOpenedStateSchemaSteps(
           }
           const strictMigration = migrateSqliteSchemaToStrictInTransaction(
             db,
-            getOpenClawStateRuntimeSchema({
+            getOpenClawStateReplaySchema(db, {
               includeVersionLazyAdditiveTables: previousVersion !== OPENCLAW_STATE_SCHEMA_VERSION,
               includeAgentDeletionJournal: tableExists(db, "agent_deletion_journal"),
             }),
@@ -581,10 +582,15 @@ function* repairOpenedStateSchemaSteps(
               `Migrated shared state tables to SQLite STRICT typing (${strictMigration.migratedTables.length})`,
             );
           }
-          for (const name of repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
-            verifyPhysicalIntegrity: false,
-            integrity,
-          })) {
+          for (const name of repairCanonicalSqliteIndexes(
+            db,
+            pathname,
+            resolveOpenClawStateCanonicalSchema(db),
+            {
+              verifyPhysicalIntegrity: false,
+              integrity,
+            },
+          )) {
             rebuiltIndexNames.add(name);
           }
         }

@@ -410,13 +410,14 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }
+  const cause =
+    item.reason === "binding_superseded"
+      ? "Newer keys are in use for this claw."
+      : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}.`;
   return {
     category: "account-security",
     title: "OpenClaw ID remote access needs attention",
-    identifiedBody:
-      item.reason === "binding_superseded"
-        ? "Newer keys are in use for this claw. Move to new keys on this claw's computer."
-        : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}. Move to new keys on this claw's computer.`,
+    identifiedBody: `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`,
     path: "?openclawId=move-keys",
   };
 }

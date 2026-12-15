@@ -52,7 +52,7 @@ import {
   waitForExecSession,
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
-import { emitExecProcessCompleted } from "./bash-tools.exec-diagnostics.js";
+import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
@@ -262,12 +262,9 @@ export async function runExecProcess({
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
   }
-  let phase: "preparing" | "running" = "preparing";
-  const deadlineSource = timeoutMs === undefined ? "none" : (opts.deadlineSource ?? "explicit");
-  captureDiagnosticToolExecutionAwaiting()(() => [{ kind: "exec", phase, deadlineSource }]);
+  let cancelReason: TerminationReason | undefined;
   const sessionId = createProcessSessionId();
   const execCommand = opts.execCommand ?? opts.command;
-  const diagnosticTarget = opts.sandbox ? "sandbox" : "host";
   const supervisor = getProcessSupervisor();
   const broker = getSpawnBroker();
   const withCleanupScope = captureAgentCleanupScope();
@@ -327,6 +324,14 @@ export async function runExecProcess({
         bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
       opts.requestOwners,
+    ),
+  );
+  captureDiagnosticToolExecutionAwaiting()(() =>
+    readExecAwaiting(
+      session,
+      timeoutMs === undefined ? "none" : (opts.deadlineSource ?? "explicit"),
+      cancelReason !== undefined,
+      opts.processContinuationAvailable !== false,
     ),
   );
   withoutGatewayToolCallerIdentity(() => addSession(session));
@@ -561,7 +566,6 @@ export async function runExecProcess({
 
   let durable: DurableExecOptions | undefined;
   let managedRun: ManagedRun | null = null;
-  let cancelReason: TerminationReason | undefined;
   const onRequestCancelled = () => {
     if (durable && isAgentRunRestartAbortReason(requestSignal?.reason)) {
       return;
@@ -596,7 +600,7 @@ export async function runExecProcess({
       mode: usingPty ? "pty" : "child",
       outcome,
       sessionKey: opts.sessionKey,
-      target: diagnosticTarget,
+      target: opts.sandbox ? "sandbox" : "host",
     });
   const spawn = async (input: SpawnInput) => {
     const assertHostPolicyCurrent = () => assertPolicyCurrent?.();
@@ -753,7 +757,6 @@ export async function runExecProcess({
   if (session.notifySessionTarget) {
     runInProcessContext(() => armExecStallNotice(session, opts.subagentSession === true));
   }
-  phase = "running";
   recordDiagnosticToolExecutionDeadline(managedRun.activity.deadlineAtMs);
   session.stdin = managedRun.stdin;
   session.pid = managedRun.pid;
