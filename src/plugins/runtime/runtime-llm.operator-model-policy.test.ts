@@ -1,4 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  createPluginRegistryFixture,
+  registerTestPlugin,
+} from "openclaw/plugin-sdk/plugin-test-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -12,12 +16,20 @@ import { ZERO_USAGE_FIXTURE } from "../../agents/test-helpers/usage-fixtures.js"
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../../config/sessions/session-sharing-store.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   captureGatewayDeviceRevocation,
   retainGatewayDeviceRevocation,
 } from "../../gateway/device-revocation.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../../gateway/methods/registry.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { runWithOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
@@ -25,12 +37,14 @@ import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { handleGatewayRequest } from "../../gateway/server-methods.js";
 import { handleChatAbortRequest } from "../../gateway/server-methods/chat-abort-handler.js";
 import { handleChatSend } from "../../gateway/server-methods/chat-send-handler.js";
 import {
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "../../gateway/server-methods/chat.abort.test-helpers.js";
+import { pluginHostHookHandlers } from "../../gateway/server-methods/plugin-host-hooks.js";
 import { readGatewayRequestMutationAuthority } from "../../gateway/server-methods/session-mutation-guards.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -39,6 +53,7 @@ import {
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { SessionMutationFactsUnavailableError } from "../../gateway/session-sharing-incognito.js";
+import { roleClient, rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../../infra/exec-request-context.js";
 import {
   AsyncWorkScope,
@@ -51,6 +66,8 @@ import * as profileReader from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { disposePluginRegistryInstances } from "../runtime.js";
+import { createPluginRecord } from "../status.test-fixtures.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -859,6 +876,99 @@ it("binds an authorized session action through the lazy SDK without enabling ove
   expect(mocks.complete).toHaveBeenCalledTimes(5);
 });
 
+it("uses current session membership when the selected writer profile finishes loading", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const config = {
+      ...cfg,
+      ...rolePolicyConfig(),
+      agents: { ...cfg.agents, entries: { main: {}, work: {} } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const client = roleClient("view", "session-writer");
+    const member = {
+      identityId: client.authenticatedUserProfile!.profileId,
+      addedBy: ensureProfileForEmail("creator@example.test").id,
+    };
+    const target = { agentId: "work", sessionKey: "agent:work:selection" };
+    await upsertSessionEntryCore(target, {
+      sessionId: "selection",
+      updatedAt: 1,
+      visibility: "read-only",
+      createdActor: { type: "human", source: "profile", id: member.addedBy },
+    });
+    await addSessionMember(target, member);
+    const pluginId = "knowledge";
+    const { registry } = createPluginRegistryFixture(config);
+    const llm = createRuntimeLlmFacade(() => config);
+    let pending!: ReturnType<typeof llm.complete>;
+    const entered = createDeferredCore();
+    const resume = createDeferredCore();
+    const prepare = profileReader.prepareUserProfileIdentity;
+    registerTestPlugin({
+      config,
+      registry,
+      record: createPluginRecord({ id: pluginId }),
+      register(api) {
+        api.session.controls.registerSessionAction({
+          id: "assess",
+          handler: () => {
+            vi.spyOn(profileReader, "prepareUserProfileIdentity").mockImplementationOnce(
+              async (...args) => {
+                const profile = await prepare(...args);
+                entered.resolve();
+                await resume.promise;
+                return profile;
+              },
+            );
+            pending = llm.complete({ agentId: target.agentId, messages: [] });
+            void pending.catch(() => {});
+          },
+        });
+      },
+    });
+    const methodRegistry = createGatewayMethodRegistry(
+      createCoreGatewayMethodDescriptors(pluginHostHookHandlers),
+      registry.registry,
+    );
+    const context = createContext([], () => config);
+    context.getGatewayMethodRegistry = () => methodRegistry;
+    const run = async () => {
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "selection",
+          method: "plugins.sessionAction",
+          params: { pluginId, actionId: "assess", ...target },
+        },
+        context,
+        methodRegistry,
+        client,
+        respond,
+        isWebchatConnect: () => true,
+        hasCurrentClientAuthority: () => true,
+      });
+      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([true, { ok: true }]);
+    };
+    try {
+      await run();
+      await waitForWork(entered.promise, pending);
+      await removeSessionMember(target, member.identityId);
+      resume.resolve();
+      await expectDenied(pending);
+      expect(mocks.acquire).not.toHaveBeenCalled();
+      await addSessionMember(target, member);
+      await run();
+      await expect(pending).resolves.toMatchObject({ agentId: "work" });
+      expect(mocks.complete).toHaveBeenCalledOnce();
+    } finally {
+      resume.resolve();
+      vi.restoreAllMocks();
+      await disposePluginRegistryInstances(registry.registry);
+    }
+  });
+});
+
 it.each([
   ["operator", "direct"],
   ["typed-stop", "direct"],
@@ -939,8 +1049,9 @@ it.each([
               if (phase === "operator") {
                 await pause();
               }
-              return { authority, stopTarget: prepares ? { prepare } : target };
+              return { authority };
             },
+            resolveStopTarget: () => (prepares ? { prepare } : target),
           },
           () =>
             createRuntimeLlmFacade(() => cfg).complete({
@@ -1066,7 +1177,8 @@ it("keeps selected isolated cleanup discoverable until Stop fully settles", asyn
         {
           pluginId: "knowledge",
           target,
-          captureOperator: async () => ({ authority, stopTarget: target }),
+          captureOperator: async () => ({ authority }),
+          resolveStopTarget: () => target,
         },
         () =>
           createRuntimeLlmFacade(() => cfg).complete({

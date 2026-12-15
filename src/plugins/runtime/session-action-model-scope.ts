@@ -4,27 +4,23 @@ import { runWithAsyncStore } from "../../shared/async-store.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 
+type SessionActionTarget = Readonly<{ agentId: string; sessionKey: string }>;
+type SessionActionModelStopTarget = SessionActionTarget &
+  Readonly<{
+    storePath: string;
+    sessionId?: string;
+  }>;
+
 export type SessionActionModelScope = Readonly<{
   pluginId: string;
   ownerConnId?: string;
-  target?: Readonly<{ agentId: string; sessionKey: string }>;
-  captureOperator: (selected?: true) => Promise<CapturedSessionActionModelOperator>;
+  target?: SessionActionTarget;
+  captureOperator: () => Promise<CapturedGatewayOperatorAuthority>;
+  retainSession?: () => () => void;
+  resolveStopTarget?: (
+    target: SessionActionTarget,
+  ) => SessionActionModelStopTarget | { prepare: () => Promise<SessionActionModelStopTarget> };
 }>;
-
-type SessionActionModelStopTarget = Readonly<{
-  agentId: string;
-  sessionKey: string;
-  storePath: string;
-  sessionId?: string;
-}>;
-
-type CapturedSessionActionModelOperator = CapturedGatewayOperatorAuthority & {
-  stopTarget?:
-    | SessionActionModelStopTarget
-    | {
-        prepare: () => Promise<SessionActionModelStopTarget>;
-      };
-};
 
 export type CapturedSessionActionModelScope = SessionActionModelScope &
   Readonly<{ active: boolean; operator?: CapturedGatewayOperatorAuthority }>;

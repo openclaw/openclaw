@@ -65,13 +65,21 @@ export function createRuntimeLlmFacade(getConfig: () => OpenClawConfig): PluginR
           signal?.throwIfAborted();
         };
         const complete = async (signal: AbortSignal | undefined) => {
-          const { release, stopTarget, ...operator } = await action
-            .captureOperator(selected ? true : undefined)
-            .catch((cause: unknown) => {
-              throw createLlmOperatorAuthorizationError(cause);
-            });
-          if (release) {
-            resources.defer(release);
+          let operator;
+          let stopTarget;
+          try {
+            using admission = new DisposableStack();
+            if (selected && action.retainSession) {
+              admission.defer(action.retainSession());
+            }
+            const { release, ...captured } = await action.captureOperator();
+            if (release) {
+              resources.defer(release);
+            }
+            operator = captured;
+            stopTarget = selected && action.resolveStopTarget?.(selected);
+          } catch (cause) {
+            throw createLlmOperatorAuthorizationError(cause);
           }
           assertNotAborted(signal);
           if (identity && stopTarget) {

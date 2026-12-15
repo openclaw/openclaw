@@ -210,52 +210,44 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               pluginId,
               target,
               ownerConnId: client?.connId,
-              captureOperator: async (selected) => {
+              captureOperator: async () => {
                 action.client.assertCurrent();
-                const sharing =
-                  selected && target
-                    ? options.sessionMutationAuthorization?.readTargetSharing?.(target)
-                    : undefined;
-                const preparedTarget =
-                  sharing && target
-                    ? {
-                        ...target,
-                        storePath: sharing.storageTarget.storePath,
-                        sessionId: sharing.target?.entry.sessionId,
-                      }
-                    : undefined;
-                const captured = await captureAmbientGatewayOperatorAuthority({
+                return captureAmbientGatewayOperatorAuthority({
                   missingBindingError: () =>
                     new Error("Plugin model completion requires its current Gateway binding."),
                   retainInherited: true,
                 });
+              },
+              retainSession: options.sessionMutationAuthorization?.retain,
+              resolveStopTarget: (selected) => {
+                const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(selected);
+                if (sharing) {
+                  return {
+                    ...selected,
+                    storePath: sharing.storageTarget.storePath,
+                    sessionId: sharing.target?.entry.sessionId,
+                  };
+                }
                 return {
-                  ...captured,
-                  ...(selected && target
-                    ? {
-                        stopTarget: preparedTarget ?? {
-                          prepare: async () => {
-                            const read = await (
-                              await import("../session-sharing-preparation.js")
-                            ).prepareSessionMutationFacts({
-                              ...target,
-                              cfg: context.getRuntimeConfig(),
-                              allowMissing: true,
-                            });
-                            try {
-                              return {
-                                ...target,
-                                storePath: read.storageTarget.storePath,
-                                sessionId: read.readCurrent(context.getRuntimeConfig()).target
-                                  ?.entry.sessionId,
-                              };
-                            } finally {
-                              read.release();
-                            }
-                          },
-                        },
-                      }
-                    : {}),
+                  prepare: async () => {
+                    const read = await (
+                      await import("../session-sharing-preparation.js")
+                    ).prepareSessionMutationFacts({
+                      ...selected,
+                      cfg: context.getRuntimeConfig(),
+                      allowMissing: true,
+                    });
+                    try {
+                      return {
+                        ...selected,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      };
+                    } finally {
+                      read.release();
+                    }
+                  },
                 };
               },
             },
