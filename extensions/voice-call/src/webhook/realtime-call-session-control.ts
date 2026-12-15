@@ -97,6 +97,7 @@ export function createOutboundGreetingController(params: {
   let silenceMs = 0;
   let acknowledged = false;
   let claimed = false;
+  let openingRequested = false;
   let closed = false;
   let waitingForAmd = Boolean(waitForAnsweringMachine);
   let machineDetected = false;
@@ -196,10 +197,11 @@ export function createOutboundGreetingController(params: {
         }
         return;
       }
-      if (!params.instructions || claimed) {
+      if (!params.instructions || (claimed && (params.deferOpening || openingRequested))) {
         return;
       }
       if (!params.deferOpening) {
+        openingRequested = true;
         session.triggerGreeting(params.instructions);
         return;
       }
