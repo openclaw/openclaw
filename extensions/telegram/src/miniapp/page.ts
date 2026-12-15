@@ -16,7 +16,11 @@ export function renderTelegramMiniAppPage(params: {
   const help = portal
     ? `<details>
       <summary>Portal help</summary>
-      <p>Check that the app is running, reachable over HTTPS and allows embedding. In your bot chat, run <code>/controlui portal &lt;id&gt;</code> again with the Portal ID to get a fresh link.</p>
+      <div id="direct" hidden>
+        <p>Some apps block embedded views. Open the Portal directly in this window instead.</p>
+        <button type="button">Open Portal</button>
+      </div>
+      <p>For an expired link, check that the Portal is running and send <code>/controlui portal &lt;id&gt;</code> again in your bot chat.</p>
     </details>`
     : "";
   const failure = portal
@@ -37,6 +41,7 @@ export function renderTelegramMiniAppPage(params: {
     details { max-height: 50%; overflow: auto; flex: none; border-bottom: 1px solid GrayText; }
     summary { padding: 12px 16px; font-size: 14px; font-weight: 600; line-height: 20px; cursor: pointer; }
     details p { padding: 0 16px 12px; }
+    details button { margin: 0 16px 12px; padding: 0 16px; min-height: 44px; font: inherit; cursor: pointer; }
     iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
     main { width: min(28rem, calc(100vw - 2rem)); }
     h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
@@ -99,8 +104,11 @@ export function renderTelegramMiniAppPage(params: {
           frame.setAttribute("sandbox", "allow-forms allow-same-origin allow-scripts");
           frame.src = target.href;
           document.querySelector("main").replaceWith(frame);
+          const direct = document.getElementById("direct");
+          direct.querySelector("button").addEventListener("click", () => location.replace(target.href));
+          direct.hidden = false;
           setTimeout(() => {
-            document.querySelector("summary").textContent = "If the Portal is blank, request a fresh link";
+            document.querySelector("summary").textContent = "If the Portal is blank, tap here for help";
           }, ${PORTAL_HELP_DELAY_MS});
           return;
         }
