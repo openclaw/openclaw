@@ -151,8 +151,13 @@ export function createPdfTool(options?: {
   const configuredMaxBytesMb = asFiniteNumber(maxBytesMbDefault) ?? DEFAULT_MAX_BYTES_MB;
   const configuredMaxPages = Math.floor(asFiniteNumber(maxPagesDefault) ?? DEFAULT_MAX_PAGES);
 
+  const openAiHint =
+    options?.config?.agents?.defaults?.pdfNativeOpenai === true
+      ? ", or eligible OpenAI models for complete PDFs with native input enabled"
+      : "";
   const description =
-    'Analyze PDF(s): Anthropic/Google native when supported, else text/image extraction. pdf one; pdfs max 10; prompt says inspection. `pages` selects up to the configured page limit from a range ("1-5", "1,3,5-7"); `password` opens encrypted PDFs (both non-native only).';
+    `Analyze PDF(s): Anthropic/Google native when supported${openAiHint}, else text/image extraction. ` +
+    'pdf one; pdfs max 10; prompt says inspection. `pages` selects up to the configured page limit from a range ("1-5", "1,3,5-7"); `password` opens encrypted PDFs (both non-native only).';
   const remoteMediaSsrfPolicy = options?.config?.tools?.web?.fetch?.ssrfPolicy;
 
   const executePdf = async (

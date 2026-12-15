@@ -70,7 +70,7 @@ async function runCase(params: {
       throw new Error("expected PDF tool");
     }
     const result = await tool.execute("pdf-opt-in", { pdf: "/tmp/synthetic.pdf", ...params.args });
-    return { result, native, extract };
+    return { result, native, extract, description: tool.description };
   });
 }
 
@@ -78,7 +78,10 @@ describe("OpenAI native PDF opt-in", () => {
   it.each([undefined, false, true])(
     "preserves extraction unless explicitly enabled (%s)",
     async (enabled) => {
-      const { result, native } = await runCase({ enabled, metadata: completePages });
+      const { result, native, description } = await runCase({ enabled, metadata: completePages });
+      expect(description.includes("eligible OpenAI models for complete PDFs")).toBe(
+        enabled === true,
+      );
       expect(result.details).toMatchObject({
         native: enabled === true,
         model: "openai/gpt-4.1-mini",
