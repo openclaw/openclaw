@@ -706,11 +706,12 @@ it("keeps Enter and Send from submitting the old text while a recalled message l
   textarea.dispatchEvent(
     new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
   );
-  findPrimaryButton(view.container).click();
   enter();
+  findPrimaryButton(view.container).click();
   expect(onSend).not.toHaveBeenCalled();
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(true));
   recall.resolve(true);
-  await recall.promise;
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   enter();
   expect(onSend).toHaveBeenCalledOnce();
 });
