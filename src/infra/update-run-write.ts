@@ -105,7 +105,7 @@ export function applyUpdateRunStep(
   if (step.step !== "plugins" || !updateRunOwesSteps(record)) {
     return;
   }
-  if (postActivation && step.status === "failed") {
+  if (step.status === "failed" && (postActivation || step.pluginActivationIds !== undefined)) {
     const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
     upsertStep(
       record,

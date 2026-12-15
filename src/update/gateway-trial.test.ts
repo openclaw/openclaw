@@ -389,6 +389,7 @@ it.each([
   { outcome: "registration failed", loaded: false },
   { outcome: "unrelated failure", loaded: true },
   { outcome: "different reload", reloadId: "other", loaded: false },
+  { outcome: "deferred retry", loaded: true },
   { outcome: "older repair", reloadId: "other", loaded: false },
   { outcome: "mixed boot publication", reloadId: "example", loaded: false },
   { outcome: "covered reload", reloadId: "example", loaded: true },
@@ -424,6 +425,33 @@ it.each([
       reason: "already-current",
       after: { version: VERSION },
     });
+    if (outcome === "deferred retry") {
+      const retry = await writes.createUpdateRunAsync({ trigger: "cli" });
+      await writes.recordUpdateRunStepAsync(retry.runId, {
+        step: "plugins",
+        status: "completed",
+        detail: "config conflict",
+      });
+      await writes.finishUpdateRunAsync(retry.runId, {
+        status: "skipped",
+        reason: "already-current",
+      });
+      const deferred = await getUpdateRunAsync(retry.runId);
+      registry.plugins[0] = createPluginRecord({ id: "example", status: "error" });
+      await bootWithoutPluginChanges();
+      expect(await getUpdateRunAsync(retry.runId)).toEqual(deferred);
+      expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual([
+        expect.objectContaining({ id: "plugin-convergence", runId: prior.runId }),
+      ]);
+      registry.plugins[0] = createPluginRecord({ id: "example", status: "loaded" });
+      await bootWithoutPluginChanges();
+      expect(await getUpdateRunAsync(retry.runId)).toEqual(deferred);
+      expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual([]);
+      expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+        expect.objectContaining({ step: "plugins", status: "completed" }),
+      );
+      return;
+    }
     if (outcome === "older repair") {
       const core = await writes.createUpdateRunAsync({ trigger: "api" });
       await writes.finishUpdateRunAsync(core.runId, {

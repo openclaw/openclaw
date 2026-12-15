@@ -86,6 +86,7 @@ export function registerAlreadyCurrentUpdateTests() {
         }),
         changed: true,
         detail: "refused",
+        partial: true,
         settles: false,
         exitCode: 0,
       },
@@ -231,7 +232,9 @@ export function registerAlreadyCurrentUpdateTests() {
           status: "succeeded",
           ...("failedReload" in expected ? { after: { version: "2026.11.21" } } : {}),
         });
-        await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+        if (!("partial" in expected)) {
+          await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
+        }
         if ("activated" in expected) {
           const repair = await createUpdateRunAsync({ trigger: "cli" });
           await recordUpdateRunStepAsync(repair.runId, {
@@ -301,17 +304,23 @@ export function registerAlreadyCurrentUpdateTests() {
         const plugins = record?.steps.find(({ step }) => step === "plugins");
         if (expected.changed) {
           expect(record?.after.version).toBe("2026.11.21");
-          expect(plugins?.status).toBe("pending");
-          expect(plugins?.endedAtMs).toBeUndefined();
+          if ("partial" in expected) {
+            expect(record && renderUpdateRunSummary(record)).toContain(
+              "openclaw plugins update other",
+            );
+            expect(plugins?.status).toBe("failed");
+            expect(plugins?.endedAtMs).toBeDefined();
+            expect(plugins?.pluginActivationIds).toEqual(["example"]);
+            expect(plugins?.failureFacts).toHaveLength(1);
+          } else {
+            expect(plugins?.status).toBe("pending");
+            expect(plugins?.endedAtMs).toBeUndefined();
+          }
           if ("activationIds" in expected) {
             expect(plugins?.pluginActivationIds).toEqual(expected.activationIds);
           }
           if ("namedFirst" in expected) {
             expect(plugins?.pluginActivationIds).toEqual([]);
-          }
-          if (expected.detail === "refused") {
-            expect(plugins?.pluginActivationIds).toEqual(["example"]);
-            expect(plugins?.failureFacts).toHaveLength(1);
           }
         } else {
           expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
@@ -320,7 +329,12 @@ export function registerAlreadyCurrentUpdateTests() {
         const pending = selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }));
         expect(pending).toEqual(
           !expected.settles
-            ? [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })]
+            ? [
+                expect.objectContaining({
+                  id: "plugin-convergence",
+                  runId: "partial" in expected ? run.runId : prior.runId,
+                }),
+              ]
             : [],
         );
         if (expected.result.status === "error") {

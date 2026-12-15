@@ -146,9 +146,18 @@ export function schedulePluginMaintenance(): void {
         {},
         { current: true },
       );
-      const [lastRun] = runs;
-      const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       const pending = pendingPluginActivation(runs);
+      const lastRun = runs.find((run) => {
+        const deferred =
+          run.status === "skipped" &&
+          run.reason === "already-current" &&
+          !run.after.version &&
+          run.finishedAtMs !== null &&
+          run.finishedAtMs <= scheduledAtMs &&
+          run.steps.some((entry) => entry.step === "plugins" && entry.status === "completed");
+        return pending === undefined || !deferred;
+      });
+      const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       const repaired =
         pending?.length === 0
           ? []

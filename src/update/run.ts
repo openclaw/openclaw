@@ -184,8 +184,9 @@ export async function prepareUpdate(params: {
       pluginsChanged
         ? {
             ...step,
-            status: "pending",
-            endedAtMs: undefined,
+            ...(step.status === "failed"
+              ? {}
+              : { status: "pending" as const, endedAtMs: undefined }),
             pluginActivationIds:
               pending?.length === 0 || (publishedPluginChanges && !step.pluginActivationIds?.length)
                 ? []
