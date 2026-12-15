@@ -714,6 +714,44 @@ describe("openshell backend manager", () => {
     await expectPathMissing(path.join(workspaceDir, ".openclaw", "sandbox-skills"));
   });
 
+  it("restores materialized skills on the next mirror exec after guest replacement", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    await using skills = await createOpenShellTestWorkspace("skills");
+    await using remote = await createOpenShellTestWorkspace("remote");
+    await using remoteAgent = await createOpenShellTestWorkspace("agent-remote");
+    sandboxMocks.remoteRoot = remote.dir;
+    sandboxMocks.remoteAgentRoot = remoteAgent.dir;
+    await fs.writeFile(path.join(skills.dir, "SKILL.md"), "# Skill\n");
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+      if (args[0] === "sandbox" && args[1] === "download") {
+        await fs.cp(remote.dir, expectDefined(args[4], "OpenShell download destination"), {
+          recursive: true,
+        });
+      }
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      skillsWorkspaceDir: skills.dir,
+      mode: "mirror",
+    });
+    const execute = () => backend.buildExecSpec({ command: "true", env: {}, usePty: false });
+    const finish = (token: unknown) =>
+      backend.finalizeExec?.({ status: "completed", exitCode: 0, timedOut: false, token });
+    const first = await execute();
+    const materialized = path.join(remote.dir, ".openclaw", "sandbox-skills");
+    await fs.rm(materialized, { recursive: true });
+    await fs.writeFile(materialized, "guest replacement");
+    await finish(first.finalizeToken);
+    await expectPathMissing(path.join(workspace.dir, ".openclaw", "sandbox-skills"));
+    const second = await execute();
+    try {
+      expect((await fs.stat(materialized)).isDirectory()).toBe(true);
+    } finally {
+      await finish(second.finalizeToken);
+    }
+  });
+
   it("keeps a local shadow when the downloaded parent is a file", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const shadow = ".openclaw/sandbox-skills/user-note";

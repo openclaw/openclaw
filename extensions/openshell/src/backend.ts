@@ -170,9 +170,10 @@ const ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT = [
   '  [ -n "$part" ] || continue',
   '  if [ "$current" = "/" ]; then next="/$part"; else next="$current/$part"; fi',
   '  if [ -L "$next" ]; then',
-  '    if [ "$replace_blocking" != "1" ]; then echo "unsafe remote directory symlink: $next" >&2; exit 1; fi',
+  '    if [ "$check_only" = "1" ] || [ "$replace_blocking" != "1" ]; then echo "unsafe remote directory symlink: $next" >&2; exit 1; fi',
   '    rm -rf -- "$next"',
   '  elif [ -e "$next" ] && [ ! -d "$next" ]; then',
+  '    if [ "$check_only" = "1" ] && [ "$replace_blocking" = "1" ]; then exit 0; fi',
   '    if [ "$replace_blocking" != "1" ]; then echo "unsafe remote directory component: $next" >&2; exit 1; fi',
   '    rm -rf -- "$next"',
   "  fi",
@@ -1012,7 +1013,7 @@ class OpenShellSandboxBackendImpl {
               published?.();
             },
           });
-        });
+        }, true);
         return;
       }
       const containingRoot = roots
@@ -1057,6 +1058,7 @@ class OpenShellSandboxBackendImpl {
 
   private async withStagedSkillsUpload(
     run: (plan: StagedWorkspaceUpload | undefined) => Promise<void>,
+    containingRootWillReset = false,
   ): Promise<void> {
     if (
       this.params.createParams.cfg.workspaceAccess !== "rw" ||
@@ -1069,7 +1071,12 @@ class OpenShellSandboxBackendImpl {
     );
     await this.runRemoteShellScriptInternal({
       script: ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT,
-      args: [remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir, "0", "1"],
+      args: [
+        remoteSkillsWorkspaceDir,
+        this.params.remoteWorkspaceDir,
+        containingRootWillReset ? "1" : "0",
+        "1",
+      ],
     });
     const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
     const clear = () =>
