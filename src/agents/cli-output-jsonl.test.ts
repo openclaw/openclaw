@@ -201,6 +201,160 @@ describe("parseCliJsonl", () => {
     expect(resolveSettledSessionGoalTokens(parser.getOutput()?.diagnosticUsage)).toBe(tokens);
   });
 
+  const geminiMetric = (total: number, errors = 0) => ({
+    api: { totalRequests: 1 + errors, totalErrors: errors, totalLatencyMs: 1 },
+    tokens: { input: total, prompt: total, candidates: 0, total, cached: 0, thoughts: 0, tool: 0 },
+    roles: { main: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 1, tokens: { total } } },
+  });
+  it.each([
+    { name: "zero", models: { first: geminiMetric(0) }, expected: 0, known: 0 },
+    {
+      name: "all models without role duplication",
+      models: { first: geminiMetric(12), second: geminiMetric(9) },
+      expected: 21,
+      known: 21,
+    },
+    {
+      name: "missing model usage",
+      models: { first: geminiMetric(12), second: { tokens: {} } },
+      expected: undefined,
+      known: 12,
+    },
+    {
+      name: "an unmetered failed request",
+      models: { first: geminiMetric(12, 1) },
+      expected: undefined,
+      known: 12,
+    },
+  ])("reads vendor Gemini JSON $name", ({ models, expected, known }) => {
+    const output = parseCliOutput({
+      raw: JSON.stringify({
+        session_id: "gemini-json",
+        response: "done",
+        stats: { models, tools: {}, files: {} },
+      }),
+      backend: createGeminiBackend(),
+      providerId: "google-gemini-cli",
+      outputMode: "json",
+    });
+    expect(output.text).toBe("done");
+    expect(output.usage).toBeUndefined();
+    expect(output.diagnosticUsage?.total).toBe(known);
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(expected);
+  });
+
+  it.each(["json", "jsonl"] as const)(
+    "keeps settled usage across a metadata-only %s result",
+    (outputMode) => {
+      const output = parseCliOutput({
+        raw: joinJsonlFrames(
+          resultFrame("done", { session_id: "metadata-session", usage: positive }),
+          { type: "result", session_id: "metadata-session" },
+        ),
+        backend: createClaudeBackend(),
+        providerId: "claude-cli",
+        outputMode,
+      });
+      expect(output.text).toBe("done");
+      expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(12);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps buffered per-call observations separate from a settled JSON report: %s",
+    (completed) => {
+      const output = parseCliOutput({
+        raw: joinJsonlFrames(
+          measuredCall("first", positive),
+          measuredCall("second", { input_tokens: 8, output_tokens: 1 }),
+          ...(completed
+            ? [resultFrame("done", { usage: { input_tokens: 18, output_tokens: 3 } })]
+            : []),
+        ),
+        backend: createClaudeBackend(),
+        providerId: "claude-cli",
+        outputMode: "json",
+      });
+      expect(output.usage).toMatchObject({ input: 8, output: 1 });
+      expect(output.diagnosticUsage).toMatchObject({ input: 18, output: 3 });
+      expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(
+        completed ? 21 : undefined,
+      );
+      if (!completed) {
+        expect(output.diagnosticUsage?.usageReport?.state).toBe("unavailable");
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "zero",
+      reports: [
+        {
+          input_tokens: 0,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+        },
+      ],
+      failed: false,
+      expected: 0,
+    },
+    {
+      name: "one turn",
+      reports: [{ input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 }],
+      failed: false,
+      expected: 12,
+    },
+    {
+      name: "two turns",
+      reports: [
+        { input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 },
+        { input_tokens: 2, output_tokens: 1 },
+      ],
+      failed: false,
+      expected: 15,
+    },
+    {
+      name: "failed later turn",
+      reports: [{ input_tokens: 10, cached_input_tokens: 8, output_tokens: 2 }],
+      failed: true,
+      expected: undefined,
+    },
+  ])("reads raw Codex JSONL $name", ({ reports, failed, expected }) => {
+    const frames: unknown[] = [{ type: "thread.started", thread_id: "codex-thread" }];
+    for (const [index, usage] of reports.entries()) {
+      frames.push(
+        { type: "turn.started" },
+        {
+          type: "item.completed",
+          item: { id: "message-" + index, type: "agent_message", text: "done" },
+        },
+        { type: "turn.completed", usage },
+      );
+    }
+    if (failed) {
+      frames.push(
+        { type: "turn.started" },
+        { type: "turn.failed", error: { message: "provider failed" } },
+      );
+    }
+    const output = parseCliOutput({
+      raw: joinJsonlFrames(...frames),
+      backend: { command: "codex", output: "jsonl", sessionIdFields: ["thread_id"] },
+      providerId: "codex-cli",
+      outputMode: "jsonl",
+    });
+    expect(resolveSettledSessionGoalTokens(output.diagnosticUsage)).toBe(expected);
+    if (reports.length > 1) {
+      expect(output.usage).toMatchObject({ input: 2, output: 1 });
+    }
+    if (failed) {
+      expect(output.diagnosticUsage?.usageReport?.state).toBe("unavailable");
+    }
+  });
+
   describe("query usage provenance", () => {
     it.each([
       ["partial fallback", { usage: {}, stats: { cache_read_input_tokens: 4 } }, undefined],

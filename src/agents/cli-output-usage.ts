@@ -110,16 +110,32 @@ function retainMeasuredBuckets(
     : report;
 }
 
-export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
+export function createCliUsageObserver(
+  params: Pick<
+    CliJsonlStreamingParserOptions,
+    "backend" | "providerId" | "onUsage" | "onContextTokens"
+  >,
+) {
   const claude = isClaudeStreamJsonDialect(params);
   let closed = createUsageAccumulator();
   const calls = new Map<string | undefined, CallMeasurement>();
   let streamId: string | undefined;
   let hasClosedQuery = false;
+  let nativeTurns = false;
   let missingClosedUsage = false;
   let awaitingFinal = false;
   let settledDiagnostic: NormalizedUsage | undefined;
   let queryContext: CliUsage | undefined;
+
+  const identityFields = new Set([
+    ...(params.backend.sessionIdFields ?? []),
+    "session_id",
+    "sessionId",
+    "conversation_id",
+    "conversationId",
+    "thread_id",
+    "uuid",
+  ]);
 
   function diagnosticUsage() {
     if (!awaitingFinal) {
@@ -132,7 +148,20 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   }
 
   function observe(parsed: Record<string, unknown>, usage: CliUsage | undefined, emitUsage = true) {
-    const terminal = parsed.type === "result";
+    if (["turn.started", "turn.completed", "turn.failed"].includes(String(parsed.type))) {
+      nativeTurns = true;
+    }
+    const cumulativeQueries = claude || nativeTurns;
+    const terminal =
+      parsed.type === "result" || parsed.type === "turn.completed" || parsed.type === "turn.failed";
+    if (
+      parsed.type === "result" &&
+      Object.entries(parsed).every(
+        ([key, value]) => key === "type" || (identityFields.has(key) && typeof value === "string"),
+      )
+    ) {
+      return usage;
+    }
     if (claude && isClaudeSubagentRecord(parsed)) {
       const next = readCliUsage(parsed);
       if (next) {
@@ -149,10 +178,10 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         supplied,
         positive,
       } = readCliUsageMeasurement(parsed);
-      if (!claude && hasClosedQuery && !supplied) {
+      if (!cumulativeQueries && hasClosedQuery && !supplied) {
         return usage;
       }
-      if (!claude) {
+      if (!cumulativeQueries) {
         closed = createUsageAccumulator();
         missingClosedUsage = false;
         hasClosedQuery = false;
@@ -192,7 +221,7 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       if (observation && emitUsage) {
         params.onUsage?.(observation, claude && !awaitingFinal);
       }
-      return !usage && !awaitingFinal ? positive : usage;
+      return !claude ? (positive ?? usage) : !usage && !awaitingFinal ? positive : usage;
     }
 
     const next = readCliUsage(parsed);
@@ -202,10 +231,21 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     if (!claude) {
       if (
         next ||
-        ["assistant", "message", "tool_use", "stream_event"].includes(String(parsed.type))
+        [
+          "assistant",
+          "message",
+          "tool_use",
+          "stream_event",
+          "turn.started",
+          "item.started",
+          "item.updated",
+          "item.completed",
+        ].includes(String(parsed.type))
       ) {
         awaitingFinal = true;
-        hasClosedQuery = false;
+        if (!cumulativeQueries) {
+          hasClosedQuery = false;
+        }
         if (next) {
           calls.set(undefined, { known: next, final: false });
         }

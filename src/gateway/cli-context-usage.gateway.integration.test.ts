@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
@@ -449,6 +450,137 @@ it(
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "Gemini Goal test complete" });
+        }
+      },
+    );
+  },
+);
+
+it.each(["gemini-json", "codex-jsonl"] as const)(
+  "settles %s from actual CLI stdout through the Gateway",
+  { timeout: 120_000 },
+  async (wire) => {
+    await withOpenClawTestState(
+      { label: wire, env: createAuthorityGatewayTestEnv() },
+      async (state) => {
+        const key = "agent:main:vendor-stdout";
+        const model = "google/gemini-2.5-pro";
+        const token = "synthetic-vendor-stdout-token";
+        const storePath = state.path("agent", "openclaw-agent.sqlite");
+        const script = state.path("vendor-stdout.cjs");
+        const payload = state.path("vendor-stdout.txt");
+        await fs.writeFile(
+          script,
+          'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(require("node:fs").readFileSync(process.argv[2])); });',
+        );
+        cliBackends.setDepsForTest({
+          resolvePluginSetupCliBackend: () => undefined,
+          resolveRuntimeCliBackends: () => [
+            {
+              id: "vendor-fixture-cli",
+              modelProvider: "google",
+              pluginId: "google",
+              config: {
+                command: process.execPath,
+                args: [script, payload],
+                input: "stdin",
+                sessionMode: "none",
+                output: wire === "gemini-json" ? "json" : "jsonl",
+              },
+              prepareExecution: () => ({ toolAvailabilityEnforced: true }),
+              toolAvailabilityEnforcement: "prepare-execution",
+            },
+          ],
+        });
+        const gateway = await startGatewayWithClient({
+          token,
+          scopes: ["operator.admin"],
+          configPath: state.configPath,
+          cfg: {
+            gateway: { mode: "local", auth: { mode: "token", token } },
+            diagnostics: { enabled: false },
+            session: { store: storePath },
+            agents: {
+              entries: { main: {} },
+              defaults: {
+                workspace: state.workspaceDir,
+                skipBootstrap: true,
+                model,
+                models: { [model]: { agentRuntime: { id: "vendor-fixture-cli" } } },
+              },
+            },
+            plugins: { enabled: false },
+            cron: { enabled: false },
+            update: { checkOnStart: false },
+          },
+        });
+        try {
+          await gateway.server.startupSettled;
+          const goal = await createSessionGoal({
+            storePath,
+            sessionKey: key,
+            objective: "Verify vendor stdout",
+            tokenBudget: 50,
+            fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
+          });
+          for (const [index, measured] of [0, 15, undefined].entries()) {
+            const raw =
+              wire === "gemini-json"
+                ? JSON.stringify({
+                    response: "Vendor done.",
+                    stats: {
+                      models: {
+                        gemini: {
+                          api: { totalRequests: 1, totalErrors: 0 },
+                          tokens: measured === undefined ? {} : { total: measured },
+                        },
+                      },
+                    },
+                  })
+                : [
+                    { type: "thread.started", thread_id: "vendor-thread" },
+                    { type: "turn.started" },
+                    {
+                      type: "item.completed",
+                      item: { id: "reply", type: "agent_message", text: "Vendor done." },
+                    },
+                    {
+                      type: "turn.completed",
+                      usage:
+                        measured === undefined
+                          ? undefined
+                          : { input_tokens: measured, output_tokens: 0, cached_input_tokens: 0 },
+                    },
+                  ]
+                    .map((frame) => JSON.stringify(frame))
+                    .join("\n");
+            await fs.writeFile(payload, raw + "\n");
+            const response = await gateway.client.request<{ status: string }>(
+              "agent",
+              {
+                sessionKey: key,
+                message: "Return the vendor reply.",
+                deliver: false,
+                idempotencyKey: randomUUID(),
+              },
+              { expectFinal: true, timeoutMs: 60_000 },
+            );
+            expect(response.status).toBe("ok");
+            const row = (
+              await gateway.client.request<SessionsListResult>("sessions.list", {
+                includeUnknown: true,
+              })
+            ).sessions.find((entry) => entry.key === key);
+            expect(row?.goal).toMatchObject({
+              id: goal.id,
+              tokensUsed: index === 0 ? 0 : 15,
+              status: measured === undefined ? "usage_limited" : "active",
+            });
+            expect(row?.goal).not.toHaveProperty("budgetWindow");
+          }
+        } finally {
+          await disconnectGatewayClient(gateway.client);
+          await gateway.server.close({ reason: "Vendor stdout proof complete" });
         }
       },
     );

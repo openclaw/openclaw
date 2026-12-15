@@ -75,6 +75,34 @@ export function readCliUsageMeasurement(parsed: Record<string, unknown>) {
       }
     }
   }
+  const models =
+    isRecord(parsed.stats) && isRecord(parsed.stats.models)
+      ? Object.values(parsed.stats.models)
+      : undefined;
+  if (models) {
+    let complete = models.length > 0;
+    let measured = false;
+    let total = 0;
+    for (const model of models) {
+      const tokens = isRecord(model) && isRecord(model.tokens) ? model.tokens.total : undefined;
+      const errors = isRecord(model) && isRecord(model.api) ? model.api.totalErrors : undefined;
+      if (errors !== undefined && (!isCliTokenCount(errors) || errors !== 0)) {
+        complete = false;
+      }
+      if (
+        typeof tokens !== "number" ||
+        !isCliTokenCount(tokens) ||
+        !isCliTokenCount(total + tokens)
+      ) {
+        complete = false;
+        continue;
+      }
+      measured = true;
+      total += tokens;
+    }
+    const known: NormalizedUsage | undefined = measured ? { total } : undefined;
+    return { supplied: true, complete, known, normalized: known, positive: undefined };
+  }
   return {
     supplied,
     complete: false,
@@ -165,7 +193,7 @@ export function decodeCliRecords(raw: string): Record<string, unknown>[] {
   return parsedRecords;
 }
 
-function readNestedErrorMessage(parsed: Record<string, unknown>): string | undefined {
+export function readNestedErrorMessage(parsed: Record<string, unknown>): string | undefined {
   if (isRecord(parsed.error)) {
     const errorMessage = readNestedErrorMessage(parsed.error);
     if (errorMessage) {
@@ -337,7 +365,7 @@ export function readCliUsage(parsed: Record<string, unknown>): CliUsage | undefi
   );
 }
 
-function collectCliText(value: unknown): string {
+export function collectCliText(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
@@ -361,7 +389,7 @@ function collectCliText(value: unknown): string {
   return "";
 }
 
-function unwrapNestedCliResultText(raw: string): string {
+export function unwrapNestedCliResultText(raw: string): string {
   let text = raw;
   for (let depth = 0; depth < 8; depth += 1) {
     const parsed = safeParseJsonRecord(text.trim());
@@ -440,7 +468,7 @@ const CLAUDE_TURN_STOP_REASONS = new Set([
   "budget_exhausted",
 ]);
 
-function readClaudeTerminalFailure(
+export function readClaudeTerminalFailure(
   parsed: Record<string, unknown>,
 ): CliTerminalFailure | undefined {
   const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
@@ -499,7 +527,7 @@ function readClaudeResultErrorsText(parsed: Record<string, unknown>): string | u
   return undefined;
 }
 
-function resolveCliTerminalErrorText(
+export function resolveCliTerminalErrorText(
   parsed: Record<string, unknown>,
   terminalFailure: CliTerminalFailure | undefined,
 ): string {
@@ -637,82 +665,6 @@ export function pickCliResumeCheckpointId(
   }
   const checkpointId = typeof params.parsed.uuid === "string" ? params.parsed.uuid.trim() : "";
   return checkpointId || undefined;
-}
-
-export function parseCliJson(
-  raw: string,
-  backend: CliBackendConfig,
-  providerId?: string,
-): CliOutput | null {
-  const parsedRecords = decodeCliRecords(raw);
-  const claudeDialect = isClaudeStreamJsonDialect({ backend, providerId: providerId ?? "" });
-  const unwrapResultText = Boolean(providerId && isClaudeCliProvider(providerId));
-  let sessionId: string | undefined;
-  let usage: CliUsage | undefined;
-  let diagnosticUsage: NormalizedUsage | undefined;
-  let text = "";
-  let sawStructuredOutput = false;
-  for (const parsed of parsedRecords) {
-    sessionId = pickCliSessionId(parsed, backend) ?? sessionId;
-    usage = readCliUsage(parsed) ?? usage;
-    const measurement = readCliUsageMeasurement(parsed);
-    const report: NormalizedUsage | undefined = measurement.known && {
-      ...measurement.known,
-      usageReport: { state: measurement.complete ? "available" : "unavailable" },
-    };
-    const terminalFailure = claudeDialect ? readClaudeTerminalFailure(parsed) : undefined;
-    if (terminalFailure && !(terminalFailure.reason === "turn_stopped" && text.trim())) {
-      return {
-        text: "",
-        sessionId,
-        usage,
-        diagnosticUsage: report,
-        errorText: resolveCliTerminalErrorText(parsed, terminalFailure),
-        terminalFailure,
-      };
-    }
-    const subtype = typeof parsed.subtype === "string" ? parsed.subtype.trim() : "";
-    const shouldClassifyError =
-      parsed.is_error === true ||
-      parsed.type === "error" ||
-      (parsed.type === "result" &&
-        (subtype.startsWith("error_") ||
-          parsed.status === "error" ||
-          (typeof parsed.error === "string"
-            ? Boolean(parsed.error.trim())
-            : isRecord(parsed.error) && Boolean(readNestedErrorMessage(parsed.error)))));
-    const errorText = shouldClassifyError ? collectExplicitCliErrorText(parsed) : "";
-    if (errorText) {
-      return { text: "", sessionId, usage, diagnosticUsage: report, errorText };
-    }
-    const nextText =
-      collectCliText(parsed.message) ||
-      collectCliText(parsed.content) ||
-      collectCliText(parsed.result) ||
-      collectCliText(parsed.response) ||
-      collectCliText(parsed);
-    const trimmedText = (
-      unwrapResultText && (!Object.hasOwn(parsed, "type") || parsed.type === "result")
-        ? unwrapNestedCliResultText(nextText)
-        : nextText
-    ).trim();
-    if (trimmedText || measurement.supplied || parsed.type === "result") {
-      diagnosticUsage = report;
-    }
-    if (trimmedText) {
-      text = trimmedText;
-      sawStructuredOutput = true;
-      continue;
-    }
-    if (sessionId || usage) {
-      sawStructuredOutput = true;
-    }
-  }
-
-  if (!text && !sawStructuredOutput) {
-    return null;
-  }
-  return { text, sessionId, usage, diagnosticUsage };
 }
 
 export function parseClaudeCliJsonlResult(params: {
