@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -506,3 +507,25 @@ it("reaches a late dirty session while the sibling write revision stays unknown"
     siblingRevision.unknown = false;
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "keeps index tracking larger than the default cache off temp files",
+  () => {
+    const db = createDatabase(path.join(tempDirs.make("index-temp-store-"), "agent.sqlite"));
+    db.exec("PRAGMA temp_store = FILE");
+    maintain(db);
+    seedSessions(db, "temp-", 40_000);
+    maintain(db);
+    const tempFiles = fs.readdirSync("/proc/self/fd").filter((fd) => {
+      try {
+        return fs.readlinkSync(`/proc/self/fd/${fd}`).includes("etilqs_");
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      (db.prepare("PRAGMA temp.page_count").get() as { page_count: number }).page_count,
+    ).toBeGreaterThan(500);
+    expect(tempFiles).toEqual([]);
+  },
+);

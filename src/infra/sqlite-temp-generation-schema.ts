@@ -102,6 +102,8 @@ function prepareTranscriptIndexSchema(schema: SqliteTempTrackingSchema): {
   );
   const createSql = (existingTriggers: ReadonlySet<string>) =>
     [
+      "PRAGMA temp.journal_mode = MEMORY;",
+      "PRAGMA temp.cache_size = -16384;",
       createTempObject(`TABLE IF NOT EXISTS ${statusTable}`),
       `INSERT INTO temp.${status} VALUES (1, -1, -1, 0, NULL, 0)
         ON CONFLICT(id) DO UPDATE SET sibling_write_revision = -1;`,
