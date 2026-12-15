@@ -52,7 +52,8 @@ vi.mock("../../agents/subagents/registry/subagent-registry-state.js", async (imp
             if (!run) {
               return [];
             }
-            const reqKey = typeof run.requesterSessionKey === "string" ? run.requesterSessionKey : "";
+            const reqKey =
+              typeof run.requesterSessionKey === "string" ? run.requesterSessionKey : "";
             const reqEntry = reqKey
               ? (loadSessionStoreForRecoveryMock("")[reqKey] as Record<string, unknown> | undefined)
               : undefined;

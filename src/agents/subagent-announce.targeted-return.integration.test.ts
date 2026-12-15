@@ -141,15 +141,12 @@ vi.mock("./subagents/spawn/subagent-depth.js", () => ({
   getSubagentDepthFromSessionStoreInWorker: async () => requesterDepthMock(),
 }));
 
-const {
-  findSeededContinuationTranscriptEvent,
-  runSubagentAnnounceWithAuthoritativeTranscript,
-} = await import("./subagent-announce.continuation-transcript.test-support.js");
+const { findSeededContinuationTranscriptEvent, runSubagentAnnounceWithAuthoritativeTranscript } =
+  await import("./subagent-announce.continuation-transcript.test-support.js");
 const { runSubagentAnnounceFlow: runSubagentAnnounceFlowRaw } =
   await import("./subagents/announce/subagent-announce.js");
-const runSubagentAnnounceFlow = (
-  params: Parameters<typeof runSubagentAnnounceFlowRaw>[0],
-) => runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
+const runSubagentAnnounceFlow = (params: Parameters<typeof runSubagentAnnounceFlowRaw>[0]) =>
+  runSubagentAnnounceWithAuthoritativeTranscript(runSubagentAnnounceFlowRaw, params);
 
 async function readQueuedSystemEventDeliveries(stateDir: string): Promise<QueuedSessionDelivery[]> {
   return loadPendingSessionDeliveries(captureContinuationQueueContext(stateDir));

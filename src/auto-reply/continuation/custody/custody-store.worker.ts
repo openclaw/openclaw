@@ -21,7 +21,6 @@ import { tableExists, tableHasColumn } from "../../../state/openclaw-state-db-sc
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../../state/openclaw-state-feature-schema.js";
 import type { WorkerOperationContext } from "../../../state/worker-operation-registry.js";
-import { continuationBracketDelegateRecordId } from "./custody-record-codec.js";
 import {
   annotateFoldCohortInDatabase,
   claimFoldPaymentInDatabase,
@@ -31,6 +30,7 @@ import {
   releaseFoldPaymentInDatabase,
   settleFoldPaymentInDatabase,
 } from "./custody-fold-cohorts.kernel.js";
+import { continuationBracketDelegateRecordId } from "./custody-record-codec.js";
 import { CONTINUATION_SPAWN_FAILURE_PHASES } from "./custody-record-codec.js";
 import {
   CONTINUATION_FOLD_COHORT_MEMBERS_TABLE,

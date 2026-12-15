@@ -98,8 +98,8 @@ import {
 } from "../auto-reply/continuation/work-dispatch.js";
 import { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
-import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import {

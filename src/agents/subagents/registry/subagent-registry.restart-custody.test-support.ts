@@ -6,8 +6,8 @@
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, vi } from "vitest";
-import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { requestContinuationWake } from "../../../auto-reply/continuation/continuation-wake.js";
+import { UNNAMED_ROOT_REQUESTER_CHAIN_ID } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { enqueueContinuationReturnDeliveries } from "../../../auto-reply/continuation/targeting.js";
 import * as sessionEventHandoff from "../../../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";

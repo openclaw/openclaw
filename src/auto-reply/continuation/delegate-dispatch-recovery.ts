@@ -145,14 +145,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
     persistBeforeTerminalCommit: true,
     loadFreshChainState: () => loadContinuationChainState(entry),
     chainTokensFoldScope: { sessionKey, storePath },
-    ...(expectedSessionId && entry.lifecycleRevision
-      ? {
-          freshSpawnRequesterOccurrence: {
-            sessionId: expectedSessionId,
-            lifecycleRevision: entry.lifecycleRevision,
-          },
-        }
-      : {}),
+    freshSpawnRequesterOccurrence: bootOccurrence,
   };
 }
 

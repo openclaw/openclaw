@@ -60,6 +60,7 @@ const dispatchToolDelegatesMock = vi.fn(
       currentChainCount: number;
       chainStartedAt: number;
       accumulatedChainTokens: number;
+      chainId?: string;
     };
   }> => ({
     dispatched: 0,
@@ -557,7 +558,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     // normally, so production must detect "no row mutated" and fold the run cost.
     updateSessionEntryMock.mockImplementation((scope, update, options) =>
       scope.sessionKey === "agent:main:main"
-        ? null
+        ? Promise.resolve(null)
         : updateSessionEntryInStore(scope, update, options),
     );
 

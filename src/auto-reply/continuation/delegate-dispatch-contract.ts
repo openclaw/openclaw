@@ -43,8 +43,8 @@ export type DelegateDispatchParams = {
   persistChainState?: (chainState: ChainState) => void | Promise<void>;
   persistBeforeTerminalCommit?: boolean;
   freshSpawnRequesterOccurrence?: {
-    sessionId: string;
-    lifecycleRevision: string;
+    sessionId?: string;
+    lifecycleRevision?: string;
   };
   inheritedSilent?: boolean;
   inheritedWake?: boolean;
