@@ -25,6 +25,9 @@ import {
   DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   normalizeExecApprovalUnavailableDecisions,
   resolveExecApprovalRequestAllowedDecisions,
+  resolveExecApprovalUnavailableDecisions,
+  resolveExecApprovalsFromFile,
+  loadExecApprovalsReadOnlyAsync,
 } from "../../infra/exec-approvals.js";
 import {
   buildSystemRunApprovalBinding,
@@ -240,9 +243,17 @@ export function createExecApprovalHandlers(
           rejectRequest("approval id already pending");
           return;
         }
-        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions(
-          p.unavailableDecisions,
-        );
+        const allowAlways =
+          host === "node"
+            ? approvalContext.plan?.policySnapshot?.allowAlways
+            : resolveExecApprovalsFromFile({
+                file: await loadExecApprovalsReadOnlyAsync(),
+                agentId: effectiveAgentId ?? undefined,
+              }).agent.allowAlways;
+        const unavailableDecisions = normalizeExecApprovalUnavailableDecisions([
+          ...(p.unavailableDecisions ?? []),
+          ...resolveExecApprovalUnavailableDecisions({ allowAlways }),
+        ]);
         const cronRunExecSource =
           host === "gateway" && requestRunId ? lookupCronRunExecSource(requestRunId) : undefined;
         const cronExecutionSource =
