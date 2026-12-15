@@ -157,3 +157,39 @@ it.each([
   });
   expect(registry.plugins[0]?.providerAuthChoices).toEqual(expected);
 });
+
+describe("standalone plugin file startup intent", () => {
+  const warning = "does not set activation";
+  const enabled = { entries: { "tool-policy": { enabled: true } } };
+
+  it.each([
+    { name: "enabled, manifest declares no activation", plugins: enabled, warns: true },
+    {
+      name: "allowlisted, manifest declares no activation",
+      plugins: { allow: ["tool-policy"] },
+      warns: true,
+    },
+    {
+      name: "enabled, onStartup false",
+      plugins: enabled,
+      activation: { onStartup: false },
+      warns: false,
+    },
+    {
+      name: "entry disabled",
+      plugins: { entries: { "tool-policy": { enabled: false } } },
+      warns: false,
+    },
+    { name: "listed in load.paths only", plugins: {}, warns: false },
+  ])("$name: warns $warns", ({ plugins, activation, warns }) => {
+    const file = candidate("config", activation ? { activation } : {}, "tool-policy");
+    fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
+
+    const registry = loadPluginManifestRegistryCore({
+      config: { plugins: { ...plugins, load: { paths: [file.source] } } },
+      candidates: [file],
+    });
+
+    expect(registry.diagnostics.some((diag) => diag.message.includes(warning))).toBe(warns);
+  });
+});

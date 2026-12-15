@@ -13,6 +13,7 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { resolveEffectivePluginActivationState } from "./config-state.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -117,6 +118,37 @@ function pushNonBundledChannelConfigDescriptorDiagnostic(params: {
     pluginId: sanitizeForLog(params.record.id),
     source: sanitizeForLog(params.record.manifestPath),
     message: `channel plugin manifest declares ${safeMissingChannels.join(", ")} without channelConfigs metadata; add openclaw.plugin.json#channelConfigs so config schema and setup surfaces work before runtime loads. Channels without channelConfigs still appear in channel listings, but setup UI may be limited.`,
+  });
+}
+
+function pushStandaloneFileStartupDiagnostic(params: {
+  record: PluginManifestRecord;
+  diagnostics: PluginDiagnostic[];
+  explicitConfiguredFileSources: ReadonlySet<string>;
+  normalized: ReturnType<typeof normalizePluginsConfigWithResolver>;
+}): void {
+  const { record } = params;
+  if (
+    record.origin !== "config" ||
+    record.activation !== undefined ||
+    !params.explicitConfiguredFileSources.has(path.resolve(record.source))
+  ) {
+    return;
+  }
+  const state = resolveEffectivePluginActivationState({
+    id: record.id,
+    origin: record.origin,
+    config: params.normalized,
+  });
+  if (!state.enabled || !state.explicitlyEnabled) {
+    return;
+  }
+  params.diagnostics.push({
+    level: "warn",
+    pluginId: sanitizeForLog(record.id),
+    source: sanitizeForLog(record.manifestPath),
+    message:
+      "The manifest beside this plugin file does not set activation, so being enabled is no longer enough to start the plugin with the Gateway. Set activation.onStartup to true to start it with the Gateway, or to false to load it only when a trigger its manifest declares needs it. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference",
   });
 }
 
@@ -525,6 +557,12 @@ export function buildPluginManifestRegistry(
       });
     }
     pushNonBundledChannelConfigDescriptorDiagnostic({ record, diagnostics, normalized });
+    pushStandaloneFileStartupDiagnostic({
+      record,
+      diagnostics,
+      explicitConfiguredFileSources,
+      normalized,
+    });
   }
   return { plugins, diagnostics: dedupePluginDiagnostics(diagnostics, discovered) };
 }
