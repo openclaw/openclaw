@@ -210,13 +210,72 @@ function indexCases(report: unknown) {
 }
 
 type SavedSuite = Parameters<typeof collectFailedSamples>[0];
+type SavedSample = SavedSuite["cases"][number]["samples"][number];
 
+function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+// A saved report is JSON, so sampled fields that the producer writes as `null` may be absent
+// (undefined) when a case or sample was hand-edited or produced by an older writer. The shared
+// producer validator uses strict `=== null` checks; normalize omissions to `null` here so a
+// missing RSS is still reported and an absent signal is not mistaken for a real signal.
+function normalizeSavedSample(raw: unknown): SavedSample {
+  const sample = isRecord(raw) ? raw : {};
+  return {
+    ms: nullableNumber(sample.ms) ?? 0,
+    firstOutputMs: nullableNumber(sample.firstOutputMs),
+    maxRssMb: nullableNumber(sample.maxRssMb),
+    exitCode: nullableNumber(sample.exitCode),
+    signal: typeof sample.signal === "string" ? sample.signal : null,
+    timedOut: sample.timedOut === true,
+    ...(isRecord(sample.memory) ? { memory: sample.memory as SavedSample["memory"] } : {}),
+    ...(typeof sample.stdoutTail === "string" ? { stdoutTail: sample.stdoutTail } : {}),
+    ...(typeof sample.stderrTail === "string" ? { stderrTail: sample.stderrTail } : {}),
+  };
+}
+
+// Build a producer-shaped suite from raw JSON at the file boundary. Malformed cases are turned
+// into a report diagnostic instead of throwing, and the label has a stable fallback so replay
+// failures stay identifiable when a saved report omits `primary.entry`.
 function savedSampleFailures(report: unknown): string[] {
   const primary = isRecord(report) ? report.primary : undefined;
   if (!isRecord(primary) || !Array.isArray(primary.cases)) {
     return [];
   }
-  return collectFailedSamples(primary as unknown as SavedSuite);
+  const entry = typeof primary.entry === "string" && primary.entry ? primary.entry : "replayed report";
+  const cases: SavedSuite["cases"] = [];
+  for (const rawCase of primary.cases) {
+    if (!isRecord(rawCase) || !Array.isArray(rawCase.samples)) {
+      cases.push({
+        id: isRecord(rawCase) && typeof rawCase.id === "string" ? rawCase.id : "unknown",
+        name: isRecord(rawCase) && typeof rawCase.name === "string" ? rawCase.name : "unknown",
+        args: [],
+        contract: null,
+        summary: { sampleCount: 0, durationMs: { avg: 0, p50: 0, p95: 0, min: 0, max: 0 }, firstOutputMs: null, maxRssMb: null, exitSummary: "" },
+        samples: [],
+      });
+      continue;
+    }
+    cases.push({
+      id: typeof rawCase.id === "string" ? rawCase.id : "unknown",
+      name: typeof rawCase.name === "string" ? rawCase.name : "unknown",
+      args: Array.isArray(rawCase.args) ? rawCase.args.map(String) : [],
+      ...(Array.isArray(rawCase.expectedExitCodes)
+        ? { expectedExitCodes: rawCase.expectedExitCodes.map(Number) }
+        : {}),
+      ...(Array.isArray(rawCase.expectedNonzeroOutputIncludes)
+        ? { expectedNonzeroOutputIncludes: rawCase.expectedNonzeroOutputIncludes.map(String) }
+        : {}),
+      contract: null,
+      summary: { sampleCount: 0, durationMs: { avg: 0, p50: 0, p95: 0, min: 0, max: 0 }, firstOutputMs: null, maxRssMb: null, exitSummary: "" },
+      ...(Array.isArray(rawCase.warmupSamples)
+        ? { warmupSamples: rawCase.warmupSamples.map(normalizeSavedSample) }
+        : {}),
+      samples: rawCase.samples.map(normalizeSavedSample),
+    });
+  }
+  return collectFailedSamples({ entry, cases });
 }
 
 const baseline = readJsonFile(opts.baseline);

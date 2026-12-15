@@ -403,9 +403,8 @@ describe("CLI startup benchmark script spawners", () => {
     writeReports([timedOutCase]);
     const result = checkBudget(["--skip-baseline"]);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("[test-cli-startup-bench-budget] --version timed out.");
     expect(result.stderr).toContain(
-      "[test-cli-startup-bench-budget] --version exited timeout; response contract requires a clean exit.",
+      "[test-cli-startup-bench-budget] replayed report version sample 1: timed out",
     );
   });
 
@@ -415,9 +414,66 @@ describe("CLI startup benchmark script spawners", () => {
     const result = checkBudget(["--skip-baseline"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "[test-cli-startup-bench-budget] --version did not report max RSS.",
+      "[test-cli-startup-bench-budget] replayed report version sample 1: did not report max RSS",
     );
     expect(result.stderr).not.toContain("current report has no cases");
+  });
+
+  it("treats omitted outcome fields in reused reports as their producer null values", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+
+    // An omitted signal is a clean exit for a zero-code sample, not an undefined signal.
+    const noSignal = { ...measuredCase("version", "--version"), samples: [{ maxRssMb: 10, exitCode: 0 }] };
+    writeReports([noSignal]);
+    const signalResult = checkBudget(["--skip-baseline"]);
+    expect(signalResult.status).toBe(0);
+    expect(signalResult.stderr).not.toContain("exited via signal");
+
+    // An omitted maxRssMb still means "no RSS reported", matching the producer's strict check.
+    const noRss = { ...measuredCase("version", "--version"), samples: [{ exitCode: 0, signal: null }] };
+    writeReports([noRss]);
+    const rssResult = checkBudget(["--skip-baseline"]);
+    expect(rssResult.status).toBe(1);
+    expect(rssResult.stderr).toContain(
+      "[test-cli-startup-bench-budget] replayed report version sample 1: did not report max RSS",
+    );
+  });
+
+  it("reports a malformed reused case without throwing", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+    writeReports([{ id: "version", name: "--version" }]);
+    const result = checkBudget(["--skip-baseline"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("no measured samples");
+    expect(result.stderr).not.toContain("TypeError");
+    expect(result.stderr).not.toContain("Cannot read properties");
+  });
+
+  it("rejects a saved nonzero exit and accepts the allowed marker case", () => {
+    const { writeReports, checkBudget } = budgetFixture();
+
+    const rejected = {
+      ...measuredCase("status", "status"),
+      samples: [{ maxRssMb: 10, exitCode: 7, signal: null }],
+    };
+    writeReports([rejected]);
+    const rejectedResult = checkBudget(["--skip-baseline"]);
+    expect(rejectedResult.status).toBe(1);
+    expect(rejectedResult.stderr).toContain(
+      "[test-cli-startup-bench-budget] replayed report status sample 1: exited with code 7",
+    );
+
+    const allowed = {
+      ...measuredCase("health", "health"),
+      expectedExitCodes: [1],
+      expectedNonzeroOutputIncludes: ["Gateway target:"],
+      samples: [
+        { maxRssMb: 10, exitCode: 1, signal: null, stderrTail: "Gateway target: 127.0.0.1" },
+      ],
+    };
+    writeReports([allowed]);
+    const allowedResult = checkBudget(["--skip-baseline"]);
+    expect(allowedResult.status).toBe(0);
   });
 
   it("rejects malformed startup budget env vars before reading reports", () => {
