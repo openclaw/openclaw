@@ -10,6 +10,7 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
+  advanceChatQueuePreview,
   applyChatPendingInputs,
   clearChatPendingInputs,
   getChatPendingInputs,
@@ -175,8 +176,14 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    if (view.queuedInputs === queuedAtRequest) {
+    const currentQueue = view.queuedInputs === queuedAtRequest;
+    const page = currentQueue
+      ? reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts)
+      : result.pendingInputs;
+    if (!page) {
+      return;
+    }
+    if (currentQueue) {
       view.queuedInputs = reconcileQueuedInputs(
         queuedAtRequest,
         page,
@@ -184,12 +191,13 @@ export async function fetchPendingInputPage(
         inputRunIds,
       );
       view.queuedCount = page.queuedCount ?? view.queuedCount;
+      advanceChatQueuePreview(state, view, result.pendingInputs, result.inputReceipts);
       rotateInputReceipts(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {
         view.queueBefore = page.nextBefore;
       }
     }
-    if (request.kind !== "discovery") {
+    if (request.kind !== "discovery" && (currentQueue || request.before !== undefined)) {
       view.page = page;
       view.before = request.before;
     }

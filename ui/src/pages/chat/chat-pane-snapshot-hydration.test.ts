@@ -24,6 +24,7 @@ import {
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
+import * as composerRegions from "./components/chat-composer-regions.tsx";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
 import {
@@ -392,6 +393,58 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
+  it("lets live history win while the stored queue component is still loading", async () => {
+    const response = createDeferred<ChatHistoryResult>();
+    const queue = createDeferred<void>();
+    const preload = vi.spyOn(composerRegions, "preloadChatQueue").mockReturnValue(queue.promise);
+    const key = "agent:main:delayed-queue";
+    const hydration = networkHydration(
+      key,
+      createGatewayBrowserClientFixture({ request: vi.fn(() => response.promise) }),
+    );
+    vi.spyOn(hydration.pane.sessionSnapshotStore!, "read").mockResolvedValue({
+      sessionId: "saved",
+      messages: [nativeHistoryMessage(1, "Stored reply")],
+      pagination: { hasMore: false },
+      historyState: {
+        stateRevision: { sessionInfo: "info", pendingInputs: "inputs" },
+        sessionInfo: { key, sessionId: "saved", kind: "direct", updatedAt: 1 },
+        pendingInputs: {
+          items: [
+            {
+              id: "old",
+              runId: "old",
+              acceptedAt: 1,
+              state: "queued",
+              queued: true,
+              message: { role: "user", content: "Old follow-up" },
+            },
+          ],
+          total: 1,
+        },
+      },
+    });
+    try {
+      const state = hydration.start();
+      const adopting = chatHistoryRequests(state).initialSnapshotHydration?.promise;
+      await vi.waitFor(() => expect(preload).toHaveBeenCalled());
+      const messages = [nativeHistoryMessage(1, "Live reply")];
+      response.resolve({
+        sessionId: "saved",
+        messages,
+        pendingInputs: { items: [], total: 0, queuedCount: 0 },
+      });
+      await vi.waitFor(() => expect(state.chatMessages).toEqual(messages));
+      queue.resolve();
+      await adopting;
+      expect(state.chatMessages).toEqual(messages);
+      expect(state.chatQueuePreview).toBeUndefined();
+    } finally {
+      preload.mockRestore();
+      await hydration.dispose();
+    }
+  });
+
   it("merges stored history with an admitted prompt when hydration resolves late", async () => {
     vi.useFakeTimers();
     const targetSessionKey = "agent:main:first-turn-retry";
@@ -403,14 +456,10 @@ describe("stored chat snapshot hydration", () => {
     const pane = createMountedPane(targetSessionKey, sharedMessages);
     const context = pane.context;
     context.gateway.snapshot.client = client;
-    let deliverStoredSnapshot: ((snapshot: unknown) => void) | undefined;
-    pane.sessionSnapshotStore = {
-      readReady: () => undefined,
-      read: () =>
-        new Promise((resolve) => {
-          deliverStoredSnapshot = resolve;
-        }),
-    } as never;
+    const store = new SessionSnapshotStore();
+    const read = createDeferred<Awaited<ReturnType<SessionSnapshotStore["read"]>>>();
+    const readStored = vi.spyOn(store, "read").mockReturnValue(read.promise);
+    pane.sessionSnapshotStore = store;
     context.chatSubmissions.retain(
       buildInitialChatSubmission(
         targetSessionKey,
@@ -429,7 +478,7 @@ describe("stored chat snapshot hydration", () => {
       ]);
       const storedMessage = nativeHistoryMessage(1, "stored transcript");
       const storedPagination = { hasMore: true as const, nextOffset: 1, totalMessages: 3 };
-      deliverStoredSnapshot?.({
+      read.resolve({
         deltaCursor: "stored-cursor",
         displayedLeafEntryId: "stored-leaf",
         messages: [storedMessage],
@@ -439,7 +488,7 @@ describe("stored chat snapshot hydration", () => {
       await vi.advanceTimersByTimeAsync(0);
       vi.advanceTimersToNextFrame();
       await vi.advanceTimersByTimeAsync(1);
-      expect(deliverStoredSnapshot).toBeDefined();
+      expect(readStored).toHaveBeenCalledOnce();
       expect(attachedState?.chatMessages).toEqual([
         storedMessage,
         expect.objectContaining({

@@ -9,6 +9,7 @@ import { canSubscribeSessionApprovals } from "../../app/session-approval-access.
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -27,6 +28,7 @@ import {
 } from "./chat-history-retry.ts";
 import {
   chatHistoryRequests,
+  retireInitialChatSnapshot,
   shouldRequestCompactOpening,
   getChatHistoryLoadState,
   setChatHistoryLoad,
@@ -235,6 +237,10 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
   };
   const publishError = (error: unknown) => {
+    if (isGatewayAccessDeniedError(error) || isChatSubscriptionTargetChanged(error)) {
+      retireInitialChatSnapshot(state);
+      state.chatQueuePreview = undefined;
+    }
     const message = isChatSubscriptionTargetChanged(error)
       ? t("chat.historySessionChanged")
       : formatChatHistoryLoadError(error);

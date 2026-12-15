@@ -5,6 +5,7 @@ import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 const RUN_FIELDS = [
   "chatMessages",
   "chatPendingInputs",
+  "chatQueuePreview",
   "chatRunId",
   "chatRunUsageById",
   "chatStream",

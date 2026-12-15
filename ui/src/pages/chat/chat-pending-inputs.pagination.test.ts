@@ -36,7 +36,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
+import { applyChatCacheSnapshot, cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(() => {
   installTranscriptDomMocks();
@@ -104,6 +104,65 @@ function expectPage(
 }
 
 describe("server-owned pending input pagination", () => {
+  it("keeps saved follow-ups read-only until discovery confirms the remaining page", async () => {
+    const older = queuedInput("Older follow-up", 1);
+    const recent = queuedInput("Recent follow-up", 2);
+    const result = createDeferred<unknown>();
+    const row = {
+      key: sessionKey,
+      sessionId,
+      kind: "direct",
+      updatedAt: 1,
+      activeLeafEntryId: "leaf",
+    } as const;
+    const host = makeHost(() => result.promise, {
+      sessionsResult: {
+        ts: 1,
+        path: "",
+        count: 1,
+        defaults: { modelProvider: null, model: null, contextTokens: null },
+        sessions: [row],
+      },
+      chatMessage: "Unsent draft",
+    });
+    applyChatCacheSnapshot(host, {
+      sessionId,
+      displayedLeafEntryId: "leaf",
+      messages: [{ role: "assistant", content: "Saved reply" }],
+      pagination: { hasMore: false },
+      historyState: {
+        stateRevision: { sessionInfo: "session", pendingInputs: "queue" },
+        sessionInfo: row,
+        pendingInputs: { items: [recent, older], total: 2, queuedCount: 2 },
+      },
+    });
+    const saved = renderChatView({
+      historyState: host,
+      sessionKey,
+      messages: host.chatMessages,
+      canAbort: true,
+      onQueueSteer: vi.fn(),
+    });
+    await vi.dynamicImportSettled();
+    flush();
+    expect(
+      Array.from(saved.querySelectorAll(".chat-queue__text"), (node) => node.textContent),
+    ).toEqual([older.id, recent.id]);
+    expect(saved.querySelector(".chat-queue__state")?.textContent).toBe("Updating…");
+    expect(saved.querySelector(".chat-queue__actions button")).toBeNull();
+    expect(getChatPendingInputs(host)).toBeUndefined();
+    expect(readChatInputRunIds(host)).toEqual([]);
+    applyChatPendingInputs(host, { items: [recent], total: 2, queuedCount: 2, nextBefore: 2 });
+    expect(await queueText(host)).toEqual([older.id, recent.id]);
+    expect(getChatPendingInputs(host)?.queuedInputs).toEqual([recent]);
+    result.resolve({ sessionId, pendingInputs: { items: [older], total: 2, queuedCount: 2 } });
+    await vi.waitFor(() => expect(getChatPendingInputs(host)?.queuedInputs).toHaveLength(2));
+    expect(await queueText(host)).toEqual([older.id, recent.id]);
+    applyChatPendingInputs(host, { items: [], total: 0, queuedCount: 0 });
+    expect(await queueText(host)).toEqual([]);
+    expect(host.chatMessage).toBe("Unsent draft");
+  });
+
   it.each(["empty-queue", "complete-page", "partial-page-receipts"] as const)(
     "retires consumed server queue chips outside the transcript window using %s",
     async (source) => {

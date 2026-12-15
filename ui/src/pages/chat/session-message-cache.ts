@@ -32,6 +32,7 @@ import {
   trimmedChatHistoryPagination,
 } from "./chat-history-pagination.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
+import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -404,12 +405,15 @@ function deleteChatSnapshot(
 }
 
 export function applyChatCacheSnapshot(
-  state: ChatHistoryCursorHost & {
-    chatDisplayedLeafEntryId?: string | null;
-    chatHistoryPagination: ChatHistoryPagination;
-    chatMessages: unknown[];
-    currentSessionId?: string | null;
-  },
+  state: ChatHistoryCursorHost &
+    Pick<
+      ChatState,
+      | "sessions"
+      | "chatQueuePreview"
+      | "chatDisplayedLeafEntryId"
+      | "chatHistoryPagination"
+      | "chatMessages"
+    >,
   snapshot: ChatSessionSnapshot,
 ): void {
   reduceChatSessionProjection(
@@ -428,6 +432,30 @@ export function applyChatCacheSnapshot(
   state.currentSessionId = snapshot.sessionId;
   state.chatDisplayedLeafEntryId = snapshot.displayedLeafEntryId;
   setChatHistoryCursor(state, snapshot.deltaCursor);
+  const { pendingInputs, sessionInfo } = snapshot.historyState ?? {};
+  const connection = pendingInputs?.items.length && state.sessions?.captureConnectionScope?.();
+  const snapshotKey =
+    connection &&
+    sessionInfo &&
+    resolveChatSnapshotKey(state, { sessionKey: sessionInfo.key, agentId: sessionInfo.agentId });
+  state.chatQueuePreview =
+    connection &&
+    pendingInputs &&
+    pendingInputs.queuedCount !== 0 &&
+    snapshot.sessionId &&
+    sessionInfo?.sessionId === snapshot.sessionId &&
+    sessionInfo.activeLeafEntryId === snapshot.displayedLeafEntryId &&
+    snapshotKey === resolveChatSnapshotKey(state, { sessionKey: state.sessionKey })
+      ? {
+          connection,
+          snapshotKey,
+          sessionId: snapshot.sessionId,
+          leaf: snapshot.displayedLeafEntryId,
+          items: pendingInputs.items.filter(
+            (item) => item.queued && !item.steerNow && item.state === "queued",
+          ),
+        }
+      : undefined;
 }
 
 export function appendChatMessageToCache(

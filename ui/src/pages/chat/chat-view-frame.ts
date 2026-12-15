@@ -27,6 +27,7 @@ import {
   getChatPendingInputs,
   isPendingInputDismissHidden,
   mutateChatPendingInput,
+  readChatQueuePreview,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
@@ -360,28 +361,38 @@ export function createChatViewFrame(
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;
   questionState.transcriptRenderContext.onAsyncQuestionDiscard = asyncQuestions.discard;
-  const inputDisplay = selectChatInputDisplay(
-    props.messages,
-    props.queue,
-    displayedPendingInputs ?? [],
-  );
-  const displayQueue = [
-    ...buildPendingInputQueueItems(
-      [
-        ...inputDisplay.queuedInputs,
-        ...(displayedPendingInputs?.filter(
-          (input) => input.state === "cancelled" && input.endCause === "revoked",
-        ) ?? []),
-      ],
-      pendingInputs?.cancelling,
-    ),
-    ...inputDisplay.queue,
-  ];
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
   const historyFailed =
     historyLoadState?.phase === "failed" && historyLoadState.sessionKey === props.sessionKey;
+  const saved = props.historyState?.chatQueuePreview
+    ? readChatQueuePreview(props.historyState)
+    : undefined;
+  const inputDisplay = selectChatInputDisplay(
+    props.messages,
+    props.queue,
+    displayedPendingInputs ?? [],
+    saved,
+  );
+  const serverQueue = buildPendingInputQueueItems(
+    [
+      ...inputDisplay.queuedInputs,
+      ...(displayedPendingInputs?.filter(
+        (input) => input.state === "cancelled" && input.endCause === "revoked",
+      ) ?? []),
+    ],
+    pendingInputs?.cancelling,
+  );
+  if (saved?.length) {
+    const runs = new Set(saved.map((input) => input.runId));
+    for (const item of serverQueue) {
+      if (runs.has(item.pendingRunId)) {
+        item.preview = historyFailed || pendingInputs?.error ? "unconfirmed" : "updating";
+      }
+    }
+  }
+  const displayQueue = [...serverQueue, ...inputDisplay.queue];
   const transcriptEmpty = () =>
     !runWorking &&
     props.messages.length === 0 &&

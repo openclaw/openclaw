@@ -236,6 +236,8 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
+        updating: "Updating…",
+        unconfirmed: "Not confirmed",
         applyingSettings: "Applying session settings",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
