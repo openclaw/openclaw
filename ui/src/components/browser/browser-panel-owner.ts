@@ -658,15 +658,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("login", { ...login, waitingFor: "release" });
           return;
         }
-        if (panel.editingAddress && !listed()) {
+        if (panel.editingAddress) {
           panel.setState("login", { ...login, waitingFor: "address" });
           return;
         }
-        if (!panel.editingAddress) {
-          void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
-            focusBrowserTab: false,
-          });
-        }
+        void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
+          focusBrowserTab: false,
+        });
       }
       panel.setState("login", login ?? null);
     },

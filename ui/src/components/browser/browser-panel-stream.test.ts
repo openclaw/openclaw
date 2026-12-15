@@ -745,11 +745,14 @@ describe("Browser panel streaming", () => {
     expect(controller.noticeText).toBeNull();
   });
 
-  it("keeps an address started while the sign-in status was pending", async () => {
+  it.each([
+    { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" },
+    { ...otherRoute, targetId: "other-profile-tab" },
+  ])("keeps an address started while the sign-in status was pending on $profile", async (tab) => {
     const { controller, host } = setup();
     host.sessionKey = "agent:main:chat";
     await start(controller);
-    const request = { id: "request", tab: { ...otherRoute, targetId: "other-profile-tab" } };
+    const request = { id: "request", tab };
     controller.beginNewTab();
     controller.setState("urlDraft", "https://example.test/new");
     await controller.showLogin(request, true);
@@ -759,7 +762,7 @@ describe("Browser panel streaming", () => {
     expect(controller.urlDraft).toBe("https://example.test/new");
     controller.setState("pendingNewTab", false);
     await controller.showLogin(request);
-    expect(controller.operations.route?.profile).toBe(otherRoute.profile);
+    expect(controller.operations.route?.profile).toBe(tab.profile);
   });
 
   it("leaves inspect mode when sign-in reuses a live tab", async () => {
