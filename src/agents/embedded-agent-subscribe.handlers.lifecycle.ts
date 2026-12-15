@@ -299,6 +299,7 @@ export function handleAgentEnd(
   ctx.state.liveEditDiffStateById.clear();
   type BeforeTerminalDeliveryDecision = void | {
     suppressTerminalDelivery?: boolean;
+    revisingDraft?: boolean;
     continueCurrentTurn?: boolean;
   };
   const lastAssistant = ctx.state.lastAssistant;
@@ -519,7 +520,8 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      ctx.clearDeferredBlockReplies({ keepToolMedia: true });
+      // Only a draft revision keeps earlier media; any other suppression discards held blocks.
+      ctx.clearDeferredBlockReplies({ keepToolMedia: decision.revisingDraft === true });
       finalizeAgentEnd();
       return undefined;
     }

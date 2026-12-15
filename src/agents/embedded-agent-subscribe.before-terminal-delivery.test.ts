@@ -290,34 +290,41 @@ it.each([
   },
 );
 
-it.each([undefined, { suppressTerminalDelivery: true as const }])(
-  "keeps an earlier assistant attachment when the final draft is %s",
-  async (decision) => {
-    const h = setup({ onBeforeTerminalDelivery: async () => decision });
-    const toolTurn = assistantMessage(
-      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
-      "toolUse",
-    );
-    h.message(toolTurn);
-    h.tool("read");
-    const draft = answer("Draft answer.");
-    h.message(draft);
-    await h.finish([draft]);
-    const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
-    const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
-    // A rejected draft drops only its own text; the earlier attachment is sent once either way.
-    expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
-      media: ["/tmp/earlier-chart.png"],
-      pending: [],
-      texts: decision ? [] : ["Draft answer."],
-    });
-  },
-);
+const revisedDraft = { suppressTerminalDelivery: true as const, revisingDraft: true as const };
+const failedCheck = { suppressTerminalDelivery: true as const };
 
-it("keeps queued tool media when a revision discards the deferred draft", async () => {
+it.each([
+  { outcome: "released", decision: undefined, media: ["/tmp/earlier-chart.png"] },
+  { outcome: "revised", decision: revisedDraft, media: ["/tmp/earlier-chart.png"] },
+  // A failed completion check discards held blocks, as before.
+  { outcome: "failed", decision: failedCheck, media: [] },
+])("sends an earlier assistant attachment when the final draft is $outcome", async (testCase) => {
+  const h = setup({ onBeforeTerminalDelivery: async () => testCase.decision });
+  const toolTurn = assistantMessage(
+    [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+    "toolUse",
+  );
+  h.message(toolTurn);
+  h.tool("read");
+  const draft = answer("Draft answer.");
+  h.message(draft);
+  await h.finish([draft]);
+  const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
+  const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
+  expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
+    media: testCase.media,
+    pending: [],
+    texts: testCase.decision ? [] : ["Draft answer."],
+  });
+});
+
+it.each([
+  { outcome: "revised", decision: revisedDraft, pending: voiceMedia },
+  { outcome: "failed", decision: failedCheck, pending: null },
+])("keeps queued tool media only when the deferred draft is $outcome", async (testCase) => {
   const h = setup({
     builtinToolNames: new Set(["tts"]),
-    onBeforeTerminalDelivery: async () => ({ suppressTerminalDelivery: true as const }),
+    onBeforeTerminalDelivery: async () => testCase.decision,
   });
   h.tool("tts", voiceResult);
   await h.drain();
@@ -327,7 +334,7 @@ it("keeps queued tool media when a revision discards the deferred draft", async 
   expect(h.subscription.getPendingToolMediaReply()).toBeNull();
   await h.finish([draft]);
   expectNoReplies(h);
-  expectMediaState(h, voiceMedia, 0);
+  expectMediaState(h, testCase.pending, 0);
 });
 
 it("delivers queued media after a rejected reasoning reply", async () => {

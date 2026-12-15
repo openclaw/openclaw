@@ -111,7 +111,11 @@ function prepareStream(
     shouldRunBeforeAgentFinalize || completionCheck
       ? async (
           event,
-        ): Promise<void | { continueCurrentTurn: true } | { suppressTerminalDelivery: true }> => {
+        ): Promise<
+          | void
+          | { continueCurrentTurn: true }
+          | { suppressTerminalDelivery: true; revisingDraft?: true }
+        > => {
           finalPresentationCandidate = undefined;
           if (
             beforeAgentFinalizeRevisionReason ||
@@ -273,7 +277,7 @@ function prepareStream(
                 keepAdmissionClosed = true;
                 beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
                 beforeAgentFinalizeRevisionReason = outcome.reason;
-                return { suppressTerminalDelivery: true };
+                return { suppressTerminalDelivery: true, revisingDraft: true };
               }
             }
             const currentState = input.getRunState();

@@ -94,6 +94,8 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
     hasPendingContinuation: boolean;
   }) => void | Promise<void | {
     suppressTerminalDelivery?: boolean;
+    /** The suppressed draft is being revised in another pass, not failed. */
+    revisingDraft?: boolean;
     continueCurrentTurn?: boolean;
   }>;
   onBeforeLifecycleTerminal?: () => void | Promise<void>;

@@ -648,7 +648,10 @@ describe("prepareEmbeddedAttemptStream", () => {
           expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBeUndefined();
         } else {
           resolveHook?.({ action: "revise", reason: "Tighten the answer" });
-          await expect(decision).resolves.toEqual({ suppressTerminalDelivery: true });
+          await expect(decision).resolves.toEqual({
+            suppressTerminalDelivery: true,
+            revisingDraft: true,
+          });
           expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBe("canonical-entry-id");
           expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe("Tighten the answer");
         }
@@ -680,7 +683,9 @@ describe("prepareEmbeddedAttemptStream", () => {
         });
         // Rewinding would also drop the attempt's answer to the earlier steered message.
         expect(decision).toEqual(
-          hasEarlierAnswerSegment ? undefined : { suppressTerminalDelivery: true },
+          hasEarlierAnswerSegment
+            ? undefined
+            : { suppressTerminalDelivery: true, revisingDraft: true },
         );
         expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(
           hasEarlierAnswerSegment ? undefined : "Shorten it",
