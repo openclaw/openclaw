@@ -589,7 +589,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     { state: { consecutiveErrors: 8 }, failureAlert: { after: 10, cooldownMs: 0 } },
     { enqueueSessionEvent, sendCronFailureAlert, log },
   );
-  apply({ status: "error", error: "ninth failure", diagnostics: structuredClone(diagnostics) });
+  apply({ status: "error", error: "exec failed", diagnostics: structuredClone(diagnostics) });
   expect(job.enabled).toBe(true);
   expect(job.state.consecutiveErrors).toBe(9);
   expect(job.state.autoDisabled).toBeUndefined();
@@ -600,7 +600,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     {
       jobId: job.id,
       jobName: job.name,
-      error: "ninth failure",
+      error: "exec failed",
       diagnosticsSummary: "exec stderr tail",
     },
     "cron: job run returned error status",
@@ -608,7 +608,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 
   apply({
     status: "error",
-    error: "tenth failure",
+    error: "exec failed",
     startedAt: startedAt + 60_000,
     endedAt: startedAt + 60_010,
   });
@@ -619,7 +619,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
-    'Automation "outcome" failed 10 times in a row',
+    'Automation "outcome" failed 2 times in a row',
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });

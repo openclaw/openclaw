@@ -447,6 +447,19 @@ function recordUnresolvedFailure(
   return incident;
 }
 
+function failureCause(params: {
+  error?: string;
+  errorReason?: FailoverReason;
+  failureNotificationDetail?: CronFailureNotificationDetail;
+}) {
+  return (
+    params.errorReason ??
+    readOperatorRefusalCause(params.error) ??
+    params.failureNotificationDetail ??
+    params.error?.trim()
+  );
+}
+
 function failureIncident(params: {
   status: "error" | "skipped" | "delivery";
   error?: string;
@@ -454,7 +467,7 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
+  const cause = failureCause(params);
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -484,10 +497,11 @@ function recordErrorStreak(
   const [streakCause, streakStart] = streak.split("@");
   const cause = sha256Hex(
     JSON.stringify(
-      job.state.lastErrorReason ??
-        readOperatorRefusalCause(result.error) ??
-        result.failureNotificationDetail ??
-        null,
+      failureCause({
+        errorReason: job.state.lastErrorReason,
+        error: result.error,
+        failureNotificationDetail: result.failureNotificationDetail,
+      }) ?? null,
     ),
   );
   const kept = Number(streakStart);
