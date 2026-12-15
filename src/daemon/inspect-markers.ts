@@ -300,6 +300,30 @@ export function detectWindowsServiceExecutionMarker(
   let commandArgs = args;
   if (npmCommands) {
     let argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
+    let startDirectory: string | undefined;
+    const unwrapStart = (raw?: string) => {
+      if (!/^@?start$/iu.test(argv[0] ?? "")) {
+        return;
+      }
+      const words = raw?.match(/"[^"]*"|\S+/gu);
+      let title = false;
+      let index = 1;
+      for (; index < argv.length; index++) {
+        const option = argv[index]!;
+        if (/^\/d$/iu.test(option)) {
+          startDirectory = argv[++index];
+        } else if (/^\/(?:node|affinity|machine)$/iu.test(option)) {
+          index++;
+        } else if (!title && (!option || words?.[index]?.startsWith('"'))) {
+          title = true;
+        } else if (!option.startsWith("/")) {
+          break;
+        }
+      }
+      argv = argv.slice(index);
+      commandArgs = argv;
+    };
+    unwrapStart(rawCommand);
     const file = argv[0];
     const cmd = file && /^cmd(?:\.exe)?$/iu.test(path.win32.basename(file));
     const inline = extractShellWrapperInlineCommand(
@@ -325,26 +349,37 @@ export function detectWindowsServiceExecutionMarker(
         path.win32.isAbsolute(command) && isOpenClawWindowsShim(command)
           ? [command]
           : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] });
+      if (cmd) {
+        unwrapStart(command);
+      }
     }
     const { position, runtimeCwd, operands, inputFiles } = resolveRuntimeScriptPosition(argv);
     const resolveFrom = (value: string, base?: string | null) =>
       base && isLocalAbsolutePath(base) && !path.win32.isAbsolute(value)
         ? path.win32.resolve(base, value)
         : value;
-    const directory = runtimeCwd === undefined ? cwd : runtimeCwd && resolveFrom(runtimeCwd, cwd);
+    const workingDirectory = startDirectory ? resolveFrom(startDirectory, cwd) : cwd;
+    const directory =
+      runtimeCwd === undefined
+        ? workingDirectory
+        : runtimeCwd && resolveFrom(runtimeCwd, workingDirectory);
     const collect = (value?: string | null) => {
       if (value && (isLocalAbsolutePath(value) || /openclaw/iu.test(value))) {
         npmCommands.add(value);
       }
     };
     collect(cwd);
+    collect(workingDirectory);
     if (runtimeCwd) {
       collect(directory);
     }
     for (const executable of [file, argv[0]]) {
       if (executable && /[\\/]/u.test(executable)) {
-        collect(resolveFrom(executable, cwd));
+        collect(resolveFrom(executable, workingDirectory));
       }
+    }
+    if (commandArgs !== args && /^echo$/iu.test(argv[0] ?? "")) {
+      return null;
     }
     for (const value of inputFiles) {
       collect(resolveFrom(value, directory));
@@ -405,6 +440,9 @@ export function detectLauncherGatewayMarker(
       const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands, text);
       if (marker) {
         return marker;
+      }
+      if (args[0]?.toLowerCase() === "start") {
+        continue;
       }
     }
     if (!command.includes("gateway")) {

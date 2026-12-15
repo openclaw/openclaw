@@ -167,6 +167,10 @@ export async function findSystemGatewayServices(
   return results;
 }
 
+function readStartLine(launchers: string[]): string | undefined {
+  return launchers.at(-1)?.match(/^[ \t]*@?start[ \t].*$/imu)?.[0];
+}
+
 async function scanWindowsStartupEntries(
   env: Record<string, string | undefined>,
   errors: GatewayServiceInventory["errors"],
@@ -272,6 +276,7 @@ async function scanWindowsStartupEntries(
         command.programArguments,
         command.workingDirectory,
         npmCommands,
+        npmCommands ? readStartLine(launchers) : undefined,
       );
       const serviceMarker = hasGatewayServiceMarker(command.environment);
       const gateway = hasGatewaySubcommandArg(command.programArguments) || serviceMarker;
@@ -618,6 +623,7 @@ async function scanGatewayServices(
             command.programArguments,
             command.workingDirectory,
             npmCommands,
+            npmCommands ? readStartLine(launchers) : undefined,
           );
           gateway = hasGatewaySubcommandArg(command.programArguments);
           if (

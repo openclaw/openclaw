@@ -712,6 +712,8 @@ describe("inventory projections", () => {
   it.each([
     '"C:/Node/node.exe" "C:/npm/node_modules/openclaw/openclaw.mjs" node run',
     'call "C:/npm/openclaw.cmd" status',
+    'start "" /min "C:/npm/openclaw.cmd" status',
+    'start "Nightly check" /d "C:/npm" /b .\\openclaw.cmd status',
     'call "%APPDATA%/npm/openclaw.cmd" status',
     "@call openclaw status",
     'node.exe "C:/npm/node_modules/openclaw/openclaw.mjs" status',
@@ -733,6 +735,20 @@ describe("inventory projections", () => {
       [],
     );
     await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
+  });
+
+  it("distinguishes a Startup window title from the command it launches", async () => {
+    const { scriptPath } = await startup("cmd", "Worker");
+    const blocked = async (command: string) => {
+      await fs.writeFile(scriptPath, command);
+      return hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot);
+    };
+    await expect(blocked('start "C:/npm/openclaw.cmd" /min echo openclaw gateway')).resolves.toBe(
+      false,
+    );
+    await expect(blocked('start "Nightly check" /min "C:/npm/openclaw.cmd" status')).resolves.toBe(
+      true,
+    );
   });
 
   it("retains npm for a Startup command through a directory junction", async () => {
@@ -800,6 +816,9 @@ describe("inventory projections", () => {
     ),
     task("Report executable", "C:/npm/node_modules/openclaw/bin/worker.exe", "status"),
     task("Wrapped report", "cmd.exe", "/d /c C:/npm/node_modules/openclaw/bin/worker.exe status"),
+    task("Required start directory", [
+      { ...action("cmd.exe", '/d /c start "" echo hello'), workingDirectory: npmRoot },
+    ]),
     task("Report directory", [
       { ...action("C:/Node/node.exe", "C:/Ops/report.mjs"), workingDirectory: npmRoot },
     ]),
@@ -893,6 +912,8 @@ describe("inventory projections", () => {
   const quotedEntry = `"${spacedPrefix}/openclaw.cmd" status`;
   it.each([
     [`/d /c echo ${quotedEntry}`, false],
+    [`/d /c start "" /min ${quotedEntry}`, true],
+    [`/d /c start "${spacedPrefix}/openclaw.cmd" /min echo ${quotedEntry}`, false],
     [`/d /c call ${quotedEntry}`, true],
     [String.raw`/d /c ".\Program Files\npm\openclaw.cmd" status`, true],
     [`/d /s /c "${quotedEntry}"`, true],
