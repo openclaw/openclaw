@@ -125,10 +125,11 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     () => row,
   );
   onTestFinished(observer.stop);
-  await vi.waitFor(() => expect(state.backgroundWorkflow).toBeUndefined());
-  expect(state.chatError).toContain("Subscription unavailable");
-  observer.refresh();
+  await vi.waitFor(() => expect(state.chatError).toContain("Subscription unavailable"));
   await vi.waitFor(() => expect(state.backgroundWorkflow?.startedAt).toBe(123));
+  expect(state.backgroundWorkflow?.stop).toBeTypeOf("function");
+  observer.refresh();
+  await vi.waitFor(() => expect(state.chatError).toBeNull());
   const usage = (runId: string, outputTokens: number) =>
     emitGatewayEvent("agent", {
       runId,

@@ -26,6 +26,7 @@ export function observeMovedTurn(
   const { sessionKey, sessionId } = source;
   const client = state.client;
   let dispose: (() => void) | undefined;
+  let retrySubscription: (() => void) | undefined;
   let clearSubscriptionError: (() => void) | undefined;
   const active = () => {
     const row = current() && parent();
@@ -62,6 +63,7 @@ export function observeMovedTurn(
   const stop = () => {
     dispose?.();
     dispose = undefined;
+    retrySubscription = undefined;
     clearSubscriptionError?.();
     clearSubscriptionError = undefined;
     if (state.backgroundWorkflow?.runId === runId) {
@@ -75,6 +77,7 @@ export function observeMovedTurn(
       return;
     }
     if (dispose) {
+      retrySubscription?.();
       const workflow = state.backgroundWorkflow;
       const action = canStop(row) ? stopAction : undefined;
       if (workflow?.runId === runId && workflow.stop !== action) {
@@ -82,8 +85,6 @@ export function observeMovedTurn(
       }
       return;
     }
-    clearSubscriptionError?.();
-    clearSubscriptionError = undefined;
     const controller = new AbortController();
     const host: ToolStreamHost = {
       sessionKey,
@@ -111,15 +112,29 @@ export function observeMovedTurn(
       }
     };
     const unsubscribe = chatRunPresentation(host).subscribe(publish);
-    const subscription = context.sessions
-      .subscribeMessages(sessionKey, { agentId, signal: controller.signal })
-      .catch((error: unknown) => {
+    const subscribe = async () => {
+      retrySubscription = undefined;
+      try {
+        const handle = await context.sessions.subscribeMessages(sessionKey, {
+          agentId,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          clearSubscriptionError?.();
+          clearSubscriptionError = undefined;
+        }
+        return handle;
+      } catch (error) {
         if (!controller.signal.aborted && active()) {
-          stop();
-          clearSubscriptionError = state.setRecoverableChatError(formatUiError(error), error);
+          clearSubscriptionError ??= state.setRecoverableChatError(formatUiError(error), error);
+          retrySubscription = () => {
+            subscription = subscribe();
+          };
         }
         return undefined;
-      });
+      }
+    };
+    let subscription = subscribe();
     const off = context.gateway.subscribeEvents((event) => {
       const payload = readLiveAgentEvent(event);
       if (
