@@ -12,6 +12,27 @@ import {
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 
+it("keeps bundled initial history for an ACP key while the agent roster is not loaded", async () => {
+  const key = "agent:acp-unlisted:acp:00000000-0000-4000-8000-000000000001";
+  const state = makeChatHost({
+    sessionKey: key,
+    agentsList: null,
+    requestHandlers: {
+      "sessions.messages.subscribe": () => ({ key, agentId: "acp-unlisted" }),
+    },
+  });
+
+  await expect(
+    syncSelectedSessionMessageSubscription(state, { initialHistory: true }),
+  ).resolves.toBe(true);
+
+  expect(requestCalls(state.request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject({
+    key,
+    initialHistory: expect.any(Object),
+  });
+  disposeSelectedSessionMessageSubscription(state);
+});
+
 it.each<[string, boolean]>([
   ["timeout", true],
   ["session changed", true],
