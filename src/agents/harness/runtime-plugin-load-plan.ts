@@ -193,7 +193,7 @@ export function createAgentRuntimeMetadataPluginIdScope(params: {
 function resolveSelectedProviderOwnerPluginIds(params: {
   provider: string;
   config?: OpenClawConfig;
-  workspaceDir: string;
+  workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): string[] {
   let providerOwnerPluginIds = normalizeUniqueStringEntries(
@@ -254,7 +254,7 @@ export function resolveAgentHarnessOwnerPluginIds(params: {
   runtime: string;
   provider: string;
   config?: OpenClawConfig;
-  workspaceDir: string;
+  workspaceDir?: string;
   providerOwnerPluginIds?: readonly string[];
   metadataSnapshot?: PluginMetadataSnapshot;
 }): string[] {
