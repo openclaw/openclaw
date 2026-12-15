@@ -418,7 +418,7 @@ export function getChatRunOwner(owner: object): string | undefined {
 }
 
 export function setActiveChatRun(
-  owner: ChatSessionProjectionOwner & { chatRunId: string | null },
+  owner: ChatSessionProjectionOwner & { chatRunId?: string | null },
   runId: string,
 ): void {
   if (owner.chatRunId === runId) {
@@ -444,7 +444,7 @@ export function setActiveChatRun(
     const message = submission.message;
     submission.message = {
       ...message,
-      __openclaw: { ...message.__openclaw, steerTargetRunId: runId },
+      __openclaw: { ...message["__openclaw"], steerTargetRunId: runId },
     };
     entries ??= current.entries.slice();
     entries[index] = { ...entry, message: submission.message };
