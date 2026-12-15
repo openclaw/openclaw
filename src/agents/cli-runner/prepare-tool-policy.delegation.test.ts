@@ -305,6 +305,7 @@ it.each<[string, Overrides, string[], string?]>([
 );
 
 it.each([
+  ["claude-cli", ["WebSearch"]],
   ["claude-cli", ["WebSearch", "Read"]],
   ["fixture-cli", ["WebSearch"]],
 ] as const)(

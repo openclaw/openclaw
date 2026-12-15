@@ -171,9 +171,7 @@ export async function resolveCliRuntimeToolPolicy(input: {
         params,
         runtimeToolsAllowPolicy: undefined,
         managedNativeTools,
-        nativeExecutionTools: params.cliToolAvailability?.native.filter(
-          (name) => !input.bundleMcp || !isClaudeServerSideTool(input.backendId, name),
-        ),
+        nativeExecutionTools: params.cliToolAvailability?.native,
       };
     }
     managedNativeTools =
@@ -213,9 +211,9 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params,
     runtimeToolsAllowPolicy,
     managedNativeTools,
-    nativeExecutionTools: params.cliToolAvailability?.native.filter(
-      (name) => !input.bundleMcp || !isClaudeServerSideTool(input.backendId, name),
-    ),
+    nativeExecutionTools: canKeepSandboxServerTools
+      ? params.cliToolAvailability?.native.filter((name) => !managedNativeTools.includes(name))
+      : params.cliToolAvailability?.native,
   };
 }
 
