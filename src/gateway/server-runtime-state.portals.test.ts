@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
@@ -39,6 +40,37 @@ async function status(port: number, host: string, path: string) {
 }
 
 describe("Gateway portal ingress startup", () => {
+  it("allocates unconfigured portals only on first open and never after shutdown", async () => {
+    const create = vi.spyOn(portals, "createGatewayPortalService");
+    try {
+      const runtime = await createGatewayRuntimeStateForTest();
+      runtimes.push(runtime);
+      await runtime.startListening();
+      runtime.startPermanentPortals(vi.fn());
+      const service = runtime.portalService;
+      expect(service.list()).toEqual([]);
+      expect(service.listClosedPermanent()).toEqual([]);
+      expect(service.listWorkerPortals("worker", 1)).toEqual([]);
+      const assertCurrent = vi.fn();
+      await service.close("unknown", assertCurrent);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      const opened = await service.open({ targetPort: 3000 });
+      expect(service.list()).toMatchObject([{ id: opened.id }]);
+      expect(create).toHaveBeenCalledOnce();
+      await service.closeAll();
+      expect(service.list()).toEqual([]);
+      const onClose = vi.fn();
+      await expect(service.open({ targetPort: 3000, onClose })).rejects.toThrow(
+        "portals unavailable",
+      );
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it.each([false, true])(
     "isolates portal ingress and leaves it unclaimed for canaries (canary: %s)",
     async (updateCanary) => {
