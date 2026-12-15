@@ -314,6 +314,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       } catch (error) {
         failed = true;
         if (current() && isRetryableGatewayReadError(error, "sessions.describe")) {
+          if (attempt > 0 && lookup.row === undefined) {
+            lookup.row = null;
+            lineageRevision += 1;
+            entry.publish();
+          }
           void sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt++), signal).then(
             enqueue,
             () => undefined,

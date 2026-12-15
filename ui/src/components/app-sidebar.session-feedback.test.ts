@@ -1006,53 +1006,66 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledOnce();
   });
 
-  it("keeps independent roots visible and nests a new chat after a retry across pages", async () => {
-    const { parent, child, describeWorker, sidebar, list, first } = await mountWorkerPage();
-    setSessionsGrouping(sidebar.sessionOrganizer, "category");
-    const grouped = { ...child, key: "agent:main:dashboard:grouped", category: "Design" };
-    const promoted = {
-      ...child,
-      key: "agent:main:dashboard:promoted",
-      sidebarRoot: true,
-      spawnedBy: "agent:main:subagent:former",
-    };
-    const pending = createDeferred();
-    describeWorker.mockReturnValueOnce(pending.promise);
-    const rows = [...first.sessions, grouped, promoted, child];
-    list
-      .mockResolvedValueOnce({ ...sessionsResult(rows), hasMore: true, nextOffset: rows.length })
-      .mockResolvedValue({
-        ...sessionsResult([{ key: "agent:main:later", kind: "direct" }]),
-        hasMore: false,
-        nextOffset: null,
-      });
-    vi.useFakeTimers();
-    await sidebar.loadMoreSidebarSessions();
-    const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
-    expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(rows.length);
-    expect(visible()).toEqual(expect.arrayContaining([grouped.key, promoted.key]));
-    expect(visible()).not.toContain(child.key);
-    pending.reject(
-      new GatewayRequestError({
+  it.each([false, true])(
+    "keeps independent roots visible and nests a new chat after a retry across pages (repeated=%s)",
+    async (repeated) => {
+      const { parent, child, describeWorker, sidebar, list, first } = await mountWorkerPage();
+      setSessionsGrouping(sidebar.sessionOrganizer, "category");
+      const grouped = { ...child, key: "agent:main:dashboard:grouped", category: "Design" };
+      const promoted = {
+        ...child,
+        key: "agent:main:dashboard:promoted",
+        sidebarRoot: true,
+        spawnedBy: "agent:main:subagent:former",
+      };
+      const pending = createDeferred();
+      describeWorker.mockReturnValueOnce(pending.promise);
+      const rows = [...first.sessions, grouped, promoted, child];
+      list
+        .mockResolvedValueOnce({ ...sessionsResult(rows), hasMore: true, nextOffset: rows.length })
+        .mockResolvedValue({
+          ...sessionsResult([{ key: "agent:main:later", kind: "direct" }]),
+          hasMore: false,
+          nextOffset: null,
+        });
+      vi.useFakeTimers();
+      await sidebar.loadMoreSidebarSessions();
+      const visible = () => sidebar.visibleSessionRowsInOrder().map((row) => row.key);
+      expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(rows.length);
+      expect(visible()).toEqual(expect.arrayContaining([grouped.key, promoted.key]));
+      expect(visible()).not.toContain(child.key);
+      const busy = new GatewayRequestError({
         code: "UNAVAILABLE",
         message: "Busy",
         retryable: true,
         retryAfterMs: 7000,
-      }),
-    );
-    await vi.advanceTimersByTimeAsync(1000);
-    await sidebar.sessionData.loadMoreSidebarSessions();
-    await vi.advanceTimersByTimeAsync(5999);
-    expect(describeWorker).toHaveBeenCalledOnce();
-    expect(describeWorker).toHaveBeenCalledWith(child.spawnedBy);
-    expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
-    expect(visible()).toContain(grouped.key);
-    expect(visible()).not.toContain(child.key);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key)).toContain(
-      child.key,
-    );
-    expect(visible()).not.toContain(child.key);
-    expect(list).toHaveBeenCalledTimes(2);
-  });
+      });
+      if (repeated) {
+        describeWorker.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+      }
+      pending.reject(busy);
+      await vi.advanceTimersByTimeAsync(1000);
+      await sidebar.sessionData.loadMoreSidebarSessions();
+      await vi.advanceTimersByTimeAsync(5999);
+      expect(describeWorker).toHaveBeenCalledOnce();
+      expect(describeWorker).toHaveBeenCalledWith(child.spawnedBy);
+      expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
+      expect(visible()).toContain(grouped.key);
+      expect(visible()).not.toContain(child.key);
+      await vi.advanceTimersByTimeAsync(1);
+      if (repeated) {
+        for (const count of [2, 3]) {
+          expect(describeWorker).toHaveBeenCalledTimes(count);
+          expect.soft(visible()).toContain(child.key);
+          await vi.advanceTimersByTimeAsync(7000);
+        }
+        expect(describeWorker).toHaveBeenCalledTimes(4);
+      }
+      expect(sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key)).toContain(
+        child.key,
+      );
+      expect(visible()).not.toContain(child.key);
+      expect(list).toHaveBeenCalledTimes(2);
+    },
+  );
 });
