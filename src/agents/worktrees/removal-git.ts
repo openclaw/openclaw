@@ -26,6 +26,11 @@ import {
 } from "./git.js";
 import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
+import {
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+  type RetiredCheckoutBacklog,
+} from "./retired-worktree-cleanup-contract.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -39,6 +44,47 @@ export function isRetiredCheckoutDeletionPending(directory: string): boolean {
   return deletingCheckouts.has(path.resolve(directory));
 }
 
+function runRetiredCheckoutWorker(
+  directory: string,
+  mode: "resume" | "backlog" | undefined,
+  signal?: AbortSignal,
+) {
+  const argv = [
+    process.execPath,
+    ...resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+    ),
+    directory,
+    ...(mode ? [mode] : []),
+  ];
+  return runOutsideCommandProcessScope(() =>
+    withChildProcessOperation("worktree.cleanup", () =>
+      runCommandWithTimeout(process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv], {
+        timeoutMs: mode === "backlog" ? 5_000 : 30 * 60_000,
+        killProcessTree: true,
+        signal,
+      }),
+    ),
+  );
+}
+
+export async function readRetiredCheckoutBacklog(
+  root: string,
+  signal?: AbortSignal,
+): Promise<RetiredCheckoutBacklog | undefined> {
+  try {
+    await fs.access(root);
+    const result = await runRetiredCheckoutWorker(root, "backlog", signal);
+    if (result.termination === "exit" && result.code === 0) {
+      const backlog: RetiredCheckoutBacklog = JSON.parse(result.stdout);
+      return backlog;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function deleteRetiredCheckout(
   directory: string,
   onMarkerRemoved?: () => void,
@@ -48,33 +94,25 @@ export async function deleteRetiredCheckout(
   try {
     await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
     onMarkerRemoved?.();
-    const argv = [
-      process.execPath,
-      ...resolveRuntimeWorkerArgv(
-        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-      ),
-      retired,
-    ];
     let complete = false;
-    let firstPass = true;
+    let resumeAfterPressure = false;
     while (!complete) {
       const pass = checkoutDeletion.then(async () => {
-        const args = firstPass ? argv : [...argv, "resume"];
-        firstPass = false;
-        const deleted = await runOutsideCommandProcessScope(() =>
-          withChildProcessOperation("worktree.cleanup", () =>
-            runCommandWithTimeout(
-              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
-              { timeoutMs: 30 * 60_000, killProcessTree: true },
-            ),
-          ),
+        const deleted = await runRetiredCheckoutWorker(
+          retired,
+          resumeAfterPressure ? "resume" : undefined,
         );
-        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+        const pressured = deleted.code === RETIRED_CHECKOUT_PRESSURE;
+        if (
+          deleted.termination !== "exit" ||
+          (deleted.code !== 0 && !pressured && deleted.code !== RETIRED_CHECKOUT_YIELD)
+        ) {
           throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
         }
-        if (deleted.code === 75) {
+        if (pressured) {
           await pause(30_000);
         }
+        resumeAfterPressure = pressured;
         return deleted.code === 0;
       });
       checkoutDeletion = pass.then(

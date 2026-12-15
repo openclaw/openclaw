@@ -11,6 +11,10 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../infra/runtime-worker-url.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import {
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+} from "./retired-worktree-cleanup-contract.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -84,7 +88,7 @@ it.each([
       vi.resetModules();
       process.exitCode = undefined;
       await import("./retired-worktree-cleanup.worker.js");
-      if (process.exitCode !== 75) {
+      if (process.exitCode !== RETIRED_CHECKOUT_PRESSURE) {
         break;
       }
       process.argv[3] = "resume";
@@ -116,7 +120,7 @@ it("yields the pass on pressure before issuing another unlink burst", async () =
   process.argv = [argv[0]!, argv[1]!, retired];
   try {
     await import("./retired-worktree-cleanup.worker.js");
-    expect(process.exitCode).toBe(75);
+    expect(process.exitCode).toBe(RETIRED_CHECKOUT_PRESSURE);
     expect(fsSync.readdirSync(retired)).toHaveLength(132);
   } finally {
     process.argv = argv;
@@ -309,7 +313,7 @@ it("yields a large tree in bounded passes and resumes from the remaining files",
       process.exitCode = undefined;
       await import("./retired-worktree-cleanup.worker.js");
       remaining.push(fsSync.existsSync(retired) ? fsSync.readdirSync(retired).length : 0);
-      expect(process.exitCode).toBe(pass < 2 ? 75 : undefined);
+      expect(process.exitCode).toBe(pass < 2 ? RETIRED_CHECKOUT_YIELD : undefined);
       now += 30_000;
     }
   } finally {
@@ -317,4 +321,147 @@ it("yields a large tree in bounded passes and resumes from the remaining files",
     process.exitCode = exitCode;
   }
   expect(remaining).toEqual([35, 5, 0]);
+});
+
+it("requeues healthy time slices immediately and drains every submitted checkout", async () => {
+  vi.resetModules();
+  const root = directories.make("retired-worktree-queued-");
+  const retired = ["first", "second", "third"].map((name) => path.join(root, name));
+  for (const directory of retired) {
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(directory, "retired-file"), "retired");
+  }
+  const runner = await import("../../process/exec-runner.js");
+  const run = runner.runCommandWithTimeout;
+  const started = new Set<string>();
+  const cooldown = vi.spyOn(timers, "setTimeout").mockResolvedValue(undefined);
+  syncBuiltinESMExports();
+  vi.spyOn(runner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+    const directory = argv.at(argv.at(-1) === "resume" ? -2 : -1)!;
+    if (retired.includes(directory) && !started.has(directory)) {
+      started.add(directory);
+      return {
+        code: RETIRED_CHECKOUT_YIELD,
+        termination: "exit",
+        signal: null,
+        killed: false,
+        stdout: "",
+        stderr: "",
+      };
+    }
+    return await run(argv, options);
+  });
+  const { deleteRetiredCheckout } = await import("./removal-git.js");
+  await Promise.all(retired.map((directory) => deleteRetiredCheckout(directory)));
+  expect(await fs.readdir(root)).toEqual([]);
+  expect(started.size).toBe(retired.length);
+  expect(cooldown.mock.calls.some(([delay]) => delay === 30_000)).toBe(false);
+});
+
+it("reports the on-disk backlog for both retirement names without following symlinks", async () => {
+  const root = directories.make("retired-worktree-backlog-");
+  const repository = path.join(root, "repository");
+  const old = path.join(repository, ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab");
+  const current = path.join(
+    repository,
+    ".openclaw-removing-checkout-id.01234567-89ab-4def-8abc-0123456789ab",
+  );
+  const recovery = path.join(repository, ".openclaw-retiring-01234567-89ab-4def-8abc-0123456789ab");
+  for (const directory of [old, current, recovery]) {
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, "data"), "1234");
+  }
+  await fs.symlink(recovery, path.join(current, "symlink"), "junction");
+  const { readRetiredCheckoutBacklog } = await import("./removal-git.js");
+  await expect(readRetiredCheckoutBacklog(root)).resolves.toEqual({
+    directories: 2,
+    directoriesComplete: true,
+    bytes: 8,
+    bytesComplete: true,
+  });
+  expect(await fs.readdir(repository)).toHaveLength(3);
+});
+
+it("keeps observed backlog totals when a repository directory is unreadable", async () => {
+  const root = directories.make("retired-worktree-partial-backlog-");
+  const unreadable = path.join(root, "unreadable");
+  const retired = path.join(
+    root,
+    "readable",
+    ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+  );
+  await fs.mkdir(unreadable);
+  await fs.mkdir(retired, { recursive: true });
+  await fs.writeFile(path.join(retired, "data"), "1234");
+  const opendir = fsSync.opendirSync;
+  vi.spyOn(fsSync, "opendirSync").mockImplementation((directory, options) => {
+    if (directory === unreadable) {
+      throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+    }
+    return opendir(directory, options);
+  });
+  const { scanRetiredCheckoutBacklog } = await import("./retired-worktree-backlog.js");
+  expect(scanRetiredCheckoutBacklog(root)).toEqual({
+    directories: 1,
+    directoriesComplete: false,
+    bytes: 4,
+    bytesComplete: false,
+  });
+});
+
+it("reports the count accumulated before the directory census reaches its budget", async () => {
+  const root = directories.make("retired-worktree-bounded-backlog-");
+  const repository = path.join(root, "repository");
+  const retired = path.join(repository, ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab");
+  await fs.mkdir(retired, { recursive: true });
+  await fs.writeFile(path.join(retired, "data"), "1234");
+  const now = vi.spyOn(performance, "now").mockReturnValue(0);
+  const opendir = fsSync.opendirSync;
+  vi.spyOn(fsSync, "opendirSync").mockImplementation((directory, options) => {
+    const handle = opendir(directory, options);
+    if (directory === repository) {
+      const read = handle.readSync.bind(handle);
+      vi.spyOn(handle, "readSync").mockImplementationOnce(() => {
+        const entry = read();
+        now.mockReturnValue(500);
+        return entry;
+      });
+    }
+    return handle;
+  });
+  const { scanRetiredCheckoutBacklog } = await import("./retired-worktree-backlog.js");
+  expect(scanRetiredCheckoutBacklog(root)).toEqual({
+    directories: 1,
+    directoriesComplete: false,
+    bytes: 4,
+    bytesComplete: false,
+  });
+});
+
+it("counts a retired checkout's readable files after a file scan error", async () => {
+  const root = directories.make("retired-worktree-partial-bytes-");
+  const retired = path.join(
+    root,
+    "repository",
+    ".openclaw-removing-01234567-89ab-4def-8abc-0123456789ab",
+  );
+  await fs.mkdir(retired, { recursive: true });
+  await fs.writeFile(path.join(retired, "first"), "1234");
+  await fs.writeFile(path.join(retired, "second"), "5678");
+  const lstat = fsSync.lstatSync;
+  let denied = false;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((target, options) => {
+    if (!denied && typeof target === "string" && path.dirname(target) === retired) {
+      denied = true;
+      throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+    }
+    return lstat(target, options);
+  });
+  const { scanRetiredCheckoutBacklog } = await import("./retired-worktree-backlog.js");
+  expect(scanRetiredCheckoutBacklog(root)).toEqual({
+    directories: 1,
+    directoriesComplete: true,
+    bytes: 4,
+    bytesComplete: false,
+  });
 });

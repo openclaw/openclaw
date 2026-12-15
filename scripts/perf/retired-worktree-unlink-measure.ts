@@ -8,6 +8,10 @@ import timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
+import {
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+} from "../../src/agents/worktrees/retired-worktree-cleanup-contract.js";
 
 const { values } = parseArgs({
   options: {
@@ -159,7 +163,8 @@ try {
     const before = sizes.size;
     process.exitCode = undefined;
     await import(`${worker}?pass=${passes.length}`);
-    const yielded = process.exitCode === 75;
+    const pressured = process.exitCode === RETIRED_CHECKOUT_PRESSURE;
+    const yielded = pressured || process.exitCode === RETIRED_CHECKOUT_YIELD;
     passes.push({
       elapsedMs: performance.now() - passStart,
       removed: before - sizes.size,
@@ -168,8 +173,11 @@ try {
     if (!yielded) {
       break;
     }
-    process.argv[3] = "resume";
-    await timers.setTimeout(30_000);
+    process.argv.length = 3;
+    if (pressured) {
+      process.argv.push("resume");
+      await timers.setTimeout(30_000);
+    }
   } while (sizes.size);
 } finally {
   clearInterval(sampler);
