@@ -617,7 +617,7 @@ async function inspectUpdateStatus(
                     (error) => error.section === "service command" && error.message === message,
                   )
                 ) {
-                  printWarning(`refused restart recovery unavailable: ${message}`);
+                  printWarning(`OpenClaw couldn’t check how to restart the Gateway: ${message}`);
                 }
               },
             )

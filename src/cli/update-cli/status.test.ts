@@ -396,7 +396,7 @@ it.each(["late failure", "already reported", "not applicable"] as const)(
         : [
             (outcome === "already reported"
               ? "service command unavailable: "
-              : "refused restart recovery unavailable: ") + message,
+              : "OpenClaw couldn’t check how to restart the Gateway: ") + message,
           ],
     );
   },
