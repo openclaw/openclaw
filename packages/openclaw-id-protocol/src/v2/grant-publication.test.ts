@@ -5,6 +5,13 @@ import {
   MAX_MEMBER_PEER_KEYS,
   MAX_NODES,
   MAX_OWNER_DEVICES,
+  MAX_OWNER_DEVICE_PEER_KEYS,
+  signDiscoveryProjection,
+  verifyDiscoveryProjection,
+  signDiscoveryRoute,
+  verifyDiscoveryRoute,
+  type DiscoveryProjection,
+  type IrohEndpointKey,
   bytesToBase64url,
   canonicalize,
   nativeMlDsa87,
@@ -187,5 +194,225 @@ describe("v2 grant publication", () => {
       "signature",
       "v",
     ]);
+  });
+});
+
+function endpoint(n: number): IrohEndpointKey {
+  return `iroh:${n.toString(16).padStart(64, "0")}`;
+}
+const listing: DiscoveryProjection = {
+  members: [
+    { accountId: "z", role: "operator" },
+    { accountId: " a ", role: "custom_role" },
+  ],
+  ownerPeerKeys: [endpoint(2), endpoint(1)],
+  memberPeerKeys: [],
+  nodePeerKeys: [endpoint(3)],
+};
+
+describe("v2 Discovery listing and relay evidence", () => {
+  it("retains opaque members with no peers and keeps refreshes on the same rows", async () => {
+    const { initial, sign } = await fixture();
+    const text = await signDiscoveryProjection(
+      initial,
+      vector.publication,
+      listing,
+      sign,
+      nativeMlDsa87,
+    );
+    const first = await verifyDiscoveryProjection(initial, vector.publication, text, nativeMlDsa87);
+    expect(first?.projection).toEqual({
+      ...listing,
+      members: listing.members.toReversed(),
+      ownerPeerKeys: listing.ownerPeerKeys.toReversed(),
+    });
+    if (!first) {
+      throw new Error("Expected verified projection");
+    }
+    const state = { ...initial, previous: first.checkpoint };
+    const refresh = await signGrantPublication(
+      state,
+      { ...first.checkpoint, issuedAtMs: first.checkpoint.issuedAtMs + 1 },
+      sign,
+    );
+    const refreshed = await signDiscoveryProjection(
+      state,
+      refresh,
+      first.projection,
+      sign,
+      nativeMlDsa87,
+    );
+    expect(
+      (await verifyDiscoveryProjection(state, refresh, refreshed, nativeMlDsa87))?.checkpoint
+        .projectionDigest,
+    ).toBe(first.checkpoint.projectionDigest);
+    await expect(
+      signDiscoveryProjection(
+        state,
+        refresh,
+        { ...listing, memberPeerKeys: [endpoint(4)] },
+        sign,
+        nativeMlDsa87,
+      ),
+    ).rejects.toThrow();
+    expect(await verifyDiscoveryProjection(state, refresh, text, nativeMlDsa87)).toBeNull();
+    expect(
+      await verifyDiscoveryProjection(state, vector.publication, text, nativeMlDsa87),
+    ).toBeNull();
+    const changed = { ...listing, memberPeerKeys: [endpoint(4)] };
+    const wrong = await signDiscoveryProjection(
+      initial,
+      vector.publication,
+      changed,
+      sign,
+      nativeMlDsa87,
+    );
+    expect(await verifyDiscoveryProjection(state, refresh, wrong, nativeMlDsa87)).toBeNull();
+    const different = await signGrantPublication(
+      state,
+      { ...first.checkpoint, issuedAtMs: first.checkpoint.issuedAtMs + 2 },
+      sign,
+    );
+    expect(await verifyDiscoveryProjection(state, different, refreshed, nativeMlDsa87)).toBeNull();
+  });
+
+  it("refuses mismatched signatures, duplicate keys, invalid roles and extra authority", async () => {
+    const { initial, sign } = await fixture();
+    const proof = await signDiscoveryProjection(
+      initial,
+      vector.publication,
+      listing,
+      sign,
+      nativeMlDsa87,
+    );
+    const other = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(2));
+    const wrong = await signDiscoveryProjection(
+      initial,
+      vector.publication,
+      listing,
+      other.sign,
+      nativeMlDsa87,
+    );
+    for (const text of [
+      wrong,
+      proof.replace("custom_role", "operator"),
+      proof.replace(endpoint(1), endpoint(9)),
+      proof.replace("{", '{"v":2,'),
+      proof + "\n",
+      proof.replace("discovery-projection", "discovery-route"),
+    ]) {
+      expect(
+        await verifyDiscoveryProjection(initial, vector.publication, text, nativeMlDsa87),
+      ).toBeNull();
+    }
+    for (const change of [
+      { members: [...listing.members, ...listing.members] },
+      { members: [{ accountId: initial.binding.accountId, role: "operator" }] },
+      { members: [{ accountId: "a", role: "INVALID" }] },
+      { members: [{ accountId: "a", role: "operator", peerKeys: [endpoint(1)] }] },
+      { members: [{ accountId: "a", role: "operator", grantId: "g" }] },
+      { members: [], memberPeerKeys: [endpoint(9)] },
+      { nodePeerKeys: [endpoint(1)] },
+      { ownerPeerKeys: [endpoint(5), endpoint(5)] },
+      { serverKey: endpoint(8) },
+      { recoveryKey: "forbidden" },
+      { scopeDigest: field(1) },
+    ]) {
+      await expect(
+        signDiscoveryProjection(
+          initial,
+          vector.publication,
+          { ...listing, ...change },
+          sign,
+          nativeMlDsa87,
+        ),
+      ).rejects.toThrow();
+    }
+  });
+
+  it("authenticates the server route separately and refuses replay and node substitution", async () => {
+    const { initial, sign } = await fixture();
+    const first = await signDiscoveryRoute(initial, endpoint(11), sign);
+    const route = await verifyDiscoveryRoute(initial, first, nativeMlDsa87);
+    if (!route) {
+      throw new Error("Expected verified server route");
+    }
+    expect(route.checkpoint.revision).toBe(0);
+    const other = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(2));
+    const wrong = await signDiscoveryRoute(initial, endpoint(11), other.sign);
+    expect(await verifyDiscoveryRoute(initial, wrong, nativeMlDsa87)).toBeNull();
+    const state = { ...initial, previous: route.checkpoint };
+    const next = await signDiscoveryRoute(state, endpoint(12), sign);
+    const conflict = await signDiscoveryRoute(state, endpoint(13), sign);
+    const updated = await verifyDiscoveryRoute(state, next, nativeMlDsa87);
+    if (!updated) {
+      throw new Error("Expected verified replacement route");
+    }
+    expect(updated).toMatchObject({ serverKey: endpoint(12), checkpoint: { revision: 1 } });
+    expect(
+      await verifyDiscoveryRoute(
+        { ...initial, previous: updated.checkpoint },
+        conflict,
+        nativeMlDsa87,
+      ),
+    ).toBeNull();
+    for (const text of [
+      first,
+      next.replace(endpoint(12), endpoint(3)),
+      next.replace('"revision":1', '"revision":2'),
+      vector.publication,
+    ]) {
+      expect(await verifyDiscoveryRoute(state, text, nativeMlDsa87)).toBeNull();
+    }
+    expect(
+      await verifyDiscoveryRoute({ ...state, bindingDigest: field(0) }, next, nativeMlDsa87),
+    ).toBeNull();
+  });
+
+  it("fits the Discovery snapshot budget with every ID code unit escaped and all peer sets full", async () => {
+    const { initial, sign } = await fixture();
+    let index = 0;
+    const peers = (count: number) => Array.from({ length: count }, () => endpoint(++index));
+    const projection = {
+      members: Array.from({ length: MAX_MEMBERS }, (_, i) => ({
+        accountId: String.fromCharCode(14 + (i >> 4), 14 + (i & 15)).padEnd(256, "\u0001"),
+        role: "a".repeat(64),
+      })),
+      ownerPeerKeys: peers(MAX_OWNER_DEVICES * MAX_OWNER_DEVICE_PEER_KEYS),
+      memberPeerKeys: peers(MAX_MEMBERS * MAX_MEMBER_PEER_KEYS),
+      nodePeerKeys: peers(MAX_NODES),
+    };
+    const text = await signDiscoveryProjection(
+      initial,
+      vector.publication,
+      projection,
+      sign,
+      nativeMlDsa87,
+    );
+    expect(
+      (await verifyDiscoveryProjection(initial, vector.publication, text, nativeMlDsa87))
+        ?.projection,
+    ).toEqual(projection);
+    const route = await signDiscoveryRoute(initial, endpoint(++index), sign);
+    const size = utf8(
+      JSON.stringify({
+        binding: vector.receipt,
+        publication: vector.publication,
+        projection: text,
+        route,
+      }),
+    ).length;
+    expect(utf8(text).length).toBe(640142);
+    expect(size).toBe(746476);
+    expect(size).toBeLessThan(1024 * 1024);
+    await expect(
+      signDiscoveryProjection(
+        initial,
+        vector.publication,
+        { ...projection, memberPeerKeys: [...projection.memberPeerKeys, endpoint(++index)] },
+        sign,
+        nativeMlDsa87,
+      ),
+    ).rejects.toThrow();
   });
 });

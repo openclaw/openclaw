@@ -346,9 +346,9 @@ Keep the complete `prepareGrantSnapshot` inventory and its `text` local. Only th
 commitment travels in this evidence. It contains no account list, scope details,
 device or recovery keys, node identifiers, kit secrets or authentication codes. It
 cannot rebuild Discovery's account listings, per-member visibility or relay admission
-rows. Do not authorize access from it or substitute it for those checks. What to
-disclose, to whom and for how long for those functions remains undecided. No new
-endpoint, retention rule or active v1 behavior is implied.
+rows. Do not authorize access from it or substitute it for those checks. Use the separate
+signed projection and server route below. No new endpoint, retention rule or active
+v1 behavior is implied.
 
 1. Supply `state = {binding, bindingDigest, previous}` from authenticated state, never
    from the incoming publication. For setup or a key upgrade, first reconstruct the
@@ -396,6 +396,61 @@ Prepare `request`, verify `receipt`, then verify `publication` with the plan's b
 and digest and null previous checkpoint. Compare to `checkpoint`. Independent sorted
 JSON, Node SHA-256 and ML-DSA-87 signatures generated the vector. Use the runtime's
 real verifier; a missing algorithm is not permission to skip verification.
+
+## Discovery listing and relay evidence (local proposal)
+
+Preserve the current listing and relay rows, not a public copy of the grants. The Gateway
+projects one consistent, independently approved membership read into exactly four lists:
+
+- `members`: `{accountId, role}` for every listed member, including members with no
+  endpoints. Keep the existing opaque ID (1–256 UTF-16 code units, no normalization)
+  and member role name. The owner remains the separately established account.
+- `ownerPeerKeys`, `memberPeerKeys`, `nodePeerKeys`: three disjoint sets of current
+  `iroh:` endpoint keys. Do not attach a member's keys to their account. Verify per-device
+  and per-member limits before flattening. The mirror checks at most 256 members, 200
+  owner keys, ten keys times the number of members in aggregate, and 256 node keys.
+
+Sort members by exact account ID and each key set by endpoint text, ascending UTF-16
+code units. Reject duplicates and extra fields. Do not include signing or recovery keys,
+grant or node IDs, scopes, invites or the server endpoint. The projection authenticates
+what the Gateway reported, not its completeness or the full local grants. It confers no
+operator, node-certificate, device approval or mailbox rights. Keep existing request
+authentication, account visibility, relay rules, retention and expiry unchanged.
+
+Use `state = {binding, bindingDigest, previous}` with the independently verified current
+binding and latest `DiscoveryCheckpoint` (null only at initial setup). Call
+`signDiscoveryProjection(state, publication, projection, sign, verifier)` on the Gateway
+and `verifyDiscoveryProjection(state, publication, text, verifier)` at Discovery. Both
+verify the exact compact grant publication above. Reject null. The result contains the
+canonical `projection` and its `checkpoint`, the grant checkpoint plus `projectionDigest`.
+For the same membership revision, including refresh and joint key rotation, the projection
+must be unchanged. Publish changed rows only with a higher membership revision. The
+Gateway must independently check that the rows and grant commitment agree before signing.
+
+The projection digest is SHA-256 of UTF-8 `openclaw/discovery-rows/v2`, a zero byte and
+UTF-8 JCS of the four lists. The signed body contains `v: 2`, `profile: "ML-DSA-87"`,
+`kind: "discovery-projection"`, `bindingDigest`, `publicationDigest`, `predecessorDigest`
+(the previous projection digest or null) and `projection`. For both projection and route,
+sign UTF-8 `openclaw/<kind>/v2`, a zero byte and UTF-8 JCS of the body with the current
+Gateway key. Add the 4627-byte `signature` as unpadded base64url and transmit exact JCS.
+
+The server route has its own `previous` checkpoint. Call `signDiscoveryRoute(state,
+serverKey, sign)` and `verifyDiscoveryRoute(state, text, verifier)` with that route state,
+not a membership checkpoint. The signed body contains `v: 2`, `profile: "ML-DSA-87"`,
+`kind: "discovery-route"`, `bindingDigest`, `serverKey`, `revision` and `predecessorDigest`.
+Start at revision zero and null predecessor on the initial binding; advance by one against
+the current route digest, including when signing under the immediate successor binding.
+The verifier returns null or `{serverKey, checkpoint}`. The route checkpoint holds the
+binding digest, revision and `routeDigest` (SHA-256 of the signing bytes). Never infer a
+server route from peer keys. A route update does not change membership or its checkpoint.
+
+At commit compare the exact stored predecessors, enforce existing server-key uniqueness
+and atomically replace the corresponding current rows. Use only verified route evidence
+for `server`, and the three peer sets for their respective relay sources. Never carry
+stale rows across a binding change. Require fresh channel proof separately before use.
+The escaped-ID cap test wraps the signed projection, initial binding receipt, publication
+and signed route in 746,476 bytes, below the 1 MiB snapshot/descriptor budget. Enforce
+byte limits before parsing; do not raise the general 80 KiB limit.
 
 ## Client recovery kit codec (local proposal)
 

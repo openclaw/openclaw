@@ -33,12 +33,7 @@ function validate({ membershipRevision, grantDigest, issuedAtMs }: GrantPublicat
   }
 }
 
-async function statement(state: GrantPublicationState, publication: GrantPublication) {
-  const binding = { ...state.binding };
-  const bindingDigest = digest(state.bindingDigest);
-  const previous = state.previous === null ? null : { ...state.previous };
-  const { membershipRevision, grantDigest, issuedAtMs } = publication;
-  validate({ membershipRevision, grantDigest, issuedAtMs });
+export async function checkPinnedBinding(binding: ClawBinding, bindingDigest: string) {
   validateSigningKey(binding.gatewayKey);
   if (
     binding.v !== 2 ||
@@ -48,6 +43,15 @@ async function statement(state: GrantPublicationState, publication: GrantPublica
   ) {
     throw new Error("Expected a pinned v2 binding");
   }
+}
+
+async function statement(state: GrantPublicationState, publication: GrantPublication) {
+  const binding = { ...state.binding };
+  const bindingDigest = digest(state.bindingDigest);
+  const previous = state.previous === null ? null : { ...state.previous };
+  const { membershipRevision, grantDigest, issuedAtMs } = publication;
+  validate({ membershipRevision, grantDigest, issuedAtMs });
+  await checkPinnedBinding(binding, bindingDigest);
   if (previous === null) {
     if (
       binding.revision !== 0 ||
