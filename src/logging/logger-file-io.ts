@@ -3,10 +3,11 @@ import path from "node:path";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
+import { LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 
 const MAX_ROTATED_LOG_FILES = 5;
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000;
+const ROTATED_LOG_SLOT_RE = /\.([1-9]\d*)\.log$/u;
 
 function rotatedLogPath(file: string, index: number): string {
   const ext = path.extname(file);
@@ -65,7 +66,12 @@ function pruneOldRollingLogs(dir: string): void {
       if (!entry.isFile()) {
         continue;
       }
-      if (!entry.name.startsWith(`${LOG_PREFIX}-`) || !entry.name.endsWith(LOG_SUFFIX)) {
+      const slot = ROTATED_LOG_SLOT_RE.exec(entry.name);
+      const base =
+        slot && Number(slot[1]) <= MAX_ROTATED_LOG_FILES
+          ? entry.name.slice(0, slot.index) + LOG_SUFFIX
+          : entry.name;
+      if (!ROLLING_LOG_FILE_RE.test(base)) {
         continue;
       }
       const fullPath = path.join(dir, entry.name);
