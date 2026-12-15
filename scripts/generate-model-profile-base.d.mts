@@ -1,7 +1,10 @@
-type ProfileSource = readonly [
+export type ProfileSource = readonly [
   exportStem: string,
   source: string,
-  manifestDefault?: { provider: string; model: string },
+  defaults?:
+    | { provider: string; model: string }
+    | { provider: string; task: "speech-synthesis" }
+    | { provider: string; task: "transcription"; classId: string },
 ];
 
 export function generateModelProfileModules(
