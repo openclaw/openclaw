@@ -291,8 +291,7 @@ describe("worker turn launcher reclaimed placement", () => {
         expect(placements.get(SESSION_ID)?.turnClaim?.runId).toBe(
           phase === "worker preparation" ? runId : undefined,
         );
-        const admitted = [{ waitMs: 0, queuedAhead: 0, waiting: false }];
-        expect(onLaneWait.mock.calls).toEqual(phase === "worker preparation" ? [admitted] : []);
+        expect(onLaneWait.mock.calls).toEqual([]);
         clock.mockReturnValue(registeredAt + 30 * 60 * 1000 + 1);
         const replacementGeneration = rotateAgentEventLifecycleGeneration();
         expect(sweepStaleRunContexts()).toBe(1);
@@ -324,11 +323,7 @@ describe("worker turn launcher reclaimed placement", () => {
           sessionKey: "agent:main:replacement",
         });
         expect(getAgentRunContext(runId)).toBe(replacementContext);
-        if (phase === "placement admission") {
-          expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
-        } else {
-          expect(onLaneWait.mock.calls).toEqual([admitted]);
-        }
+        expect(onLaneWait).not.toHaveBeenCalledWith(expect.objectContaining({ waiting: false }));
         expectPlacement(null);
         expectUncalled(
           environments.ensureRetainedRunning,
