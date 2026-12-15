@@ -284,9 +284,21 @@ function shouldCreateBundleRuntimeForAttempt(
 export function shouldCreateBundleMcpRuntimeForAttempt(
   params: BundleRuntimeParams & { resolveConfiguredMcpNamespaces?: () => string[] },
 ): boolean {
+  let namespaces: string[] | undefined;
   return shouldCreateBundleRuntimeForAttempt(
     params,
-    (name) => name.includes(TOOL_NAME_SEPARATOR),
+    (name) => {
+      if (!name.includes(TOOL_NAME_SEPARATOR)) {
+        return false;
+      }
+      if (!params.resolveConfiguredMcpNamespaces) {
+        return true;
+      }
+      namespaces ??= params.resolveConfiguredMcpNamespaces();
+      return namespaces.some(
+        (prefix) => name.length > prefix.length && name.startsWith(prefix.toLowerCase()),
+      );
+    },
     (names) => {
       if (names.some((name) => isBundleMcpAllowlistName(name) || name === "group:plugins")) {
         return true;

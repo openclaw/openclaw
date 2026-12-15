@@ -1,11 +1,13 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import type { ToolGrant } from "../../shared/tool-grant.js";
+import { isExactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { materializeRequesterScopedMcpToolsForHarnessRunCore } from "../agent-bundle-mcp-harness.js";
 import { setBundleMcpToolServerInstructions } from "../agent-bundle-mcp-instructions.js";
 import { getAdvertisedScopedMcpCatalog } from "../agent-bundle-mcp-manager-api.js";
-import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -59,11 +61,11 @@ export async function prepareCliLoopbackBundleMcp(params: {
     toolOverrides: run.toolOverrides,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
-  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+  const resolved = loadSessionMcpConfig({
     ...mcpConfig,
     logDiagnostics: false,
   });
-  if (Object.keys(loaded.mcpServers).length === 0) {
+  if (Object.keys(resolved.loaded.mcpServers).length === 0) {
     return undefined;
   }
   const toolsAllow = params.runtimeToolsAllow ?? run.cliToolAvailability?.openClaw;
@@ -72,12 +74,10 @@ export async function prepareCliLoopbackBundleMcp(params: {
     disableTools: run.disableTools,
     toolsAllow,
     resolveConfiguredMcpNamespaces: () =>
-      Object.keys(params.config.mcp?.servers ?? {}).flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      }),
+      listSessionMcpNamespaces(
+        resolved,
+        isExactToolGrant(toolsAllow) ? undefined : Object.keys(params.config.mcp?.servers ?? {}),
+      ),
   });
   if (!enabled) {
     return undefined;

@@ -104,9 +104,9 @@ export function createAgentHarnessToolSurfaceRuntime(
 }
 
 export function createAgentHarnessToolSurfaceRuntimeAsync<
-  Grant extends ToolSurfaceParams["runtimeToolAllowlist"],
+  Grant extends ToolSurfaceParams["runtimeToolAllowlist"] = undefined,
 >(
-  params: ToolSurfaceParams & { runtimeToolAllowlist: Grant },
+  params: ToolSurfaceParams & { runtimeToolAllowlist?: Grant },
 ): Promise<
   Grant extends readonly string[] | undefined ? AgentHarnessToolSurfaceRuntime : ToolSurfaceRuntime
 >;

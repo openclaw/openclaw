@@ -286,7 +286,8 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
         resolveConfiguredMcpNamespaces: () => ["strict__"],
       });
     expect(check(["group:plugins", "bundle-mcp", "strict__*"])).toBe(false);
-    expect(check(["strict__strict_probe"])).toBe(true);
+    expect(check(["plugin__lookup"])).toBe(false);
+    expect(check([" STRICT__strict_probe "])).toBe(true);
   });
 });
 

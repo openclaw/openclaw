@@ -74,6 +74,10 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   expectTypeOf<ReturnType<Builders>["runtimeToolAllowlist"]>().toEqualTypeOf<
     string[] | undefined
   >();
+  type CodingFactories = typeof createOpenClawCodingTools | typeof createOpenClawCodingToolsAsync;
+  expectTypeOf<Options<CodingFactories>["runtimeToolAllowlist"]>().toEqualTypeOf<
+    string[] | undefined
+  >();
   type Factories = typeof createSync | typeof createAsync;
   type LegacyNames = readonly string[] | undefined;
   expectTypeOf<Options<Factories>["runtimeToolAllowlist"]>().toEqualTypeOf<LegacyNames>();
@@ -210,8 +214,7 @@ it.each([false, true])(
             forceDirectMessageTool: false,
           })
         : undefined,
-      toolsAllow: prepared ? grant : undefined,
-      runtimeToolAllowlist: prepared ? undefined : grant,
+      ...(prepared ? { toolsAllow: grant } : { runtimeToolAllowlist: grant }),
       executeTool: execute,
     });
     onTestFinished(runtime.cleanup);
