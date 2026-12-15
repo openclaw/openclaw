@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   parseFiniteNumber,
@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
 type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
@@ -55,26 +56,43 @@ export function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.e
   });
 }
 
+function configuredDbPath(value: unknown, stateDir?: string): string {
+  return typeof value === "string" ? value : resolveDefaultDbPath(stateDir);
+}
+
+export function resolveMemoryDbPath(
+  dbPath: string,
+  pluginRoot: string | undefined,
+  resolvePath: (input: string) => string,
+): string {
+  if (dbPath.includes("://")) {
+    return dbPath;
+  }
+  const local = dbPath.trim();
+  return pluginRoot && local && !isAbsolute(local) && !local.startsWith("~")
+    ? resolve(pluginRoot, local)
+    : resolvePath(dbPath);
+}
+
 export function resolveConfiguredDbPath(
   {
     config,
     pluginRoot,
     stateDir,
   }: { config: OpenClawConfig; pluginRoot: string; stateDir: string },
-  home: () => string,
+  doctorHome?: () => string,
 ): string {
   const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
-  const configured = typeof pluginConfig?.dbPath === "string" ? pluginConfig.dbPath.trim() : "";
-  if (!configured) {
-    return resolveDefaultDbPath(stateDir);
+  const raw = pluginConfig?.dbPath;
+  if (doctorHome) {
+    const configured = typeof raw === "string" ? raw.trim() : "";
+    return configured
+      ? resolveMemoryDbPath(configured, pluginRoot, (input) =>
+          resolve(input.replace(/^~(?=$|[\\/])/, doctorHome)),
+        )
+      : resolveDefaultDbPath(stateDir);
   }
-  if (configured.includes("://")) {
-    return configured;
-  }
-  if (configured.startsWith("~")) {
-    return resolve(configured.replace(/^~(?=$|[\\/])/, home));
-  }
-  return resolve(pluginRoot, configured);
+  return resolveMemoryDbPath(configuredDbPath(raw, stateDir), pluginRoot, resolveUserPath);
 }
 
 export function resolveStorageOptions(
@@ -229,7 +247,7 @@ export const memoryConfigSchema = {
         dimensions,
       },
       dreaming,
-      dbPath: typeof cfg.dbPath === "string" ? cfg.dbPath : resolveDefaultDbPath(),
+      dbPath: configuredDbPath(cfg.dbPath),
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,
       captureMaxChars,

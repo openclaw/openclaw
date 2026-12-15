@@ -385,6 +385,22 @@ test("deletes only structurally complete legacy envelope rows", async () => {
   });
 });
 
+test("does not read the default table for an explicitly blank runtime path", async () => {
+  const stateDir = getTmpDir();
+  const dbPath = path.join(stateDir, "memory", "lancedb");
+  await fs.mkdir(dbPath, { recursive: true });
+  await createLegacyTable(dbPath);
+  await migrateAtPath(migrationParams(undefined, ""), dbPath);
+  const source = { stateDir, pluginRoot: stateDir, agentId: "main" };
+  await expect(readMemoryImportPage({ ...source, config: {} })).resolves.toMatchObject({
+    entries: [{ text: "legacy shared memory" }],
+  });
+  for (const blank of ["", "  "]) {
+    const { config } = migrationParams(undefined, blank);
+    await expect(readMemoryImportPage({ ...source, config })).resolves.toEqual({ entries: [] });
+  }
+});
+
 test("resolves a relative database path from the plugin root", async () => {
   const packageRoot = path.join(getTmpDir(), "standalone-package");
   const packagedDoctorUrl = pathToFileURL(

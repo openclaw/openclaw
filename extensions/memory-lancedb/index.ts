@@ -19,7 +19,12 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
-import { type MemoryConfig, memoryConfigSchema, vectorDimsForModel } from "./config.js";
+import {
+  type MemoryConfig,
+  memoryConfigSchema,
+  resolveMemoryDbPath,
+  vectorDimsForModel,
+} from "./config.js";
 import {
   buildMemoryRecallUnavailableResult,
   createEmbeddings,
@@ -132,8 +137,7 @@ export default definePluginEntry({
       });
       return;
     }
-    const dbPath = cfg.dbPath!;
-    const resolvedDbPath = dbPath.includes("://") ? dbPath : api.resolvePath(dbPath);
+    const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath!, api.rootDir, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
 

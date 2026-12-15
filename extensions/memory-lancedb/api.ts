@@ -3,7 +3,6 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveConfiguredDbPath, resolveStorageOptions } from "./config.js";
 import { isRecallableMemoryText } from "./memory-policy.js";
 import { readMemoryTable } from "./memory-stats.js";
@@ -22,7 +21,7 @@ export async function readMemoryImportPage(params: {
   try {
     const result = await readMemoryTable(
       {
-        dbPath: resolveConfiguredDbPath(params, () => resolveUserPath("~")),
+        dbPath: resolveConfiguredDbPath(params),
         storageOptions: resolveStorageOptions(params.config),
       },
       params.agentId,
