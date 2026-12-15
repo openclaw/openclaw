@@ -64,15 +64,16 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   }
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
-    const support = registered.harness.supports(
-      buildAgentHarnessSupportContext({
-        provider,
-        requestedRuntime: runtime,
-        config: params.cfg,
-        providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
-      }),
-    );
-    return support.supported ? runtime : undefined;
+    const context = buildAgentHarnessSupportContext({
+      provider,
+      requestedRuntime: runtime,
+      config: params.cfg,
+      providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
+    });
+    return context.modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime) ||
+      registered.harness.supports(context).supported
+      ? runtime
+      : undefined;
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
