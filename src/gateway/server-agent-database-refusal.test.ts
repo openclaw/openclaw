@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { onceMessage } from "../../test/helpers/gateway-websocket.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { createAcpMeta } from "../acp/runtime/session-meta-lifecycle.test-support.js";
 import { writeAcpSessionMetaForMigration } from "../acp/runtime/session-meta.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -51,7 +52,7 @@ async function closeDatabases() {
   await closeStateDatabaseForTest();
 }
 
-it("serves readiness while an unsealed agent is verified after legacy worktree migration", async () => {
+async function seedLegacyWorktree() {
   const env = { ...process.env };
   const stateDir = resolveStateDir(env);
   const cfg = loadGatewayTestConfig();
@@ -83,15 +84,28 @@ it("serves readiness while an unsealed agent is verified after legacy worktree m
       return verify(...args);
     });
   const agentChecks = () => checks.mock.calls.filter(([pathname]) => pathname === agentPath);
-  await withAgentDatabaseStartupAdmission(async () => {
-    expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "upgraded" });
-    expect(agentChecks()).toEqual([]);
-    expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "current" });
+  expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "upgraded" });
+  expect(agentChecks()).toEqual([]);
+  expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "current" });
+  return { env, cfg, agentChecks, backgroundCheck, resumeCheck };
+}
+
+describe("legacy worktree migration", () => {
+  let seed: Awaited<ReturnType<typeof seedLegacyWorktree>>;
+  aroundEach((run) => withAgentDatabaseStartupAdmission(() => run()));
+  beforeEach(async () => {
+    seed = await seedLegacyWorktree();
+  }, 30_000);
+
+  it("serves readiness while an unsealed agent is verified after legacy worktree migration", async ({
+    signal,
+  }) => {
+    const { env, cfg, agentChecks, backgroundCheck, resumeCheck } = seed;
     vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
     await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
     const started = await startConnectedServerWithClient();
     try {
-      await backgroundCheck.promise;
+      await withinTest(backgroundCheck.promise, signal);
       await waitForGatewayStartup(started.port);
       expect((await fetch(`http://127.0.0.1:${started.port}/readyz`)).status).toBe(200);
       expect(agentChecks().map((args) => args[6]?.priority)).toEqual(["background"]);
@@ -101,8 +115,8 @@ it("serves readiness while an unsealed agent is verified after legacy worktree m
       await started.server.close();
       started.envSnapshot.restore();
     }
-  });
-}, 30_000);
+  }, 30_000);
+});
 
 it.each([false, true])(
   "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
