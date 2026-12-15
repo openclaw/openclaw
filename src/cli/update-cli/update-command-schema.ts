@@ -9,6 +9,7 @@ import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/co
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
@@ -232,7 +233,12 @@ export async function previewUpdateCommand(params: {
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
     if (packageRelease && !currentRelease) {
-      const timing = target.downgradeRisk ? "before or at" : "at";
+      const knownUpgrade =
+        target.currentVersion &&
+        target.targetVersion &&
+        target.packageInstallSpec === `${DEFAULT_PACKAGE_NAME}@${target.targetVersion}` &&
+        (compareSemverStrings(target.currentVersion, target.targetVersion) ?? 0) < 0;
+      const timing = knownUpgrade ? "at" : "before or at";
       actions.push(
         `Run plugin maintenance ${timing} Gateway activation. Installed plugins may change.`,
       );

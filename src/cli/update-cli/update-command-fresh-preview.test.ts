@@ -13,7 +13,7 @@ import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
-import { resolveGlobalManager } from "./shared.js";
+import { resolveGlobalManager, resolveTargetVersion } from "./shared.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
@@ -123,6 +123,26 @@ describe("update command admission with fresh state", () => {
     expect(text).toMatch(/plugin maintenance at gateway activation/i);
     expect(text).toContain("--no-restart");
     expect(text).not.toMatch(/doctor checks|shell completion cache/i);
+    expectFreshStatePreserved(fixture);
+  });
+
+  it("allows for early plugin maintenance when a local archive has not been inspected", async () => {
+    vi.mocked(resolveTargetVersion).mockRestore();
+    const opts = { tag: "file:/tmp/candidate.tgz", dryRun: true, restart: false };
+    const timing = /plugin maintenance before or at gateway activation/i;
+
+    await updateCommand({ ...opts, json: true });
+    expectJson({
+      targetVersion: null,
+      downgradeRisk: false,
+      actions: expect.arrayContaining([expect.stringMatching(timing)]),
+    });
+
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await updateCommand(opts);
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toMatch(timing);
+    expect(text).toContain("--no-restart");
     expectFreshStatePreserved(fixture);
   });
 

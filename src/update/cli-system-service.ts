@@ -263,7 +263,6 @@ export async function updateSystemServicePackage(
     if (lifecycle.error) {
       return await refuse({ reason: "npm-lifecycle-policy-preflight", message: lifecycle.error });
     }
-    // A preview must not pack artifacts or require the registry to confirm an exact version.
     const { spec, registry } = resolvePackageTargetSelector(tag);
     const resolved = !registry
       ? null

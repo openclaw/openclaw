@@ -168,7 +168,6 @@ export async function gitTargetSupportsReleaseUpdates(
 
 export function resolvePackageTargetSelector(tag = "latest") {
   const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag });
-  // An override that changes the requested spec is packed as an artifact, even for npm tags.
   const registry = canResolveRegistryVersionForPackageTarget(spec) && spec === `openclaw@${tag}`;
   return { spec, registry };
 }
