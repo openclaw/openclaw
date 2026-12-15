@@ -132,10 +132,18 @@ describe("managed Responses transport service-tier pricing", () => {
       await streamFn(
         { ...model, id, cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } },
         { messages: [] },
-        { apiKey: "test-key", transport: "sse", serviceTier: "ultrafast" },
+        {
+          apiKey: "test-key",
+          transport: "sse",
+          onPayload: (payload: unknown) => ({
+            ...(payload as Record<string, unknown>),
+            service_tier: "ultrafast",
+          }),
+        },
       )
     ).result();
     expect(result.stopReason).toBe("stop");
+    expect(sseState.requests[0]?.service_tier).toBe("ultrafast");
     expect(result.usage.cost.input).toBe(6);
     expect(result.usage.cost.output).toBe(60);
     expect(result.usage.cost.cacheRead).toBeCloseTo(0.15, 10);
