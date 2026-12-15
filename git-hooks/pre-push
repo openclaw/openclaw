@@ -61,7 +61,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
 
   echo "[pre-push] sanitize gate: $local_ref ($range)"
-  if ! node "$root/scripts/gate/range-gate.mjs" "$gate_dir" "$root" "$range"; then
+  if ! python3 "$root/scripts/gate/range_gate.py" "$gate_dir" "$root" "$range"; then
     status=1
   fi
 done

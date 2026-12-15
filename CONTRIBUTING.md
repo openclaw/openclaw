@@ -225,7 +225,8 @@ enforcement: bypassing or disabling hooks also bypasses this check.
 `git-hooks/pre-push` runs the same sanitize gate that CI runs, but over the commit
 range a push adds, so a marker that was committed and later removed from the tree
 still blocks the push. Point the checkout at a gate copy (from the private gate
-repository) that holds `gate_pro.py` and `denylist.sha256`:
+repository) that holds `gate_pro.py` and `denylist.sha256`. The range scan
+itself runs through `scripts/gate/range_gate.py`:
 
 ```bash
 git config --local hooks.sanitizeGateDir /path/to/gate-checkout
