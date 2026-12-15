@@ -286,26 +286,27 @@ export async function navigateViaPlaywright(
     response: Awaited<ReturnType<typeof navigate>> | null;
     download?: BrowserDownloadResult;
   }> => {
-    const downloadCapture = createDownloadCaptureForPage(page, pageState, timeout, {
-      mode: "passive",
-      timeoutMessage: "Timeout waiting for navigation download",
-      beforeSave: async (download) => {
-        await assertBrowserNavigationResultAllowed({
-          url: download.url || url,
-          ...navigationPolicy,
-        });
-      },
-    });
-    void downloadCapture.promise.catch(() => {});
+    const capture: { current?: ReturnType<typeof createDownloadCaptureForPage> } = {};
     try {
-      // Setup before goto, such as optional browser-level interception, must not shorten the
-      // download window.
-      const response = await navigate(downloadCapture.restartDeadline);
-      downloadCapture.cancel();
+      const response = await navigate(() => {
+        capture.current = createDownloadCaptureForPage(page, pageState, timeout, {
+          mode: "passive",
+          timeoutMessage: "Timeout waiting for navigation download",
+          beforeSave: async (download) => {
+            await assertBrowserNavigationResultAllowed({
+              url: download.url || url,
+              ...navigationPolicy,
+            });
+          },
+        });
+        void capture.current.promise.catch(() => {});
+      });
+      capture.current?.cancel();
       return { response };
     } catch (err) {
-      if (!isDownloadStartingNavigationError(err, url) || !downloadCapture.armed) {
-        downloadCapture.cancel();
+      const downloadCapture = capture.current;
+      if (!isDownloadStartingNavigationError(err, url) || !downloadCapture?.armed) {
+        downloadCapture?.cancel();
         throw err;
       }
       try {

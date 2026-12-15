@@ -97,12 +97,6 @@ type Invocation = {
 
 const tabFences = new WeakMap<Page, ReturnType<typeof createTabFence>>();
 
-// Per-target interception cannot see every iframe document: a sandboxed srcdoc frame can
-// navigate before its own target is attached. One browser-level session catches such requests
-// and hands them to the owning tab fence, which decides and settles them exactly like requests
-// from its own targets. Requests the tab fence already continued pass straight through; main
-// frames and frames outside fenced tabs are never decided here. The session is released when
-// the last fenced tab retires, and the next fenced tab starts a fresh one.
 type BackstopTab = {
   owns: (frameId: string) => boolean;
   intercept: (event: PausedRequest) => void;
@@ -126,7 +120,6 @@ function reportBackstopIssue(error: unknown) {
     return;
   }
   backstopIssueLogged = true;
-  // Browsers reached through the extension relay expose no browser-level Fetch domain.
   if (String(error).includes("wasn't found")) {
     log.debug("Browser-level document interception is unavailable; tab interception applies.");
   } else {
@@ -136,12 +129,6 @@ function reportBackstopIssue(error: unknown) {
   }
 }
 
-// The backstop is optional and shared by every tab on the Browser, so its startup must never
-// make a tab action slower than tab interception alone: startup gets a short fixed deadline
-// (Fetch.enable normally answers in milliseconds), and a tab waits for it at most half of its
-// caller's timeout. On expiry the session is detached and the connection keeps tab interception
-// only, so later tabs do not wait again; a new connection tries again. Only an error while
-// creating the browser-level session is retried by the next fenced tab.
 const BACKSTOP_START_TIMEOUT_MS = 2_000;
 type BackstopAttempt = { expired: boolean; retry: boolean; session?: CDPSession };
 
@@ -244,8 +231,6 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
       invocation.fail(error);
     }
   };
-  // The browser-level session pauses a request again after this fence continues it; the marker
-  // lets that second pause pass without a second decision.
   const continueRequest = (target: NavigationTargetSession, event: PausedRequest) => {
     if (backstop && target !== backstopTarget) {
       backstop.handled.add(handledKey(event));
@@ -485,8 +470,6 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
     events: rootEvents,
     send: session.send.bind(session),
   };
-  // Settles browser-level requests through the same handling as this tab's own targets. It has
-  // no CDP domains of its own, so it never joins Network claims.
   const backstopTarget: NavigationTargetSession | undefined = backstop && {
     events: new EventEmitter(),
     parent: rootTarget,
@@ -679,8 +662,6 @@ function createTabFence(page: Page, session: CDPSession, backstop: Backstop | un
   page.on("close", closed);
   const backstopTab: BackstopTab = {
     owns: (frameId) => frameId !== mainFrameId && standing.hasFrame(frameId),
-    // Without Network events on this target, a network id would leave a document that never
-    // finishes and stall cleanup; settlement is tracked through the invocation instead.
     intercept: ({ requestId, frameId, resourceType, request }) => {
       backstopTarget?.events.emit("Fetch.requestPaused", {
         requestId,
@@ -755,8 +736,6 @@ export async function installNavigationAuthorityFence(
   const assertCurrent = policy.assertNavigationCurrent ?? (() => {});
   let tab = tabFences.get(page);
   if (!tab) {
-    // Attach to the page first: a page that closes during setup must not leave a browser-level
-    // session behind with no tab to release it.
     const session = await page.context().newCDPSession(page);
     const browser = page.context().browser();
     let backstop = browser ? backstops.get(browser) : undefined;
@@ -769,7 +748,6 @@ export async function installNavigationAuthorityFence(
     const started =
       starting &&
       (await raceWithTimeout(starting, waitMs, () => {
-        // A startup that finishes after this tab stopped waiting must not stay with no tab.
         void starting.then((late) => {
           if (late && late.tabs.size === 0 && !late.released) {
             late.release();
@@ -781,7 +759,6 @@ export async function installNavigationAuthorityFence(
     if (tab) {
       void session.detach().catch(() => {});
     } else {
-      // A tab that starts while the last other fenced tab retires keeps only tab interception.
       tab = createTabFence(page, session, started?.released ? undefined : started);
       tabFences.set(page, tab);
     }

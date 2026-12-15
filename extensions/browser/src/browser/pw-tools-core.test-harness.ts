@@ -48,7 +48,11 @@ const sessionMocks = vi.hoisted(() => ({
       url: string;
       timeoutMs: number;
       page: { goto: (url: string, init: { timeout: number }) => Promise<unknown> };
-    }) => (await opts.page.goto(opts.url, { timeout: opts.timeoutMs })) ?? null,
+      beforeGoto?: () => void;
+    }) => {
+      opts.beforeGoto?.();
+      return (await opts.page.goto(opts.url, { timeout: opts.timeoutMs })) ?? null;
+    },
   ),
   isDownloadStartingNavigationError: vi.fn((err: unknown, expectedUrl?: string) => {
     if (!(err instanceof Error)) {

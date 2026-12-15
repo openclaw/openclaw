@@ -549,7 +549,7 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     vi.useRealTimers();
     await expect(task).resolves.toBeNull();
   });
-  it("keeps the full navigation download window when browser-level interception never answers", async () => {
+  it("starts the navigation download window at goto after slow setup and a hung browser-level start", async () => {
     vi.useFakeTimers();
     const hung = Object.assign(new EventEmitter(), {
       send: async (method: string) =>
@@ -578,10 +578,20 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
       throw new Error("page.goto: Download is starting");
     });
     const task = pwAi
-      .navigateViaPlaywright({ cdpPolicy: {}, cdpUrl, url: publicUrl, timeoutMs: 1000 })
+      .navigateViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl,
+        url: publicUrl,
+        timeoutMs: 1000,
+        resolveOperationTarget: async () => {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 600);
+          });
+          return undefined;
+        },
+      })
       .catch((error: unknown) => error);
-    // The download starts 1.2 s after capture was armed and 0.7 s after goto.
-    await vi.advanceTimersByTimeAsync(1300);
+    await vi.advanceTimersByTimeAsync(1900);
     vi.useRealTimers();
     const outcome = String(await task);
     expect(saveAs, outcome).toHaveBeenCalledOnce();
