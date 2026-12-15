@@ -17,6 +17,8 @@ it("rejects SQLite scalar extrema and negative LIMIT expressions without confusi
     ['eb.fn.max("a")', []],
     ["rows.limit(-1)", ["negative LIMIT"]],
     ["rows.limit(eb.lit(-1))", ["negative LIMIT"]],
+    ["rows.limit(eb => eb.val(-1))", ["negative LIMIT"]],
+    ["rows.limit((eb) => { return eb.lit(-1); })", ["negative LIMIT"]],
     ["rows.limit(sql`-1`)", ["negative LIMIT"]],
     ["rows.limit(sql`${-1}`)", ["negative LIMIT"]],
     ["rows.limit(20).offset(10)", []],
