@@ -462,9 +462,9 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       (modelAuth) => {
         if (catalogState.connection === connection && modelAuth.providerCapabilities) {
           setModelKeyProviders(
-            modelAuth.providerCapabilities.map(({ provider }) =>
-              canonicalModelAuthProviderId(provider),
-            ),
+            modelAuth.providerCapabilities
+              .filter((entry) => entry.apiKeySupported === true)
+              .map(({ provider }) => canonicalModelAuthProviderId(provider)),
           );
         }
       },

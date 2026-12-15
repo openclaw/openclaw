@@ -963,6 +963,14 @@ describe("Talk settings page revamp", () => {
     const { page } = await readyTalk({
       schema,
       navigate,
+      modelAuthStatus: {
+        ts: 1,
+        providers: [],
+        providerCapabilities: [
+          { provider: "keyed", apiKeySupported: true },
+          { provider: "no-editor", apiKeySupported: false },
+        ],
+      },
       catalogRequest: (_, catalog) => ({
         ...catalog,
         transcription: {
@@ -972,7 +980,14 @@ describe("Talk settings page revamp", () => {
             { id: "acme", label: "Acme", local: true, configured: false },
             { id: "other", label: "Other", configured: true },
             { id: "deepgram", label: "Deepgram", local: false, configured: true },
-            { id: "keyed", label: "Keyed", apiKeyRequired: true, configured: false },
+            {
+              id: "keyed",
+              aliases: ["key-alias"],
+              label: "Keyed",
+              apiKeyRequired: true,
+              configured: false,
+            },
+            { id: "no-editor", label: "No Editor", apiKeyRequired: true, configured: false },
           ],
         },
       }),
@@ -991,13 +1006,17 @@ describe("Talk settings page revamp", () => {
       { value: "media-understanding", label: t("talkPage.transcription.useVoiceNotes") },
       { value: "other", description: t("talkPage.transcription.untested") },
       { value: "keyed", description: t("talkPage.transcription.checkKey") },
+      { value: "no-editor", description: t("talkPage.transcription.checkEnvironment") },
     ]);
     const setup = () =>
       stt(page)?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn");
     expect(navigate).not.toHaveBeenCalled();
     setup()?.click();
     expect(navigate).toHaveBeenCalledWith("plugin-settings");
-    select("keyed");
+    select("no-editor");
+    expect(setup()).toBeNull();
+    select("KEY-ALIAS");
+    expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
     expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=keyed" });
     select("missing");

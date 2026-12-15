@@ -538,6 +538,7 @@ const enSettings = {
       automaticHint: "Let the Gateway choose a provider.",
       untested: "Setup found · Not tested",
       localSetup: "Check local setup in Plugins.",
+      checkAuth: "Check provider authentication.",
       checkKey: "Check the API key in Models.",
       checkEnvironment: "Check the API key on the Gateway.",
       checkSetup: "Check provider setup in Plugins.",

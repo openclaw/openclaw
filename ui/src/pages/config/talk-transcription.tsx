@@ -75,11 +75,22 @@ type TranscriptionOption = {
 
 function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
-  selected: string,
+  saved: string,
   modelKeyProviders: readonly string[] | undefined,
 ): TranscriptionOption[] {
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
+  // Resolve saved aliases for display only, with canonical IDs taking precedence.
+  let selected = saved;
+  const normalized = saved.toLowerCase();
+  if (normalized && normalized !== MEDIA_UNDERSTANDING) {
+    selected =
+      providers?.find((item) => item.id.trim().toLowerCase() === normalized)?.id ??
+      providers?.find((item) =>
+        item.aliases?.some((alias) => alias.trim().toLowerCase() === normalized),
+      )?.id ??
+      saved;
+  }
   const choices: TranscriptionOption[] = [
     {
       value: "",
@@ -117,10 +128,13 @@ function transcriptionOptions(
     };
     if (status === "notConfigured" || status === "notReady") {
       if (provider.apiKeyRequired) {
-        const inModels =
-          modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id)) ?? true;
+        const inModels = modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id));
         option.description = t(
-          inModels ? "talkPage.transcription.checkKey" : "talkPage.transcription.checkEnvironment",
+          inModels === undefined
+            ? "talkPage.transcription.checkAuth"
+            : inModels
+              ? "talkPage.transcription.checkKey"
+              : "talkPage.transcription.checkEnvironment",
         );
         option.setup = inModels ? "models" : undefined;
       } else {
@@ -190,7 +204,7 @@ function TalkProviderPicker(props: {
             <Picker<TranscriptionOption>
               params={{
                 label: t("talkPage.provider.title"),
-                value: value(),
+                value: selected().value,
                 options: options(),
                 disabled: props.disabled,
                 onChange: changeProvider,
@@ -215,7 +229,7 @@ function TalkProviderPicker(props: {
                       navigateToModelProvider(
                         context,
                         readTrimmedString(readRecord(props.configObject.talk)?.agentId),
-                        value(),
+                        selected().value,
                       );
                     } else {
                       context.navigate("plugin-settings");

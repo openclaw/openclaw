@@ -101,8 +101,11 @@ export async function buildTalkTranscriptionCatalog(
           provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
           rawConfigWithModel;
         try {
-          configured = await (provider.isConfiguredAsync?.({ cfg: config, providerConfig }) ??
-            provider.isConfigured?.({ cfg: config, providerConfig }) ??
+          // The picker lists explicit choices, including providers with a saved key
+          // that are intentionally excluded from automatic discovery.
+          const choice = { cfg: config, providerConfig, selectedExplicitly: true };
+          configured = await (provider.isConfiguredAsync?.(choice) ??
+            provider.isConfigured?.(choice) ??
             false);
         } catch (error) {
           configured = onReadinessError(error);

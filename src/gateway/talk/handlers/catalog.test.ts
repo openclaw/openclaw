@@ -124,7 +124,8 @@ describe("talk.catalog handler", () => {
           local,
           apiKeyRequired: true,
           resolveConfig: ({ rawConfig }) => rawConfig,
-          isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+          isConfigured: ({ providerConfig, selectedExplicitly }) =>
+            selectedExplicitly === true && providerConfig.apiKey === "catalog-test-key",
           createSession: () => {
             throw new Error("Catalog reads must not open a transcription session");
           },
