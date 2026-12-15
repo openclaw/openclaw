@@ -171,14 +171,20 @@ it.each([0, 128])(
   },
 );
 
-it("recovers a requested pin after pruning its only obsolete tracking ref", async () => {
-  await config(source, "uploadpack.allowAnySHA1InWant", "true");
-  await ensureProjectCheckoutCommit({ target: clone, url, commit: retired }, { env });
-  expect(await git(clone, ["cat-file", "-t", retired])).toBe("commit");
-  expect(await trackingRefs(clone)).toBe("");
-  expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
-  expect(await ref(linked, "HEAD")).toBe(tip);
-});
+it.each(["obsolete", "removed"])(
+  "recovers a requested pin with a %s tracking ref",
+  async (state) => {
+    await config(source, "uploadpack.allowAnySHA1InWant", "true");
+    if (state === "removed") {
+      await fs.unlink(path.join(clone, ".git/refs/remotes/origin/retired"));
+    }
+    await ensureProjectCheckoutCommit({ target: clone, url, commit: retired }, { env });
+    expect(await git(clone, ["cat-file", "-t", retired])).toBe("commit");
+    expect(await trackingRefs(clone)).toBe("");
+    expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+    expect(await ref(linked, "HEAD")).toBe(tip);
+  },
+);
 
 it.each([
   "worktree",

@@ -171,7 +171,11 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
     }
     if (missingObject) {
       const oid = missingObject.toLowerCase();
-      if (![...refs.values()].includes(oid) && !worktrees.includes(`HEAD ${oid}`)) {
+      if (
+        params.missingTip !== oid &&
+        ![...refs.values()].includes(oid) &&
+        !worktrees.includes(`HEAD ${oid}`)
+      ) {
         return result;
       }
       // Older Git reports only an object ID; confirm a missing local tip before any repair writes.

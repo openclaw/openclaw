@@ -729,7 +729,8 @@ URL-pinned transport during recovery.
 
 Pinned project fetches also verify that the requested commit is present after
 Git reports success. A commit that still exists only in the commit graph enters
-the same bounded repair path.
+the same bounded repair path. The requested commit stays in that repair plan
+even if local refs moved or are pruned.
 
 Repair may clear empty origin-tracking ref locks on supported local Linux
 filesystems when their unchanged inode timestamps prove they predate the current
