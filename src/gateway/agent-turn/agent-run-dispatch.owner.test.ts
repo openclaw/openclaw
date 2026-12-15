@@ -11,6 +11,7 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import * as transcript from "../../sessions/user-turn-transcript-admission.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -190,6 +191,44 @@ describe("Gateway dispatch run ownership", () => {
     expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
       expect.objectContaining({
         entry: expect.objectContaining({ ok: false, payload }),
+      }),
+    );
+  });
+
+  it("keeps a watchdog's shell failure in the terminal receipt and wait replay", async () => {
+    const { params } = createDispatch(true);
+    const reason = new SessionWatchdogError(
+      "Reply ran out of time, with exec pending for 15 minutes (process session synthetic)",
+      "no_activity",
+      [
+        {
+          toolName: "exec",
+          toolCallId: "shell-call",
+          elapsedMs: 900_000,
+          explicitDeadline: false,
+          awaiting: [
+            { kind: "exec", phase: "running", deadlineSource: "none", sessionId: "synthetic" },
+          ],
+        },
+      ],
+    );
+    mocks.agentCommand.mockRejectedValueOnce(
+      new Error("Tool execution was aborted", { cause: reason }),
+    );
+    const onSettled = vi.fn(() => true);
+
+    await dispatchAgentRunFromGateway({ ...params, onSettled });
+
+    expect(onSettled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        terminalOutcome: expect.objectContaining({ error: reason.message }),
+      }),
+    );
+    expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: expect.objectContaining({
+          payload: expect.objectContaining({ error: reason.message }),
+        }),
       }),
     );
   });
