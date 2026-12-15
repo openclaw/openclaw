@@ -322,12 +322,13 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(signInView).toEqual([true, true]);
   });
 
-  it("finds a displayed unary minus without joining binary subtraction", async () => {
+  it("finds displayed unary signs without joining binary operators", async () => {
     await loadMarkdownMath();
     for (const [source, query] of [
       ["-1", "−1"],
       ["(-1)", "−1"],
       ["x=-1", "−1"],
+      ["x=+ 1", "+1"],
       [String.raw`x\approx-1`, "−1"],
       [String.raw`x\textcolor{red}{\approx}-1`, "−1"],
       [String.raw`x=\quad-1`, "−1"],
@@ -342,6 +343,9 @@ describe("Control UI lazy LaTeX rendering", () => {
       await typeset(host);
       expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe(query);
     }
+    expect(
+      compileTranscriptSearch("+1").matches!({ role: "assistant", content: String.raw`\(x+ 1\)` }),
+    ).toBe(false);
     const subtraction = compileTranscriptSearch("−1");
     for (const content of [
       String.raw`\(x-1\)`,

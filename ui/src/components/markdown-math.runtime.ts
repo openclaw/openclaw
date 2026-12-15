@@ -227,7 +227,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
     ) {
       return text;
     }
-    if (text === "−") {
+    if (text === "−" || text === "+") {
       let previous = node.previousElementSibling;
       while (previous) {
         if (previous.localName === "mspace") {
