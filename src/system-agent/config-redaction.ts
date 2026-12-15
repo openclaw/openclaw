@@ -44,6 +44,7 @@ import {
   SINGLE_VALUE_FILE_REF_ID,
   type SecretRef,
 } from "../secrets/ref-contract.js";
+import { resolveConfigSecretTargetByPath } from "../secrets/target-registry-query.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import { isValidHttpHeaderName } from "../shared/gateway-edge-auth-headers.js";
 import { mapNestedStrings } from "../shared/map-nested-strings.js";
@@ -468,31 +469,10 @@ function describeConfigStringReferences(value: string): string | undefined {
 
 const CONFIG_SECRET_REF_FIELDS = ["source", "provider", "id"];
 
-function isConfigSecretRefDestination(
-  parts: readonly string[],
-  metadata: SystemAgentConfigRedactionMetadata,
-): boolean {
-  return (
-    classifyConfigPath([...parts], metadata) === "always" &&
-    CONFIG_SECRET_REF_FIELDS.every(
-      (field) => classifyConfigSchemaPathSegment(metadata.schema, parts, field) === "property",
-    )
-  );
-}
-
-function isPartialConfigSecretRefPath(
-  parts: readonly string[],
-  metadata: SystemAgentConfigRedactionMetadata,
-): boolean {
-  const parent = parts.slice(0, -1);
+function isPartialConfigSecretRefPath(parts: readonly string[]): boolean {
   return (
     CONFIG_SECRET_REF_FIELDS.includes(parts.at(-1) ?? "") &&
-    !isConfigRecordDestination(parent, metadata) &&
-    Boolean(
-      configObjectSecretRef(
-        getAtPath(getRuntimeConfigSourceSnapshot() ?? getRuntimeConfigSnapshot(), parent).value,
-      ) || isConfigSecretRefDestination(parent, metadata),
-    )
+    resolveConfigSecretTargetByPath(parts.slice(0, -1)) !== null
   );
 }
 
@@ -509,7 +489,7 @@ export function describeSystemAgentConfigApproval(
     try {
       const parts = parseConfigSetPath(operation.path);
       const metadata = resolveSystemAgentConfigRedactionMetadata();
-      if (isPartialConfigSecretRefPath(parts, metadata)) {
+      if (isPartialConfigSecretRefPath(parts)) {
         return { unavailable: true, retry: "reference" };
       }
       if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -562,7 +542,8 @@ export function describeSystemAgentConfigApproval(
       return "<redacted>";
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
-    const secretRef = recordDestination ? null : configObjectSecretRef(value);
+    const candidateRef = recordDestination ? null : configObjectSecretRef(value);
+    const secretRef = candidateRef && resolveConfigSecretTargetByPath(parts) ? candidateRef : null;
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -618,7 +599,7 @@ export function describeSystemAgentConfigApproval(
   if (contextualArgsConfigPathKind(parts) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
-  if (isPartialConfigSecretRefPath(parts, metadata)) {
+  if (isPartialConfigSecretRefPath(parts)) {
     return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -724,7 +705,12 @@ function hasSensitiveSegmentPrefix(
 
 function isHeaderConfigContainerKey(path: readonly string[], index: number): boolean {
   return (
-    path[index - 1] === "headers" ||
+    (path[index - 1] === "headers" &&
+      classifyConfigSchemaPathSegment(
+        getBaseConfigRedactionMetadata().schema,
+        path.slice(0, index - 1),
+        "headers",
+      ) === "property") ||
     (index === 3 && path[0] === "gateway" && path[1] === "remote" && path[2] === "edgeAuth")
   );
 }

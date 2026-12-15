@@ -732,6 +732,26 @@ describe("configuration approval evidence", () => {
         {
           id: "reference-shape-proof",
           origin: "config",
+          configSchema: {
+            type: "object",
+            properties: {
+              credential: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: {
+                      source: { type: "string" },
+                      provider: { type: "string" },
+                      id: { type: "string" },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          configUiHints: { credential: { sensitive: true } },
+          configContracts: { secretInputs: { paths: [{ path: "credential" }] } },
           channels: ["proofchat"],
           channelConfigs: {
             proofchat: {
@@ -755,6 +775,10 @@ describe("configuration approval evidence", () => {
                       id: { type: "string" },
                     },
                   },
+                  headers: {
+                    type: "object",
+                    additionalProperties: { type: "string" },
+                  },
                 },
               },
               uiHints: { payload: { sensitive: true }, "ordinary.id": { sensitive: true } },
@@ -765,7 +789,11 @@ describe("configuration approval evidence", () => {
     });
     const config: OpenClawConfig = {
       plugins: { entries: { "reference-shape-proof": { enabled: true } } },
-      channels: { proofchat: {} },
+      channels: {
+        proofchat: {
+          ordinary: { source: "env", provider: "default", id: "SYNTHETIC_CREDENTIAL" },
+        },
+      },
     };
     withPluginMetadataSnapshotScope(
       snapshot,
@@ -782,6 +810,13 @@ describe("configuration approval evidence", () => {
           }),
         ).toEqual({ unavailable: true });
         expect(
+          configSet("channels.proofchat.payload", {
+            source: "env",
+            provider: "default",
+            id: "SYNTHETIC_CONFIDENTIAL_ID",
+          }),
+        ).toEqual({ unavailable: true });
+        expect(
           configSet("channels.proofchat.ordinary", {
             source: "env",
             provider: "default",
@@ -790,6 +825,30 @@ describe("configuration approval evidence", () => {
         ).toEqual({
           description:
             'set config channels.proofchat.ordinary to {"source":"env","provider":"default","id":"<redacted>"}',
+        });
+        expect(
+          describeSystemAgentConfigApproval({
+            kind: "config-unset",
+            path: "channels.proofchat.ordinary.id",
+          }),
+        ).toEqual({ description: "remove config channels.proofchat.ordinary.id" });
+        const credentialPath = "plugins.entries.reference-shape-proof.config.credential";
+        const registeredRef = { source: "env", provider: "default", id: "SYNTHETIC_REFERENCE" };
+        expect(configSet(credentialPath, registeredRef)).toEqual({
+          description: `set config ${credentialPath} to ${JSON.stringify(registeredRef)}`,
+        });
+        expect(
+          describeSystemAgentConfigApproval({ kind: "config-unset", path: `${credentialPath}.id` }),
+        ).toEqual({ unavailable: true, retry: "reference" });
+        const headingPath = 'channels.proofchat.headers["section/title"]';
+        expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(headingPath)).toBe(false);
+        expect(configSet(headingPath, "Visible title")).toEqual({
+          description: `set config ${headingPath} to "Visible title"`,
+        });
+        expect(
+          configSet("channels.proofchat.headers", { "section/title": "Visible title" }),
+        ).toEqual({
+          description: 'set config channels.proofchat.headers to {"section/title":"Visible title"}',
         });
       },
       { config, trustConfigIdentity: true },
