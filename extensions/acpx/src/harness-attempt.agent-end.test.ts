@@ -5654,6 +5654,12 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     },
     { name: "the turn was cancelled", text: "Partial", status: "cancelled" as const, input: {} },
     { name: "the reply is silent", text: "NO_REPLY", status: "completed" as const, input: {} },
+    {
+      name: "the reply is tagged silent",
+      text: "<final>NO_REPLY</final>",
+      status: "completed" as const,
+      input: {},
+    },
   ])("skips the hook when $name", async ({ text, status, input }) => {
     replyStream(text, status);
     const { beforeFinalize } = installFinalizeHook({ action: "revise", reason: "Revise." });
@@ -5749,6 +5755,151 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
       );
     },
   );
+
+  async function steerDuringTurn(
+    steered: AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"],
+    correctionText: string,
+  ) {
+    let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
+    vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "setActiveEmbeddedRun",
+    ).mockImplementation((_sessionId, registered) => {
+      handle = registered;
+      return undefined as never;
+    });
+    const runtime = Object.assign(makeRuntime(), {
+      getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
+      steerTurn: vi.fn(async (request: { assertActive?: () => void }) => {
+        request.assertActive?.();
+      }),
+    });
+    let outcome: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted: () => void;
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted();
+        outcome = await handle?.messageInjectionV2
+          ?.queueMessageAsync?.(
+            correctionText,
+            { userTurnTranscriptRecorder: steered },
+            {
+              assertCurrent: () => {},
+              prepareCurrent: async () => {},
+              compatAssertCurrent: () => {},
+            },
+            "source-bound",
+          )
+          .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Corrected answer.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    return { runtime, outcome: () => outcome };
+  }
+
+  it("adds a confirmed steer to the hook context once before the answer", async () => {
+    const admitted: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: "Initial request.",
+      timestamp: 2,
+      idempotencyKey: "run-1:user",
+    };
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    const initialRecorder = Object.assign(makeRecorder(), {
+      getPersistedMessage: () => admitted,
+    });
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+    });
+    const { runtime, outcome } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(
+      makeInput({ userTurnTranscriptRecorder: initialRecorder }),
+      runtime,
+    );
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(outcome()).toBeUndefined();
+    expect(steered.persistApproved).toHaveBeenCalledOnce();
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((m) => m.content),
+    ).toEqual(["hello", admitted.content, correction.content]);
+    expect(event.messages.at(-1)).toMatchObject({ role: "assistant" });
+  });
+
+  it("adds a confirmed steer once when the context already holds it", async () => {
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    sessionMock.openModelContext.mockImplementation(async () => ({
+      getBranch: () => [],
+      buildSessionContext: () => ({
+        messages: [...snapshotMessages, { ...correction } as AgentMessage],
+      }),
+    }));
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+    });
+    const { runtime } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(makeInput(), runtime);
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((message) => message.content),
+    ).toEqual(["hello", correction.content]);
+  });
+
+  it("omits an unconfirmed steer from the hook context", async () => {
+    const correctionText = "CORRECTION use the short answer.";
+    const correction: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string } = {
+      role: "user",
+      content: correctionText,
+      timestamp: 3,
+      idempotencyKey: "steer-1:user",
+    };
+    const steered = Object.assign(makeRecorder(), {
+      getAdmissionReceipt: () => ({ entryId: "user-entry-2" }),
+      getPersistedMessage: () => correction,
+      persistApproved: vi.fn(async () => {
+        throw new Error("transcript write failed");
+      }),
+    });
+    const { runtime, outcome } = await steerDuringTurn(steered, correctionText);
+    const { beforeFinalize } = installFinalizeHook({ action: "continue" });
+
+    const result = await runAttempt(makeInput(), runtime);
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(outcome()).toEqual(expect.objectContaining({ transcriptCommit: "unconfirmed" }));
+    const event = (beforeFinalize.mock.calls[0] as unknown as [{ messages: AgentMessage[] }])[0];
+    expect(
+      event.messages.filter((message) => message.role === "user").map((message) => message.content),
+    ).toEqual(["hello"]);
+  });
 
   function toolThenReply(
     tool: {

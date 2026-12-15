@@ -34,6 +34,7 @@ import {
   formatErrorMessage,
   getAgentHarnessHookRunner,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -674,6 +675,7 @@ export async function runAcpHarnessAttempt(params: {
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
   let messages: AgentMessage[] = [];
+  const confirmedSteerInputs: Array<{ message: AgentMessage; entryId?: string }> = [];
   let loopback: ToolLoopback | undefined;
   const closeLoopback = () => {
     const owned = loopback;
@@ -799,6 +801,11 @@ export async function runAcpHarnessAttempt(params: {
           await steered.persistApproved();
           if (!steered.hasPersisted()) {
             throw new Error("ACP steered input was not committed to its transcript");
+          }
+          const message = steered.getPersistedMessage?.();
+          const entryId = steered.getAdmissionReceipt?.()?.entryId;
+          if (message) {
+            confirmedSteerInputs.push({ message, ...(entryId ? { entryId } : {}) });
           }
         } catch (error) {
           result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
@@ -2194,7 +2201,45 @@ export async function runAcpHarnessAttempt(params: {
     )) {
       toolMessages.push((await append(message, idempotencyKey, "tool")).message);
     }
-    if (finalizeHookRunner && !cancelled && answer.trim() && !isSilentReplyText(answer)) {
+    if (
+      finalizeHookRunner &&
+      !cancelled &&
+      answer.trim() &&
+      prepareAgentRunTerminalReply({ rawText: answer }).terminalReply.disposition !== "silent"
+    ) {
+      const seenInputEntryIds = new Set(entries.map((entry) => entry.id));
+      const seenInputKeys = new Set(
+        messages
+          .map((message) => Reflect.get(message, "idempotencyKey"))
+          .filter((key): key is string => typeof key === "string" && key.length > 0),
+      );
+      const settledInputs: AgentMessage[] = [];
+      const addSettledInput = (message: AgentMessage | undefined, entryId?: string) => {
+        if (!message) {
+          return;
+        }
+        const key = Reflect.get(message, "idempotencyKey");
+        const inputKey = typeof key === "string" && key.length > 0 ? key : undefined;
+        if (
+          (entryId && seenInputEntryIds.has(entryId)) ||
+          messages.includes(message) ||
+          settledInputs.includes(message) ||
+          (inputKey && seenInputKeys.has(inputKey))
+        ) {
+          return;
+        }
+        if (entryId) {
+          seenInputEntryIds.add(entryId);
+        }
+        if (inputKey) {
+          seenInputKeys.add(inputKey);
+        }
+        settledInputs.push(message);
+      };
+      addSettledInput(admittedInput, admission?.entryId);
+      for (const { message, entryId } of confirmedSteerInputs) {
+        addSettledInput(message, entryId);
+      }
       // The hook runner takes no signal, so a Stop ends the wait here and drops the late verdict.
       const finalizeOutcome = await racePromiseWithAbortSignal(
         () =>
@@ -2210,12 +2255,7 @@ export async function runAcpHarnessAttempt(params: {
               ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
               stopHookActive: false,
               lastAssistantMessage: text,
-              messages: [
-                ...messages,
-                ...(admittedInput ? [admittedInput] : []),
-                ...toolMessages,
-                assistant,
-              ],
+              messages: [...messages, ...settledInputs, ...toolMessages, assistant],
             },
             ctx: hookContext,
             hookRunner: finalizeHookRunner,
