@@ -334,10 +334,15 @@ it("requeues healthy time slices immediately and drains every submitted checkout
   const runner = await import("../../process/exec-runner.js");
   const run = runner.runCommandWithTimeout;
   const started = new Set<string>();
+  const resumed = new Set<string>();
   const cooldown = vi.spyOn(timers, "setTimeout").mockResolvedValue(undefined);
   syncBuiltinESMExports();
   vi.spyOn(runner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
-    const directory = argv.at(argv.at(-1) === "resume" ? -2 : -1)!;
+    const resuming = argv.at(-1) === "resume";
+    const directory = argv.at(resuming ? -2 : -1)!;
+    if (resuming) {
+      resumed.add(directory);
+    }
     if (retired.includes(directory) && !started.has(directory)) {
       started.add(directory);
       return {
@@ -355,6 +360,7 @@ it("requeues healthy time slices immediately and drains every submitted checkout
   await Promise.all(retired.map((directory) => deleteRetiredCheckout(directory)));
   expect(await fs.readdir(root)).toEqual([]);
   expect(started.size).toBe(retired.length);
+  expect(resumed).toEqual(new Set(retired));
   expect(cooldown.mock.calls.some(([delay]) => delay === 30_000)).toBe(false);
 });
 

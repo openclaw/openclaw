@@ -173,9 +173,8 @@ try {
     if (!yielded) {
       break;
     }
-    process.argv.length = 3;
+    process.argv[3] = "resume";
     if (pressured) {
-      process.argv.push("resume");
       await timers.setTimeout(30_000);
     }
   } while (sizes.size);

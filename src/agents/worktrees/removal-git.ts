@@ -95,13 +95,11 @@ export async function deleteRetiredCheckout(
     await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
     onMarkerRemoved?.();
     let complete = false;
-    let resumeAfterPressure = false;
+    let mode: "resume" | undefined;
     while (!complete) {
       const pass = checkoutDeletion.then(async () => {
-        const deleted = await runRetiredCheckoutWorker(
-          retired,
-          resumeAfterPressure ? "resume" : undefined,
-        );
+        const deleted = await runRetiredCheckoutWorker(retired, mode);
+        mode = "resume";
         const pressured = deleted.code === RETIRED_CHECKOUT_PRESSURE;
         if (
           deleted.termination !== "exit" ||
@@ -112,7 +110,6 @@ export async function deleteRetiredCheckout(
         if (pressured) {
           await pause(30_000);
         }
-        resumeAfterPressure = pressured;
         return deleted.code === 0;
       });
       checkoutDeletion = pass.then(

@@ -1056,8 +1056,8 @@ root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
 Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
 that reaches its 30-second time budget rejoins the back of the deletion queue.
 When a pass sees I/O pressure, the deletion queue waits 30 seconds before any
-checkout can resume. A pass resuming after pressure waits below the 20 GiB reservation watermark;
-completed historical commit samples do not repeatedly block them. Pending ownership
+checkout can resume. A resumed pass initially uses the 20 GiB reservation watermark.
+Each pass ignores completed commits from before its first sample. Pending ownership
 protects unfinished trees from orphan GC across passes. Each child retains a separate
 30-minute timeout for stalled operations; a single filesystem call can exceed the
 pass budget. Pacing bounds unlink bursts, but does not guarantee the latency of a filesystem transaction shared with other writers.
