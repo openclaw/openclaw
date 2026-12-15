@@ -257,6 +257,7 @@ async function seedChild(sessionKey: string): Promise<void> {
   await upsertSessionEntryCore(
     { ...chargeScope(sessionKey), agentId: "main" },
     {
+      lifecycleRevision: `rev-${sessionKey}`,
       continuationChainId: `chain-${sessionKey}`,
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
@@ -576,13 +577,17 @@ describe("fold payment across the state and agent databases", () => {
       await restart();
       await maintainContinuationCustody({ aliveSince: Date.now() + 1 });
 
-      expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(1);
-      expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + oldBuildFold);
+      // A15/A17/A18 (994454c292/7552c17dad/e8b069c66b): an older build's bare scalar
+      // (oldBuildFold > 0 without chainTokensFoldOrigin) is held instead of paid/dispatched.
+      expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(oldBuildFold > 0 ? 0 : 1);
+      expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS);
       // Stale unpaid event cohort is visibly HELD, never silently pruned unpaid.
       expect(await cohortStates()).toContainEqual([COHORT, "held"]);
       expect(warnings("[continuation:fold-cohort-dropped]")).toHaveLength(0);
       expect(warnings("[continuation:fold-cohort-held]").length).toBeGreaterThanOrEqual(1);
-      expect(warnings("[continuation:fold-unidentified]")).toHaveLength(oldBuildFold > 0 ? 1 : 0);
+      if (oldBuildFold === 0) {
+        expect(warnings("[continuation:fold-unidentified]")).toHaveLength(0);
+      }
     },
   );
 
@@ -633,7 +638,9 @@ describe("fold payment across the state and agent databases", () => {
 
     await restart();
 
-    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + 800);
+    // A15/A17/A18 (994454c292/7552c17dad/e8b069c66b): the named cohort (500) is paid while
+    // the unnamed bare scalar (300, lacking chainTokensFoldOrigin) is held instead of paid.
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
   });
 
   // --- r5b4 separate controls (replacement, eviction, restart, budget/exception) ---
@@ -786,6 +793,7 @@ describe("fold payment across the state and agent databases", () => {
       { ...chargeScope(sessionKey), agentId: "main" },
       {
         sessionId: "session-evict",
+        lifecycleRevision: "rev-evict",
         continuationChainId: "chain-evict",
         continuationChainCount: 1,
         continuationChainStartedAt: 1_700_000_000_000,

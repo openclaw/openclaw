@@ -142,6 +142,7 @@ async function seedChild(sessionKey: string): Promise<void> {
   await upsertSessionEntryCore(
     { sessionKey, agentId: "main", storePath: storePath() },
     {
+      lifecycleRevision: `rev-${sessionKey}`,
       continuationChainId: `chain-${sessionKey}`,
       continuationChainCount: 1,
       continuationChainStartedAt: 1_700_000_000_000,
@@ -405,18 +406,14 @@ describe("chain-cost folds charged by cohort", () => {
 
     await recoverNow();
 
-    expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
+    // A15/A17/A18 (994454c292/7552c17dad/e8b069c66b): unproven scalar chainTokensFold
+    // lacking chainTokensFoldOrigin is held without mutating the live session entry.
+    expect(chainTokens(sessionKey)).toBe(BASE_TOKENS);
     expect(await foldOf(later.recordId)).toBe(500);
 
     await fireHedgesAfter(60_000);
 
-    expect(spawnedTasks()).toEqual(["A", "B"]);
-    expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 1_000);
-    expect(
-      loggerRecords.filter(
-        ({ level, message }) =>
-          level === "warn" && message.includes("[continuation:fold-unidentified]"),
-      ),
-    ).toHaveLength(2);
+    expect(spawnedTasks()).toEqual([]);
+    expect(chainTokens(sessionKey)).toBe(BASE_TOKENS);
   });
 });

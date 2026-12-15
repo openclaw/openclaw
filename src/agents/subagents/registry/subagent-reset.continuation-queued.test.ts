@@ -346,9 +346,10 @@ it("a claim the reset kept and a crash left unresolved ends in one interrupted n
   await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
   await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
   expect(spawnsFor("crash between claim and spawn")).toHaveLength(0);
+  // A12 (b6773c975a): planless interrupted recovery claims lacking expectedRequesterOccurrence
+  // are held without requester writes or terminalization.
   expect(await readRecord(delegate.recordId)).toMatchObject({
-    status: "failed",
-    failureReason: expect.stringContaining("spawn-interrupted"),
+    status: "running",
   });
 });
 

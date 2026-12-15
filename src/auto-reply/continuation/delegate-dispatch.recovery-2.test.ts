@@ -307,6 +307,11 @@ describe("recoverPendingContinuationDelegates", () => {
     const delegate = await enqueuePendingDelegate(sessionKey, {
       task: "folded rejection retry",
       chainTokensFold: 250_000,
+      chainTokensFoldOrigin: {
+        sessionId: "session-child",
+        lifecycleRevision: "rev-session-child",
+        chainId: "chain-child",
+      },
     });
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {

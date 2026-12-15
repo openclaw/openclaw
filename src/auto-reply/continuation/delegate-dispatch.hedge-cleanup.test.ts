@@ -26,6 +26,25 @@ vi.mock("../../agents/subagents/spawn/subagent-spawn.js", () => ({
   spawnSubagentDirect: (...args: unknown[]) => spawnSubagentDirectMock(...args),
 }));
 
+vi.mock("../../agents/subagents/registry/subagent-registry-state.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../agents/subagents/registry/subagent-registry-state.js")
+  >()),
+  prepareSubagentRunsSnapshotForRunIds: async (_runs: unknown, runIds: readonly string[]) => ({
+    consume: <T>(consume: (runs: Map<string, unknown>) => T) => ({
+      ready: true as const,
+      value: consume(
+        new Map(
+          runIds.flatMap((runId) => {
+            const run = admittedChildRuns.get(runId);
+            return run ? [[runId, run] as const] : [];
+          }),
+        ),
+      ),
+    }),
+  }),
+}));
+
 vi.mock("../../agents/subagents/registry/subagent-registry.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../agents/subagents/registry/subagent-registry.js")
@@ -471,6 +490,11 @@ describe("hedge timer ref/handle cleanup", () => {
       delayMs: 30_000,
       originRunId: "run-a",
       chainTokensFold: 500,
+      chainTokensFoldOrigin: {
+        sessionId: `session-${sessionKey}`,
+        lifecycleRevision: "revision-1",
+        chainId: `chain-${sessionKey}`,
+      },
     });
     vi.setSystemTime(runAEndedAt + 1);
     const followUp = await enqueuePendingDelegate(sessionKey, {
@@ -591,6 +615,8 @@ describe("hedge timer ref/handle cleanup", () => {
       runId: childRunId,
       requesterSessionKey: sessionKey,
       childSessionKey: "agent:main:subagent:continuation-first-hop",
+      completionRequesterSessionId: `session-${sessionKey}`,
+      completionRequesterLifecycleRevision: "revision-1",
     });
 
     await fireHedgesAfter(30_000);

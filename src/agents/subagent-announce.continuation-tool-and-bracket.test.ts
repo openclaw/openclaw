@@ -619,11 +619,23 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
         await queueToolDelegate(run.childSessionKey, run.runA, toolTask);
       }
       // An earlier completion folded the chain cost it could not persist into this row.
+      const childEntryForFold = await loadSessionEntryByKey(run.childSessionKey);
       const earlier = await enqueuePendingDelegate(run.childSessionKey, {
         task: "TB-EARLIER-FOLD",
         delayMs: 4_000,
         originRunId: "run-earlier",
         chainTokensFold: 77,
+        ...(childEntryForFold?.sessionId &&
+        childEntryForFold.lifecycleRevision &&
+        childEntryForFold.continuationChainId
+          ? {
+              chainTokensFoldOrigin: {
+                sessionId: childEntryForFold.sessionId,
+                lifecycleRevision: childEntryForFold.lifecycleRevision,
+                chainId: childEntryForFold.continuationChainId,
+              },
+            }
+          : {}),
       });
       await endRun({
         runId: run.runA,

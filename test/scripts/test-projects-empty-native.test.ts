@@ -99,7 +99,7 @@ it.for([
     const at = (file: string) => path.join(root, file);
     const cli = (file: string) => path.join(preparedCli.root, "scripts", file);
     const stdout = createBoundedChildOutput();
-    const stderr = createBoundedChildOutput();
+    const stderr = createBoundedChildOutput(256 * 1024);
     // Copy the real configs so their repoRoot is isolated; link their unchanged
     // setup, runner and source dependencies from the source checkout.
     fs.mkdirSync(at("test/scripts"), { recursive: true });

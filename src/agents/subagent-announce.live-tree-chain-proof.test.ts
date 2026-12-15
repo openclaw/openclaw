@@ -186,8 +186,34 @@ async function upsertMainSessionEntry(sessionKey: string, sessionId: string, upd
       agentId: "main",
       storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
     },
-    { sessionId, updatedAt },
+    { sessionId, lifecycleRevision: `rev-${sessionId}`, updatedAt },
   );
+}
+
+async function writeRealChildTranscript(
+  sessionKey: string,
+  runId: string,
+  text: string,
+  timestamp: number,
+) {
+  const { SessionManager } = await import("./sessions/session-manager.js");
+  const { loadSessionEntry } = await import("../config/sessions/session-accessor.js");
+  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+  const existing = loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const sessionId = existing?.sessionId ?? `session-${runId}`;
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey,
+    sessionId,
+    storePath,
+  });
+  await manager.appendMessageAsync({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    stopReason: "stop",
+    timestamp,
+    __openclaw: { runId, runTerminal: true },
+  } as never);
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 2_000) {
@@ -460,6 +486,7 @@ describe("continuation chain production composition proof (tree hop-1 + hop-2)",
         content: childWaiting,
       },
     ]);
+    await writeRealChildTranscript(hop1ChildSessionKey, hop1RunId, childWaiting, hop1StartedAt + 10);
     emitAgentEvent({
       runId: hop1RunId,
       stream: "lifecycle",
@@ -552,6 +579,7 @@ describe("continuation chain production composition proof (tree hop-1 + hop-2)",
     const rootGrandchildReturnsBefore = countReturns(rootSessionKey, grandchildDone);
     const hop1GrandchildReturnsBefore = countReturns(hop1ChildSessionKey, grandchildDone);
 
+    await writeRealChildTranscript(hop2SessionKey, hop2RunId, grandchildDone, hop2EndedAt);
     const emitHop2Completion = () =>
       emitAgentEvent({
         runId: hop2RunId,
@@ -628,6 +656,7 @@ describe("continuation chain production composition proof (tree hop-1 + hop-2)",
       { role: "assistant", content: childDone },
     ]);
     const rootChildDoneBefore = countReturns(rootSessionKey, childDone);
+    await writeRealChildTranscript(hop1ChildSessionKey, recoveryRunId, childDone, recoveryStartedAt + 10);
     const emitRecoveryCompletion = () =>
       emitAgentEvent({
         runId: recoveryRunId,
@@ -763,6 +792,12 @@ describe("continuation chain production composition proof (tree hop-1 + hop-2)",
       },
     ]);
 
+    await writeRealChildTranscript(
+      originChildSessionKey,
+      originChildRunId,
+      originFinalText,
+      originStartedAt + 10,
+    );
     const emitOriginCompletion = () => {
       emitAgentEvent({
         runId: originChildRunId,
@@ -893,6 +928,12 @@ describe("continuation chain production composition proof (tree hop-1 + hop-2)",
     };
     const originReturnsBefore = countReturns(originChildSessionKey);
     const rootReturnsBefore = countReturns(rootSessionKey);
+    await writeRealChildTranscript(
+      delegateChildSessionKey,
+      delegateChildRunId,
+      delegateSentinel,
+      delegateStartedAt + 10,
+    );
     const emitDelegateCompletion = () =>
       emitAgentEvent({
         runId: delegateChildRunId,
