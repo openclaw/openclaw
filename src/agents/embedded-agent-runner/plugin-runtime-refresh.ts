@@ -69,7 +69,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     continuation = undefined;
     refresh.close();
   };
-  // Keeps what a superseded attempt already did or produced for the attempt that replaces it.
   const carryAttempt = (attempt: EmbeddedRunAttemptResult) => {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);

@@ -112,7 +112,6 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   };
   replayCurrentTranscript?: true | "with_tool_failure_instruction";
   afterRepetition?: true;
-  /** A finalize revision rewound to a user message this run already sent to the model. */
   afterRevisionRewind?: true;
   inputAlreadyDelivered?: true;
   transportConfig?: RunEmbeddedAgentParams["config"];

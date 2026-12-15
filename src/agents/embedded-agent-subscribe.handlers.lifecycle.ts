@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -28,6 +29,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
+import { buildEmbeddedRunPayloads } from "./embedded-agent-runner/run/payloads.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
@@ -275,13 +277,25 @@ function emitLifecycleAgentEvent(
   });
 }
 
-// A segment closed by a steered message holds a reply only if it kept an answer or one of its
-// assistant messages had sendable text or media; a tool-call-only message leaves nothing to lose.
-function hasEarlierSegmentAnswer(
-  state: Pick<EmbeddedAgentSubscribeContext["state"], "answerSegments">,
-) {
-  return state.answerSegments.some(
-    (segment) => segment.keptAnswer !== undefined || segment.hasSendableReply === true,
+function hasEarlierSegmentReply(ctx: EmbeddedAgentSubscribeContext) {
+  if (ctx.state.answerSegments.length === 0) {
+    return false;
+  }
+  const releasesHeldMedia = typeof ctx.params.onBlockReply === "function";
+  return buildEmbeddedRunPayloads({
+    assistantTexts: ctx.state.assistantTexts,
+    answerSegments: ctx.state.answerSegments,
+    lastAssistant: undefined,
+    currentAssistant: null,
+    sessionKey: ctx.params.sessionKey ?? "",
+    sourceReplyDeliveryMode: ctx.params.sourceReplyDeliveryMode,
+  }).some(
+    (payload) =>
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer === true &&
+      !payload.isError &&
+      !payload.isReasoning &&
+      (hasAssistantVisibleReply({ text: payload.text }) ||
+        (!releasesHeldMedia && hasAssistantVisibleReply({ ...payload, text: undefined }))),
   );
 }
 
@@ -520,7 +534,6 @@ export function handleAgentEnd(
   const applyBeforeTerminalDecision = (decision: BeforeTerminalDeliveryDecision) => {
     if (decision?.suppressTerminalDelivery === true) {
       ctx.clearAssistantStream();
-      // Only a draft revision keeps earlier media; any other suppression discards held blocks.
       ctx.clearDeferredBlockReplies({ keepToolMedia: decision.revisingDraft === true });
       finalizeAgentEnd();
       return undefined;
@@ -563,7 +576,7 @@ export function handleAgentEnd(
         isError,
         incompleteTerminalAssistant,
         hadDeterministicSideEffect: hadBeforeFinalizeSideEffect,
-        hasEarlierAnswerSegment: hasEarlierSegmentAnswer(ctx.state),
+        hasEarlierAnswerSegment: hasEarlierSegmentReply(ctx),
         hasPendingContinuation:
           ctx.state.yielded ||
           ctx.state.deterministicApprovalPromptPending ||

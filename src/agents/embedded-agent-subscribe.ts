@@ -264,7 +264,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.visibleBlockReplyCount > 0;
     assistantTexts.length = 0;
     state.answerSegments.length = 0;
-    state.segmentHasSendableReply = false;
     state.inputAnswer = undefined;
     state.keptAnswer = undefined;
     state.lastAssistant = undefined;

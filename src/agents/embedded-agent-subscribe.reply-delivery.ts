@@ -554,9 +554,6 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     if (!options?.keepToolMedia) {
       return;
     }
-    // A discarded draft takes only its own text. Messages before it keep their media, as a
-    // release keeps the media of superseded messages, and tool media the draft absorbed goes
-    // back to pending for the revision pass.
     const earlier: BlockReplyPayload[] = [];
     for (const payload of replies.toReversed()) {
       const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;

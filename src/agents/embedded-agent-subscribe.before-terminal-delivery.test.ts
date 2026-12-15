@@ -40,7 +40,11 @@ const assistantMessage = (
   stopReason: AssistantMessage["stopReason"] = "stop",
 ) => makeAgentAssistantMessage({ content, stopReason });
 
-function setup({ deferred = false, ...options }: Partial<Options> & { deferred?: boolean } = {}) {
+function setup({
+  deferred = false,
+  blockHandler = true,
+  ...options
+}: Partial<Options> & { deferred?: boolean; blockHandler?: boolean } = {}) {
   const onBlockReply = vi.fn(options.onBlockReply);
   const onPartialReply = vi.fn(options.onPartialReply);
   const onAgentEvent = vi.fn(options.onAgentEvent);
@@ -49,7 +53,7 @@ function setup({ deferred = false, ...options }: Partial<Options> & { deferred?:
     blockReplyBreak: "message_end",
     ...(deferred ? { onBeforeTerminalDelivery: async () => undefined } : {}),
     ...options,
-    onBlockReply,
+    ...(blockHandler ? { onBlockReply } : { onBlockReply: undefined }),
     onPartialReply,
     onAgentEvent,
   });
@@ -255,37 +259,65 @@ it.each(["synchronous", "deferred"] as const)(
   },
 );
 
-it.each([
-  { earlier: "a tool call only", content: [readCall()], hasEarlierAnswerSegment: false },
-  {
-    earlier: "a visible reply",
-    content: [{ type: "text" as const, text: "Earlier reply." }, readCall()],
-    hasEarlierAnswerSegment: true,
-  },
-  {
-    earlier: "a silent reply",
-    content: [{ type: "text" as const, text: "NO_REPLY" }, readCall()],
-    hasEarlierAnswerSegment: false,
-  },
-  {
-    earlier: "an attachment without a caption",
-    content: [{ type: "text" as const, text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
-    hasEarlierAnswerSegment: true,
-  },
-])(
-  "reports an earlier answer to the gate only after $earlier before a steer",
-  async ({ content, hasEarlierAnswerSegment }) => {
+const earlierTurns = {
+  "text then a tool-only message": [
+    assistantMessage([{ type: "text", text: "Checking the file." }, readCall()], "toolUse"),
+    assistantMessage([readCall()], "toolUse"),
+  ],
+  "a caption-less attachment": [
+    assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    ),
+  ],
+  "a tool call only": [assistantMessage([readCall()], "toolUse")],
+  "a silent reply": [assistantMessage([{ type: "text", text: "NO_REPLY" }, readCall()], "toolUse")],
+  "a visible reply": [
+    assistantMessage([{ type: "text", text: "Earlier reply." }, readCall()], "toolUse"),
+  ],
+};
+// Whether discarding the attempt would lose an earlier reply after a steer. With a block handler
+// a revision still sends held earlier media, so only earlier text is at risk.
+const earlierReplyAtRisk: Record<keyof typeof earlierTurns, Record<"handler" | "none", boolean>> = {
+  "text then a tool-only message": { handler: false, none: false },
+  "a caption-less attachment": { handler: false, none: true },
+  "a tool call only": { handler: false, none: false },
+  "a silent reply": { handler: false, none: false },
+  "a visible reply": { handler: true, none: true },
+};
+
+it.each(
+  Object.keys(earlierTurns).flatMap((earlier) =>
+    (["handler", "none"] as const).flatMap((mode) =>
+      [true, false].map((steered) => ({
+        earlier: earlier as keyof typeof earlierTurns,
+        mode,
+        steered,
+      })),
+    ),
+  ),
+)(
+  "reports an earlier reply after $earlier only when a steer leaves one at risk ($mode, steered: $steered)",
+  async ({ earlier, mode, steered }) => {
     const onBeforeTerminalDelivery = vi.fn(async () => undefined);
-    const h = setup({ onBeforeTerminalDelivery });
-    const toolTurn = assistantMessage(content, "toolUse");
-    h.message(toolTurn);
-    h.tool("read");
-    h.rawMessage(user("Steered follow-up."));
+    const h = setup({ onBeforeTerminalDelivery, blockHandler: mode === "handler" });
+    const turns = earlierTurns[earlier];
+    for (const [index, turn] of turns.entries()) {
+      h.message(turn);
+      if (steered && index === turns.length - 1) {
+        h.tool("read", undefined, false, `read-${index}`);
+        h.rawMessage(user("Steered follow-up."));
+      } else {
+        h.tool("read", undefined, false, `read-${index}`);
+      }
+    }
     const draft = answer("Draft answer.");
     h.message(draft);
     await h.finish([draft]);
     expect(onBeforeTerminalDelivery).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ hasEarlierAnswerSegment }),
+      expect.objectContaining({
+        hasEarlierAnswerSegment: steered && earlierReplyAtRisk[earlier][mode],
+      }),
     );
   },
 );
@@ -293,30 +325,40 @@ it.each([
 const revisedDraft = { suppressTerminalDelivery: true as const, revisingDraft: true as const };
 const failedCheck = { suppressTerminalDelivery: true as const };
 
-it.each([
-  { outcome: "released", decision: undefined, media: ["/tmp/earlier-chart.png"] },
-  { outcome: "revised", decision: revisedDraft, media: ["/tmp/earlier-chart.png"] },
-  // A failed completion check discards held blocks, as before.
-  { outcome: "failed", decision: failedCheck, media: [] },
-])("sends an earlier assistant attachment when the final draft is $outcome", async (testCase) => {
-  const h = setup({ onBeforeTerminalDelivery: async () => testCase.decision });
-  const toolTurn = assistantMessage(
-    [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
-    "toolUse",
-  );
-  h.message(toolTurn);
-  h.tool("read");
-  const draft = answer("Draft answer.");
-  h.message(draft);
-  await h.finish([draft]);
-  const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
-  const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
-  expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
-    media: testCase.media,
-    pending: [],
-    texts: testCase.decision ? [] : ["Draft answer."],
-  });
-});
+it.each(
+  [
+    { outcome: "released", decision: undefined, media: ["/tmp/earlier-chart.png"] },
+    { outcome: "revised", decision: revisedDraft, media: ["/tmp/earlier-chart.png"] },
+    // A failed completion check discards held blocks, as before.
+    { outcome: "failed", decision: failedCheck, media: [] },
+  ].flatMap(({ outcome, decision, media }) =>
+    [false, true].map((steered) => ({ outcome, decision, media, steered })),
+  ),
+)(
+  "sends an earlier assistant attachment when the final draft is $outcome (steered: $steered)",
+  async (testCase) => {
+    const h = setup({ onBeforeTerminalDelivery: async () => testCase.decision });
+    const toolTurn = assistantMessage(
+      [{ type: "text", text: "MEDIA:/tmp/earlier-chart.png" }, readCall()],
+      "toolUse",
+    );
+    h.message(toolTurn);
+    h.tool("read");
+    if (testCase.steered) {
+      h.rawMessage(user("Steered follow-up."));
+    }
+    const draft = answer("Draft answer.");
+    h.message(draft);
+    await h.finish([draft]);
+    const media = h.replies().flatMap((payload) => payload.mediaUrls ?? []);
+    const pending = h.subscription.getPendingToolMediaReply()?.mediaUrls ?? [];
+    expect({ media, pending, texts: visibleTexts(h.replies()) }).toEqual({
+      media: testCase.media,
+      pending: [],
+      texts: testCase.decision ? [] : ["Draft answer."],
+    });
+  },
+);
 
 it.each([
   { outcome: "revised", decision: revisedDraft, pending: voiceMedia },

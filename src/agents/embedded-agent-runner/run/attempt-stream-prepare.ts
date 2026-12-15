@@ -259,16 +259,12 @@ function prepareStream(
               return;
             }
             if (outcome.action === "revise") {
-              // The revision rewinds only the rejected draft: completed tool calls and results stay
-              // on the branch and nothing is replayed, so earlier side effects do not veto it. The
-              // run carries the attempt's delivery state and tool media into the revision pass.
               if (!event.assistantEntryId) {
                 log.warn(
                   `before_agent_finalize revision lacks a persisted assistant entry; not rewinding ` +
                     `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
                 );
               } else if (event.hasEarlierAnswerSegment) {
-                // Discarding the attempt would also drop its answer to an earlier steered message.
                 log.warn(
                   `before_agent_finalize revision follows an answer to an earlier message; not rewinding ` +
                     `runId=${attempt.runId} sessionId=${attempt.sessionId}`,
