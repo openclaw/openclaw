@@ -96,6 +96,11 @@ for (const [name, exportName, sourcePath] of [
   ],
   ["qwen-4-max", "QWEN_4_MAX_MODEL_PROFILE", "../extensions/qwen/model-profiles/qwen-4-max.yml"],
   [
+    "qwen-token-plan-glm-5",
+    "QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE",
+    "../extensions/qwen/model-profiles/token-plan-glm-5.yml",
+  ],
+  [
     "meta-muse-spark-1-3",
     "META_MUSE_SPARK_1_3_MODEL_PROFILE",
     "../extensions/meta/model-profiles/muse-spark-1.3.yml",
