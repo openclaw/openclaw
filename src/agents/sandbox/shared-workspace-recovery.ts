@@ -89,6 +89,7 @@ async function archive(
   const deadline = AbortSignal.timeout(10 * 60_000);
   const operationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
+    operationSignal.throwIfAborted();
     assertCurrent();
     const spawned = await spawnProcessToFile(
       command!,
@@ -96,10 +97,10 @@ async function archive(
       {
         env,
         stdio: ["ignore", "pipe", "pipe"],
-        signal: operationSignal,
       },
       { path: temporary },
       (launch) => {
+        operationSignal.throwIfAborted();
         assertCurrent();
         return launch();
       },
@@ -110,7 +111,20 @@ async function archive(
         detail += chunk.toString("utf8");
       }
     });
-    const bytes = await spawned.output;
+    const cancel = () => {
+      spawned.child.kill("SIGKILL");
+    };
+    operationSignal.addEventListener("abort", cancel, { once: true });
+    if (operationSignal.aborted) {
+      cancel();
+    }
+    let bytes: number;
+    try {
+      bytes = await spawned.output;
+      operationSignal.throwIfAborted();
+    } finally {
+      operationSignal.removeEventListener("abort", cancel);
+    }
     if (spawned.child.exitCode !== 0) {
       throw new Error(
         `Sandbox recovery archive failed: ${detail.trim() || spawned.child.exitCode}`,

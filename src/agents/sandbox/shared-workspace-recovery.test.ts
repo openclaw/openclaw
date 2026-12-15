@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { c as createTar, Parser } from "tar/raw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
+import { useSpawnBrokerTestFixture } from "../../process/spawn-broker/host.test-support.js";
+import { supportsSpawnBrokerCommandTransport } from "../../process/spawn-broker/pipe.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { resolveSandboxRecoverableTmpfsMounts } from "./mount-plan.js";
@@ -13,6 +16,7 @@ import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 const archiveExit = vi.hoisted(() => ({ code: 1, wait: false, data: "" }));
 const archiveArgs = vi.hoisted(() => [] as string[][]);
 const helperId = "2".repeat(64);
+const startBroker = useSpawnBrokerTestFixture(afterEach);
 vi.mock("./shared-workspace-recovery-helper.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-workspace-recovery-helper.js")>()),
   startSharedWorkspaceRecoveryHelper: vi.fn(async () => "2".repeat(64)),
@@ -137,6 +141,36 @@ it.each(["configured", "canonical"] as const)(
   },
 );
 
+it.skipIf(!supportsSpawnBrokerCommandTransport())(
+  "publishes complete recovery archives through the Gateway spawn broker",
+  async () => {
+    const broker = await startBroker();
+    archiveExit.code = 0;
+    const receipts: SharedWorkspaceMigration[] = [];
+    const remove = vi.fn();
+    await runWithSpawnBroker(broker, () =>
+      preserveSharedWorkspaceRuntime({
+        engine: DOCKER_SANDBOX_ENGINE,
+        migration,
+        assertCurrent: () => {},
+        recovered: async (receipt) => {
+          receipts.push(receipt);
+        },
+        remove,
+        resume: async () => {},
+        cleanupHelper: async () => {},
+      }),
+    );
+    const receipt = receipts.at(-1)!;
+    expect(receipt.phase).toBe("recovered");
+    expect(receipt.files).toHaveLength(2);
+    for (const file of receipt.files) {
+      expect((await fs.stat(file.path)).size).toBe(file.bytes);
+    }
+    expect(remove).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["escape", "nested-alias"] as const)(
   "retains the runtime when a recovery receipt uses %s",
   async (kind) => {
@@ -217,37 +251,43 @@ it("retains published recovery files when physical removal fails", async () => {
   }
 });
 
-it("cancels its archive process and reclaims unpublished output after access is lost", async () => {
-  archiveExit.wait = true;
-  const controller = new AbortController();
-  const recovered = vi.fn();
-  const remove = vi.fn();
-  const result = preserveSharedWorkspaceRuntime({
-    engine: DOCKER_SANDBOX_ENGINE,
-    migration,
-    signal: controller.signal,
-    assertCurrent: () => controller.signal.throwIfAborted(),
-    recovered,
-    remove,
-    resume: async () => {},
-    cleanupHelper: async () => {},
-  });
-  const rejected = expect(result).rejects.toThrow();
-  await vi.waitFor(async () => {
-    const attempts = await fs.readdir(migration.recoveryDirectory);
-    const files = await fs.readdir(path.join(migration.recoveryDirectory, attempts[0]!));
-    const partial = files.find((file) => file.endsWith(".partial"));
-    expect(partial).toBeDefined();
-    expect(
-      (await fs.stat(path.join(migration.recoveryDirectory, attempts[0]!, partial!))).size,
-    ).toBeGreaterThan(0);
-  });
-  controller.abort();
-  await rejected;
-  expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
-  expect(recovered).not.toHaveBeenCalled();
-  expect(remove).not.toHaveBeenCalled();
-});
+it.each(supportsSpawnBrokerCommandTransport() ? [false, true] : [false])(
+  "cancels its archive process and reclaims unpublished output after access is lost (broker=%s)",
+  async (brokered) => {
+    archiveExit.wait = true;
+    const controller = new AbortController();
+    const recovered = vi.fn();
+    const remove = vi.fn();
+    const broker = brokered ? await startBroker() : undefined;
+    const result = runWithSpawnBroker(broker, () =>
+      preserveSharedWorkspaceRuntime({
+        engine: DOCKER_SANDBOX_ENGINE,
+        migration,
+        signal: controller.signal,
+        assertCurrent: () => controller.signal.throwIfAborted(),
+        recovered,
+        remove,
+        resume: async () => {},
+        cleanupHelper: async () => {},
+      }),
+    );
+    const rejected = expect(result).rejects.toThrow();
+    await vi.waitFor(async () => {
+      const attempts = await fs.readdir(migration.recoveryDirectory);
+      const files = await fs.readdir(path.join(migration.recoveryDirectory, attempts[0]!));
+      const partial = files.find((file) => file.endsWith(".partial"));
+      expect(partial).toBeDefined();
+      expect(
+        (await fs.stat(path.join(migration.recoveryDirectory, attempts[0]!, partial!))).size,
+      ).toBeGreaterThan(0);
+    });
+    controller.abort();
+    await rejected;
+    expect(await fs.readdir(migration.recoveryDirectory)).toEqual([]);
+    expect(recovered).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  },
+);
 
 it("restores a runtime paused by a cancelled recovery", async () => {
   archiveExit.wait = true;
