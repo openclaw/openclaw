@@ -97,3 +97,29 @@ it("lets the next turn retry a cooled-down model after its dispatch policy check
     expect(run).toHaveBeenCalledOnce();
   });
 });
+
+it("counts only fallbacks the current policy still allows when it marks the final attempt", async () => {
+  let backupAllowed = true;
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "fixture-operator",
+    scopes: ["operator.write"],
+    modelPolicy: {
+      models: [],
+      allows: ({ model }) => model !== "fallback" || backupAllowed,
+    },
+  });
+  const final = vi.fn<(final: boolean | undefined) => void>();
+  await fallback({
+    operatorAuthority,
+    skipAuthProfileRuntime: true,
+    fallbacksOverride: ["fixture/fallback"],
+    prepareCandidateChain: async () => {
+      backupAllowed = false;
+    },
+    run: async (_provider, model, options) => {
+      final(options?.isFinalFallbackAttempt);
+      return model;
+    },
+  });
+  expect(final.mock.calls).toEqual([[true]]);
+});

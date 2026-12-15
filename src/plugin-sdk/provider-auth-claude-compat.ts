@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
@@ -260,24 +261,95 @@ export async function attestClaudeNativeLoginOwner(
   return owner ? { owner } : {};
 }
 
-function readClaudeNativeLoginCredential(
-  options: ClaudeNativeLoginOptions,
-): { value: string; expires: number } | undefined {
+/**
+ * Settings reader for a decision that must not guess: a missing file is undefined, but an
+ * unreadable or malformed one throws instead of passing as "no override".
+ */
+function readSettingsStrict(file: string): unknown {
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(file);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].some((code) => hasNodeErrorCode(error, code))) {
+      return undefined;
+    }
+    throw error;
+  }
+  return JSON.parse(fs.readFileSync(resolved, "utf8"));
+}
+
+function usesClaudeNativeLogin(options: ClaudeNativeLoginOptions, strict = false): boolean {
   const { homeDir } = options;
   const env = options.env ?? process.env;
-  if (
+  return !(
     CLAUDE_NON_NATIVE_AUTH_ENV_KEYS.some((key) => Boolean(env[key]?.trim())) ||
     [env.CLAUDE_CONFIG_DIR, env.CLAUDE_SECURESTORAGE_CONFIG_DIR].some(
       (dir) => dir && !path.isAbsolute(dir),
     ) ||
     path.dirname(resolveClaudeCliCredentialsPath(homeDir, env)) !==
       resolveClaudeCliConfigDir(homeDir, env) ||
-    readClaudeApiKeyHelper(homeDir, env) ||
-    userSettingsSelectNonNativeAuth(homeDir, env) ||
-    managedSettingsSelectNonNativeAuth(options.platform ?? process.platform)
-  ) {
+    readClaudeApiKeyHelper(homeDir, env, strict) ||
+    userSettingsSelectNonNativeAuth(homeDir, env, strict) ||
+    managedSettingsSelectNonNativeAuth(options.platform ?? process.platform, strict)
+  );
+}
+
+const CLAUDE_SETTINGS_FLAGS = new Set(["--settings", "--managed-settings"]);
+
+/** Settings passed on the command line, which Claude Code applies over the standard files. */
+function readClaudeArgSettings(args: readonly string[]): string[] {
+  return args.flatMap((arg, index) => {
+    const equals = arg.indexOf("=");
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    return CLAUDE_SETTINGS_FLAGS.has(flag)
+      ? [equals < 0 ? (args[index + 1] ?? "") : arg.slice(equals + 1)]
+      : [];
+  });
+}
+
+/** Inline JSON settings that leave the native login in place; any file path is unknown. */
+function argSettingsKeepNativeLogin(value: string): boolean {
+  try {
+    const settings: unknown = JSON.parse(value);
+    return (
+      typeof settings === "object" &&
+      settings !== null &&
+      !Array.isArray(settings) &&
+      !("apiKeyHelper" in settings) &&
+      !settingsEnvSelectsNonNativeAuth(settings)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The file holding the native login a Claude launch with these arguments uses, or undefined when
+ * that cannot be established: only on Linux, where no Keychain entry or registry policy can take
+ * precedence, and only when every local settings file was read and none selects another credential.
+ */
+export function resolveClaudeNativeLoginFile(
+  options: ClaudeNativeLoginOptions & { args: () => readonly string[] },
+): string | undefined {
+  try {
+    return (options.platform ?? process.platform) === "linux" &&
+      usesClaudeNativeLogin(options, true) &&
+      readClaudeArgSettings(options.args()).every(argSettingsKeepNativeLogin)
+      ? resolveClaudeCliCredentialsPath(options.homeDir, options.env)
+      : undefined;
+  } catch {
     return undefined;
   }
+}
+
+function readClaudeNativeLoginCredential(
+  options: ClaudeNativeLoginOptions,
+): { value: string; expires: number } | undefined {
+  if (!usesClaudeNativeLogin(options)) {
+    return undefined;
+  }
+  const { homeDir } = options;
+  const env = options.env ?? process.env;
   const execSyncImpl = options.execSync ?? execSync;
   const service = resolveClaudeCliKeychainService(homeDir, env);
   let stored: ClaudeCliCredential | null = null;
@@ -322,9 +394,14 @@ function withClaudeAccountEmail(
   return email ? { ...credential, email } : credential;
 }
 
-function userSettingsSelectNonNativeAuth(homeDir?: string, env: NodeJS.ProcessEnv = process.env) {
+function userSettingsSelectNonNativeAuth(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  strict = false,
+) {
+  const file = resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env);
   return settingsEnvSelectsNonNativeAuth(
-    loadJsonFileThroughSymlink(resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env)),
+    strict ? readSettingsStrict(file) : loadJsonFileThroughSymlink(file),
   );
 }
 
@@ -344,7 +421,7 @@ function resolveClaudeManagedSettingsDir(platform: NodeJS.Platform): string {
       : "/etc/claude-code";
 }
 
-function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean {
+function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform, strict = false): boolean {
   const dir = resolveClaudeManagedSettingsDir(platform);
   const dropInDir = path.join(dir, CLAUDE_MANAGED_SETTINGS_DROP_IN_DIR);
   let dropIns: string[] = [];
@@ -352,16 +429,24 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean 
     dropIns = fs
       .readdirSync(dropInDir)
       .filter((name) => name.endsWith(".json") && !name.startsWith("."));
-  } catch {}
+  } catch (error) {
+    if (strict && !["ENOENT", "ENOTDIR"].some((code) => hasNodeErrorCode(error, code))) {
+      throw error;
+    }
+  }
   return [
     path.join(dir, CLAUDE_MANAGED_SETTINGS_FILE),
     ...dropIns.map((name) => path.join(dropInDir, name)),
   ].some((file) => {
     let settings: Record<string, unknown>;
-    try {
-      settings = asNonArrayRecord(loadJsonFileThroughSymlink(file));
-    } catch {
-      return false;
+    if (strict) {
+      settings = asNonArrayRecord(readSettingsStrict(file));
+    } else {
+      try {
+        settings = asNonArrayRecord(loadJsonFileThroughSymlink(file));
+      } catch {
+        return false;
+      }
     }
     const helper = settings.apiKeyHelper;
     return (
@@ -374,10 +459,10 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform): boolean 
 function readClaudeApiKeyHelper(
   homeDir?: string,
   env: NodeJS.ProcessEnv = process.env,
+  strict = false,
 ): ClaudeCliCredential | null {
-  const raw = loadJsonFileThroughSymlink(
-    resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env),
-  );
+  const file = resolveClaudeCliPath(homeDir, CLAUDE_CLI_USER_SETTINGS_FILE, env);
+  const raw = strict ? readSettingsStrict(file) : loadJsonFileThroughSymlink(file);
   const helper = asNonArrayRecord(raw).apiKeyHelper;
   return typeof helper === "string" && helper.trim()
     ? {

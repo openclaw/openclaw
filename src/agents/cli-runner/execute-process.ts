@@ -41,6 +41,7 @@ import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
+import { recordCliUsageLimit, type NativeCliLogin } from "./cli-usage-limit.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
@@ -79,6 +80,7 @@ export async function executeCliProcess(params: {
   toolTracking: CliToolTracking;
   diagnostics: ReturnType<typeof createClaudeCliModelCallDiagnostics>;
   nodePlacement: NodeClaudePlacement | null;
+  nativeLogin: NativeCliLogin | undefined;
   nodeSystemPrompt?: string;
   nodeEnv?: Record<string, string>;
   nodeClearEnv?: string[];
@@ -494,6 +496,9 @@ export async function executeCliProcess(params: {
                 requiredGeneration: requiredLiveGeneration,
                 onProcessReused: () => {
                   reusedLiveProcess = true;
+                  if (params.nativeLogin) {
+                    params.nativeLogin.processReused = true;
+                  }
                 },
               },
             }
@@ -676,6 +681,9 @@ export async function executeCliProcess(params: {
     )
       ? withCliExitUsage(error, parsedStructuredOutput.diagnosticUsage)
       : error;
+  if (params.nativeLogin && parsedStructuredOutput?.usageLimitResetAt !== undefined) {
+    await recordCliUsageLimit(params.nativeLogin, parsedStructuredOutput.usageLimitResetAt);
+  }
   if (parsedStructuredOutput?.terminalFailure) {
     const terminalError = createOutputFailoverError(parsedStructuredOutput);
     if (terminalError) {

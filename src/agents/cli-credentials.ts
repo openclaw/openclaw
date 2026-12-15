@@ -11,7 +11,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOsHomeRelativePath } from "../infra/home-dir.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
-import { attestClaudeNativeLoginOwner } from "../plugin-sdk/provider-auth-claude-compat.js";
+import {
+  attestClaudeNativeLoginOwner,
+  resolveClaudeNativeLoginFile,
+} from "../plugin-sdk/provider-auth-claude-compat.js";
 import type { OAuthProvider } from "./auth-profiles/types.js";
 
 const CODEX_CLI_AUTH_FILENAME = "auth.json";
@@ -496,4 +499,12 @@ export async function resolveNativeCliLoginOwner(
   env: NodeJS.ProcessEnv,
 ): Promise<NativeCliLoginAttestation> {
   return backendId === "claude-cli" ? await attestClaudeNativeLoginOwner({ env }) : {};
+}
+
+export function resolveNativeCliLoginFile(
+  backendId: string,
+  env: NodeJS.ProcessEnv,
+  args: () => readonly string[],
+): string | undefined {
+  return backendId === "claude-cli" ? resolveClaudeNativeLoginFile({ env, args }) : undefined;
 }

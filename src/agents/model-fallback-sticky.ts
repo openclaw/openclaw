@@ -1,6 +1,7 @@
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import {
   isProviderRefusalFailoverCode,
   MODEL_FALLBACK_SKIPPED_CODE,
@@ -98,7 +99,12 @@ export function takeStickySessionFallback(
       );
       const cause = requestedFailures.some((attempt) => isProviderRefusalFailoverCode(attempt.code))
         ? "refusal"
-        : requestedFailures.some((attempt) => attempt.reason === "rate_limit")
+        : requestedFailures.some(
+              (attempt) =>
+                attempt.reason === "rate_limit" &&
+                // A held CLI start contacted no provider, so it is no evidence to stick to the fallback.
+                attempt.code !== CLI_USAGE_LIMIT_HELD_ERROR_CODE,
+            )
           ? "rate_limit"
           : reuseSticky
             ? entry?.cause

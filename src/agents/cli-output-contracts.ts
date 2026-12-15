@@ -66,6 +66,8 @@ export type CliOutput = {
     compactionTokensAfter?: number;
   };
   errorText?: string;
+  /** Plan-limit reset (epoch ms) a CLI reported with the refusal that produced errorText. */
+  usageLimitResetAt?: number;
   terminalFailure?: CliTerminalFailure;
   terminalInterruption?: CliTerminalInterruption;
   diagnostics?: {

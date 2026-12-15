@@ -18,6 +18,7 @@ import {
 import { shouldPreserveTransientCooldownProbeSlot } from "./failover-policy.js";
 import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
 import {
   getFallbackCandidateSkipReason,
@@ -74,6 +75,7 @@ import {
   isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
+  type ModelCandidate,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
@@ -178,6 +180,15 @@ async function runWithModelFallbackInternal<T>(
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
   const cooldownProbeUsedProviders = new Set<string>();
   const tlsFailedProviders = new Set<string>();
+  // A CLI start held back for a plan limit moves to the end of the chain once, as a final attempt,
+  // so it still runs whenever nothing after it answers.
+  const heldCandidateRetries = new Set<ModelCandidate>();
+  // A certificate failure excludes the rest of its provider, but a held retry is a CLI route that
+  // was never dispatched this turn, so another transport's certificate failure leaves it eligible.
+  // A sibling CLI route's own certificate failure does not exclude it either, so it may spend one
+  // more start.
+  const isTlsExcluded = (candidate: ModelCandidate) =>
+    tlsFailedProviders.has(candidate.provider) && !heldCandidateRetries.has(candidate);
   const notifyFallbackStep: ModelFallbackStepHandler = async (step) => {
     try {
       await params.onFallbackStep?.(step);
@@ -237,7 +248,7 @@ async function runWithModelFallbackInternal<T>(
     if (!candidate) {
       throw new Error(`Missing model fallback candidate at index ${i}`);
     }
-    if (tlsFailedProviders.has(candidate.provider)) {
+    if (isTlsExcluded(candidate)) {
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
@@ -247,7 +258,7 @@ async function runWithModelFallbackInternal<T>(
     const nextCandidateIndex = resolveNextFallbackCandidateIndex({
       candidates,
       currentIndex: i,
-      excludedProviders: tlsFailedProviders,
+      isExcluded: isTlsExcluded,
     });
     const nextCandidate = candidates[nextCandidateIndex];
     const hasRemainingCandidate = nextCandidate !== undefined;
@@ -417,8 +428,20 @@ async function runWithModelFallbackInternal<T>(
     const probeReservation = cooldownProbe?.probeReservation;
 
     let modelAllowed: boolean;
+    let isFinalFallbackAttempt: boolean;
     try {
-      modelAllowed = operatorAuthority?.modelPolicy?.allows(candidateRef) !== false;
+      const policy = operatorAuthority?.modelPolicy;
+      modelAllowed = policy?.allows(candidateRef) !== false;
+      // `allows` already drops held retries, so the plain certificate set is enough for finality.
+      isFinalFallbackAttempt =
+        heldCandidateRetries.has(candidate) ||
+        rateLimit.isFinalAttempt(
+          candidates,
+          i,
+          tlsFailedProviders,
+          // A held-back copy never makes the candidate before it non-final.
+          (next) => !heldCandidateRetries.has(next) && policy?.allows(next) !== false,
+        );
     } catch (error) {
       if (probeReservation) {
         releaseProbeAttempt(probeReservation);
@@ -449,7 +472,7 @@ async function runWithModelFallbackInternal<T>(
           ...(candidate.configuredFallbackProfileId
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
-          isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
+          isFinalFallbackAttempt,
           modelRoutingProvenance: {
             requestedProvider: params.provider,
             requestedModel: params.model,
@@ -511,7 +534,7 @@ async function runWithModelFallbackInternal<T>(
         error: err,
         candidates,
         currentIndex: i,
-        excludedProviders: tlsFailedProviders,
+        isExcluded: isTlsExcluded,
         runtime: {
           cfg: params.cfg,
           agentId: params.agentId,
@@ -558,7 +581,8 @@ async function runWithModelFallbackInternal<T>(
       });
       throw err;
     }
-    if (transientProbeProviderForAttempt) {
+    const heldForUsageLimit = isFailoverError(err) && err.code === CLI_USAGE_LIMIT_HELD_ERROR_CODE;
+    if (transientProbeProviderForAttempt && !heldForUsageLimit) {
       const probeFailureReason = describeFailoverError(err).reason;
       if (!shouldPreserveTransientCooldownProbeSlot(probeFailureReason)) {
         cooldownProbeUsedProviders.add(transientProbeProviderForAttempt);
@@ -637,16 +661,28 @@ async function runWithModelFallbackInternal<T>(
     if (isKnownFailover && normalized.reason === "tls_certificate") {
       tlsFailedProviders.add(candidate.provider);
     }
-    candidates = preferContextFitFallbackCandidates({
+    if (heldForUsageLimit && !heldCandidateRetries.has(candidate)) {
+      const retry = { ...candidate };
+      heldCandidateRetries.add(retry);
+      candidates = [...candidates, retry];
+    }
+    const contextFit = preferContextFitFallbackCandidates({
       candidates,
       failedIndex: i,
       error: normalized,
       cfg: params.cfg,
     });
+    // Held-back retries stay behind every untried fallback, whatever context-fit ordering does.
+    const untried = contextFit.slice(i + 1);
+    candidates = [
+      ...contextFit.slice(0, i + 1),
+      ...untried.filter((next) => !heldCandidateRetries.has(next)),
+      ...untried.filter((next) => heldCandidateRetries.has(next)),
+    ];
     const failedNextCandidateIndex = resolveNextFallbackCandidateIndex({
       candidates,
       currentIndex: i,
-      excludedProviders: tlsFailedProviders,
+      isExcluded: isTlsExcluded,
     });
     if (
       isPrimary &&

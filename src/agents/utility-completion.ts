@@ -140,6 +140,7 @@ export async function runUtilityCompletion(
         ...guarded,
         provider,
         model,
+        isFinalFallbackAttempt: options?.isFinalFallbackAttempt,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
               authProfileId:

@@ -32,6 +32,7 @@ import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError } from "./failover-error.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import {
@@ -360,6 +361,41 @@ describe("runWithModelFallback", () => {
     expect(canFallbackAfterError).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "openai", model: "gpt-5.4", error: failure }),
     );
+  });
+
+  it("still runs a held CLI retry after another transport's certificate failure", async () => {
+    const run = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
+      async (_provider, model, options) => {
+        if (model === "claude-opus-4-6" && options?.isFinalFallbackAttempt === false) {
+          throw new FailoverError(
+            "claude-cli was not started: its sign-in reported a usage limit",
+            {
+              reason: "rate_limit",
+              code: CLI_USAGE_LIMIT_HELD_ERROR_CODE,
+            },
+          );
+        }
+        if (model === "claude-sonnet-4-6") {
+          throw new FailoverError("Hostname/IP does not match certificate's altnames", {
+            provider: "anthropic",
+            model: "claude-sonnet-4-6",
+            reason: "tls_certificate",
+            code: "ERR_TLS_CERT_ALTNAME_INVALID",
+          });
+        }
+        return "ok";
+      },
+    );
+    const result = await runWithModelFallback({
+      ...configuredFallback("anthropic/claude-opus-4-6", ["anthropic/claude-sonnet-4-6"]),
+      run,
+    });
+    expect(run.mock.calls).toMatchObject([
+      ["anthropic", "claude-opus-4-6", { isFinalFallbackAttempt: false }],
+      ["anthropic", "claude-sonnet-4-6", { isFinalFallbackAttempt: true }],
+      ["anthropic", "claude-opus-4-6", { isFinalFallbackAttempt: true }],
+    ]);
+    expect(result.result).toBe("ok");
   });
 
   it("keeps TLS-failed providers excluded across interleaved fallbacks", async () => {

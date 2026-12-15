@@ -383,11 +383,11 @@ function resolveResultClassificationError(
 export function resolveNextFallbackCandidateIndex(params: {
   candidates: readonly ModelCandidate[];
   currentIndex: number;
-  excludedProviders: ReadonlySet<string>;
+  isExcluded: (candidate: ModelCandidate) => boolean;
 }): number {
   for (let index = params.currentIndex + 1; index < params.candidates.length; index += 1) {
     const candidate = params.candidates[index];
-    if (candidate && !params.excludedProviders.has(candidate.provider)) {
+    if (candidate && !params.isExcluded(candidate)) {
       return index;
     }
   }
@@ -398,7 +398,7 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   error: unknown;
   candidates: readonly ModelCandidate[];
   currentIndex: number;
-  excludedProviders: ReadonlySet<string>;
+  isExcluded: (candidate: ModelCandidate) => boolean;
   runtime: Pick<
     ModelFallbackRuntimeContext,
     "cfg" | "agentId" | "sessionKey" | "resolveAgentHarnessRuntimeOverride"
@@ -414,7 +414,7 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   }
   for (let index = params.currentIndex + 1; index < params.candidates.length; index += 1) {
     const next = params.candidates[index];
-    if (!next || params.excludedProviders.has(next.provider)) {
+    if (!next || params.isExcluded(next)) {
       continue;
     }
     const nextRuntime = resolveModelFallbackCandidateAgentRuntime({

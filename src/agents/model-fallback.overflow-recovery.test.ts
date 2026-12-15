@@ -8,6 +8,7 @@ import { buildEmbeddedRunBlockedResult } from "./embedded-agent-runner/run/block
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError } from "./failover-error.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import { model as catalogModel } from "./model-catalog-fixtures.test-support.js";
 import {
@@ -229,6 +230,47 @@ describe("context overflow model fallback", () => {
       );
     },
   );
+  it("keeps a held-back retry behind untried fallbacks after a context overflow", async () => {
+    const definition = (id: string, contextTokens: number) =>
+      catalogModel(id, id, { contextWindow: contextTokens, contextTokens });
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: {
+            primary: "fixture-overflow/held",
+            fallbacks: ["fixture-overflow/small", "fixture-overflow/medium"],
+          },
+        },
+      },
+      models: {
+        providers: {
+          "fixture-overflow": {
+            baseUrl: "http://127.0.0.1:11434",
+            models: [
+              definition("held", 200_000),
+              definition("small", 32_768),
+              definition("medium", 65_536),
+            ],
+          },
+        },
+      },
+    };
+    const run = vi.fn<FallbackParams["run"]>(async (_provider, model, options) => {
+      if (model === "held" && options?.isFinalFallbackAttempt === false) {
+        throw new FailoverError("claude-cli was not started: its sign-in reported a usage limit", {
+          reason: "rate_limit",
+          code: CLI_USAGE_LIMIT_HELD_ERROR_CODE,
+        });
+      }
+      return model === "small"
+        ? blocked("context_overflow", "Context window exceeded: requested 96000 tokens")
+        : answer;
+    });
+    const result = await runWithModelFallback({ ...defaults, model: "held", cfg, run });
+    expect(attemptedModels(run)).toEqual(["held", "small", "medium"]);
+    expect(result).toMatchObject({ outcome: "completed", model: "medium" });
+  });
+
   it("preserves the blocked guidance after every candidate rejects the oversized request", async () => {
     const run = vi.fn().mockResolvedValue(blocked());
     const result = await runFallback(run);

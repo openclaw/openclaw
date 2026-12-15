@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockClaudeManagedSettings } from "../../test/helpers/claude-managed-settings.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { attestClaudeNativeLoginOwner } from "./provider-auth-claude-compat.js";
+import {
+  attestClaudeNativeLoginOwner,
+  resolveClaudeNativeLoginFile,
+} from "./provider-auth-claude-compat.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const writeJson = (file: string, value: unknown) =>
@@ -337,4 +340,58 @@ describe("attestClaudeNativeLoginOwner", () => {
       },
     );
   });
+});
+
+describe("resolveClaudeNativeLoginFile", () => {
+  const login = () => {
+    const configDir = tempDirs.make("openclaw-claude-login-file-");
+    writeCredentials(configDir);
+    return { configDir, env: { CLAUDE_CONFIG_DIR: configDir } };
+  };
+  const resolve = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "linux") =>
+    resolveClaudeNativeLoginFile({ platform, env, args: () => [] });
+  // Real permission failures, as when a root-owned policy file is not readable by the Gateway.
+  const unreadable = (relative: string, contents?: string) => {
+    const target = path.join(managedSettingsDir, relative);
+    if (contents === undefined) {
+      fs.mkdirSync(target, { recursive: true });
+    } else {
+      fs.writeFileSync(target, contents, "utf8");
+    }
+    fs.chmodSync(target, 0o000);
+    return () => fs.chmodSync(target, 0o700);
+  };
+
+  it("names the credentials file when every settings source was read", () => {
+    const { configDir, env } = login();
+    expect(resolve(env)).toBe(path.join(configDir, ".credentials.json"));
+  });
+
+  it.each<[string, (configDir: string) => (() => void) | void]>([
+    ["an unreadable managed settings file", () => unreadable("managed-settings.json", "{}")],
+    ["an unreadable managed drop-in directory", () => unreadable("managed-settings.d")],
+    [
+      "a malformed managed settings file",
+      () => fs.writeFileSync(path.join(managedSettingsDir, "managed-settings.json"), "{", "utf8"),
+    ],
+    [
+      "a malformed user settings file",
+      (configDir) => fs.writeFileSync(path.join(configDir, "settings.json"), "{", "utf8"),
+    ],
+  ])("leaves the sign-in unidentified with %s", (_label, setup) => {
+    const { configDir, env } = login();
+    const restore = setup(configDir);
+    try {
+      expect(resolve(env)).toBeUndefined();
+    } finally {
+      restore?.();
+    }
+  });
+
+  it.each<NodeJS.Platform>(["darwin", "win32"])(
+    "leaves the sign-in unidentified on %s, where other stores can hold or override it",
+    (platform) => {
+      expect(resolve(login().env, platform)).toBeUndefined();
+    },
+  );
 });

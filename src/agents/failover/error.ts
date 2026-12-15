@@ -17,6 +17,8 @@ export const MODEL_CHAT_REJECTED_CODE = "model_chat_rejected";
 export const MODEL_CHAT_REJECTED_TEXT =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
+/** A CLI start held back because its sign-in reported a plan limit; nothing was dispatched. */
+export const CLI_USAGE_LIMIT_HELD_ERROR_CODE = "cli_usage_limit_held";
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
 export const CLI_LIVE_SESSION_LIMIT_ERROR_CODE = "cli_live_session_limit";
 export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([

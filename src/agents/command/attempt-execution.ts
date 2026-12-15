@@ -465,6 +465,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             modelProvider: params.providerOverride,
             requesterModel: { provider: params.providerOverride, model: params.modelOverride },
             provider: cliExecutionProvider,
+            isFinalFallbackAttempt: params.isFinalFallbackAttempt,
             trustedInternalHandoff: completionRetainsRequesterTools
               ? params.opts.trustedInternalHandoff
               : undefined,

@@ -322,6 +322,7 @@ async function runIsolatedCompletionOwned(
                   requesterModel: { provider, model: request.model },
                   model: request.model,
                   authProfileId,
+                  isFinalFallbackAttempt: request.isFinalFallbackAttempt,
                   thinkLevel: request.thinkLevel,
                   streamParams: resolveIsolatedStreamParams(request),
                   abortSignal: request.abortSignal,

@@ -96,6 +96,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawGeminiStructuredOutput = false;
   let terminalResultCount = 0;
   let sawClaudeSyntheticNoResponse = false;
+  let rejectedUsageLimitResetAt: number | undefined;
   const toolTracker = createToolUseTracker();
   const acceptsTaskResult = createClaudeTaskResultFilter();
   const reportToolEvents = Boolean(params.onToolUseStart || params.onToolResult);
@@ -351,6 +352,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
     const interim = parsed.openclaw_interim_result === true;
+    if (claudeStreamJson && parsed.type === "rate_limit_event") {
+      rejectedUsageLimitResetAt = readRejectedClaudeUsageLimitResetAt(parsed);
+    }
+    if (parsed.type === "result" && interim) {
+      rejectedUsageLimitResetAt = undefined;
+    }
     if (parsed.type === "result" && !interim && supportsToolEvents) {
       terminalResultCount++;
     }
@@ -433,7 +440,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
-        output = result;
+        output =
+          rejectedUsageLimitResetAt !== undefined && isClaudeUsageLimitResult(parsed)
+            ? { ...result, usageLimitResetAt: rejectedUsageLimitResetAt }
+            : result;
         return;
       }
       if (claudeStreamJson && result.text) {
@@ -801,4 +811,29 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         finalStreamedMessageText,
       }),
   };
+}
+
+// Claude Code reports a plan-limit refusal as a typed rate_limit_event before the failed
+// result. Keep its reset only for a rejected shared window: the five-hour and weekly
+// limits hold every model on the login, while per-model windows must not hold the rest.
+const SHARED_CLAUDE_USAGE_WINDOWS = new Set(["five_hour", "seven_day"]);
+
+function readRejectedClaudeUsageLimitResetAt(parsed: Record<string, unknown>) {
+  const info = parsed.rate_limit_info;
+  if (
+    !isRecord(info) ||
+    info.status !== "rejected" ||
+    typeof info.rateLimitType !== "string" ||
+    !SHARED_CLAUDE_USAGE_WINDOWS.has(info.rateLimitType)
+  ) {
+    return undefined;
+  }
+  const resetsAt = info.resetsAt;
+  return typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0
+    ? resetsAt * 1000
+    : undefined;
+}
+
+function isClaudeUsageLimitResult(parsed: Record<string, unknown>) {
+  return parsed.type === "result" && parsed.api_error === "usage_limit_reached";
 }

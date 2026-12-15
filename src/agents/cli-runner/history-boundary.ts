@@ -34,7 +34,7 @@ export type CliHistoryAdmission = {
   bindsNativeLogin: boolean;
 };
 
-function resolvePreparedChildEnv(
+export function resolvePreparedChildEnv(
   params: PreparedCliRunContext["params"],
   preparedBackend: Parameters<typeof resolveCliChildEnv>[0],
 ): Record<string, string> {

@@ -488,6 +488,7 @@ export function createCronPromptExecutor(
                   requesterModel: { provider: providerOverride, model: modelOverride },
                   modelHasVision: plan.modelHasVision,
                   provider: executionProvider,
+                  isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
                   authProfileId,
                   cliSessionId: cliSessionBinding?.sessionId,
                   cliSessionBinding: guardedCliSessionBinding,

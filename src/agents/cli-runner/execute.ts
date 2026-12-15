@@ -36,9 +36,16 @@ import { runCliCleanup } from "./cleanup.js";
 import {
   acceptsCliLiveSession,
   buildCliLiveOwnerKey,
+  hasCliLiveSession,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
+import {
+  assertCliUsageAvailable,
+  clearCliUsageLimit,
+  resolveNativeCliLogin,
+  type NativeCliLogin,
+} from "./cli-usage-limit.js";
 import { cliMcpCatalogDigest } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
@@ -329,6 +336,7 @@ export async function executePreparedCliRun(
     }
     assertActive();
   };
+  let nativeLogin: NativeCliLogin | undefined;
   let completedOutput: CliOutput | undefined;
   let executionError: unknown;
   let outerCleanupError: Error | undefined;
@@ -357,6 +365,64 @@ export async function executePreparedCliRun(
     const pending = forkSuccessorPersistence;
     forkSuccessorPersistence = undefined;
     return pending;
+  };
+  const resolveExecutionArgs = () => {
+    const resolvedExecutionArgs = backendResolved.resolveExecutionArgs?.({
+      config: params.config,
+      agentId: params.agentId,
+      workspaceDir: context.workspaceDir,
+      provider: params.provider,
+      modelId: context.modelId,
+      authProfileId: context.effectiveAuthProfileId,
+      thinkingLevel:
+        params.thinkLevel === "ultra" || params.thinkLevel === "persistent"
+          ? context.providerThinkingLevel
+          : params.thinkLevel,
+      fastMode:
+        params.fastMode === undefined
+          ? undefined
+          : resolveFastModeForElapsed({
+              mode: params.fastMode,
+              startedAtMs: params.fastModeStartedAtMs ?? context.started,
+              fastAutoOnSeconds: params.fastModeAutoOnSeconds,
+            }).enabled,
+      executionMode: params.executionMode ?? "agent",
+      toolAvailability:
+        params.cliToolAvailability && nodePlacement
+          ? { native: params.cliToolAvailability.native, openClaw: [] }
+          : params.cliToolAvailability,
+      hostOwnedTools: context.hostOwnedTools,
+      useResume,
+      ...(params.controlOperation === "compact" ? { controlOperation: "compact" } : {}),
+      baseArgs: baseArgsWithSkills,
+    });
+    if (
+      params.cliToolAvailability &&
+      backendResolved.toolAvailabilityEnforcement === "execution-args" &&
+      !resolvedExecutionArgs
+    ) {
+      throw new Error(
+        `CLI backend ${backendResolved.id} did not enforce exact per-run tool availability`,
+      );
+    }
+    const args = resolvedExecutionArgs ?? baseArgsWithSkills;
+    return buildCliArgs({
+      backend: invocationBackend,
+      baseArgs: [
+        ...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args),
+        ...(encodedInput?.args ?? []),
+      ],
+      modelId: context.normalizedModel,
+      sessionId: resolvedSessionId,
+      systemPrompt: localProcess ? systemPromptArg : undefined,
+      systemPromptFilePath: systemPromptFile?.filePath,
+      imagePaths: imagePayload.imagePaths,
+      promptArg: argsPrompt,
+      useResume,
+      forkResume: params.forkCliSessionOnResume,
+      resumeAt: params.cliSessionResumeAt,
+      sendSystemPromptOnResume: resendSystemPromptForSoftResume,
+    });
   };
   const executeAttempt = async (): Promise<CliOutput> => {
     await context.preparedBackend.beforeExecution?.();
@@ -566,64 +632,6 @@ export async function executePreparedCliRun(
           });
         }
       }
-      const resolveExecutionArgs = () => {
-        const resolvedExecutionArgs = backendResolved.resolveExecutionArgs?.({
-          config: params.config,
-          agentId: params.agentId,
-          workspaceDir: context.workspaceDir,
-          provider: params.provider,
-          modelId: context.modelId,
-          authProfileId: context.effectiveAuthProfileId,
-          thinkingLevel:
-            params.thinkLevel === "ultra" || params.thinkLevel === "persistent"
-              ? context.providerThinkingLevel
-              : params.thinkLevel,
-          fastMode:
-            params.fastMode === undefined
-              ? undefined
-              : resolveFastModeForElapsed({
-                  mode: params.fastMode,
-                  startedAtMs: params.fastModeStartedAtMs ?? context.started,
-                  fastAutoOnSeconds: params.fastModeAutoOnSeconds,
-                }).enabled,
-          executionMode: params.executionMode ?? "agent",
-          toolAvailability:
-            params.cliToolAvailability && nodePlacement
-              ? { native: params.cliToolAvailability.native, openClaw: [] }
-              : params.cliToolAvailability,
-          hostOwnedTools: context.hostOwnedTools,
-          useResume,
-          ...(params.controlOperation === "compact" ? { controlOperation: "compact" } : {}),
-          baseArgs: baseArgsWithSkills,
-        });
-        if (
-          params.cliToolAvailability &&
-          backendResolved.toolAvailabilityEnforcement === "execution-args" &&
-          !resolvedExecutionArgs
-        ) {
-          throw new Error(
-            `CLI backend ${backendResolved.id} did not enforce exact per-run tool availability`,
-          );
-        }
-        const args = resolvedExecutionArgs ?? baseArgsWithSkills;
-        return buildCliArgs({
-          backend: invocationBackend,
-          baseArgs: [
-            ...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args),
-            ...(encodedInput?.args ?? []),
-          ],
-          modelId: context.normalizedModel,
-          sessionId: resolvedSessionId,
-          systemPrompt: localProcess ? systemPromptArg : undefined,
-          systemPromptFilePath: systemPromptFile?.filePath,
-          imagePaths: imagePayload.imagePaths,
-          promptArg: argsPrompt,
-          useResume,
-          forkResume: params.forkCliSessionOnResume,
-          resumeAt: params.cliSessionResumeAt,
-          sendSystemPromptOnResume: resendSystemPromptForSoftResume,
-        });
-      };
       const runTimeoutOverrideMs = resolveCliRunTimeoutOverrideMs(params);
       const noOutputTimeoutMs = resolveCliNoOutputTimeoutMs({
         backend,
@@ -647,6 +655,7 @@ export async function executePreparedCliRun(
         toolTracking,
         diagnostics,
         nodePlacement,
+        nativeLogin,
         nodeSystemPrompt: nodePlacement ? (sendSystemPrompt ?? undefined) : undefined,
         nodeEnv,
         nodeClearEnv,
@@ -723,6 +732,18 @@ export async function executePreparedCliRun(
           if (params.lifecycleGeneration) {
             assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
           }
+          nativeLogin = resolveNativeCliLogin(context, resolveExecutionArgs);
+          // Hold back only when a new process is certain, before any launch work. With a warm
+          // live process only the runtime knows, after launch, whether it reuses or replaces it,
+          // so such a run is never held back.
+          if (
+            !useManagedClaudeLiveSession ||
+            !hasCliLiveSession({ ...params, backendId: backendResolved.id }) ||
+            params.controlOperation === "compact" ||
+            (params.forkCliSessionOnResume && useResume)
+          ) {
+            await assertCliUsageAvailable(context, nativeLogin);
+          }
           diagnostics?.emitStarted();
           if (params.controlOperation === "compact") {
             await restartCliLiveSession(context);
@@ -755,6 +776,11 @@ export async function executePreparedCliRun(
       },
       { abortSignal: params.abortSignal },
     );
+    // Only a turn the model actually answered shows the sign-in works again; a control result,
+    // such as a compaction that had nothing to compact, proves nothing.
+    if (nativeLogin && (completedOutput.usage?.output ?? 0) > 0) {
+      await clearCliUsageLimit(nativeLogin);
+    }
     const checkpointId =
       completedOutput.sourceReplyCheckpoint?.resultId ?? completedOutput.resumeCheckpointId;
     if (!params.controlOperation && !nodePlacement && completedOutput.sessionId && checkpointId) {

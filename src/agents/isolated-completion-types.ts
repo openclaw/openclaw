@@ -14,6 +14,7 @@ export type RunIsolatedCompletionParams = {
   provider: string;
   model: string;
   authProfileId?: string;
+  isFinalFallbackAttempt?: boolean;
   accountProbe?: ReturnType<typeof prepareAuthProfileModelProbe> & { api: ModelApi };
   agentId?: string;
   agentDir?: string;

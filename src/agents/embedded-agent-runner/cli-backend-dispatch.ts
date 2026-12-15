@@ -250,6 +250,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           }
         : {}),
       authProfileId,
+      isFinalFallbackAttempt: params.isFinalFallbackAttempt,
       modelHasVision: params.modelHasVision,
       contextWindow: params.contextWindow,
       thinkLevel: params.thinkLevel,

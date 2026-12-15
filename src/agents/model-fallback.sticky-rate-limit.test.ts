@@ -5,6 +5,8 @@ import {
   withProviderRateLimitRetryDeadline,
 } from "../llm/provider-rate-limit.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { FailoverError } from "./failover-error.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
@@ -113,6 +115,21 @@ describe("session rate-limit fallback stickiness", () => {
       expect(first.mock.calls.map(([, model]) => model)).toEqual(["primary", "backup"]);
       await expectSelectedModel("sticky-session", "primary");
     }
+  });
+
+  it("does not stick after a CLI start held back for a plan limit", async () => {
+    const held = vi.fn<Parameters<typeof runTurn>[1]>(async (_provider, model, options) => {
+      if (model === "primary" && options?.isFinalFallbackAttempt === false) {
+        throw new FailoverError("claude-cli was not started: its sign-in reported a usage limit", {
+          reason: "rate_limit",
+          code: CLI_USAGE_LIMIT_HELD_ERROR_CODE,
+        });
+      }
+      return `${model} reply`;
+    });
+    await runTurn("sticky-session", held, true);
+    expect(held.mock.calls.map(([, model]) => model)).toEqual(["primary", "backup"]);
+    await expectSelectedModel("sticky-session", "primary");
   });
 });
 

@@ -3,10 +3,12 @@ import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { isFailoverError } from "./failover-error.js";
 import {
   shouldAllowCooldownProbeForReason,
   shouldUseTransientCooldownProbeSlot,
 } from "./failover-policy.js";
+import { CLI_USAGE_LIMIT_HELD_ERROR_CODE } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
 import { isAgentHarnessPreflightError } from "./harness/errors.js";
 import type {
@@ -54,7 +56,10 @@ export function releaseProbeAttempt(reservation: ProbeAttemptReservation): void 
 }
 
 export function isKnownPreDispatchProbeFailure(error: unknown): boolean {
-  if (isAgentHarnessPreflightError(error)) {
+  if (
+    isAgentHarnessPreflightError(error) ||
+    (isFailoverError(error) && error.code === CLI_USAGE_LIMIT_HELD_ERROR_CODE)
+  ) {
     return true;
   }
   return (

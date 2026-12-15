@@ -258,7 +258,7 @@ it("matches uncaptured and prepared transport health decisions across saturation
     return {
       candidates: result.candidates,
       attempts: result.attempts,
-      final: chain.map((_, index) => result.isFinalAttempt(chain, index, new Set())),
+      final: chain.map((_, index) => result.isFinalAttempt(chain, index, new Set(), () => true)),
     };
   };
   for (let limited = 0; limited <= chain.length; limited++) {
