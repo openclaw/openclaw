@@ -4,6 +4,7 @@ export const TELEGRAM_MINIAPP_EXPIRED_MESSAGE =
   "This link expired. Run /controlui again in your bot chat.";
 
 const TELEGRAM_MINIAPP_AUTH_TIMEOUT_MS = 15_000;
+const PORTAL_HELP_DELAY_MS = 15_000;
 
 export function renderTelegramMiniAppPage(params: {
   accountId: string;
@@ -12,6 +13,12 @@ export function renderTelegramMiniAppPage(params: {
 }): string {
   const portal = params.portal === true;
   const title = portal ? "Portal" : "OpenClaw";
+  const help = portal
+    ? `<details>
+      <summary>Portal help</summary>
+      <p>Check that the app is running, reachable over HTTPS and allows embedding. In your bot chat, run <code>/controlui portal &lt;id&gt;</code> again with the Portal ID to get a fresh link.</p>
+    </details>`
+    : "";
   const failure = portal
     ? "This Portal is unavailable or the link expired. Check that the Portal is open and reachable over HTTPS, then request a fresh link in your bot chat."
     : TELEGRAM_MINIAPP_EXPIRED_MESSAGE;
@@ -25,14 +32,20 @@ export function renderTelegramMiniAppPage(params: {
   <style>
     :root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
-    iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+    body.portal { display: flex; flex-direction: column; align-items: stretch; height: 100vh; height: 100dvh; min-height: 0; }
+    .portal main { margin: auto; }
+    details { max-height: 50%; overflow: auto; flex: none; border-bottom: 1px solid GrayText; }
+    summary { padding: 12px 16px; font-size: 14px; font-weight: 600; line-height: 20px; cursor: pointer; }
+    details p { padding: 0 16px 12px; }
+    iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
     main { width: min(28rem, calc(100vw - 2rem)); }
     h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
     p { margin: 0; line-height: 1.5; }
   </style>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
-<body>
+<body${portal ? ' class="portal"' : ""}>
+  ${help}
   <main>
     <h1>${title}</h1>
     <p id="status">Opening ${title}...</p>
@@ -85,7 +98,10 @@ export function renderTelegramMiniAppPage(params: {
           frame.referrerPolicy = "no-referrer";
           frame.setAttribute("sandbox", "allow-forms allow-same-origin allow-scripts");
           frame.src = target.href;
-          document.body.replaceChildren(frame);
+          document.querySelector("main").replaceWith(frame);
+          setTimeout(() => {
+            document.querySelector("summary").textContent = "If the Portal is blank, request a fresh link";
+          }, ${PORTAL_HELP_DELAY_MS});
           return;
         }
         const next = new URL(payload.controlUiUrl);

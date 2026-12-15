@@ -19,7 +19,7 @@ The Control UI Mini App opens the full [OpenClaw Control UI](/web/control-ui) as
 
 To view one running [Portal](/gateway/portals) without loading the Control UI, send `/controlui portal <id>` in the same DM. For example, send `/controlui portal p3000` and tap **Open Portal** to view `p3000`. Use the ID returned when the Portal opened, not a URL. The button works once for five minutes and only for the Telegram owner who requested it.
 
-The Portal needs a separate HTTPS origin reachable from your device. If the link expires or the Portal closes or restarts, check that the app is running and reachable, then request a new button. The Mini App does not open the dashboard as a fallback.
+The Portal needs a separate HTTPS origin reachable from your device. If the view stays blank or shows a browser error, tap the help bar above it. Check that the app is running and allows embedding, then send `/controlui portal <id>` again for a fresh button. The same command works if the link expires or the Portal restarts. The Mini App never opens the dashboard as a fallback.
 
 Requirements:
 
