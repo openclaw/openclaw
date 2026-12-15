@@ -784,12 +784,13 @@ describe("chat transcript rendering", () => {
     ],
     ["answer at the cap", answer, false, true, answer],
     ["image not resized", "Your chart.", false, false, "Your chart."],
+    ["long image name only", "", false, "a".repeat(600) + ".png", "Downscaled."],
     [
-      "long image name only",
-      "",
+      "long image name after the answer",
+      "Done.",
       false,
       "a".repeat(600) + ".png",
-      ("a".repeat(600) + ".png").slice(0, 500),
+      "Done. Downscaled.",
     ],
   ] as const)(
     "announces the resize status after the answer (%s)",
@@ -834,6 +835,27 @@ describe("chat transcript rendering", () => {
       expect(text).not.toContain("[Image warning]");
     },
   );
+
+  it("keeps a short resize notice when two long image names do not fit", async () => {
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const existing = { role: "user", content: "Send the reports" };
+    renderChatInto(container, { transcript, messages: [existing] });
+    await waitForElement(container, ".chat-virtual-row");
+    const content = [
+      { type: "text", text: "Done." },
+      ...["a", "b"].map((name) => ({
+        type: "image",
+        artifactId: name,
+        alt: name.repeat(241) + ".png",
+        downscaled: true,
+      })),
+    ];
+    renderChatInto(container, { transcript, messages: [existing, { role: "assistant", content }] });
+    expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
+      "Done. Downscaled.",
+    );
+  });
 
   it.each(["ordinary"])(
     "announces named attachment failures within the cap in %s assistant rows",

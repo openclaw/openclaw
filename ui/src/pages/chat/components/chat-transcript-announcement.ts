@@ -68,8 +68,11 @@ function assistantMessageAnnouncementText(message: unknown): string | null {
   const failureText = assistantMessageAttachmentFailureText(message);
   const answer = [failureText, text].filter(Boolean).join(" ");
   const resizeText = assistantMessageResizeText(message);
-  const withStatus = [answer, resizeText].filter(Boolean).join(" ");
-  return (withStatus.length <= ANNOUNCEMENT_MAX_CHARS || !answer ? withStatus : answer) || null;
+  const statuses = resizeText ? [resizeText, `${t("chat.imageLightbox.downscaledBadge")}.`] : [];
+  const announced = statuses
+    .map((status) => [answer, status].filter(Boolean).join(" "))
+    .find((candidate) => candidate.length <= ANNOUNCEMENT_MAX_CHARS);
+  return announced ?? (answer || null);
 }
 
 export function latestTranscriptAnnouncement(
