@@ -3,10 +3,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { overlayCatalogMetadata } from "../agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
 import { createPreparedModelCatalogWorkerInput } from "../agents/prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "../agents/prepared-model-catalog-worker.shared.test-support.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import { planManifestModelCatalogRows } from "../model-catalog/manifest-planner.js";
 import { restorePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -104,7 +106,12 @@ describe("manifest profile default source", () => {
     const other = { models: [{ id: "model" }] };
     const modelCatalog: ModelCatalog = {
       providers: {
-        fixture: { models: [{ id: "model", compat: { supportsTools: true } }, preview] },
+        fixture: {
+          models: [
+            { id: "model", compat: { defaultThinkingLevel: "low", supportsTools: true } },
+            preview,
+          ],
+        },
         other,
       },
     };
@@ -114,7 +121,9 @@ describe("manifest profile default source", () => {
       "static models",
     );
     expect(exact?.compat).toMatchObject({ defaultThinkingLevel: "low", supportsTools: true });
-    expect(modelCatalog.providers?.fixture?.models[0]?.compat).toEqual({ supportsTools: true });
+    const original = modelCatalog.providers?.fixture?.models[0]?.compat;
+    expect(original).toEqual({ defaultThinkingLevel: "low", supportsTools: true });
+    expect(captureProfileDefaultSources([original])).toEqual([]);
     expect(sibling).toBe(preview);
     expect(prepared.modelCatalog?.providers?.other).toBe(other);
     expect(structuredClone(prepared.defaults)).toStrictEqual({
@@ -132,6 +141,39 @@ describe("manifest profile default source", () => {
       source,
     );
     expect(captureProfileDefaultSources([sibling?.compat])).toEqual([]);
+  });
+
+  it.each([
+    { values: ["high"], expected: "high" },
+    { values: [undefined], expected: "medium" },
+    { values: ["low", "low"], expected: "low" },
+    { values: ["high", "low"], expected: "high" },
+  ])("keeps stale or ambiguous manifest defaults unmarked for $values", ({ values, expected }) => {
+    const models = values.map((defaultThinkingLevel) => ({
+      id: "model",
+      reasoning: true,
+      compat: { defaultThinkingLevel, thinkingLevels: ["low", "medium", "high"] },
+    }));
+    const modelCatalog = { providers: { fixture: { models } } };
+    const before = structuredClone(modelCatalog);
+    const prepared = prepare({ ...manifestOnly, modelCatalog });
+    expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(modelCatalog).toStrictEqual(before);
+    expect(prepared.defaults).toBeUndefined();
+    expect(captureProfileDefaultSources(models.map((model) => model.compat))).toEqual([]);
+    const selection = resolveThinkingSelectionForModel({
+      provider: "fixture",
+      model: "model",
+      agentRuntime: "openclaw",
+      catalog: [{ ...models[0]!, provider: "fixture" }],
+      preparedModelProfile: prepareThinkingProfileFixture({
+        provider: "fixture",
+        modelId: "model",
+        wireModelId: "model",
+        level: "low",
+      }),
+    });
+    expect(selection).toEqual({ requestedLevel: expected, level: expected, supported: true });
   });
 
   it.each([

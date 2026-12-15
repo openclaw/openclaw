@@ -65,12 +65,19 @@ export function prepareProviderManifestModelDefaults(params: {
     return { modelCatalog };
   }
   const associations: readonly ProfileDefaultSource[] = PROVIDER_MANIFEST_MODEL_DEFAULTS;
-  const selected = associations.filter(
-    (entry) =>
-      entry.pluginId === params.pluginId &&
-      entry.providerCatalogEntry === providerCatalogEntry &&
-      modelCatalog.providers?.[entry.provider]?.models.some((model) => model.id === entry.model),
-  );
+  const selected = associations.filter((entry) => {
+    if (entry.pluginId !== params.pluginId || entry.providerCatalogEntry !== providerCatalogEntry) {
+      return false;
+    }
+    const models = modelCatalog.providers?.[entry.provider]?.models;
+    if (providerCatalogEntry !== undefined) {
+      return models?.some((model) => model.id === entry.model);
+    }
+    const rows = models?.filter((model) => model.id === entry.model);
+    return (
+      rows?.length === 1 && rows[0]?.compat?.defaultThinkingLevel === entry.defaultThinkingLevel
+    );
+  });
   if (selected.length === 0) {
     return { modelCatalog };
   }
