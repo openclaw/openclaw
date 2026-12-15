@@ -802,7 +802,7 @@ describe("msteams message authorization and supplemental context", () => {
         const history = scenario === "history";
         const isolated = direct || scenario === "disabled";
         const historyLimit = scenario === "disabled" ? 0 : 10;
-        const { deps } = setup(
+        const { deps, enqueueSystemEvent: events } = setup(
           { groupPolicy: "open", requireMention: true, allowFrom: ["alice-aad"], historyLimit },
           {
             resolveStorePath: () => path.join(stateDir, "sessions.json"),
@@ -833,7 +833,8 @@ describe("msteams message authorization and supplemental context", () => {
         const replyToId = history ? parentId : undefined;
         const entities = buildChannelActivity().entities;
         const send = async (input: Partial<MSTeamsTurnContext["activity"]>) => {
-          await ingress.accept(activity({ conversation, replyToId, ...input }).activity);
+          const incoming = activity({ id: parentId, conversation, replyToId, ...input });
+          await ingress.accept(incoming.activity);
           await monitor.waitForIdle();
         };
         ingress.start();
@@ -842,10 +843,8 @@ describe("msteams message authorization and supplemental context", () => {
           if (history) {
             await clock.flush(1000);
             await monitor.waitForIdle();
-            graph.fetchThreadReplies.mockResolvedValue([
-              threadMessage("current-msg", "Tuesday"),
-              threadMessage("other", "unrelated"),
-            ]);
+            graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Tuesday"));
+            graph.fetchThreadReplies.mockResolvedValue([threadMessage("other", "unrelated")]);
             const { channelData } = threadActivity().activity;
             await send({ id: "question", text: "When?", entities, channelData });
           }
@@ -885,6 +884,7 @@ describe("msteams message authorization and supplemental context", () => {
             expect(context().InboundHistory).toMatchObject([{ body: "Wednesday" }]);
           } else if (history) {
             expectThreadContext([{ message_id: "other", sender: "Alice", body: "unrelated" }]);
+            expect(events.mock.calls.flat()).not.toContain("Replying to @Alice: Tuesday");
             const rows = context().InboundHistory!;
             expect(rows[0]!.body).toBe("Wednesday");
             expect(context().CommandBody).toBe("When?");

@@ -430,6 +430,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const thread = await resolveMSTeamsThreadContext({
       route,
       threadRootId,
+      hasLocalMessage: (id) =>
+        params.batch?.some((item) => item.context.activity.id === id) ||
+        edits.hasMessage(conversationHistories.get(facts.historyKey) ?? [], id),
       resolveTeamAadGroupId,
       context,
       tokenProvider,
@@ -447,7 +450,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const dispatchAccountPolicyCfg = readFullConfig();
     const dispatchCore = getMSTeamsRuntime();
     const { agentBody, inboundMedia } = content;
-    const { teamAadGroupId, quoteBodyFull, quoteSenderId, quoteSenderName } = thread;
+    const { teamAadGroupId, quoteBodyFull, quoteSenderId, quoteSenderName, threadContext } = thread;
     const teamsFrom = isDirectMessage
       ? `msteams:${senderId}`
       : isChannel
@@ -501,12 +504,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     const pendingGroupHistory = historyKey
       ? edits.pendingGroupHistory(historyKey, historyLimit, inboundHistory)
       : undefined;
-    const threadContext = thread.threadContext.filter(
-      ({ message_id: id }) =>
-        !id ||
-        (!params.batch?.some((item) => item.context.activity.id === id) &&
-          (!inboundHistory || !edits.hasMessage(inboundHistory, id))),
-    );
     const commandBody = normalizeCommandBody(projectChannelCommandText(commandSource), {
       preserveArguments: true,
     });
