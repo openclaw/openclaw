@@ -1467,6 +1467,84 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it.each([
+    {
+      label: "adds no ids",
+      partialIds: ["post-1", "post-2"],
+      expectedNotifications: 2,
+    },
+    {
+      label: "adds an id",
+      partialIds: ["post-1", "post-2", "post-3"],
+      expectedNotifications: 3,
+    },
+  ])(
+    "preserves conflicting targets from receipt-less results in partial settlement ($label)",
+    async ({ partialIds, expectedNotifications }) => {
+      const reported = [
+        {
+          channel: "matrix" as const,
+          messageId: "post-1",
+          target: { kind: "room" as const, id: "!room:example" },
+          timestamp: 1000,
+        },
+        {
+          channel: "matrix" as const,
+          messageId: "post-2",
+          target: { kind: "room" as const, id: "!other:example" },
+          toJid: "@other:example",
+          timestamp: 2000,
+          meta: { progressEvidence: true },
+        },
+      ];
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        for (const result of reported) {
+          await ctx.onDeliveryResult?.(result);
+        }
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: partialIds,
+          receipt: {
+            primaryPlatformMessageId: partialIds[0],
+            platformMessageIds: partialIds,
+            parts: partialIds.map((platformMessageId, index) => ({
+              platformMessageId,
+              kind: "media" as const,
+              index,
+            })),
+            sentAt: 3000,
+          },
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.target).toEqual({ kind: "room", id: "!room:example" });
+      expect(results[0]?.messageId).toBe(partialIds.at(-1));
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(partialIds);
+      expect(results[0]?.receipt?.sourceResults).toEqual(reported);
+      expect(results[0]?.receipt?.raw).toEqual(reported);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(expectedNotifications);
+    },
+  );
+
   it("settles partial delivery with cyclic and BigInt metadata on id-less sources", async () => {
     const cyclicMeta: Record<string, unknown> = {};
     cyclicMeta.self = cyclicMeta;
