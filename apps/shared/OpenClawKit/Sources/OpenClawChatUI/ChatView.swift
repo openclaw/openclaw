@@ -694,7 +694,6 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.scroll.releaseHistory()
             self.scroll.hasNewerContentBelow = false
-            // The sent message rests just above the composer until the reply outgrows the room under it.
             self.scroll.readingPosition.turnSent(
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
@@ -1227,13 +1226,10 @@ extension OpenClawChatView {
             }
             #endif
             #if os(iOS)
-            if msg.presentationOwnsFooter {
-                if !isUser {
-                    ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
-                        self.reactionPickerMessage = actionMessage
-                    }
+            if msg.presentationOwnsFooter, !isUser {
+                ChatReactionPill(viewModel: self.viewModel, message: msg, alignsWithReply: isAssistant) {
+                    self.reactionPickerMessage = actionMessage
                 }
-                ChatMessageReactionError(viewModel: self.viewModel, message: msg)
             }
             #else
             if msg.presentationOwnsFooter {

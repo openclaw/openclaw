@@ -68,6 +68,26 @@ runs:
         BOAT_RUNNER_ROLE: ${{ inputs.role }}
       run: node scripts/boat-release-runner.mjs provision "$BOAT_RUNNER_ROLE"
 
+    - name: Save Boat VM cleanup receipt
+      id: vm_receipt
+      if: always() && inputs.operation == 'provision' && steps.provision.outputs.vm != ''
+      shell: bash
+      env:
+        BOAT_VM_RECEIPT: ${{ steps.provision.outputs.vm }}
+        BOAT_VM_RECEIPT_PATH: ${{ format('{0}/boat-{1}-vm.json', runner.temp, inputs.role) }}
+      run: |
+        umask 077
+        printf '%s' "$BOAT_VM_RECEIPT" > "$BOAT_VM_RECEIPT_PATH"
+
+    - name: Upload Boat VM cleanup receipt
+      if: always() && steps.vm_receipt.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-vm', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-vm.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 30
+
     - name: Register ephemeral runner
       id: register
       if: inputs.operation == 'provision'
@@ -80,6 +100,15 @@ runs:
         BOAT_VM_RECEIPT: ${{ steps.provision.outputs.vm }}
         GH_TOKEN: ${{ steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs register "$BOAT_RUNNER_ROLE"
+
+    - name: Upload Actions runner cleanup receipt
+      if: always() && inputs.operation == 'provision' && steps.register.outputs.runner != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ format('boat-release-{0}-{1}-{2}-runner', github.run_id, github.run_attempt, inputs.role) }}
+        path: ${{ format('{0}/boat-{1}-runner.json', runner.temp, inputs.role) }}
+        if-no-files-found: error
+        retention-days: 30
 
     - name: Remove runner and Boat VM
       if: always() && inputs.operation == 'cleanup'

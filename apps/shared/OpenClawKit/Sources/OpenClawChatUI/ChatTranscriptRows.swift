@@ -41,6 +41,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         case compaction
         case reset
         case projectMove(String)
+        case modelFallback(ChatModelFallback)
     }
 
     struct HistoryDivider: Hashable {
@@ -55,12 +56,15 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 String(localized: "Compacted history")
             case .reset:
                 String(localized: "Session reset")
+            case let .modelFallback(notice):
+                notice.label
             case let .projectMove(project):
                 String(format: String(localized: "Moved to the %@ project"), project)
             }
         }
 
         var metric: String? {
+            if case let .modelFallback(notice) = self.kind { return notice.reasonLabel }
             guard self.kind == .compaction, let savedTokens else { return nil }
             return String(
                 format: String(localized: "saved %@ tokens"),
@@ -69,7 +73,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
         var description: String? {
             switch self.kind {
-            case .compaction, .projectMove:
+            case .compaction, .projectMove, .modelFallback:
                 nil
             case .reset:
                 String(localized: "The earlier conversation was cleared.")
@@ -84,6 +88,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 "arrow.counterclockwise"
             case .projectMove:
                 "folder"
+            case let .modelFallback(notice):
+                notice.phase == .restored ? "arrow.uturn.backward" : "arrow.triangle.swap"
             }
         }
 
@@ -135,6 +141,14 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
     init?(_ message: OpenClawChatMessage) {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let notice = message.modelFallback {
+            self = .historyDivider(HistoryDivider(
+                id: message.id,
+                kind: .modelFallback(notice),
+                savedTokens: nil,
+                timestamp: message.timestamp))
+            return
+        }
         if role == "system", let marker = message.historyMarker {
             switch marker.kind {
             case "compaction":
