@@ -74,6 +74,17 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each([
+    { command: "unset FOO; true", argv: [["unset", "FOO"], ["true"]] },
+    { command: "unset -f helper; true", argv: [["unset", "-f", "helper"], ["true"]] },
+    { command: "unset FOO", argv: [["unset", "FOO"]] },
+  ])("requires approval for unset statements: $command", async ({ command, argv }) => {
+    const result = await evaluate(command);
+    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(result.segments.map((segment) => segment.argv)).toEqual(argv);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
   it("keeps POSIX whitespace eligible for builtin authorization", async () => {
     if (process.platform === "win32") {
       return;
