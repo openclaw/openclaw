@@ -2272,7 +2272,6 @@ it("keeps the matching session tab at sign-in, including for a labeled open", as
   expect(sessionTabs.trackSessionBrowserTab).not.toHaveBeenCalled();
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
   sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  client.browserSnapshot.mockClear();
   await tool.execute("copy", { ...open, label: "comparison" });
   expect(client.browserSnapshot).not.toHaveBeenCalled();
   expect(client.browserOpenTab).toHaveBeenCalledOnce();

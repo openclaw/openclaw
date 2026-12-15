@@ -703,8 +703,7 @@ export function createBrowserTool(
         !proxyRequest &&
         ["open", "text", "snapshot", "navigate"].includes(action)
       ) {
-        observed.signInForm =
-          action === "open" && normalizeOptionalString(params.label) ? "probe" : "check";
+        observed.signInForm = action === "open" ? "probe" : "check";
       }
       let result: AgentToolResult<unknown>;
       const toolTab = createBrowserToolTabGuard();

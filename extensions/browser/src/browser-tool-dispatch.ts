@@ -272,26 +272,24 @@ export async function executeBrowserTabAction(context: {
         ? matches.find((tab) => tab.targetId === pending.tab.targetId)
         : undefined;
     }
-    if (label) {
-      const scope = getBrowserRequestScope();
-      try {
-        await browserPageText(undefined, {
-          targetId: existing.targetId,
-          profile: hostProfile,
-          maxChars: 1,
-          signal,
-        });
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") {
-          throw error;
-        }
+    const scope = getBrowserRequestScope();
+    try {
+      await browserPageText(undefined, {
+        targetId: existing.targetId,
+        profile: hostProfile,
+        maxChars: 1,
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") {
+        throw error;
       }
-      signal?.throwIfAborted();
-      scope?.assertInvocationCurrent?.();
-      scope?.toolTab?.select(existing.targetId);
-      if (scope?.observed?.signInForm !== true) {
-        return undefined;
-      }
+    }
+    signal?.throwIfAborted();
+    scope?.assertInvocationCurrent?.();
+    scope?.toolTab?.select(existing.targetId);
+    if (label && scope?.observed?.signInForm !== true) {
+      return undefined;
     }
     return existing;
   }
@@ -591,16 +589,9 @@ export async function executeBrowserTabAction(context: {
           getBrowserRequestScope()?.toolTab?.select(existing.targetId);
           await browserFocusTab(undefined, existing.targetId, clientOptions);
           await touchTab(existing.targetId);
-          return await appendNavigatedPageState({
-            getConfig,
-            result: formatBrowserExternalToolResult({
-              kind: "tabs",
-              payload: { ...formatAgentTab(existing), reused: true },
-            }),
-            targetId: existing.targetId,
-            target,
-            profile,
-            signal,
+          return formatBrowserExternalToolResult({
+            kind: "tabs",
+            payload: { ...formatAgentTab(existing), reused: true },
           });
         }
       }

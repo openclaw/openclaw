@@ -980,21 +980,29 @@ it("retires a cancelled sign-in only when its tab disappears", async () => {
 });
 
 it.each([{ idleMs: 10 }, { maxTabsPerSession: 1 }])(
-  "keeps a sign-in tab open during cleanup with %j",
+  "protects only pending sign-ins during cleanup with %j",
   async (limits) => {
-    await signInRequest("held");
+    const { sessionKey, state } = await signInRequest("held", "openclaw", "agent:main:eviction");
     seedVolatileTabActivity([
       { targetId: "held", lastUsedAt: 1 },
       { targetId: "idle", lastUsedAt: 2 },
     ]);
     const closeTab = vi.fn(async () => {});
-    await sweepTrackedBrowserTabs({
-      now: 100,
-      ...limits,
-      closeTab,
-      sessionFilter: (key) => key === "agent:main:eviction",
-    });
+    const sweep = () =>
+      sweepTrackedBrowserTabs({
+        now: 100,
+        ...limits,
+        closeTab,
+        sessionFilter: (key) => key === sessionKey,
+      });
+    await sweep();
     expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "idle" }));
+    await finishBrowserLogin(sessionKey, "request", true);
+    seedVolatileTabActivity([{ targetId: "recent", lastUsedAt: 99 }]);
+    closeTab.mockClear();
+    await sweep();
+    expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "held" }));
+    expect(state.loginRequests?.get("held")?.cancelled).toBe(true);
   },
 );
 
