@@ -10,7 +10,7 @@ describe("cronFailureDetailLines", () => {
     [
       "server_error",
       { kind: "script-failure", source: "trigger", code: "runtime_unavailable" },
-      "The model provider reported a service error.",
+      "A service error interrupted the automation.",
     ],
   ] as const)(
     "preserves unlabelled classified %s copy with producer detail in a streak",

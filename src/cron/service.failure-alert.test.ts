@@ -146,7 +146,45 @@ describe("CronService failure alerts", () => {
       ),
   );
 
-  it("offers a provider status check for a terminal one-shot without scheduling another run", () =>
+  it.each([
+    [
+      "server_error",
+      false,
+      "Synthetic Gateway preparation unavailable",
+      "A service error interrupted the automation.",
+      "Check automation history to see where it stopped.",
+    ],
+    [
+      "format",
+      true,
+      "Synthetic accepted request ended without a visible assistant reply",
+      "OpenClaw couldn’t get a usable reply.",
+      "Check automation history for details.",
+    ],
+  ] as const)(
+    "uses neutral recovery wording for a scheduled %s failure",
+    (reason, executionStarted, error, explanation, step) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const job = await addJob("Scheduled report", {
+          delivery: { mode: "none" },
+          failureAlert: telegramRoute,
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          executionStarted,
+          errorClassification: { kind: "reason", reason },
+        });
+        const saved = cron.getJob(job.id);
+        expect(saved?.state.lastErrorReason).toBe(reason);
+        expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+        expect(alertCallArg(sendCronFailureAlert).text).toBe(
+          ['Automation "Scheduled report" failed', explanation, step].join("\n"),
+        );
+      }),
+  );
+
+  it("offers a neutral recovery step for a terminal one-shot without scheduling another run", () =>
     withAlerts(async ({ cron, addJob, runIsolatedAgentJob, sendCronFailureAlert }) => {
       const job = await addJob("One-shot model request", {
         schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
@@ -173,8 +211,8 @@ describe("CronService failure alerts", () => {
       expect(alertCallArg(sendCronFailureAlert).text).toBe(
         [
           'Automation "One-shot model request" failed 4 times in a row',
-          "Latest run: The model provider reported a service error.",
-          "Check the model provider’s status page for an outage.",
+          "Latest run: A service error interrupted the automation.",
+          "Check automation history to see where it stopped.",
         ].join("\n"),
       );
     }));

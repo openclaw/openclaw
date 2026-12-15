@@ -247,7 +247,7 @@ A required completion-delivery failure is distinct from an execution failure: a 
 Chat failure notifications include the run start time in the agent's configured user timezone. When `gateway.publicOrigin` is configured and the Control UI is enabled, they also include an `Inspect` link to the automation run. Webhook message text stays stable; integrations can read the same instant from the structured `runAtMs` field and construct their own links.
 Chat notifications show normalized failure causes or allowlisted producer facts for known command and script failures. Arbitrary commands, paths, provider bodies, secrets, delivery errors, skip reasons, diagnostics, and stack/error text remain in automation history. Failure webhooks retain the structured raw error for diagnostic integrations.
 
-For billing failures, chat notices ask the provider account owner to check billing. For model service errors, they point you to the model provider’s status page to check for an outage. The notice does not promise another attempt.
+For billing failures, chat notices ask the provider account owner to check billing. For service errors and runs without a usable reply, the notice points you to automation history. A service error can occur before the automation reaches the model. The notice does not promise another attempt.
 
 #### Owner-conversation repair
 

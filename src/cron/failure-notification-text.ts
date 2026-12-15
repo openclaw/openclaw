@@ -9,14 +9,14 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
 > = {
   auth: ["OpenClaw couldn’t sign in to the model provider."],
   auth_permanent: ["The model provider isn’t accepting the saved sign-in."],
-  format: ["The model request wasn’t accepted in its current format."],
+  format: ["OpenClaw couldn’t get a usable reply."],
   rate_limit: ["The model provider’s rate limit blocked the model request."],
   overloaded: ["The model provider was too busy to handle the request."],
   billing: [
     "The model provider reported a billing problem.",
     "Ask the provider account owner to check billing.",
   ],
-  server_error: ["The model provider reported a service error."],
+  server_error: ["A service error interrupted the automation."],
   route_unavailable: [
     "The configured connection couldn’t serve this model.",
     "Choose another model in Automations.",
@@ -97,7 +97,9 @@ export function cronFailureDetailLines(
     const conversationGuidance =
       options.modelTarget === "conversation" ? CONVERSATION_MODEL_GUIDANCE[errorReason] : undefined;
     if (options.modelTarget && errorReason === "server_error") {
-      guidance.push("Check the model provider’s status page for an outage.");
+      guidance.push("Check automation history to see where it stopped.");
+    } else if (options.modelTarget && errorReason === "format") {
+      guidance.push(GENERIC_FAILURE_DETAIL);
     }
     return [
       options.latestRun ? `Latest run: ${cause}` : cause,
