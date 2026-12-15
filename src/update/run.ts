@@ -181,9 +181,10 @@ export async function prepareUpdate(params: {
             ...step,
             status: "pending",
             endedAtMs: undefined,
-            pluginActivationIds: [
-              ...new Set([...(pending ?? []), ...(step.pluginActivationIds ?? [])]),
-            ],
+            pluginActivationIds:
+              pending?.length === 0 || (publishedPluginChanges && !step.pluginActivationIds?.length)
+                ? []
+                : [...new Set([...(pending ?? []), ...(step.pluginActivationIds ?? [])])],
           }
         : { ...step, settlePluginConvergence: converged && !plugins?.reloadTargets?.length },
     );

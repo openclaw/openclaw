@@ -7,6 +7,7 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import {
   pendingPluginActivation,
+  selectUpdateOwedSteps,
   UPDATE_OWED_STEP_HISTORY,
 } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -143,7 +144,10 @@ export function schedulePluginMaintenance(): void {
       const [lastRun] = runs;
       const pluginStep = lastRun?.steps.find((entry) => entry.step === "plugins");
       const pending = pendingPluginActivation(runs);
-      const repaired = [...(pending ?? []), ...(pluginStep?.pluginActivationIds ?? [])];
+      const repaired =
+        pending?.length === 0
+          ? []
+          : [...(pending ?? []), ...(pluginStep?.pluginActivationIds ?? [])];
       if (
         settlePluginConvergence &&
         (pluginIds.length === 0 || pending !== undefined || repaired.length > 0) &&
@@ -162,17 +166,26 @@ export function schedulePluginMaintenance(): void {
         lastRun.finishedAtMs !== null &&
         pluginStep?.endedAtMs !== undefined &&
         pluginStep.endedAtMs <= lastRun.finishedAtMs;
+      const settleLaterBoot =
+        pluginStep?.status === "completed" &&
+        !preparedBeforeBoot &&
+        settlePluginConvergence &&
+        selectUpdateOwedSteps(runs).some(({ id }) => id === "plugin-convergence");
       if (
         lastRun?.after?.version === VERSION &&
         (lastRun.reason !== "already-current" ||
           (lastRun.finishedAtMs !== null && lastRun.finishedAtMs <= scheduledAtMs)) &&
-        (!pluginStep ||
+        (settleLaterBoot ||
+          !pluginStep ||
           pluginStep.status === "in_progress" ||
           ((preparedBeforeBoot || pluginStep.status === "pending") &&
             (step.status === "failed" || settlePluginConvergence))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
-        await recordUpdateRunStepAsync(lastRun.runId, { ...step, settlePluginConvergence });
+        await recordUpdateRunStepAsync(lastRun.runId, {
+          ...(settleLaterBoot ? pluginStep : step),
+          settlePluginConvergence,
+        });
         wakeUpdateRunWatcher(lastRun.runId);
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));

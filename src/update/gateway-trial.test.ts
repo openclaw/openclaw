@@ -441,6 +441,27 @@ it.each([
     expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 3 }))).toEqual(
       loaded ? [] : [expect.objectContaining({ id: "plugin-convergence", runId: prior.runId })],
     );
+    if (outcome === "older repair") {
+      const [core] = await listUpdateRunsAsync({ limit: 1 });
+      const completed = core.steps.find(({ step }) => step === "plugins");
+      expect(completed?.status).toBe("completed");
+      registry.plugins[0].status = "loaded";
+      vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+        stdout: JSON.stringify(
+          createPostCorePluginUpdateResult({ status: "ok", changed: false, reloadTargets: [] }),
+        ),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+      await bootReady();
+      await Promise.all(backgroundWork);
+      const runs = await listUpdateRunsAsync({ limit: 3 });
+      expect(selectUpdateOwedSteps(runs)).toEqual([]);
+      expect(runs[0].steps.find(({ step }) => step === "plugins")).toEqual(completed);
+    }
     const retry = await getUpdateRunAsync(run.runId);
     expect(retry?.steps.find(({ step }) => step === "plugins")?.status).toBe(
       loaded ? "completed" : "pending",

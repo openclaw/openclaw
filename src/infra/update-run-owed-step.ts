@@ -108,8 +108,12 @@ export function pendingPluginActivation(runs: readonly UpdateRunRecord[]): strin
         (plugins?.status === "failed" &&
           (run.status === "succeeded" || run.reason === "already-current")))
     ) {
+      // An empty list requires boot-wide verification, even alongside named repairs.
+      if (!plugins.pluginActivationIds?.length) {
+        return [];
+      }
       pending ??= new Set();
-      for (const id of plugins.pluginActivationIds ?? []) {
+      for (const id of plugins.pluginActivationIds) {
         pending.add(id);
       }
     }

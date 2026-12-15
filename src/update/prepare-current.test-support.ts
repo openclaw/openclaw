@@ -34,6 +34,21 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      ...[false, true].map((namedFirst) => ({
+        name: namedFirst
+          ? "a targetless repair after a named repair"
+          : "a named repair after a targetless repair",
+        namedFirst,
+        activated: false,
+        result: pluginResult({
+          changed: true,
+          reloadTargets: namedFirst ? [] : [{ pluginId: "example", installHash: "1".repeat(64) }],
+        }),
+        changed: true,
+        detail: undefined,
+        settles: false,
+        exitCode: 0,
+      })),
       {
         name: "a refused handoff after publishing plugin changes",
         result: pluginResult({ changed: true, reloadTargets: [] }),
@@ -204,7 +219,11 @@ export function registerAlreadyCurrentUpdateTests() {
         await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
         if ("activated" in expected) {
           const repair = await createUpdateRunAsync({ trigger: "cli" });
-          await recordUpdateRunStepAsync(repair.runId, { step: "plugins", status: "pending" });
+          await recordUpdateRunStepAsync(repair.runId, {
+            step: "plugins",
+            status: "pending",
+            pluginActivationIds: "namedFirst" in expected && expected.namedFirst ? ["example"] : [],
+          });
           await finishUpdateRunAsync(repair.runId, {
             status: "skipped",
             reason: "already-current",
@@ -269,6 +288,9 @@ export function registerAlreadyCurrentUpdateTests() {
           expect(record?.after.version).toBe("2026.11.21");
           expect(plugins?.status).toBe("pending");
           expect(plugins?.endedAtMs).toBeUndefined();
+          if ("namedFirst" in expected) {
+            expect(plugins?.pluginActivationIds).toEqual([]);
+          }
           if (expected.detail === "refused") {
             expect(plugins?.pluginActivationIds).toEqual(["example"]);
             expect(plugins?.failureFacts).toHaveLength(1);
