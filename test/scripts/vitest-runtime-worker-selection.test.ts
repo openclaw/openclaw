@@ -269,6 +269,12 @@ it.each([
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
+  {
+    name: "installed cold catalog",
+    targets: ["test/scripts/installed-profile-defaults.test.ts"],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "Gateway scope matrix", targets: [scopeMatrix], config: gatewayServer },
   { name: "Gateway stop follow-up", targets: [stopFollowup], config: gatewayServer },
@@ -355,6 +361,31 @@ it("retains full workers when the boundary inventory gains an unqualified owner"
   } finally {
     boundaryTestFiles.length = previousLength;
   }
+});
+
+it("shares tooling workers across the cold-catalog CI shard", () => {
+  const plans = [
+    { configs: ["test/vitest/vitest.boundary.config.ts"] },
+    {
+      configs: ["test/vitest/vitest.tooling.config.ts"],
+      includePatterns: [
+        "test/scripts/installed-profile-defaults.test.ts",
+        "test/scripts/runtime-process-build-graph.test.ts",
+      ],
+    },
+    {
+      configs: ["test/vitest/vitest.tooling.config.ts"],
+      includePatterns: ["test/scripts/pr-wrapper-source-closure.test.ts"],
+    },
+    {
+      configs: ["test/vitest/vitest.tooling.config.ts"],
+      includePatterns: ["test/scripts/eager-import-closure.test.ts"],
+    },
+  ];
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
+  expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
+  plans[1]!.includePatterns!.push("test/scripts/unknown-catalog.test.ts");
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
 });
 
 it("keeps the built PTY CI canary aligned with runtime-only preparation", () => {
