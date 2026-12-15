@@ -77,4 +77,24 @@ describe("Codex side-question app consent", () => {
       approvalPolicy: testCase.expectedApprovalPolicy,
     });
   });
+
+  it("denies account apps when the bound thread has no recorded app policy", async () => {
+    const client = createFakeClient();
+    getSharedCodexAppServerClientMock.mockResolvedValue(client);
+    readCodexAppServerBindingMock.mockReturnValue({
+      ...readCodexAppServerBindingMock(),
+      pluginAppPolicyContext: undefined,
+      pluginAppsFingerprint: undefined,
+      pluginAppsInputFingerprint: undefined,
+    });
+
+    await expect(runCodexAppServerSideQuestion(sideParams())).resolves.toEqual({
+      text: "Side answer.",
+    });
+
+    const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1];
+    expect(fork).toMatchObject({
+      config: { "features.apps": false, apps: { _default: { enabled: false } } },
+    });
+  });
 });
