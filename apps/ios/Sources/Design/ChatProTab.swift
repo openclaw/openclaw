@@ -663,8 +663,14 @@ struct ChatProTab: View {
                         .accessibilityIdentifier("chat-header-subtitle")
                 }
             }
+            .shadow(color: self.titleHalo, radius: 1.5)
+            .shadow(color: self.titleHalo, radius: 4)
         }
         .multilineTextAlignment(.leading)
+    }
+
+    private var titleHalo: Color {
+        self.usesSideToolbar ? .clear : OpenClawBrand.canvas
     }
 
     /// Use the tapped row while the chat's own facts have no title yet.
