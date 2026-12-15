@@ -164,7 +164,6 @@ suite.define(() => {
           const titleBox = (await header.locator(".mobile-header__title-text").boundingBox())!;
           const projectBox = (await project.boundingBox())!;
           expect(titleBox.y).toBeLessThan(projectBox.y);
-          // The project reads as the title's subtitle: line centers stay within 17px.
           expect(
             projectBox.y + projectBox.height / 2 - (titleBox.y + titleBox.height / 2),
           ).toBeLessThanOrEqual(17);
@@ -199,7 +198,6 @@ suite.define(() => {
             .first()
             .waitFor();
           expect((await files.boundingBox())!.width).toBeGreaterThanOrEqual(viewport.width - 24);
-          // Threshold rows cover entry; 320, 390 and short-landscape rows retain the full journey.
           if (viewport.width === 349 || viewport.width === 350) {
             return;
           }

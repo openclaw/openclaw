@@ -66,7 +66,6 @@ it.each([
         createdVia: "spawn",
         spawnedBy: "agent:main:main",
         spawnDepth: depth,
-        // Persisted role/scope must not override the current configured depth cap.
         subagentRole: "leaf",
         subagentControlScope: "none",
       },

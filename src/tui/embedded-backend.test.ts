@@ -1,4 +1,3 @@
-// Covers embedded backend behavior used by the TUI runtime.
 import fs from "node:fs/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
@@ -58,7 +57,7 @@ const agentCommandFromIngressMock = vi.fn();
 const steerSessionControllerOperationMock = vi.fn();
 const claimPendingEmbeddedAgentQuestionAnswerMock = vi.fn();
 const getSessionControllerOperationMock = vi.fn();
-const runBtwSideQuestionMock = vi.fn();
+const runSessionSideForkMock = vi.fn();
 const formatSessionUsageCostSummaryMock = vi.fn();
 const updateSessionStoreMock = vi.fn();
 const applySessionPatchProjectionMock = vi.fn();
@@ -154,8 +153,9 @@ vi.mock("../sessions/session-controller.state.js", async (importOriginal) => ({
   getSessionControllerOperation: (...args: unknown[]) => getSessionControllerOperationMock(...args),
 }));
 
-vi.mock("../agents/btw.js", () => ({
-  runBtwSideQuestion: (...args: unknown[]) => runBtwSideQuestionMock(...args),
+// mock-isolation: the side fork runs a model turn; the TUI test asserts only its request.
+vi.mock("../agents/session-side-fork.js", () => ({
+  runSessionSideFork: (...args: unknown[]) => runSessionSideForkMock(...args),
 }));
 
 vi.mock("../auto-reply/reply/commands-session-cost.runtime.js", () => ({
@@ -420,7 +420,7 @@ describe("EmbeddedTuiBackend", () => {
     claimPendingEmbeddedAgentQuestionAnswerMock.mockReset().mockResolvedValue(null);
     getSessionControllerOperationMock.mockReset();
     getSessionControllerOperationMock.mockReturnValue(undefined);
-    runBtwSideQuestionMock.mockReset();
+    runSessionSideForkMock.mockReset();
     formatSessionUsageCostSummaryMock.mockReset();
     formatSessionUsageCostSummaryMock.mockResolvedValue("💸 Usage cost\nSession $1.23");
     updateSessionStoreMock.mockReset();
@@ -1226,9 +1226,6 @@ describe("EmbeddedTuiBackend", () => {
   it.each([{ input: { sessionKey: "global" }, owner: "main" }, ...selectedGlobalSessionCases])(
     "keeps the selected owner and gateway subagent binding off for embedded /btw: $input.sessionKey ($owner)",
     async ({ input, owner }) => {
-      // The embedded TUI runs the side question locally, so it must not borrow the
-      // active registry's subagent and node capabilities. Only gateway-hosted
-      // callers opt into allowGatewaySubagentBinding.
       loadSessionEntryMock.mockReturnValue({
         cfg: { session: { scope: "global" } },
         agentId: owner,
@@ -1237,7 +1234,7 @@ describe("EmbeddedTuiBackend", () => {
         store: {},
         entry: { sessionId: `session-${owner}-global` },
       });
-      runBtwSideQuestionMock.mockResolvedValueOnce({ text: "side done" });
+      runSessionSideForkMock.mockResolvedValueOnce({ text: "side done" });
 
       const backend = new EmbeddedTuiBackend();
       backend.start();
@@ -1247,15 +1244,15 @@ describe("EmbeddedTuiBackend", () => {
           message: "/btw local only",
           runId: "run-btw-local",
         });
-        await vi.waitFor(() => expect(runBtwSideQuestionMock).toHaveBeenCalledTimes(1));
-        expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(runSessionSideForkMock).toHaveBeenCalledTimes(1));
+        expect(runSessionSideForkMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: "global",
             agentId: owner,
             agentDir: `/tmp/openclaw-agent-${owner}/agent`,
           }),
         );
-        expect(runBtwSideQuestionMock.mock.calls[0]?.[0]).not.toHaveProperty(
+        expect(runSessionSideForkMock.mock.calls[0]?.[0]).not.toHaveProperty(
           "allowGatewaySubagentBinding",
         );
       } finally {
@@ -1277,7 +1274,7 @@ describe("EmbeddedTuiBackend", () => {
     agentCommandFromIngressMock
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    runBtwSideQuestionMock.mockReturnValueOnce(side.promise);
+    runSessionSideForkMock.mockReturnValueOnce(side.promise);
 
     const backend = new EmbeddedTuiBackend();
     backend.start();
@@ -1488,7 +1485,7 @@ describe("EmbeddedTuiBackend", () => {
     );
     const pending = deferred<EmbeddedAgentResult>();
     agentCommandFromIngressMock.mockReturnValueOnce(pending.promise);
-    runBtwSideQuestionMock.mockResolvedValueOnce({ text: "side done" });
+    runSessionSideForkMock.mockResolvedValueOnce({ text: "side done" });
     const backend = new EmbeddedTuiBackend();
     const events: Array<{ event: string; payload: unknown }> = [];
     backend.onEvent = (event) => events.push({ event: event.event, payload: event.payload });
@@ -1519,7 +1516,7 @@ describe("EmbeddedTuiBackend", () => {
         payload: expect.objectContaining({ text: "side done", agentId: "work" }),
       }),
     );
-    expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
+    expect(runSessionSideForkMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionKey: "global",
         agentId: "work",
@@ -1822,7 +1819,6 @@ describe("EmbeddedTuiBackend", () => {
           result: { transcriptCommit: "unconfirmed", errorMessage: error.message },
         });
       } else {
-        // The controller reports an unconfirmed answer as consumed, never replayable.
         steerSessionControllerOperationMock.mockResolvedValue({
           status: "indeterminate",
           errorMessage: error.message,
@@ -2900,7 +2896,7 @@ describe("EmbeddedTuiBackend", () => {
         store: { "agent:main:main": entry },
       }),
     );
-    runBtwSideQuestionMock.mockResolvedValueOnce({ text });
+    runSessionSideForkMock.mockResolvedValueOnce({ text });
     const backend = new EmbeddedTuiBackend();
     const events = captureBackendEvents(backend);
     const runId = `run-${command}-1`;
@@ -2914,12 +2910,17 @@ describe("EmbeddedTuiBackend", () => {
     });
     await flushMicrotasks();
 
-    await vi.waitFor(() => expect(runBtwSideQuestionMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runSessionSideForkMock).toHaveBeenCalledTimes(1));
     expect(agentCommandFromIngressMock).not.toHaveBeenCalled();
-    expect(runBtwSideQuestionMock).toHaveBeenCalledWith(
+    expect(runSessionSideForkMock).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: "openai",
         model: "gpt-5.4",
+        owner: "btw",
+        concurrentOwner: true,
+        prompt: { sideQuestion: question },
+        tools: [],
+        optionalTools: expect.arrayContaining(["read"]),
         question,
         sessionKey: "agent:main:main",
         ...(timeoutMs === 0
@@ -2974,7 +2975,7 @@ describe("EmbeddedTuiBackend", () => {
       );
       return mainRun.promise;
     });
-    runBtwSideQuestionMock.mockImplementationOnce(
+    runSessionSideForkMock.mockImplementationOnce(
       (params: { opts?: { abortSignal?: AbortSignal } }) => {
         btwSignal = params.opts?.abortSignal;
         return btwRun.promise;
@@ -2987,7 +2988,7 @@ describe("EmbeddedTuiBackend", () => {
     await sendMainChat(backend, "/btw what changed?", "run-btw-survives");
     await vi.waitFor(() => {
       expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1);
-      expect(runBtwSideQuestionMock).toHaveBeenCalledTimes(1);
+      expect(runSessionSideForkMock).toHaveBeenCalledTimes(1);
     });
 
     const result = await backend.abortChat({ sessionKey: "agent:main:main" });

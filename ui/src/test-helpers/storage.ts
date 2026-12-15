@@ -1,4 +1,3 @@
-// Control UI test helper supports storage setup.
 export function createStorageMock(): Storage {
   const store = new Map<string, string>();
   return {
@@ -23,7 +22,6 @@ export function createStorageMock(): Storage {
   };
 }
 
-/** Replaces unsafe Node/jsdom storage accessors with an owned, working data property. */
 export function installSafeLocalStorageForTesting(windowTarget?: Window): Storage {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   if (descriptor && !descriptor.get && descriptor.value) {
@@ -46,9 +44,7 @@ export function installSafeLocalStorageForTesting(windowTarget?: Window): Storag
         if (works) {
           return candidate as Storage;
         }
-      } catch {
-        // Disabled Node WebStorage values and inert proxies need owned memory instead.
-      }
+      } catch {}
     }
   }
 

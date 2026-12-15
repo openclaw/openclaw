@@ -32,7 +32,6 @@ const questionAnswerStorage = new AsyncContext<QuestionAnswerScope>(
   Symbol("sessionTranscriptQuestionAnswers"),
 );
 
-/** Answer custody outlives question registration, but never the creator's admitted run. */
 export function withSessionTranscriptQuestionAnswers<T>(
   recorder: UserTurnTranscriptRecorder | undefined,
   assertActive: () => void,
@@ -172,8 +171,6 @@ export function resolveSqliteSessionTranscriptReadFence(params: {
       "Current-turn transcript admission belongs to a different session key",
     );
   }
-  // The admission owner publishes these committed bounds. Context consumers
-  // validate their accepted snapshot; external SQLite writers are unsupported.
   return {
     admission: receipt,
     beforeActiveMessagePosition: receipt.activeMessagePosition,

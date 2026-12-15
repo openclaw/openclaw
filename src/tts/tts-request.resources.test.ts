@@ -261,7 +261,6 @@ describe.each([
   );
 });
 
-// Talk shares the buffered request owner; settlement above covers its separate entry point.
 describe.each([
   ["telephony", textToSpeechTelephony],
   ["buffered speech", synthesizeSpeech],
@@ -585,7 +584,6 @@ describe("async speech preparation resources", () => {
           overrides: first.directives.overrides,
         });
         expect(synthesis.success).toBe(true);
-        // Ordinary dispatch must restore the handle inside its exact owning plugin.
         expect(state.receivedOverrides[0] === state.connections[0]?.opaque).toBe(true);
         return first;
       });

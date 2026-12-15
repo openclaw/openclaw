@@ -3,7 +3,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { parseUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { CronStoredJob } from "./types.js";
 
-/** Resolve the recipient's normal account in a turn-local view. Never edit a shared chat's pin. */
 export function transferredCronAuthContext(
   job:
     | Pick<CronStoredJob, "useTransferredOwnerAccount" | "ownerProfileId" | "operatorSource">

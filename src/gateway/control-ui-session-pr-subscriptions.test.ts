@@ -482,7 +482,6 @@ describe("control UI session PR subscriptions", () => {
         operations.push(
           subscriptions.replace("conn-a", ["session", "barrier"], new Set(["session"])),
         );
-        // The second key proves the replacement entered its load queue while the first is held.
         await replacementEntered.promise;
         let stopCompletions = 0;
         for (const stopped of [subscriptions.stop(), subscriptions.stop()]) {

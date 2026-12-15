@@ -1,4 +1,3 @@
-// Memory Lancedb tests cover memory lancedb plugin behavior.
 import { describe, expect, test } from "vitest";
 import { installTmpDirHarness, withOwnerChat } from "./test-helpers.js";
 
@@ -7,7 +6,6 @@ const HAS_OPENAI_KEY = Boolean(process.env.OPENAI_API_KEY);
 const liveEnabled = HAS_OPENAI_KEY && process.env.OPENCLAW_LIVE_TEST === "1";
 const describeLive = liveEnabled ? describe : describe.skip;
 
-// Count embedding HTTP requests without replacing the real client or database.
 class OpenAIEmbeddingCallCounter {
   count = 0;
   private readonly realFetch = globalThis.fetch;
@@ -27,7 +25,6 @@ class OpenAIEmbeddingCallCounter {
   }
 }
 
-// Live tests that require OpenAI API key and actually use LanceDB
 describeLive("memory plugin live tests", () => {
   const { getDbPath } = installTmpDirHarness({ prefix: "openclaw-memory-live-" });
 
@@ -35,7 +32,6 @@ describeLive("memory plugin live tests", () => {
     const { default: memoryPlugin } = await import("./index.js");
     const liveApiKey = OPENAI_API_KEY;
 
-    // Mock plugin API
     const registeredTools: any[] = [];
     const registeredClis: any[] = [];
     const registeredServices: any[] = [];
@@ -81,10 +77,8 @@ describeLive("memory plugin live tests", () => {
       resolvePath: (p: string) => p,
     };
 
-    // Register plugin
     memoryPlugin.register(mockApi as unknown as Parameters<typeof memoryPlugin.register>[0]);
 
-    // Check registration
     expect(registeredTools.length).toBe(3);
     expect(registeredTools.map((t) => t.opts?.name)).toContain("memory_recall");
     expect(registeredTools.map((t) => t.opts?.name)).toContain("memory_store");
@@ -92,7 +86,6 @@ describeLive("memory plugin live tests", () => {
     expect(registeredClis.length).toBe(1);
     expect(registeredServices.length).toBe(1);
 
-    // Get tool functions
     const materialize = (name: string) => {
       const toolOrFactory = registeredTools.find((entry) => entry.opts?.name === name)?.tool;
       return typeof toolOrFactory === "function"
@@ -105,7 +98,6 @@ describeLive("memory plugin live tests", () => {
     const storedText = "The user prefers dark mode for all applications";
 
     try {
-      // Test store
       const storeResult = await storeTool.execute("test-call-1", {
         text: storedText,
         importance: 0.8,
@@ -116,7 +108,6 @@ describeLive("memory plugin live tests", () => {
       const storedId = storeResult.details?.id;
       expect(storedId).toMatch(/.+/);
 
-      // Test recall
       const recallResult = await recallTool.execute("test-call-2", {
         query: "dark mode preference",
         limit: 5,
@@ -125,7 +116,6 @@ describeLive("memory plugin live tests", () => {
       expect(recallResult.details?.count).toBeGreaterThan(0);
       expect(recallResult.details?.memories?.[0]?.text).toContain("dark mode");
 
-      // Test duplicate detection
       const duplicateResult = await storeTool.execute("test-call-3", {
         text: storedText,
       });
@@ -136,14 +126,12 @@ describeLive("memory plugin live tests", () => {
         existingText: storedText,
       });
 
-      // Test forget
       const forgetResult = await forgetTool.execute("test-call-4", {
         memoryId: storedId,
       });
 
       expect(forgetResult.details?.action).toBe("deleted");
 
-      // Verify it's gone
       const recallAfterForget = await recallTool.execute("test-call-5", {
         query: "dark mode preference",
         limit: 5,
@@ -155,7 +143,7 @@ describeLive("memory plugin live tests", () => {
         await service.stop?.();
       }
     }
-  }, 60000); // 60s timeout for live API calls
+  }, 60000);
 
   test("skips retained user messages with real embeddings and LanceDB", async () => {
     const { default: memoryPlugin } = await import("./index.js");
@@ -210,7 +198,6 @@ describeLive("memory plugin live tests", () => {
       );
       expect(counter.count).toBe(2);
 
-      // Model a compacted transcript retaining one already processed message.
       await agentEnd?.(
         {
           success: true,

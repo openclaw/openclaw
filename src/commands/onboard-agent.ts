@@ -1,4 +1,3 @@
-// First-run main-agent creation through the canonical agent service.
 import { createAgent, validateAgentIdInput } from "../agents/agent-create.js";
 import {
   listAgentEntries,
@@ -28,8 +27,6 @@ function mergeOnboardingCandidate(params: {
   candidate: OpenClawConfig;
   currentRuntime: OpenClawConfig;
 }): OpenClawConfig {
-  // Keep this runtime-shaped. The canonical config writer projects only this
-  // patch onto snapshot.parsed, preserving include ownership and env refs.
   const merged = projectSetupConfigChanges(params.currentRuntime, params.base, params.candidate);
   return {
     ...merged,
@@ -48,23 +45,15 @@ export async function ensureOnboardingAgent(params: {
   baseConfig?: OpenClawConfig;
   expectedConfigHash?: string | null;
   beforePersistentApply?: () => void;
-  /** Baseline setup creates the agent without starter files; the first conversation seeds them. */
   skipBootstrap?: true;
 }): Promise<{
   config: OpenClawConfig;
-  /** Comparison basis for the returned proposal, including any agent-creation rebase. */
   configBase: OpenClawConfig;
   agentId: string;
   bootstrapPending: boolean;
   createdAgent: boolean;
   createdAgentIds?: string[];
   sessionMigrationWarnings?: string[];
-  /**
-   * Config hash observed after this helper created the first roster agent.
-   * Callers that captured a hash before calling must adopt it for their own
-   * commit: the create wrote the file, so their baseline is stale but not
-   * foreign, and the optimistic guard would otherwise reject their write.
-   */
   configHash?: string;
 }> {
   if (params.firstAgent) {
@@ -83,7 +72,6 @@ export async function ensureOnboardingAgent(params: {
   }
   const candidateRoster = listAgentEntries(params.config);
   const firstEntry = candidateRoster[0];
-  // Authored bare main entries are distinguished by snapshot provenance below.
   const hasCandidateRoster =
     candidateRoster.length > 0 &&
     (params.preserveCandidateRoster ||
@@ -126,7 +114,7 @@ export async function ensureOnboardingAgent(params: {
       createdAgent: false,
     };
   }
-  const firstAgentName = params.firstAgent ? params.firstAgent.name.trim() : "main";
+  const firstAgentName = params.firstAgent?.name.trim() ?? "main";
   const agentId = normalizeAgentId(firstAgentName);
   const { resolveDefaultProactiveCadenceMs } = await import("../cron/default-proactive-job.js");
   const createOptions = {
@@ -147,10 +135,10 @@ export async function ensureOnboardingAgent(params: {
         proactiveCadenceMs: resolveDefaultProactiveCadenceMs(params.config, agentId),
         entry: {
           id: agentId,
-          name: firstAgentName,
+          ...(params.firstAgent ? { name: firstAgentName } : {}),
           workspace: params.workspace,
         },
-        bootstrapMain: normalizeAgentId(firstAgentName) === "main",
+        bootstrapMain: agentId === "main",
         skipBootstrap: params.skipBootstrap ?? params.config.agents?.defaults?.skipBootstrap,
         skipOptionalBootstrapFiles: params.config.agents?.defaults?.skipOptionalBootstrapFiles,
       });

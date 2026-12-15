@@ -13,7 +13,6 @@ const executionBudgetContext = resolveGlobalSingleton(
   () => new AsyncLocalStorage<{ admit: () => void }>(),
 );
 
-/** One invocation owns the count and closes every tool closure it created. */
 export function createAgentToolExecutionBudget(params: {
   maxToolCalls?: number;
   signal: AbortSignal;
@@ -42,8 +41,6 @@ export function createAgentToolExecutionBudget(params: {
       params.abort(error);
       throw error;
     }
-    // This is the last synchronous source boundary, after approval/steering awaits.
-    // Charging here admits exactly the cap even when sibling calls run in parallel.
     toolCalls += 1;
   };
   return {
@@ -60,12 +57,10 @@ export function createAgentToolExecutionBudget(params: {
   };
 }
 
-/** Capture at tool construction so retained tools cannot borrow a later budget. */
 export function captureAgentToolExecutionBudget(): (() => void) | undefined {
   return executionBudgetContext.getStore()?.admit;
 }
 
-/** Prepare storage authority for one effect; its final callback checks the retained receipt. */
 export function runWithAgentToolSourceExecutionScope<T>(
   source: SessionSourceAssertion | undefined,
   run: () => Promise<T>,
@@ -81,7 +76,6 @@ function appendSourceExecutionGuard(tool: GuardedAgentTool, guard: SessionSource
   if (inherited === guard) {
     return;
   }
-  // The source edge can cross plugin views; a tool-object WeakMap loses that binding.
   Object.defineProperty(tool, SOURCE_EXECUTION_GUARD, {
     value: inherited ? composeSessionSourceAssertion([inherited, guard]) : guard,
     configurable: true,
@@ -89,7 +83,6 @@ function appendSourceExecutionGuard(tool: GuardedAgentTool, guard: SessionSource
   });
 }
 
-/** Bind a host-owned guard without mutating a tool that another attempt may reuse. */
 export function bindAgentToolSourceExecutionGuard(
   tool: AnyAgentTool,
   guard: SessionSourceAssertion,
@@ -114,7 +107,6 @@ export function runAgentToolSourceExecutionGuard(tool: GuardedAgentTool): void {
   tool[SOURCE_EXECUTION_GUARD]?.();
 }
 
-/** Third-party tools enter their implementation with freshly prepared source authority. */
 export function runWithBoundAgentToolSourceExecutionScope<T>(
   tool: GuardedAgentTool,
   run: () => Promise<T>,

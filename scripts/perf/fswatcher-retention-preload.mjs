@@ -1,5 +1,3 @@
-// Synthetic Gateway diagnostic only. Counts live native registrations without
-// retaining their FSWatcher objects; post-GC snapshots preserve constructor proof.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { writeHeapSnapshot } from "node:v8";

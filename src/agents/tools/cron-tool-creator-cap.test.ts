@@ -116,7 +116,6 @@ describe("cron tool creator cap", () => {
     capCronJobToolsAllowOnCreate(codexAppJob, ["read", "cron"], true);
     capCronJobToolsAllowOnCreate(plainJob, ["read", "cron"]);
 
-    // Legacy "cron" creator allowlists normalize to the canonical tool id.
     const creatorSnapshot = { toolsAllow: ["read", "automations"], toolsAllowIsDefault: true };
     expect(triggerJob.payload).toEqual({ kind: "systemEvent", text: "wake", ...creatorSnapshot });
     expect(agentJob.payload).toEqual({ kind: "agentTurn", message: "work", toolsAllow: ["*"] });

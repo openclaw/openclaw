@@ -74,7 +74,6 @@ it("hands its prestarted child to the first scheduler slot without spending insp
   try {
     reader.prestart();
     const { child, closed } = observeChild();
-    // Discovery can outlast an inspection's entire budget; only the eventual read spends it.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(child.killed).toBe(false);
     let available: typeof reader | undefined = reader;
@@ -110,7 +109,6 @@ it.each([false, true])(
   "reports cold state seal admission (prior schema=%s)",
   async (priorSchema) => {
     const directory = tempDirs.make("state-schema-contract-transfer-");
-    // The ordinary test pool is an unhosted worker; only a real process owns seal custody.
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
@@ -190,7 +188,6 @@ DatabaseSync.prototype.exec = function(sql) {
           });
         }
       }
-      // An external write invalidates the real close receipt; fresh inspection must refuse it.
       using writer = new (sqlite.requireNodeSqlite().DatabaseSync)(pathname);
       writer.exec(`PRAGMA foreign_keys=OFF;
       INSERT INTO acp_replay_events
@@ -268,7 +265,6 @@ it("agentSchemaInspection carries a Proxy env across IPC and retains typed migra
   const inspection = await reader.inspect({
     pathname,
     supportedVersion: 21,
-    // Windows config environments are Proxies, which advanced IPC cannot clone.
     env: new Proxy({ OPENCLAW_STATE_DIR: path.dirname(pathname) }, {}),
     requireStartupMigrationReadiness: true,
   });

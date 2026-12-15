@@ -41,9 +41,12 @@ vi.mock("./update-command-service-command.js", async (importOriginal) => ({
 }));
 vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: vi.fn(),
   recordUpdateRunVerification: vi.fn(),
+}));
+vi.mock("../../infra/update-run-write.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-write.async.js")>()),
+  recordUpdateRunPhaseAsync: vi.fn(),
 }));
 vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon-cli/restart-health-probe.js")>()),
@@ -920,7 +923,6 @@ describe("maybeRestartService", () => {
       }
       await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
       if (serviceStarts === "npm-fallback") {
-        // A deferred npm-to-Git switch: the link still names the npm package the service starts.
         await fs.rm(gitReleaseSlot(prefix));
         await fs.symlink(checkout, gitReleaseSlot(prefix));
         await fs.writeFile(
@@ -934,7 +936,6 @@ describe("maybeRestartService", () => {
           : path.join(checkout, "dist", "index.js");
       const managedService = createMockGatewayService({
         isLoaded: async () => true,
-        // Linux admits ownership only with an observed systemd manager.
         readRuntime: async () => ({ status: "stopped", systemd: { managerUid: 1001 } }),
         readCommand: async () => ({
           programArguments: ["/usr/bin/node", entry, "gateway"],

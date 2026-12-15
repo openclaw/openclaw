@@ -45,7 +45,6 @@ const scenarios = [
 ];
 
 async function activateStandaloneStyles(page: Page, largeUnitDifference = 0, shortCanvas = false) {
-  // Fault injection, not an iPhone measurement: viewport units may exceed the visible viewport.
   await page.evaluate(
     async ({ difference, shortCanvas: short }) => {
       const visit = (rules: CSSRuleList) => {
@@ -117,7 +116,6 @@ async function expectReachableAction(
 }
 
 async function expectEditableDraft(page: Page, visibleBottom: number, mobile: boolean) {
-  // Dense queue/context reachability belongs to chat-footer.e2e.test.ts; this tests the editor.
   await expect(
     page.locator(
       ".chat-details:popover-open, .sidebar-region--mobile-host > .chat-mobile-host:not([hidden]), .chat-footer__context .session-progress-card, .chat-footer__context .chat-prs",
@@ -132,7 +130,6 @@ async function expectEditableDraft(page: Page, visibleBottom: number, mobile: bo
       const line = Number.parseFloat(style.lineHeight);
       const paddingTop = Number.parseFloat(style.paddingTop);
       const paddingBottom = Number.parseFloat(style.paddingBottom);
-      // Explicit newlines keep the caret's line position independent of wrapping.
       const selectedLine = editor.value.slice(0, editor.selectionStart).split("\n").length - 1;
       const lineTop = box.top + paddingTop + selectedLine * line - editor.scrollTop;
       return {
@@ -158,12 +155,10 @@ async function expectEditableDraft(page: Page, visibleBottom: number, mobile: bo
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(textarea).toBeFocused();
   await textarea.fill("First line\nSecond line\nThird line\nLast line");
-  // macOS Chromium binds no editing command to Cmd+Home/End; the caret would stay put.
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
   await page.keyboard.type(" typed");
   await expect(textarea).toHaveValue("First line\nSecond line\nThird line\nLast line typed");
   await waitForLayoutSettled(page, ".agent-chat__composer-combobox textarea");
-  // Scroll the complete line into view; native caret scrolling may show only its glyphs.
   await textarea.hover();
   await page.mouse.wheel(0, 1000);
   await expect
@@ -296,7 +291,6 @@ suite.define(() => {
           await activateStandaloneStyles(page, largeUnit ? top : 0);
         }
         const fresh = await geometry(page);
-        // Keep cold route coverage for the large-unit fault; other viewports reuse the app.
         if (largeUnit) {
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         } else {
@@ -334,7 +328,6 @@ suite.define(() => {
         const chat = await geometry(page);
         await textarea.fill("Please continue the layout check.");
         const sendPoint = await reach("Send message", height - bottom);
-        // Coordinate input cannot auto-scroll an offscreen control into view.
         await (mobile
           ? page.touchscreen.tap(sendPoint.x, sendPoint.y)
           : page.mouse.click(sendPoint.x, sendPoint.y));
@@ -349,7 +342,6 @@ suite.define(() => {
         const generating = await geometry(page);
         if (mobile) {
           await textarea.focus();
-          // Simulate the VisualViewport contract, not a native IME.
           for (const [kind, visibleHeight, offsetTop, scale] of [
             ["small-browser-bar", height - 62, 0, 1],
             ["keyboard-open", height - 240, 0, 1],
@@ -378,7 +370,6 @@ suite.define(() => {
           await expect(textarea).toBeFocused();
         }
         if (!mobile) {
-          // The real mounted renderer in a short pane, independent of viewport or keyboard.
           const frame = page.locator(".chat-main__conversation-frame");
           await frame.evaluate((element: HTMLElement) => {
             element.style.flex = "0 0 94px";
@@ -398,7 +389,7 @@ suite.define(() => {
         } else {
           await stop.click();
         }
-        await gateway.waitForRequest("chat.abort");
+        await gateway.waitForRequest("sessions.abort");
         if (mobile) {
           await visualViewport(page, height);
           const readSurface = async (selector: string, surfaceName: string) => {
@@ -433,7 +424,6 @@ suite.define(() => {
         expect(generating.scrollWidth).toBeLessThanOrEqual(width);
         if (mobile) {
           const usableWidth = width - left - right;
-          // A phone draft starts at the same edges as the session it opens.
           for (const frame of [fresh, generating]) {
             const margin = Math.max(16, (usableWidth - 768) / 2);
             expect(frame.composer.left).toBeCloseTo(left + margin, 0);
@@ -441,7 +431,6 @@ suite.define(() => {
           }
           expect(generating.composer.left).toBeCloseTo(chat.composer.left, 0);
           expect(generating.composer.right).toBeCloseTo(chat.composer.right, 0);
-          // Comment pins may need more room than the composer; both share the usable center.
           expect(chat.thread!.left).toBeGreaterThanOrEqual(chat.composer.left);
           expect(chat.thread!.right).toBeLessThanOrEqual(chat.composer.right);
           expect(chat.thread!.left + chat.thread!.right).toBeCloseTo(

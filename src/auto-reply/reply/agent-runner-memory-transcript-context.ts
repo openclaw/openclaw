@@ -56,7 +56,6 @@ export async function readPreflightTranscriptContextMessages(
     if (messages.length > 0 || context.getEntries().length > 0) {
       return messages;
     }
-    // Headerless legacy projections have no canonical model-context entries.
     return await readLegacyProjection();
   } catch (error) {
     if (
@@ -105,7 +104,6 @@ export async function readSessionLogSnapshot(params: {
     return snapshot;
   } catch {
     params.abortSignal?.throwIfAborted();
-    // Accounting is optional; failed reads leave usage unknown and flush taint conservative.
     return params.includeTurnTaint ? { turnTainted: true } : {};
   }
 }
@@ -120,7 +118,6 @@ function hasUsableProviderPromptUsage(
   return usage?.promptTokens !== undefined && usage.promptTokens > 0;
 }
 
-// Fresh totals include the provider usage anchor and any later projected messages.
 async function estimateProviderPromptTokens(
   messages: AgentMessage[],
   contextWindowTokens: number,
@@ -130,8 +127,6 @@ async function estimateProviderPromptTokens(
     return Math.ceil(priorPromptTokens);
   }
   const { truncateOversizedToolResultsInMessages } = await toolResultTruncationRuntimeLoader.load();
-  // Match first-dispatch trailing-result protection without freezing replacements
-  // owned by the embedded session.
   const projected = truncateOversizedToolResultsInMessages(
     messages,
     contextWindowTokens,

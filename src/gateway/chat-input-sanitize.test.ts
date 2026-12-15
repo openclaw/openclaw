@@ -1,4 +1,3 @@
-// Tests for chat input control character sanitization.
 import { describe, expect, it } from "vitest";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 

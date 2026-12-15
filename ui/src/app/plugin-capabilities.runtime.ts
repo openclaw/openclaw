@@ -4,7 +4,6 @@ import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts"
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
-/** Load a complete published surface while preserving the current connection and session. */
 export async function refreshPluginCapabilities(
   event: Pick<GatewayEventFrame, "event" | "payload">,
   client: GatewayBrowserClient,
@@ -49,8 +48,6 @@ export async function refreshPluginCapabilities(
   if (canvasPluginSurfaceUrl !== snapshot.canvasPluginSurfaceUrl) {
     updateCanvas(canvasPluginSurfaceUrl ?? undefined);
   }
-  // Hello identity is the transport epoch for pending navigation and session work.
-  // Only capability fields change here; a fresh outer snapshot notifies their readers.
   Object.assign(snapshot.hello, {
     features: { ...snapshot.hello.features, methods: capabilities.methods },
     controlUiTabs: capabilities.controlUiTabs,

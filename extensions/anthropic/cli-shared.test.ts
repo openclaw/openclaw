@@ -137,7 +137,6 @@ describe("Claude CLI adapter equivalence", () => {
 
   it("builds Claude Code's native manual compaction command", () => {
     const manualCompaction = backend.manualCompaction;
-    // Redacted fixtures preserve the control fields observed from Claude Code 2.0.76-2.1.226.
     const compactingStatus = { type: "system", subtype: "status", status: "compacting" };
     const compactResult = { compact_result: "success" };
     const compactBoundary = { type: "system", subtype: "compact_boundary" };
@@ -513,7 +512,6 @@ describe("normalizeClaudeBackendConfig", () => {
 
   it.each([
     ["selected-api-key", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
-    // Legacy imports stored subscription tokens as api_key profiles.
     ["sk-ant-oat01-synthetic-subscription-token", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"],
   ])("forwards api_key profile %s through %s", async (key, envName) => {
     const prepared = (await prepare(backend, {

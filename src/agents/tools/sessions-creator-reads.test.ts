@@ -16,12 +16,17 @@ import {
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import {
+  createSessionHistoryVisibilityGuard,
+  createSessionVisibilityChecker,
+} from "../../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createOpenClawToolsAsync } from "../openclaw-tools.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 
 beforeAll(async () => {
   for (const method of [
@@ -59,6 +64,7 @@ test("registered sandbox read tools recall the requesting human's independent se
     const own = "agent:main:dashboard:independent";
     const other = "agent:main:dashboard:assigned";
     const crossAgent = "agent:work:dashboard:remote";
+    const oldChild = "agent:main:old-child:lineage";
     for (const [key, creator, owner] of [
       [requester, human.id, human.id],
       [sharedRequester, human.id, human.id],
@@ -73,7 +79,6 @@ test("registered sandbox read tools recall the requesting human's independent se
         {
           sessionId,
           updatedAt: Date.now(),
-          // Draft: only the creator reads it. Creator reads admit a Draft source and land only in a Draft transcript.
           visibility: key === sharedRequester ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
           owner: { actor: { type: "human", id: owner } },
@@ -96,16 +101,37 @@ test("registered sandbox read tools recall the requesting human's independent se
         );
       }
     }
-    // Shared rows the requester created: a dashboard session is theirs to read. Rows many people
-    // write to are not: direct senders collapse into the agent main row, and group and channel
-    // chats collect every member. Ambient recall also leaves out individual cron runs.
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: oldChild },
+      {
+        sessionId: "lineage",
+        updatedAt: 1,
+        endedAt: 1,
+        visibility: "shared",
+        parentSessionKey: requester,
+        createdActor: { type: "human", source: "profile", id: foreign.id },
+      },
+    );
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionKey: oldChild, sessionId: "lineage" },
+      {
+        cwd: "/fixture",
+        updateMode: "none",
+        messages: [
+          {
+            eventId: "lineage-message",
+            message: { role: "user", content: "retained child transcript" },
+            now: 1,
+          },
+        ],
+      },
+    );
     const ownShared = "agent:main:dashboard:own-shared";
     const otherShared = "agent:main:dashboard:other-shared";
     const hubs = [
       "agent:main:main",
       "agent:main:discord:group:hub-group",
       "agent:main:slack:channel:hub-channel",
-      // A group row whose stored chat type was never stamped is still a group by its key.
       "agent:main:telegram:group:hub-unstamped",
     ] as const;
     const cronRun = "agent:main:cron:nightly:run:hub-run";
@@ -164,7 +190,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         pluginExecutionAuthority: authority,
       });
     let tools = await createTools();
-    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+    const withIdentity = <T>(run: () => Promise<T>, anonymous = false) =>
       withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
         withOperatorToolGatewayAuthority(
           {
@@ -179,15 +205,85 @@ test("registered sandbox read tools recall the requesting human's independent se
                 operatorAuthority: anonymous ? undefined : authority,
                 gatewayContextResolver: () => context,
               },
-              () =>
-                expectDefined(
-                  tools.find((tool) => tool.name === name),
-                  name,
-                ).execute(name, args),
+              run,
             ),
         ),
       );
+    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+      withIdentity(
+        () =>
+          expectDefined(
+            tools.find((tool) => tool.name === name),
+            name,
+          ).execute(name, args),
+        anonymous,
+      );
+    const boardAccess = (
+      key: string,
+      options?: { anonymous?: boolean; sessionId?: string; archived?: boolean },
+    ) =>
+      withIdentity(async () => {
+        const guard = await createSessionHistoryVisibilityGuard({
+          config,
+          requesterAgentId: "main",
+          requesterSessionKey: currentKey,
+          sandboxed: true,
+        });
+        return guard.checkRow({
+          key,
+          agentId: key === crossAgent ? "work" : "main",
+          sessionId: options?.sessionId ?? expectDefined(key.split(":").at(-1), "session id"),
+          archived: options?.archived ?? false,
+        });
+      }, options?.anonymous);
     try {
+      await expect(
+        withIdentity(
+          () =>
+            callAgentToolGatewayRequest({
+              method: "sessions.describe",
+              params: { key: oldChild, agentId: "main" },
+            }),
+          true,
+        ),
+      ).resolves.toMatchObject({
+        session: { parentSessionKey: requester, childOwnerSessionKeys: [] },
+      });
+      expect(
+        (await invoke("sessions_history", { sessionKey: oldChild }, true)).details,
+      ).toMatchObject({
+        messages: expect.arrayContaining([expect.objectContaining({ role: "user" })]),
+      });
+      await expect(boardAccess(oldChild, { anonymous: true })).resolves.toEqual({ allowed: true });
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
+      await expect(boardAccess(crossAgent)).resolves.toEqual({ allowed: true });
+      const unregisterStaleShare = createSessionVisibilityChecker.registerScopedAccessProvider(
+        ({ action, requesterSessionKey, targetSessionKey }) =>
+          action === "history" &&
+          requesterSessionKey === requester &&
+          targetSessionKey === ownShared
+            ? { expectedSessionId: "retired-transcript" }
+            : undefined,
+      );
+      try {
+        await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
+        await expect(invoke("sessions_history", { sessionKey: ownShared })).rejects.toThrow(
+          "changed after access was granted",
+        );
+      } finally {
+        unregisterStaleShare();
+      }
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
+      for (const key of [otherShared, ...hubs, "current"]) {
+        await expect.soft(boardAccess(key), key).resolves.toMatchObject({ allowed: false });
+      }
+      for (const options of [
+        { anonymous: true },
+        { sessionId: "replacement" },
+        { archived: true },
+      ]) {
+        await expect(boardAccess(ownShared, options)).resolves.toMatchObject({ allowed: false });
+      }
       expect
         .soft((await invoke("sessions_list", { relationship: "created" })).details)
         .toMatchObject({
@@ -204,8 +300,6 @@ test("registered sandbox read tools recall the requesting human's independent se
           expect.objectContaining({ sessionKey: ownShared }),
         ]),
       });
-      // Not another person's row, not a hub, and not an individual cron run, even one the
-      // requester created: recall still drops cron runs.
       for (const key of [other, otherShared, ...hubs, cronRun]) {
         expect.soft(recall.details, key).toMatchObject({
           results: expect.not.arrayContaining([expect.objectContaining({ sessionKey: key })]),
@@ -276,9 +370,9 @@ test("registered sandbox read tools recall the requesting human's independent se
       await expect(invoke("session_status", { sessionKey: incognito })).rejects.toThrow(
         /not visible/,
       );
-      // A shared transcript has other readers: creator reads are refused with the next step.
       currentKey = sharedRequester;
       tools = await createTools();
+      await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
       const nextStep = /in a Draft session, which only you can read/;
       expect((await invoke("sessions_history", { sessionKey: own })).details).toMatchObject({
         status: "forbidden",
@@ -297,7 +391,6 @@ test("registered sandbox read tools recall the requesting human's independent se
       });
       currentKey = requester;
       tools = await createTools();
-      // Each configuration starts new calls, not a policy change during admitted work.
       const baseConfig = config;
       for (const [policy, target] of [
         [{ sessions: { visibility: "self" } }, own],
@@ -307,6 +400,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         config = { ...baseConfig, tools: policy };
         setRuntimeConfigSnapshot(config);
         tools = await createTools();
+        await expect(boardAccess(target)).resolves.toMatchObject({ allowed: false });
         expect((await invoke("sessions_list", {})).details).toMatchObject({
           sessions: expect.not.arrayContaining([expect.objectContaining({ key: target })]),
         });
@@ -331,8 +425,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const human = ensureProfileForEmail("run-requester@example.test");
     const foreign = ensureProfileForEmail("someone-else@example.test");
-    // No named roles: a Gateway client without a sharing identity is owner-equivalent on every row.
-    // session.scope=global: the bare `global` session is agent-wide and every sender writes to it.
     const config: OpenClawConfig = {
       agents: { defaults: { sandbox: { sessionToolsVisibility: "spawned" } } },
       session: { scope: "global" },
@@ -353,7 +445,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
         {
           sessionId,
           updatedAt: Date.now(),
-          // The agent-wide `global` session stays shared: every sender writes to it.
           visibility: key === other || key === "global" ? "shared" : "draft",
           createdActor: { type: "human", source: "profile", id: creator },
         },
@@ -376,7 +467,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
     const context = requestContext(config);
     context.trackExecution = async (operation) => await operation();
     await initializeSessionReadContext(context);
-    // A shared-secret connection: scopes, no signed-in profile.
     const connection: GatewayClient = { connect: identifiedClient(foreign.id).connect };
     const authority = createTestOperatorAuthority({
       profileId: human.id,
@@ -433,7 +523,6 @@ test("the creator fact follows the run's requester even when the Gateway connect
       await expect(invoke("session_status", { sessionKey: other })).rejects.toThrow(
         /restricted|visible/,
       );
-      // Created by the requester but not private to them: no tool admits it as a creator read.
       for (const [name, args, leak] of [
         ["sessions_list", {}, /"key":"global"/],
         ["sessions_history", { sessionKey: "global" }, /quartz global/],

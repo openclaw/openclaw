@@ -49,7 +49,6 @@ export async function preparePersonalRepositoryPublicationStatus(requestId: stri
   };
 }
 
-/** Source owners supply liveness; personal status never grants execution authority. */
 export async function presentPersonalGitHubPublicationStatusAsync(
   receipt: PersonalPublicationReceipt,
   action: PersonalGitHubAction,
@@ -138,7 +137,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
   ) {
     return { result, confirmation: null };
   }
-  // Worktree fields are non-null; repository fields passed the guard above.
   return {
     result,
     confirmation: {

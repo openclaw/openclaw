@@ -20,6 +20,7 @@ const timestamp = Date.parse("2026-07-12T14:30:00.000Z");
 const searchScope = {
   agentId: "main",
   excludeDock: true,
+  excludeSubagents: true,
   includeGlobal: true,
   includeUnknown: false,
   configuredAgentsOnly: true,
@@ -112,7 +113,6 @@ suite.define(() => {
   it("searches once on submit, shows provenance, and opens the matching chat", async () => {
     page = await newPage(900, 1440, true, true);
     const gateway = await installMockGateway(page, {
-      // Core search remains usable even when omitted from the feature catalog.
       featureMethods: ["chat.metadata", "chat.startup"],
       historyMessages: [
         {
@@ -263,7 +263,6 @@ suite.define(() => {
     await captureUiProof("filter-scope.png");
     expect(await page.locator(".sessions-transcript-search__result").count()).toBe(0);
     expect(await input.inputValue()).toBe("Release notes");
-    // Keep the active hit in the fixture: the Gateway must exclude it from the archived scope.
     await input.press("Enter");
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
     expect((await gateway.getRequests("sessions.search"))[1]?.params).toMatchObject({

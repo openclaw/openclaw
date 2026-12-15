@@ -24,7 +24,6 @@ function normalizeAgentHintKey(value: unknown): string | undefined {
   return normalizeLowercaseStringOrEmpty(normalized).replace(/[\s_]+/g, "-");
 }
 
-/** Renders resolved ACP backend/agent ids, hiding pending ids from thread intros. */
 export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   backend: string;
   identity?: SessionAcpIdentity;
@@ -38,8 +37,6 @@ export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   const acpxRecordId = normalizeText(identity?.acpxRecordId);
   const hasIdentifier = Boolean(agentSessionId || acpxSessionId || acpxRecordId);
   if (isSessionIdentityPending(identity) && hasIdentifier) {
-    // Status views explain that ids are still settling; thread intros stay quiet so
-    // users do not copy provisional backend ids before the first reply resolves them.
     if (mode === "status") {
       return ["session ids: pending (available after the first reply)"];
     }
@@ -58,12 +55,10 @@ export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   return lines;
 }
 
-/** Resolves the runtime cwd, preferring modern runtimeOptions over legacy metadata. */
 export function resolveAcpSessionCwd(meta?: SessionAcpMeta): string | undefined {
   return normalizeText(meta?.runtimeOptions?.cwd) ?? normalizeText(meta?.cwd);
 }
 
-/** Renders thread-detail identifier lines plus a backend-specific resume hint when stable. */
 export function resolveAcpThreadSessionDetailLines(meta?: SessionAcpMeta): string[] {
   const identity = resolveSessionIdentityFromMeta(meta);
   const backend = normalizeText(meta?.backend) ?? "backend";

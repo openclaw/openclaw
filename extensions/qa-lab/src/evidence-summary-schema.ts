@@ -1,4 +1,3 @@
-// Canonical v2/v3 evidence shapes and occurrence binding validation.
 import { z } from "zod";
 import { qaEvidenceAssertionSchema, qaEvidenceCoverageSchema } from "./evidence-assertion.js";
 import { qaRuntimePairLaneSchema } from "./scenario-catalog.js";
@@ -11,8 +10,6 @@ import {
 
 export const QA_EVIDENCE_SUMMARY_KIND = "openclaw.qa.evidence-summary";
 export const QA_EVIDENCE_FILENAME = "qa-evidence.json";
-// Existing producers and historical artifacts retain their exact v2 contract.
-// Only a producer with recorded invocation custody may construct v3.
 const QA_EVIDENCE_SUMMARY_SCHEMA_VERSION = 2;
 
 const qaEvidenceStatusSchema = z.enum(["pass", "fail", "blocked", "skipped"]);
@@ -49,7 +46,6 @@ const planShape = z.strictObject({
   observedCells: z.array(qaEvidenceCellSchema),
   missingCells: z.array(qaEvidenceCellSchema),
   counts: z.record(z.enum(QA_PROFILE_EVIDENCE_PLAN_LIST_NAMES), z.number().int().nonnegative()),
-  // Historical plans retain their original serialized bytes and attestation digest.
   taxonomyIdentity: qaMaturityTaxonomyIdentitySchema.optional(),
   proofRequirements: qaProofRequirementsSchema.optional(),
 });
@@ -311,14 +307,10 @@ const qaEvidenceOccurrenceSchema = z.strictObject({
     .nullable(),
   retryOf: nullableStringSchema,
   terminalStatus: qaEvidenceStatusSchema.nullable(),
-  // A missing declaration is unknown, not an empty successful assertion set.
   assertions: z.array(qaEvidenceAssertionSchema).nullable(),
   launch: qaEvidenceIdentitySchema,
-  // Direct members of a retained producer bundle; nested ownership stays local.
   childOccurrenceIds: z.array(nonEmptyStringSchema).min(1).optional(),
-  // The enclosing catalog caps qualifying claims without rewriting captured rows.
   childCoverage: z.array(qaEvidenceCoverageSchema).optional(),
-  // Reporter metadata cannot stand in for a prepared or target-observed identity.
   receipts: z.array(
     z.strictObject({
       id: nonEmptyStringSchema,
@@ -346,7 +338,6 @@ const qaEvidenceSummaryV3Shape = qaEvidenceSummarySchema.extend({
   occurrences: z.array(qaEvidenceOccurrenceSchema),
 });
 
-/** Direct bundle membership preserves child-local selection across outer retries. */
 export function resolveQaEvidenceContainment(
   occurrences: readonly QaEvidenceOccurrence[],
   entries: readonly QaEvidenceSummaryV3Entry[],
@@ -413,8 +404,6 @@ export function resolveQaEvidenceContainment(
   function isActive(id: string) {
     let parent = parentById.get(id);
     while (parent) {
-      // Bundle owners always publish a command row. Missing rows cannot make
-      // retained child detail count as a successful enclosing attempt.
       if (localActivity.get(parent) !== true) {
         return false;
       }
@@ -565,7 +554,6 @@ function validateOccurrenceBindings(summary: z.infer<typeof qaEvidenceSummaryV3S
       throw new Error("multiple effective attempts in one retry chain");
     }
   }
-  // Selection is whole-attempt: a nonpassing retry never replaces its predecessor.
   for (const occurrence of summary.occurrences) {
     const nextId = successors.get(occurrence.id);
     if (!nextId) {

@@ -1,19 +1,15 @@
 import type { GatewayEvent } from "./types.js";
 
-// Async event hub with bounded replay for SDK event streams.
 type Listener<T> = (event: T) => void;
 
-/** Replay settings for EventHub streams. */
 type EventHubOptions = {
   replayLimit?: number;
 };
 
-/** Per-stream options for including replayed events. */
 type EventStreamOptions = {
   replay?: boolean;
 };
 
-/** Small publish/subscribe hub used by SDK transports and normalized events. */
 export class EventHub<T> {
   private readonly replayLimit: number;
   private readonly replayEvents: T[] = [];
@@ -81,7 +77,6 @@ export class EventHub<T> {
             return;
           }
           stopped = true;
-          // Iterator retirement discards its backlog; hub close alone still permits draining.
           queue.length = 0;
           this.listeners.delete(listener);
           for (const pending of pendingReads.splice(0)) {
@@ -105,7 +100,6 @@ export class EventHub<T> {
             cleanup();
             return;
           }
-          // A filter can synchronously return this iterator before publication resumes.
           if (!matches || stopped) {
             return;
           }
@@ -124,8 +118,6 @@ export class EventHub<T> {
           next: async (): Promise<IteratorResult<T>> => {
             if (!stopped && queueHead < queue.length) {
               const value = queue[queueHead] as T;
-              // Release consumed payloads immediately; lagging consumers compact only
-              // after a substantial prefix reaches half the buffer, amortizing dequeue.
               queue[queueHead++] = undefined;
               if (queueHead >= 1024 && queueHead * 2 >= queue.length) {
                 queue = queue.slice(queueHead);

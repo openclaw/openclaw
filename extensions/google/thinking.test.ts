@@ -1,4 +1,3 @@
-// Google tests cover thinking plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   isGoogleGemini3ThinkingLevelModel,

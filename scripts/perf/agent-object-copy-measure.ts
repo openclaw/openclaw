@@ -1,13 +1,3 @@
-/**
- * Agent object-copy owner costs; run this unchanged against both revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-object-copy-measure.ts --root /checkout --mode timing --iterations 3000
- * Repeat with --mode allocation in a separate process; alternate base/candidate order.
- * --root defaults to this checkout. Static fixtures and MCP publication are outside
- * measurement; CLI costs include constructing a parser for each synthetic turn.
- * Allocation samples include collected objects. Traced timing is diagnostic only.
- * Compare checksum/outputSha256 before costs. These are owner measurements, not
- * whole-Gateway throughput: 64 tool calls/40 tool names, 64 headers, 40 MCP views.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -99,8 +89,6 @@ Object.assign(headers, {
   authorization: "synthetic",
   AUTHORIZATION: "synthetic",
 });
-// The context owner uses only sessionId and optional authority callbacks here;
-// this synthetic runtime opens no MCP transports or external resources.
 const runtime = { sessionId: "synthetic-owner-measure" } as SessionMcpRuntime;
 for (let i = 0; i < 40; i++) {
   updateMcpAppModelContext(

@@ -196,7 +196,6 @@ describe("memory synchronization of canonical SQLite transcripts", () => {
     expect(manager.status().lastSyncError).toBeTruthy();
     await fs.writeFile(archivePath, archive);
 
-    // Automatic rebuilds retry after the documented 30-second failure cooldown.
     {
       using _ = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 30_000);
       await sync();

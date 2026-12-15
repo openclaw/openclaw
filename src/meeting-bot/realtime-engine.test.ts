@@ -211,7 +211,6 @@ async function createEngineFixture(
     submitToolResult,
     async waitForWriteStart(count: number) {
       await withinTest(writeStart(count).promise, signal);
-      // Give detached work a turn without completing the write.
       await setImmediate();
     },
     async expectWrite(count: number, audio?: Buffer) {

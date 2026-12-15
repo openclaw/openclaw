@@ -1,5 +1,4 @@
 import { createIcaclsResetCommand, formatIcaclsResetCommand } from "@openclaw/fs-safe/advanced";
-// Covers Windows ACL command construction used by security fixes.
 import { describe, expect, it } from "vitest";
 
 const DEFAULT_ICACLS = "C:\\Windows\\System32\\icacls.exe";

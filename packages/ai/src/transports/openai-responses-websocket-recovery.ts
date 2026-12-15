@@ -23,7 +23,6 @@ import { notifyProviderStreamOpened } from "./transport-stream-shared.js";
 
 type RecoveryParams = Parameters<typeof createResponsesStreamWithRecovery>[0];
 
-/** Owns safe WebSocket rejection recovery; transport selection and session leases stay with the caller. */
 export function createRecoverableResponsesWebSocketStream<
   TRequest extends OpenAIResponsesRequestParams,
 >(params: {
@@ -127,8 +126,6 @@ export function createRecoverableResponsesWebSocketStream<
             });
             return;
           }
-          // Explicit server rejection proves no output was accepted. Resume at the next
-          // semantic attempt instead of treating this like an ambiguous disconnect.
           const replayRejected =
             isInvalidEncryptedContentError(error) || isResponsesItemConflict(error);
           if (

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Only Settings → Updates reads this copy; it stays out of the chat boot chunk.
 const enUpdateHistory = {
   updates: {
     history: {

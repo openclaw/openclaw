@@ -46,7 +46,6 @@ async function serviceFixture(initialize = false) {
   }
   const registration = createPluginApi();
   registration.api.pluginConfig = { vault: { path: vault.rootDir } };
-  // Some tests intercept the store before registering the plugin.
   const register = async () => {
     plugin.register(registration.api);
     const service = registration.registerService.mock.calls[0]?.[0];
@@ -126,9 +125,7 @@ describe("memory-wiki plugin", () => {
     for (const name of ["alpha", "beta"]) {
       await page(`sources/${name}.md`, { pageType: "source", id: `source.${name}`, title: name });
     }
-    // An id lookup reads the whole vault, which runs on the reader's workers.
     const lookup = () => getMemoryWikiPage({ config, lookup: "source.alpha" });
-    // Start without reader workers, so every worker counted below belongs to this test.
     await closeMemoryWikiQueryReader();
     const workers: Worker[] = [];
     const exited = new Set<Worker>();
@@ -141,7 +138,6 @@ describe("memory-wiki plugin", () => {
       await expect(lookup()).resolves.toMatchObject({ path: "sources/alpha.md" });
       const beforeStop = workers.length;
       expect(beforeStop).toBeGreaterThan(0);
-      // Idle workers stay alive until they are retired or the reader closes.
       expect(exited.size).toBe(0);
 
       await service?.stop?.();

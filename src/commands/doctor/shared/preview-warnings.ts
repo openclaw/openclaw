@@ -381,7 +381,6 @@ export async function collectDoctorPreviewNotes(params: {
   }
   const infoNotes: string[] = [];
   const warnings: string[] = [];
-  // Each non-empty scan contributes one note; keep its formatter's line order intact.
   const appendScanWarnings = <THit>(
     hits: THit[],
     collect: (params: { hits: THit[]; doctorFixCommand: string }) => string[],

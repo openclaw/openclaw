@@ -101,7 +101,7 @@ function expectHead(
   expect(res.writeHead).toHaveBeenCalledWith(code, expect.objectContaining(headers));
 }
 
-function setProfile(id: string, emails: string[] = [], extra = {}) {
+function setProfile(id: string, emails: string[], extra = {}) {
   profileFixture.mockReturnValue({ id, emails, hasAvatar: false, ...extra });
 }
 
@@ -515,7 +515,6 @@ describe("profile avatar HTTP endpoint", () => {
     } else {
       expect(first.response.statusCode).toBe(404);
       expectHeader(first, "Content-Type", "application/json; charset=utf-8");
-      // A cached 404 would hide a later upload behind the stable route.
       expectHeader(first, "Cache-Control", "no-store");
       expect(second.response.statusCode).toBe(404);
     }
@@ -553,7 +552,6 @@ describe("profile avatar HTTP endpoint", () => {
   it("caps the Gravatar fan-out so a profile with many linked emails is bounded", async () => {
     const profileId = "profile-many-emails";
     const emails = Array.from({ length: 12 }, (_, index) => `many-${index}@example.com`);
-    // Only the last email — beyond the fan-out cap — has a Gravatar.
     const reachableHash = emailHash(emails[emails.length - 1] ?? "");
     setProfile(profileId, emails);
     const fetchImpl = vi.fn(async (input: URL | RequestInfo) =>

@@ -36,10 +36,6 @@ export function isGatewayCliClient(client?: GatewayClientInfoLike | null): boole
   return normalizeGatewayClientMode(client?.mode) === GATEWAY_CLIENT_MODES.CLI;
 }
 
-/**
- * Test-mode clients stay excluded from this list: suites use them as stand-ins
- * for real clients and assert presence propagation through the full pipeline.
- */
 export function isEphemeralGatewayClient(client?: GatewayClientInfoLike | null): boolean {
   const mode = normalizeGatewayClientMode(client?.mode);
   return (
@@ -118,7 +114,6 @@ export function isMarkdownCapableMessageChannel(raw?: string | null): boolean {
     if (builtInMeta) {
       return builtInMeta.markdownCapable === true;
     }
-    // Catalog metadata covers bundled channels whose runtime plugin is not loaded yet.
     const catalogMeta = listBundledChannelCatalogEntries().find(
       (entry) => entry.id === builtInChannel,
     );

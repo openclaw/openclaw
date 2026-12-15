@@ -2,8 +2,6 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";
 
-// Admission happens before the Gateway can create descendants. Worker isolates
-// inherit this preload but must not move their containing process again.
 if (isMainThread && process.ppid === Number(process.env.OPENCLAW_BENCH_PARENT_PID)) {
   writeFileSync(`${process.env.OPENCLAW_BENCH_CGROUP}/cgroup.procs`, String(process.pid));
   const record = (data) =>

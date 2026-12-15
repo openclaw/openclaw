@@ -177,7 +177,6 @@ export function effectiveGroupSenderAllowlist(params: {
       effective = mergeResolvedAllowlists([effective, route.senderAllowlist]);
       continue;
     }
-    // Route sender policies other than inherit replace the channel-level sender allowlist.
     effective = route.senderAllowlist;
   }
   return applyIdentifierAuthenticationPolicy(effective, params.policy);

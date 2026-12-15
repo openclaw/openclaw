@@ -104,8 +104,6 @@ function buildFetchGuard() {
 describe("ClawRouter provider catalog", () => {
   beforeEach(() => {
     clearLiveCatalogCacheForTests();
-    // These fixtures check catalog mapping and cache identity, not discovery timing.
-    // Keep the monotonic budget independent of runner stalls; cache TTL uses Date.now().
     vi.spyOn(performance, "now").mockReturnValue(0);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -200,7 +198,7 @@ describe("ClawRouter provider catalog", () => {
 
   it("honors declared input before native facts or family heuristics and fails malformed input closed", async () => {
     const rows = [
-      { id: "declared-vision", upstream: "unknown", input: ["text", "image"] },
+      { id: "declared-vision", upstream: "unknown", input: ["text", "image", "audio"] },
       { id: "image-only", upstream: "unknown", input: ["image"] },
       { id: "text-sol", upstream: "gpt-6.1-sol", input: ["text"] },
       { id: "openai/gpt-5.6", upstream: "gpt-5.6", input: ["text"] },
@@ -288,7 +286,8 @@ describe("ClawRouter provider catalog", () => {
     });
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
     expect(provider.models.find((model) => model.id === "openai/gpt-6.1-terra")).toMatchObject({
-      input: ["text", "image"],
+      api: "openai-responses",
+      input: ["text", "image", "audio"],
       contextWindow: 1_050_000,
       contextTokens: 272_000,
       maxTokens: 64_000,
@@ -457,7 +456,6 @@ describe("ClawRouter provider catalog", () => {
       expect(headers).toBeInstanceOf(Headers);
       expect((headers as Headers).get("authorization")).toBe("Bearer catalog-key-b");
 
-      // A cache hit does not renew the original deadline indefinitely.
       now.mockReturnValue(1_800_000_000_000 + 60 * 60_000);
       await buildClawRouterProviderConfig(params);
       expect(fetchGuard).toHaveBeenCalledTimes(4);
@@ -468,7 +466,6 @@ describe("ClawRouter provider catalog", () => {
 });
 
 describe("OpenCode catalog offer selection", () => {
-  // Independent wire expectations: do not derive these from the production transport table.
   const transports = [
     ["openai-responses", "llm.responses", "openai.responses", "/responses"],
     ["openai-completions", "llm.chat", "openai.chat_completions", "/chat/completions"],

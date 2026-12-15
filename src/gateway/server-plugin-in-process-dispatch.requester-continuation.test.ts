@@ -161,7 +161,6 @@ describe("retained requester continuation", () => {
           connected = false;
           source.release();
           device.release();
-          // Ordinary cleanup never reacquires a tool caller.
           expect(captured.run(() => getGatewayToolCallerIdentity())).toBeUndefined();
           await captured.runWithRequester(async () => {
             const caller = getGatewayToolCallerIdentity();
@@ -334,7 +333,6 @@ describe("retained requester continuation", () => {
           if (!captured) {
             throw new Error("Selected participant source was not captured");
           }
-          // Participant/turn membership and both sockets end; the accepted owner holds Bob's source.
           participants.close();
           receiptCurrent = false;
           aliceConnected = false;
@@ -343,7 +341,6 @@ describe("retained requester continuation", () => {
           bobSource.release();
           aliceDevice.release();
           bobDevice.release();
-          // Write implies read; approvals belong only to Bob and must not survive Alice's ceiling.
           expect(captured.scopes).toEqual(["operator.read", "operator.write"]);
           expect(captured.operatorAuthority?.scopes).toEqual(["operator.read", "operator.write"]);
           expect(captured.operatorAuthority?.profileId).toBe(bobSource.authority.profileId);

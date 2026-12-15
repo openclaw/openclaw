@@ -203,7 +203,6 @@ it("rechecks a Claude CLI sign-in made after Gateway start for channel model pic
       "anthropic",
       "claude-sonnet-4-6",
     )?.map((choice) => choice.id);
-  // Discord's picker reads the same data; unknown choices disable its Submit button.
   expect(await pickerChoices()).toBeUndefined();
   expect(recheckNativeLogin).toHaveBeenCalledOnce();
   expect((await browse("/models anthropic", cfg))?.text).not.toContain("Sign-in needed");

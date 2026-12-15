@@ -1,7 +1,8 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
@@ -14,9 +15,9 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
+  resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
-import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -29,12 +30,7 @@ export type PrepareResult =
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
 async function hasNativeArtifact(file: string): Promise<boolean> {
-  const stat = await fs.lstat(file).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  const stat = await fs.lstat(file).catch(ignoreMissingPath);
   return stat?.isFile() === true && stat.size > 0;
 }
 
@@ -51,18 +47,16 @@ async function selectIrohArtifact(
     }
   }
   if (candidates.length === 0) {
-    return undefined; // Native builds are opt-in.
+    return undefined;
   }
   const crateTree = ["rev-parse", "--verify", "--quiet", "HEAD:" + IROH_CRATE];
   const targetTree = await gitRead(releaseRoot, crateTree);
   if (targetTree) {
     for (const root of candidates) {
       const crate = path.join(root, IROH_CRATE);
-      // A pulled checkout may have a matching HEAD but a binary from before the pull.
       if ((await gitRead(root, crateTree)) !== targetTree || !isIrohBuildCurrent(crate, binary)) {
         continue;
       }
-      // The napi build can rewrite its generated JS loader; only inspect native inputs here.
       const dirty = await gitRead(root, [
         "status",
         "--porcelain=v1",
@@ -77,7 +71,6 @@ async function selectIrohArtifact(
   }
   return {};
 }
-/** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -91,15 +84,15 @@ export async function prepareGit(params: {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
   const env = {
-    ...process.env,
+    ...resolveGitUpdateCommandEnv(process.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
-    sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
+    sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
-  let reason = "fetch-failed";
+  let reason = "worktree-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
@@ -124,7 +117,7 @@ export async function prepareGit(params: {
     timeoutMs: remaining(),
     env,
     stepIndex: steps.length,
-    totalSteps: 4,
+    totalSteps: 1,
     results: steps,
     progress: {
       onStepStart: async ({ name: stepName }) => {
@@ -139,20 +132,6 @@ export async function prepareGit(params: {
   });
   try {
     if (!params.replayedRoot) {
-      await fs.mkdir(params.staging, { recursive: true });
-      const fetched = await fetchGitUpdateTarget({
-        root: params.checkout,
-        channel: "dev",
-        devTarget: { mode: "detached", ref: params.sha },
-        name: "fetch",
-        step,
-        workStep: step,
-        steps,
-      });
-      if (!fetched.ok) {
-        throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
-      }
-      reason = "worktree-failed";
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
     const run = async (
@@ -169,7 +148,6 @@ export async function prepareGit(params: {
       }
       await params.onStep?.(name, "completed");
     };
-    // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
     reason = "package-manager-unavailable";
     const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
       timeoutMs: remaining(),
@@ -253,7 +231,6 @@ export async function prepareGit(params: {
       const restore = restoreWorkspace;
       restoreWorkspace = undefined;
       await restore();
-      // The restorer preserves build edits. Publish only after checking those edits.
       const args = [
         "status",
         "--porcelain=v1",

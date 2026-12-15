@@ -47,7 +47,6 @@ type MoveSourceCompletion = {
   expectedGeneration: number;
 };
 
-// Placement reads feed the resident session projection; do not repeat DDL/PRAGMA per row.
 const ensuredMoveSchemaHandles = new WeakMap<EngineConnection, SqliteSchemaFacts>();
 const installWorkerPlacementMoveSchema = createSqliteSchemaEnsurer(
   () =>
@@ -67,8 +66,6 @@ function ensureWorkerPlacementMoveSchema(db: EngineConnection): void {
     return;
   }
   installWorkerPlacementMoveSchema(db);
-  // Databases that created this table before the column shipped upgrade in place;
-  // the column is bare and nullable, so old readers stay compatible.
   ensureColumn(db, "worker_session_placement_moves", "target_machine_class TEXT");
   ensureColumn(db, "worker_session_placement_moves", "target_os TEXT");
   ensureColumn(db, "worker_session_placement_moves", "abandon_source INTEGER");
@@ -83,7 +80,6 @@ function ensureExistingWorkerPlacementMoveSchema(db: EngineConnection): boolean 
   if (facts && ensuredMoveSchemaHandles.get(db) === facts) {
     return true;
   }
-  // Reads stay lazy: never create the optional table from a read path.
   if (!tableExists(db, "worker_session_placement_moves")) {
     return false;
   }

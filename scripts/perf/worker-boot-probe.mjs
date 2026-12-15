@@ -1,4 +1,3 @@
-// Benchmark-only JS filesystem counts. Keep instrumentation out of timed/profile passes.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
