@@ -4,7 +4,8 @@ export type ProfileSource = readonly [
   defaults?:
     | { provider: string; model: string | readonly string[] }
     | { provider: string; task: "speech-synthesis" }
-    | { provider: string; task: "transcription"; classId: string },
+    | { provider: string; task: "transcription"; classId: string; segmentation?: "endpointing" }
+    | { provider: string; task: "realtime"; classId: string; mode: "conversation" },
 ];
 
 export function generateModelProfileModules(
