@@ -6,6 +6,7 @@ import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveSettledProviderRefusalNotice } from "../../shared/assistant-error-format.js";
+import { resolveSessionStartupErrorPresentation } from "../../shared/session-startup-error-presentation.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
@@ -27,7 +28,7 @@ const log = createSubsystemLogger("agents/agent-command");
 
 const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
-  return staleInstall
+  const display = staleInstall
     ? staleInstall.error.message
     : formatErrorMessageForDisplay(
         error,
@@ -36,6 +37,7 @@ const formatLifecycleError = (error: unknown): string => {
           isFailoverError(error) ? error.reason : undefined,
         ),
       );
+  return resolveSessionStartupErrorPresentation(display)?.display ?? display;
 };
 
 export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {
@@ -159,7 +161,7 @@ export function createAgentCommandLifecycle(params: {
         ...(livenessState ? { livenessState } : {}),
         ...(timeoutPhase ? { timeoutPhase } : {}),
         ...(providerStarted !== undefined ? { providerStarted } : {}),
-        ...(error ? { error: formatErrorMessage(error) } : {}),
+        ...(error ? { error: formatLifecycleError(error) } : {}),
         ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
