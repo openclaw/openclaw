@@ -36,6 +36,7 @@ import { normalizeEnv } from "./infra/env.js";
 import { fsSafeEnvInput } from "./infra/fs-safe-env.js";
 import { isMainModule } from "./infra/is-main.js";
 import { ensureOpenClawExecMarkerOnProcess } from "./infra/openclaw-exec-env.js";
+import { holdPackageReleaseLease } from "./infra/package-release-lease.js";
 import "./shared/detached-async-context.js";
 import { installProcessWarningFilter } from "./infra/warning-filter.js";
 import {
@@ -161,6 +162,7 @@ async function runEntryMain(): Promise<void> {
     process.exitCode ??= 0;
     return;
   }
+  holdPackageReleaseLease(installRoot);
   gatewayEntryStartupTrace.mark("bootstrap");
 
   const waitingForCompileCacheRespawn =
