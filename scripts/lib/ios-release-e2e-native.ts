@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -41,6 +41,46 @@ const CHAT_MARKERS = [
   ["second", "OPENCLAW_E2E_SECOND"],
   ["relaunch", "OPENCLAW_E2E_RELAUNCH"],
 ] as const;
+
+// v2026.12.12 stages pasted endpoints, but its XCTest still expects the old success screen.
+// Adapt only the test driver, not the stable app or its endpoint review.
+export async function stableIOSPairingDriver(clientRoot: string, clientSha: string) {
+  if (clientSha !== "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36") {
+    return undefined;
+  }
+  const target = path.join(clientRoot, "apps/ios/UITests/OpenClawSnapshotUITests+Helpers.swift");
+  const frozen = await readFile(target, "utf8");
+  const apply = 'app.buttons["Apply"].tap()';
+  const success = `XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
+        app.buttons["Go to Chat"].tap()`;
+  if (frozen.split(apply).length !== 2 || frozen.split(success).length !== 2) {
+    throw new OperationError("native-build", "identity-mismatch");
+  }
+  const driver = frozen
+    .replace(
+      apply,
+      `${apply}
+        let connect = app.buttons["Connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        connect.tap()`,
+    )
+    .replace(
+      success,
+      `XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \\.isHittable, toEqual: true, timeout: 45))`,
+    );
+  return {
+    digest: createHash("sha256").update(driver).digest("hex"),
+    async build(run: () => Promise<void>) {
+      try {
+        await writeFile(target, driver);
+        await run();
+      } finally {
+        await writeFile(target, frozen);
+      }
+    },
+  };
+}
 
 export async function createNativeDependencies(options: {
   mode: Mode;
@@ -429,6 +469,9 @@ export async function createNativeDependencies(options: {
       const developerDir = await realpath(
         await command("xcode-version", "xcode-select", ["--print-path"]),
       );
+      const pairingDriver = options.clientRoot
+        ? await stableIOSPairingDriver(clientRoot, clientSha)
+        : undefined;
       const build = await phase("native-build-reuse", () =>
         prepareIOSReleaseNativeBuild({
           buildDir: options.buildDir ?? path.join(root, "native-build"),
@@ -442,25 +485,28 @@ export async function createNativeDependencies(options: {
             arch: process.arch,
             developerDir,
             buildArgs,
-            generatorArgs: ["ios:gen"],
+            generatorArgs: ["ios:gen", ...(pairingDriver ? [pairingDriver.digest] : [])],
           },
           assertCurrentSource,
           build: async (destination) => {
             await command("native-generate", "pnpm", ["ios:gen"], { cwd: clientRoot });
-            await command(
-              "native-build",
-              "xcodebuild",
-              [
-                ...buildArgs,
-                "-derivedDataPath",
-                destination,
-                "-destination",
-                "generic/platform=iOS Simulator",
-                ...IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`),
-                "build-for-testing",
-              ],
-              { cwd: clientRoot, timeoutMs: 1_800_000 },
-            );
+            const compile = async () => {
+              await command(
+                "native-build",
+                "xcodebuild",
+                [
+                  ...buildArgs,
+                  "-derivedDataPath",
+                  destination,
+                  "-destination",
+                  "generic/platform=iOS Simulator",
+                  ...IOS_RELEASE_TESTS.map((test) => `-only-testing:${test}`),
+                  "build-for-testing",
+                ],
+                { cwd: clientRoot, timeoutMs: 1_800_000 },
+              );
+            };
+            await (pairingDriver ? pairingDriver.build(compile) : compile());
           },
         }),
       );

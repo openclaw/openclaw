@@ -25,7 +25,10 @@ import {
   type Trial,
   type TrialDependencies,
 } from "../../scripts/ios-release-e2e.js";
-import { createNativeDependencies } from "../../scripts/lib/ios-release-e2e-native.js";
+import {
+  createNativeDependencies,
+  stableIOSPairingDriver,
+} from "../../scripts/lib/ios-release-e2e-native.js";
 import { ensureGatewaySupportsRequiredFeatures } from "../../src/gateway/call-required-features.js";
 import { GatewayTransportError } from "../../src/gateway/transport-error.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -2481,4 +2484,33 @@ it.each([
       expect(isolatedGateway.dispose).toHaveBeenCalledTimes(separateCandidate ? 1 : 0);
     }
   }
+});
+
+describe("stable iOS pairing driver", () => {
+  const sha = "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36";
+  it("confirms the staged endpoint and restores the frozen XCTest even after build failure", async () => {
+    const root = tempDirs.make("stable-ios-driver-");
+    const file = path.join(root, "apps/ios/UITests/OpenClawSnapshotUITests+Helpers.swift");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const frozen = `app.buttons["Apply"].tap()
+        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
+        app.buttons["Go to Chat"].tap()`;
+    writeFileSync(file, frozen);
+    const driver = await stableIOSPairingDriver(root, sha);
+    expect(driver?.digest).toMatch(/^[a-f0-9]{64}$/u);
+    await expect(
+      driver!.build(async () => {
+        const built = readFileSync(file, "utf8");
+        expect(built).toContain('app.buttons["Connect"]');
+        expect(built).toContain("connect.tap()");
+        expect(built).toContain("\\.isHittable");
+        expect(built).not.toContain("Go to Chat");
+        throw new Error("compile failed");
+      }),
+    ).rejects.toThrow("compile failed");
+    expect(readFileSync(file, "utf8")).toBe(frozen);
+    await expect(stableIOSPairingDriver(root, "1".repeat(40))).resolves.toBeUndefined();
+    writeFileSync(file, frozen + frozen);
+    await expect(stableIOSPairingDriver(root, sha)).rejects.toThrow();
+  });
 });
