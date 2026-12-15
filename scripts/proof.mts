@@ -1,4 +1,5 @@
-import { globSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { globSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isSecretEgressProxyEnv } from "../src/secrets/egress-proxy/environment.ts";
@@ -13,6 +14,18 @@ const scenario = "chat/stop-reconnect";
 const file = "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts";
 const handoff = "ui/src/pages/chat/chat-send-settings.test.ts";
 const usage = `Usage: pnpm proof ${scenario}\n  Automatic first-turn handoff: ${handoff}\n  Stream recovery and offline Stop → reconnect → Retry one → Resume the rest → reload: ${file}`;
+
+function checkout() {
+  const head = resolveGitHead();
+  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (!head || status.status !== 0) {
+    throw new Error("Cannot verify the Git checkout for chat proof.");
+  }
+  return status.stdout ? "local changes based on " + head : head;
+}
 
 async function main() {
   const [name, ...extra] = process.argv.slice(2);
@@ -31,6 +44,8 @@ async function main() {
     );
     return 2;
   }
+  const source = checkout();
+  console.info("Testing", scenario, "on", source);
   const isolated = process.platform === "linux" && isSecretEgressProxyEnv(env, "HTTP_PROXY");
   const dir = isolated ? undefined : createControlUiE2eArtifactDir("stop-reconnect");
   if (dir) {
@@ -57,13 +72,13 @@ async function main() {
       args: spec.args,
       ...spec.options,
       onReady(child) {
-        for (const [source, target] of [
+        for (const [stream, target] of [
           [child.stdout, process.stdout],
           [child.stderr, process.stderr],
         ] as const) {
-          if (source) {
-            source.pipe(target, { end: false });
-            createInterface({ input: source }).on("line", (line) => {
+          if (stream) {
+            stream.pipe(target, { end: false });
+            createInterface({ input: stream }).on("line", (line) => {
               for (const id of missing) {
                 if (line.includes(`[proof:${id}]`)) {
                   missing.delete(id);
@@ -83,14 +98,24 @@ async function main() {
       `Missing proof for ${[...missing].join(", ")}. Check test selection and Chromium availability.`,
     );
   }
+  if (checkout() !== source) {
+    throw new Error("Checkout revision or working-tree status changed during chat proof.");
+  }
   if (dir) {
     const [receipt] = globSync("*/proof.json", { cwd: dir });
-    if (!receipt || !globSync("*/*.webm", { cwd: dir }).length) {
+    const [recording] = globSync("*/*.webm", { cwd: dir });
+    if (!receipt || !recording) {
       throw new Error("Missing chat proof receipt or recording.");
     }
-    console.info("Proof:", join(dir, receipt));
+    const manifest = join(dir, "manifest.json");
+    writeFileSync(
+      manifest,
+      JSON.stringify({ scenario, source, receipt, recording }, null, 2) + "\n",
+      { flag: "wx" },
+    );
+    console.info("Proof:", manifest);
   }
-  console.info("Verified", scenario, "in checkout at", resolveGitHead() ?? "unknown revision");
+  console.info("Verified", scenario, "on", source);
   return 0;
 }
 
