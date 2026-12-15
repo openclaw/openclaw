@@ -23,6 +23,7 @@ import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
 const HOST_SPEECH_QUIET_MS = 1_500;
+const isAudible = (audio: Buffer) => calculateMulawRms(audio) >= 0.035;
 
 export function createRealtimeCallPlayback(params: {
   ws: WebSocket;
@@ -66,7 +67,7 @@ export function createRealtimeCallPlayback(params: {
       hostSpeech.onPlaybackReset();
     },
     onAudioSent: (audio) => {
-      if (calculateMulawRms(audio) >= 0.035) {
+      if (isAudible(audio)) {
         hostSpeech.noteAudibleOutput();
         activity.noteSpeech();
       }
@@ -131,7 +132,8 @@ export function createRealtimeCallPlayback(params: {
       finish();
     };
     const onDeadline = () => {
-      if (!pending?.checkIn?.audible) {
+      const checkIn = pending?.checkIn;
+      if (!checkIn || (!checkIn.audible && !audioPacer.hasPendingAudio(isAudible))) {
         finish(new Error("Realtime speech did not finish within 45 seconds"));
       } else if (audioPacer.hasPlaybackAudio(HOST_SPEECH_QUIET_MS)) {
         deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();

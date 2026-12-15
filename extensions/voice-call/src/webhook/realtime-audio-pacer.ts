@@ -164,7 +164,12 @@ export class RealtimeAudioPacer {
     return clearedAudioBytes;
   }
 
-  hasPendingAudio(): boolean {
+  hasPendingAudio(matches?: (chunk: Buffer) => boolean): boolean {
+    if (matches) {
+      return this.queue.some(
+        (item, index) => index >= this.queueHead && item.type === "audio" && matches(item.chunk),
+      );
+    }
     return !this.closed && (this.queuedAudioBytes > 0 || this.timer !== null);
   }
 

@@ -180,6 +180,13 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
   };
 
   const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
+    if (event.direction === "client" && event.type === "session.continuity.reset") {
+      responseOwnerTurnId = undefined;
+      responseOwnerId = undefined;
+      suppressNextUnkeyedLegacyTerminal = false;
+      settledResponseIds.clear();
+      return;
+    }
     if (event.direction === "client" && event.type === "response.create") {
       responseOwnerTurnId = ensureTurn();
       return;

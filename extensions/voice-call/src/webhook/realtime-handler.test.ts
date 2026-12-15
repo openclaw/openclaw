@@ -557,6 +557,7 @@ describe("RealtimeCallHandler path routing", () => {
   it("starts fresh transcript and Talk state after provider continuity resets", async () => {
     const { callbacks, call, outboundMessages, processEvent } = await bargeInHarness({
       providerCallId: "CA-continuity-reset",
+      bridge: { announcesResponseStart: false },
     });
     callbacks.onTranscript?.("user", "Old caller ", false);
     callbacks.onTranscript?.("assistant", "Old assistant ", false);
@@ -579,13 +580,16 @@ describe("RealtimeCallHandler path routing", () => {
 
     callbacks.onTranscript?.("user", "Fresh caller", true);
     callbacks.onTranscript?.("assistant", "Fresh assistant", true);
-    callbacks.onEvent?.({ direction: "server", type: "response.done" });
 
     expect(transcripts(processEvent)).toEqual(["Fresh caller"]);
     expect(transcripts(processEvent, "call.assistant-speech")).toEqual(["Fresh assistant"]);
     const startedTurns = talkEvents(call, "turn.started");
     expect(startedTurns).toHaveLength(2);
     expect(startedTurns[1]?.turnId).not.toBe(oldTurnId);
+
+    callbacks.onAudio(Buffer.alloc(320, 0x80));
+    callbacks.onResponseDone?.({ status: "completed" });
+    expect(talkEvents(call, "turn.ended").at(-1)?.turnId).toBe(startedTurns[1]?.turnId);
   });
 
   it("passes the disabled input-interruption policy without cancelling speech-start", async () => {

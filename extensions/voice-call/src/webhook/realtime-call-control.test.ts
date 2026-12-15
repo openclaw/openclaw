@@ -258,8 +258,9 @@ it("gives the caller a full reply window when check-in audio arrives just before
   await keepSilent(ws, 44);
   expect(triggerGreeting).toHaveBeenLastCalledWith(CHECK_IN);
   expect(endCall).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(990);
   request.onEvent?.({ direction: "client", type: "response.create" });
-  request.onAudio(modelAudio(1_000));
+  request.onAudio(modelAudio(1_000).fill(0xff, 0, 1_600));
   request.onResponseDone?.({ status: "completed" });
   await vi.advanceTimersByTimeAsync(2_400);
   expect(endCall).not.toHaveBeenCalled();
@@ -350,9 +351,10 @@ it("ends speech-idle calls without a silent check-in wait when prompted speech i
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
   expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
 });
-it("bounds a check-in that never produces audio", async () => {
-  const { ws, endCall } = await startCheckIn();
+it("bounds a check-in even with silence queued at the deadline", async () => {
+  const { ws, endCall, request } = await startCheckIn();
   await keepSilent(ws, 44);
+  request.onAudio(Buffer.alloc(16_000, 0xff));
   expect(endCall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
