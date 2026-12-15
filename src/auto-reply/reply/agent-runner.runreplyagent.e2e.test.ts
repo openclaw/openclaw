@@ -3883,22 +3883,26 @@ describe("runReplyAgent typing", () => {
         payloads: [{ text: "final" }],
         meta: { agentMeta: { provider: "openai", model: "gpt-5.5", ultrafastFallback } },
       });
-      const { run } = createMinimalRun({
-        sessionEntry,
-        sessionStore,
-        sessionKey: "main",
-        storePath,
-        sessionCtx: { ChatType: chatType, Provider: "telegram" },
-        runOverrides: { provider: "openai", model: "gpt-5.5" },
-      });
-      const result = await run();
-      const payloads = Array.isArray(result) ? result : [result];
-      expect(payloads.map((payload) => payload?.text)).toEqual(
+      const turns = [];
+      for (let turn = 0; turn < 2; turn += 1) {
+        const { run } = createMinimalRun({
+          sessionEntry,
+          sessionStore,
+          sessionKey: "main",
+          storePath,
+          sessionCtx: { ChatType: chatType, Provider: "telegram", MessageSid: `speed-${turn}` },
+          runOverrides: { provider: "openai", model: "gpt-5.5" },
+        });
+        const result = await run();
+        turns.push(Array.isArray(result) ? result : [result]);
+      }
+      expect(turns.map((payloads) => payloads.map((payload) => payload?.text))).toEqual([
         expectedNotice ? [expectedNotice, "final"] : ["final"],
-      );
+        ["final"],
+      ]);
       if (expectedNotice) {
-        expect(payloads[0]).toMatchObject({ isFallbackNotice: true });
-        expect(getReplyPayloadMetadata(payloads[0] ?? {})?.modelFallbackNotice).toBeUndefined();
+        expect(turns[0]?.[0]).toMatchObject({ isFallbackNotice: true });
+        expect(getReplyPayloadMetadata(turns[0]?.[0] ?? {})?.modelFallbackNotice).toBeUndefined();
       }
     },
   );

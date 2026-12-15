@@ -55,7 +55,7 @@ describe("run entry durable fallback notices", () => {
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
-      ultrafastFallback?: "fast" | "standard";
+      ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
@@ -93,7 +93,7 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
-          sessionEntry: entry,
+          sessionEntry: loadSessionEntry(scope) ?? entry,
           userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
@@ -147,6 +147,7 @@ describe("run entry durable fallback notices", () => {
             });
           }
           if (options.ultrafastFallback) {
+            const ultrafastFallback = options.ultrafastFallback.current;
             return makeResult({
               provider,
               model,
@@ -155,7 +156,7 @@ describe("run entry durable fallback notices", () => {
                   sessionId: identity.sessionId,
                   provider,
                   model,
-                  ultrafastFallback: options.ultrafastFallback,
+                  ...(ultrafastFallback ? { ultrafastFallback } : {}),
                 },
               },
             });
@@ -193,31 +194,33 @@ describe("run entry durable fallback notices", () => {
     ]);
   });
 
-  it.each([
-    ["agent:main:fallback-notice", "fast", "Fast: openai/gpt-4.1-mini does not support Ultrafast."],
-    [
-      "agent:main:cron:speed-job",
-      "standard",
-      "Standard: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
-    ],
-  ] as const)(
-    "records one speed notice in %s for Ultrafast to %s",
-    async (sessionKey, to, text) => {
-      using f = await fixture({ sessionKey, ultrafastFallback: to });
-      const result = await f.run();
-      expect(result.provider).toBe("openai");
-      expect(result.result.meta.ultrafastFallbackTranscript).toBe(true);
+  it.each(["agent:main:fallback-notice", "agent:main:cron:speed-job"])(
+    "records one speed notice per transition in %s",
+    async (sessionKey) => {
+      const speed: { current?: "fast" | "standard" } = { current: "fast" };
+      using f = await fixture({ sessionKey, ultrafastFallback: speed });
+      const notices = [];
+      for (const next of ["fast", "fast", "standard", undefined, "fast"] as const) {
+        speed.current = next;
+        const result = await f.run();
+        expect(result.provider).toBe("openai");
+        notices.push(result.result.meta.ultrafastFallbackNotice);
+      }
+      expect(notices).toEqual(["transcript", undefined, "transcript", undefined, "transcript"]);
       const messages = (await loadTranscriptEvents(f.scope))
         .map((event) => asOptionalRecord(event)?.message)
         .filter(Boolean);
-      expect(messages).toMatchObject([
-        {
+      const model = "openai/gpt-4.1-mini";
+      expect(messages).toMatchObject(
+        [
+          `Fast: ${model} does not support Ultrafast.`,
+          `Standard: ${model} does not support Ultrafast or Fast.`,
+        ].map((text) => ({
           content: [{ text: `Requested speed switched from Ultrafast to ${text}` }],
           openclawDeliveryMirror: { kind: "model-fallback", runId: f.scope.runId, phase: "speed" },
-        },
-      ]);
+        })),
+      );
       expect(readModelFallbackNotice(messages[0])).toBeUndefined();
-      expect(f.candidates).toEqual([primary]);
     },
   );
 

@@ -6,6 +6,7 @@ import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import type { UltrafastFallback } from "../../../shared/fast-mode.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
 import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -71,6 +72,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  ultrafastFallback?: UltrafastFallback;
 };
 
 function resolveSettledTurnFinalizationContext(params: {

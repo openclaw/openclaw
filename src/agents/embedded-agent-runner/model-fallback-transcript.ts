@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -119,7 +121,16 @@ export async function persistModelFallbackTranscriptNotice(
       await import("../../config/sessions/transcript.js");
     assertCurrent();
     const transition = createHash("sha256")
-      .update(JSON.stringify([identity.runId, notice.position, fromModel, toModel, backup]))
+      .update(
+        JSON.stringify([
+          identity.runId,
+          notice.position,
+          fromModel,
+          toModel,
+          backup,
+          ...(ultrafastFallback ? [ultrafastFallback] : []),
+        ]),
+      )
       .digest("hex");
     const result = await writeContext.run(() =>
       appendAssistantMessageToSessionTranscript({
@@ -166,4 +177,54 @@ export async function persistModelFallbackTranscriptNotice(
     log.warn("Model fallback transcript notice was not persisted.");
   }
   return false;
+}
+
+export async function recordUltrafastFallbackNotice(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  notice: SessionEntry["ultrafastFallbackNotice"],
+  assertRunCurrent: () => void,
+): Promise<"transcript" | "live" | undefined> {
+  const { identity } = params;
+  const sessionKey = identity.sessionKey?.trim();
+  let changed: boolean | undefined;
+  if (sessionKey && params.behavior.kind !== "maintenance") {
+    try {
+      await patchSessionEntryCore(
+        {
+          agentId: identity.agentId,
+          sessionKey,
+          storePath: resolveSessionStorePathCore(params.selection.cfg.session?.store, {
+            agentId: identity.agentId,
+          }),
+        },
+        (entry) => {
+          const previous = entry.ultrafastFallbackNotice;
+          changed =
+            entry.sessionId === identity.sessionId &&
+            (previous?.model !== notice?.model || previous?.speed !== notice?.speed);
+          if (!changed) {
+            return null;
+          }
+          const next = { ...entry, ultrafastFallbackNotice: notice };
+          if (!notice) {
+            delete next.ultrafastFallbackNotice;
+          }
+          return next;
+        },
+        { replaceEntry: true },
+      );
+    } catch {
+      log.warn("Ultrafast fallback notice state was not persisted.");
+    }
+  }
+  if (!notice || changed === false) {
+    return undefined;
+  }
+  return (await persistModelFallbackTranscriptNotice(
+    params,
+    { from: notice.model, to: notice.model, position: 0, ultrafastFallback: notice.speed },
+    assertRunCurrent,
+  ))
+    ? "transcript"
+    : "live";
 }

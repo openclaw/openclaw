@@ -52,6 +52,7 @@ import {
 import {
   persistModelFallbackTranscriptNotice,
   persistAccessProgramTranscriptNotice,
+  recordUltrafastFallbackNotice,
 } from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
@@ -295,7 +296,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
   let recordedFallbackTarget: string | undefined;
-  let recordedUltrafastFallback: true | undefined;
   try {
     let capturedCyberRefusal:
       | { provider: string; model: string; authProfileId?: string }
@@ -491,7 +491,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 model?: string;
                 requestedFastMode?: FastMode;
                 cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
-                ultrafastFallback?: EmbeddedAgentMeta["ultrafastFallback"];
               }
             | undefined;
           try {
@@ -607,19 +606,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 ) {
                   recordedFallbackTarget = actual;
                 }
-              }
-              if (attempted.ultrafastFallback) {
-                recordedUltrafastFallback =
-                  (await persistModelFallbackTranscriptNotice(
-                    params,
-                    {
-                      from: actual,
-                      to: actual,
-                      position: ++transition,
-                      ultrafastFallback: attempted.ultrafastFallback,
-                    },
-                    assertCurrent,
-                  )) || undefined;
               }
               previousModel = actual;
             }
@@ -750,7 +736,24 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } as T)
         : fallbackResult.result.result;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
-    candidateResult.meta.ultrafastFallbackTranscript = recordedUltrafastFallback;
+    const servedMeta = candidateResult.meta.agentMeta;
+    const ultrafastFallback =
+      servedMeta?.ultrafastFallback && servedMeta.provider && servedMeta.model
+        ? {
+            model: modelKey(servedMeta.provider, servedMeta.model),
+            speed: servedMeta.ultrafastFallback,
+          }
+        : undefined;
+    if (
+      candidateResult.meta.aborted !== true &&
+      (ultrafastFallback || params.selection.sessionEntry?.ultrafastFallbackNotice)
+    ) {
+      candidateResult.meta.ultrafastFallbackNotice = await recordUltrafastFallbackNotice(
+        params,
+        ultrafastFallback,
+        assertCurrent,
+      );
+    }
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();

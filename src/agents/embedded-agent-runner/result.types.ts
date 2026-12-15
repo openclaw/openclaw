@@ -140,7 +140,7 @@ export type EmbeddedAgentRunMeta = {
   timeoutPhase?: AgentRunTimeoutPhase;
   providerStarted?: boolean;
   modelFallbackTranscriptToModel?: string;
-  ultrafastFallbackTranscript?: true;
+  ultrafastFallbackNotice?: "transcript" | "live";
   modelFallbackStopReason?:
     | "agent_run_terminal_timeout"
     | "idle_timeout_circuit_breaker"

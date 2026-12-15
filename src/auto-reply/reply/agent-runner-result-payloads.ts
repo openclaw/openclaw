@@ -465,9 +465,10 @@ export async function prepareReplyAgentPayloads(state: {
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
     }
   }
-  const ultrafastFallback = privateAudience
-    ? runResult.meta.agentMeta?.ultrafastFallback
-    : undefined;
+  const ultrafastFallback =
+    privateAudience && runResult.meta.ultrafastFallbackNotice
+      ? runResult.meta.agentMeta?.ultrafastFallback
+      : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
     ...(fallbackNoticeText
       ? [
@@ -483,7 +484,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? [
           {
             text: `↪️ ${formatUltrafastFallbackNotice(ultrafastFallback, fallbackTransition.activeModelRef)}`,
-            transcriptNotice: runResult.meta.ultrafastFallbackTranscript === true,
+            transcriptNotice: runResult.meta.ultrafastFallbackNotice === "transcript",
           },
         ]
       : []),
