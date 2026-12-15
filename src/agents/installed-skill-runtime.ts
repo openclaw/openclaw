@@ -35,7 +35,7 @@ export function prepareInstalledSkillCatalog(params: {
     resolveCodeModeSkills({ skillsPrompt: snapshot.prompt, candidates }).map((skill) => skill.name),
   );
   const fallback = snapshot.discoverySkills ? undefined : promptListed;
-  const keys = new Map(snapshot.skills.map((skill) => [skill.name, skill.skillKey]));
+  const entries = new Map(snapshot.skills.map((skill) => [skill.name, skill]));
   const unavailableOwners = hasUnavailableSkillSecretOwners();
   const workspace = !sandbox?.enabled
     ? getAgentWorkspaceAccess(params.workspaceDir, "loadSkills")
@@ -45,8 +45,8 @@ export function prepareInstalledSkillCatalog(params: {
       (skill) =>
         !skill.disableModelInvocation &&
         (!fallback || fallback.has(skill.name)) &&
-        (!unavailableOwners || keys.get(skill.name) !== undefined) &&
-        !isSkillSecretOwnerUnavailable(keys.get(skill.name) ?? skill.name),
+        (!unavailableOwners || entries.get(skill.name)?.skillKey !== undefined) &&
+        !isSkillSecretOwnerUnavailable(entries.get(skill.name)?.skillKey ?? skill.name),
     )
     .map((skill) => {
       const fileHost = resolveSkillFileHost(skill);
@@ -115,25 +115,57 @@ export function prepareInstalledSkillCatalog(params: {
           : skill.contentHash;
       return {
         instructionDelivery: params.instructionDelivery,
-        pluginId: skill.pluginId,
-        clawhubLink:
-          resourceRoot &&
-          (skill.source === "openclaw-workspace" || skill.source === "openclaw-managed")
-            ? async () => {
-                const { resolveClawHubSkillStatusLinkSync } =
-                  await import("../skills/lifecycle/clawhub-status.js");
-                const managed = skill.source === "openclaw-managed";
-                const link = resolveClawHubSkillStatusLinkSync({
-                  workspaceDir: managed
-                    ? path.dirname(path.dirname(skill.baseDir))
-                    : params.workspaceDir,
-                  skillDir: skill.baseDir,
-                  skillKey: keys.get(skill.name) ?? skill.name,
-                  lockfileScope: managed ? "managed" : "workspace",
-                });
-                return link?.valid ? link : undefined;
-              }
-            : undefined,
+        resolveReaderSource: async () => {
+          let skillDir = skill.baseDir;
+          let workspaceDir = params.workspaceDir;
+          if (sandbox?.enabled) {
+            const source = entries.get(skill.name)?.source;
+            workspaceDir = snapshot.skillRoots?.agentWorkspaceDir ?? sandbox.agentWorkspaceDir;
+            if (
+              !source ||
+              source.fileHost === "workspace" ||
+              (source.fileHost !== "gateway" &&
+                getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills)
+            ) {
+              return undefined;
+            }
+            skillDir = path.dirname(source.filePath);
+            const matches = delivered
+              ? typeof deliveredContent === "string" &&
+                delivered.mounts.some(
+                  (mount) =>
+                    mount.hostPath === skillDir &&
+                    skill.filePath === path.posix.join(mount.containerPath, "SKILL.md"),
+                )
+              : sandbox.fsPreparation?.protectedSkills.some(
+                  (mount) =>
+                    mount.name === skill.name &&
+                    mount.sourceFile === source.filePath &&
+                    skill.filePath === path.posix.join(mount.containerRoot, "SKILL.md"),
+                );
+            if (!matches) {
+              return undefined;
+            }
+          } else if (!resourceRoot) {
+            return undefined;
+          }
+          if (skill.pluginId) {
+            return { pluginId: skill.pluginId };
+          }
+          const managed = skill.source === "openclaw-managed";
+          if (!managed && skill.source !== "openclaw-workspace") {
+            return undefined;
+          }
+          const { resolveClawHubSkillStatusLinkSync } =
+            await import("../skills/lifecycle/clawhub-status.js");
+          const link = resolveClawHubSkillStatusLinkSync({
+            workspaceDir: managed ? path.dirname(path.dirname(skillDir)) : workspaceDir,
+            skillDir,
+            skillKey: entries.get(skill.name)?.skillKey ?? skill.name,
+            lockfileScope: managed ? "managed" : "workspace",
+          });
+          return link?.valid ? { clawhub: link } : undefined;
+        },
         catalogRevision: contentHash,
         name: skill.name,
         promptListed: promptListed.has(skill.name),

@@ -11,6 +11,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
@@ -110,6 +111,7 @@ export async function prepareCliMcpToolProjection(
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
     requestedToolsAllow === undefined ||
+    isToolExecutionAllowed(requestedToolsAllow, "skills_read") ||
     applyEmbeddedAttemptToolsAllow(filesystemTools, [...requestedToolsAllow]).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({

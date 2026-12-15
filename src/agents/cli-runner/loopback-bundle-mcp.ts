@@ -55,11 +55,10 @@ export async function prepareCliLoopbackBundleMcp(params: {
     return undefined;
   }
   const capabilityProfile = await params.resolveCapabilityProfile();
-  const toolOverrides = run.toolOverrides;
   const mcpConfig = {
     workspaceDir: params.workspaceDir,
     cfg: params.config,
-    toolOverrides,
+    toolOverrides: run.toolOverrides,
     scribeReaders: run.toolBindings?.scribeReaders,
     toolDenylist: capabilityProfile.policy.explicitToolDenylist,
   };
@@ -111,7 +110,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
         storeAdmission: params.storeAdmission,
         workspaceDir: params.workspaceDir,
         cfg: params.config,
-        toolOverrides,
+        toolOverrides: run.toolOverrides,
         toolBindings: run.toolBindings,
         sessionId: run.sessionId,
         sessionKey: run.sessionKey,

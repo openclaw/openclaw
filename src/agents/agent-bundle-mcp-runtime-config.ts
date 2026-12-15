@@ -47,9 +47,7 @@ export function loadSessionMcpConfig(params: {
     }
   }
   const safeServerNamesByServer =
-    params.safeServerNamesByServer ??
-    loaded.safeServerNamesByServer ??
-    assignSafeServerNames(Object.keys(loaded.mcpServers));
+    params.safeServerNamesByServer ?? assignSafeServerNames(Object.keys(loaded.mcpServers));
   const safeServerNames =
     safeServerNamesByServer.size === 0
       ? undefined

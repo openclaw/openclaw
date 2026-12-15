@@ -21,7 +21,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
-import { prepareInstalledSkillCatalog } from "../agents/installed-skill-runtime.js";
+import { bindHostSkillCatalog } from "../agents/harness/host-skills.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
@@ -364,13 +364,17 @@ export async function resolveGatewayScopedTools(
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
-    ...(params.toolsAllow && !sandboxed && isToolExecutionAllowed(params.toolsAllow, "skills_read")
+    ...(params.toolsAllow &&
+    (!sandboxed || sandbox) &&
+    isToolExecutionAllowed(params.toolsAllow, "skills_read")
       ? {
-          installedSkills: prepareInstalledSkillCatalog({
+          installedSkills: bindHostSkillCatalog({
             snapshot: params.skillsSnapshot,
             workspaceDir,
+            sandbox,
+            readable: true,
             assertCurrent: assertInvocationCurrent,
-          }),
+          })(),
         }
       : {}),
     retainUnavailableMessageTool: true,

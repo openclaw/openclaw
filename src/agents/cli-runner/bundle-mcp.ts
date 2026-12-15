@@ -20,6 +20,7 @@ import { mapNestedStrings } from "../../shared/map-nested-strings.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
+import { assignSafeServerNames } from "../agent-bundle-mcp-names.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
 import {
   loadMergedBundleMcpConfig,
@@ -470,7 +471,7 @@ export async function prepareCliBundleMcpConfig(params: {
     (name) => !additionalServerNames.has(name),
   );
   if (params.nativeMcpPolicy && Object.keys(policyConfig.mcpServers).length > 0) {
-    const { safeServerNamesByServer } = loadMergedBundleMcpConfig({
+    const ordinary = loadMergedBundleMcpConfig({
       workspaceDir: params.workspaceDir,
       cfg: {
         ...params.config,
@@ -503,7 +504,7 @@ export async function prepareCliBundleMcpConfig(params: {
       cfg: runtimeConfig,
       toolOverrides: params.toolOverrides,
       includeServerNames: new Set(Object.keys(policyConfig.mcpServers)),
-      safeServerNamesByServer,
+      safeServerNamesByServer: assignSafeServerNames(Object.keys(ordinary.config.mcpServers)),
       scribeReaders: params.toolBindings?.scribeReaders,
       toolDenylist: params.nativeMcpPolicy.capabilityProfile.policy.explicitToolDenylist,
     });

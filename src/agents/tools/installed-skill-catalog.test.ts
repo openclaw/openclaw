@@ -13,6 +13,9 @@ import {
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
+import { resolveSandboxFsPreparation } from "../sandbox/fs-paths.js";
+import { createAgentToolsSandboxContext } from "../test-helpers/agent-tools-sandbox-context.js";
+import { createContainerWorkspaceSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { getTextLexicalIndex } from "../tool-search-index.js";
 import * as lexical from "../tool-search-index.js";
 import * as ranking from "../tool-search-ranking.js";
@@ -52,8 +55,8 @@ async function matchingNames(catalog: InstalledSkill[], query: string) {
 }
 
 describe("installed skill catalog", () => {
-  it.each(["openclaw-workspace", "openclaw-managed"])(
-    "does not authorize a workspace-host read from local %s tracking",
+  it.each(["openclaw-workspace", "openclaw-managed", "openclaw-plugin"])(
+    "binds %s tracking to the installed or protected sandbox copy",
     async (source) => {
       const workspaceDir = temps.make("skill-source-host-");
       const baseDir = path.join(workspaceDir, "skills", "guide");
@@ -61,11 +64,16 @@ describe("installed skill catalog", () => {
       const clawhub = { slug: "guide", registry: "https://clawhub.ai" };
       await fs.mkdir(baseDir, { recursive: true });
       await fs.writeFile(filePath, "Local instructions");
-      await recordClawHubSkillInstall({
-        workspaceDir,
-        skillDir: baseDir,
-        origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
-      });
+      const pluginId = source === "openclaw-plugin" ? "notes" : undefined;
+      const approval = pluginId ? { pluginId } : { clawhub };
+      const refusal = pluginId ? "approved plugin" : "approved ClawHub source";
+      if (!pluginId) {
+        await recordClawHubSkillInstall({
+          workspaceDir,
+          skillDir: baseDir,
+          origin: { ...clawhub, version: 1, installedVersion: "1.0.0", installedAt: 1 },
+        });
+      }
       const selected = createCanonicalFixtureSkill({
         name: "guide",
         description: "Guide",
@@ -73,21 +81,57 @@ describe("installed skill catalog", () => {
         baseDir,
         source,
       });
-      const read = (fileHost?: Skill["fileHost"], restricted = true) =>
-        createInstalledSkillTools(
-          prepareInstalledSkillCatalog({
-            workspaceDir,
-            snapshot: {
-              prompt: "",
-              skills: [{ name: "guide" }],
-              discoverySkills: [{ ...selected, fileHost }],
-            },
-          }),
-          restricted ? { scribeReaders: { clawhub, skills: ["guide"] } } : undefined,
+      selected.pluginId = pluginId;
+      const root = temps.make("skill-sandbox-");
+      const readPath = path.join(root, "skills", "guide", "SKILL.md");
+      await fs.mkdir(path.dirname(readPath), { recursive: true });
+      const sandbox = createAgentToolsSandboxContext({
+        workspaceDir: root,
+        agentWorkspaceDir: workspaceDir,
+        workspaceAccess: "none",
+        fsBridge: createContainerWorkspaceSandboxFsBridge(root),
+      });
+      const deliver = async (skillFile: string) => {
+        await fs.copyFile(skillFile, readPath);
+        sandbox.fsPreparation = resolveSandboxFsPreparation({
+          sandbox,
+          skillUsagePaths: [{ skillName: "guide", skillFile, readPath, skillSource: "workspace" }],
+        });
+      };
+      await deliver(filePath);
+      const read = (fileHost?: Skill["fileHost"], restricted = true, directory?: string) => {
+        const catalog = prepareInstalledSkillCatalog({
+          workspaceDir: directory ? root : workspaceDir,
+          sandbox: directory ? sandbox : undefined,
+          snapshot: {
+            prompt: "",
+            skills: [{ name: "guide", source: { filePath, fileHost } }],
+            discoverySkills: [
+              directory
+                ? { ...selected, baseDir: directory, filePath: `${directory}/SKILL.md` }
+                : { ...selected, fileHost },
+            ],
+          },
+        });
+        return createInstalledSkillTools(
+          catalog,
+          restricted ? { scribeReaders: { ...approval, skills: ["guide"] } } : undefined,
         )
           .find((tool) => tool.name === "skills_read")!
           .execute("read", { name: "guide" });
+      };
+      const readSandbox = (directory: string) => read(undefined, true, directory);
       await expect(read()).resolves.toMatchObject({ details: { content: "Local instructions" } });
+      await expect(readSandbox("/workspace/skills/guide")).resolves.toMatchObject({
+        details: { content: "Local instructions", location: "/workspace/skills/guide/SKILL.md" },
+      });
+      const replacement = path.join(workspaceDir, "replacement", "SKILL.md");
+      await fs.mkdir(path.dirname(replacement));
+      await fs.writeFile(replacement, "Other instructions");
+      await deliver(replacement);
+      await expect(readSandbox("/workspace/skills/guide")).rejects.toThrow(refusal);
+      await deliver(filePath);
+      await expect(readSandbox("/workspace/skills/other")).rejects.toThrow(refusal);
       const remoteRead = vi.fn(async () => "Different remote instructions");
       onTestFinished(
         registerAgentWorkspaceAccess(workspaceDir, {
@@ -100,8 +144,9 @@ describe("installed skill catalog", () => {
           },
         }),
       );
+      await expect(readSandbox("/workspace/skills/guide")).rejects.toThrow(refusal);
       for (const host of [undefined, "workspace"] as const) {
-        await expect(read(host)).rejects.toThrow("approved ClawHub source");
+        await expect(read(host)).rejects.toThrow(refusal);
       }
       expect(remoteRead).not.toHaveBeenCalled();
       await expect(read("workspace", false)).resolves.toMatchObject({

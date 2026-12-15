@@ -163,6 +163,7 @@ it.each([false, true])("scopes CLI skill reads for drafts (%s)", async (draft) =
     cliToolAvailability: { native: [], openClaw: ["skills_read"] },
     skillsSnapshot: {
       ...snapshot,
+      ...(draft ? { prompt: "", resolvedSkills: [] } : {}),
       discoverySkills: [approved, calendar],
       skills: [...snapshot.skills, { name: "calendar" }],
     },

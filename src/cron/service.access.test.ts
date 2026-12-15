@@ -7,7 +7,6 @@ import {
 import { DEFAULT_CRON_FORM } from "../../ui/src/lib/cron/editor-state.js";
 import { buildCronPayload } from "../../ui/src/lib/cron/payload.js";
 import { scheduledKnowledgeScribeBindings } from "../agents/knowledge-scribe-scope.js";
-import { createInstalledSkillTools } from "../agents/tools/installed-skill-tools.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { cronJobReadView } from "./job-read-view.js";
 import { normalizeCronJobCreate } from "./normalize.js";
@@ -90,28 +89,7 @@ it("round-trips Access changes beside an existing job without rewriting its sele
         toolsAllowExact: true,
       };
       const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
-      const restricted = {
-        ...payload,
-        toolsAllow: ["skills_read"],
-        scribeReaders: { pluginId: "notes", skills: ["notes"] },
-      };
-      const independent = await cron.add({ ...input(), payload: restricted });
-      const draft = await cron.add({
-        ...input(),
-        declarationKey: "knowledge:scribe:knowledge:p-notes",
-        payload: restricted,
-      });
-      await expect(
-        cron.update(draft.id, {
-          payload: { kind: "agentTurn", toolsAllow: ["skills_read", "read"] },
-        }),
-      ).rejects.toThrow(/reader/i);
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
-      expect(configJobs.find((row) => row.id === draft.id)?.payload).toMatchObject({
-        kind: "readerAgentTurn",
-      });
-      expect(store.jobs.find((row) => row.id === draft.id)?.payload).toEqual(restricted);
-      expect(store.jobs.find((row) => row.id === independent.id)?.payload).toEqual(restricted);
       expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
         kind: "exactAgentTurn",
       });
@@ -122,7 +100,7 @@ it("round-trips Access changes beside an existing job without rewriting its sele
   );
 });
 
-it("copies a source reader through fresh admission, reload, and skill execution", async () => {
+it("preserves a copied reader through fresh admission and reload", async () => {
   await withCronServiceForTest(
     {
       makeStorePath,
@@ -143,6 +121,11 @@ it("copies a source reader through fresh admission, reload, and skill execution"
         },
       });
       const before = structuredClone(cron.getJob(source.id));
+      await expect(
+        cron.update(source.id, {
+          payload: { kind: "agentTurn", toolsAllow: ["skills_read", "read"] },
+        }),
+      ).rejects.toThrow(/reader/i);
       const form = { ...DEFAULT_CRON_FORM, payloadText: "Read notes" };
       const create = normalizeCronJobCreate({
         ...input(),
@@ -157,26 +140,13 @@ it("copies a source reader through fresh admission, reload, and skill execution"
       expect(configJobs.find((row) => row.id === copy.id)?.payload).toMatchObject({
         kind: "readerAgentTurn",
       });
+      expect(store.jobs.find((row) => row.id === source.id)?.payload).toEqual(source.payload);
       const reloaded = store.jobs.find((row) => row.id === copy.id);
       assert(reloaded);
       expect(reloaded.payload).toEqual(source.payload);
-      const reader = createInstalledSkillTools(
-        ["notes", "neighbor"].map((name) => ({
-          name,
-          description: name,
-          pluginId: "notes",
-          location: `/skills/${name}/SKILL.md`,
-          source: { filePath: `/skills/${name}/SKILL.md`, readContent: `${name} instructions` },
-        })),
-        scheduledKnowledgeScribeBindings(reloaded),
-      ).find((tool) => tool.name === "skills_read");
-      assert(reader);
-      await expect(reader.execute("approved", { name: "notes" })).resolves.toMatchObject({
-        details: { content: "notes instructions" },
+      expect(scheduledKnowledgeScribeBindings(reloaded)).toEqual({
+        scribeReaders: { pluginId: "notes", skills: ["notes"] },
       });
-      await expect(reader.execute("neighbor", { name: "neighbor" })).rejects.toThrow(
-        "not approved",
-      );
       expect(cron.getJob(source.id)).toEqual(before);
       expect(
         scheduledKnowledgeScribeBindings({

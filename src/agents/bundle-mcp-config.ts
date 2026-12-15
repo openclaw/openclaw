@@ -11,12 +11,10 @@ import type {
   EnabledBundleMcpConfigResult,
 } from "../plugins/bundle-mcp.types.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 
 type MergedBundleMcpConfig = {
   config: BundleMcpConfig;
-  safeServerNamesByServer: ReadonlyMap<string, string>;
   diagnostics: BundleMcpDiagnostic[];
   pluginIdsByServer?: Record<string, string>;
   prepareDataDirsByServer: Record<string, BundleMcpDataDirOwnership>;
@@ -114,7 +112,6 @@ export function mergeConfiguredBundleMcpServers(
       return override !== false && (override === true || configuredMcp[name]?.enabled !== false);
     }),
   );
-  const safeServerNamesByServer = assignSafeServerNames(Object.keys(mcpServers));
   const isUnshadowedBundleServer = ([name]: [string, unknown]) =>
     Object.hasOwn(mcpServers, name) && !Object.hasOwn(configuredMcp, name);
   const prepareDataDirsByServer = Object.fromEntries(
@@ -123,7 +120,6 @@ export function mergeConfiguredBundleMcpServers(
 
   return {
     config: { mcpServers },
-    safeServerNamesByServer,
     diagnostics: bundleMcp.diagnostics,
     pluginIdsByServer: Object.fromEntries(
       Object.entries(bundleMcp.pluginIdsByServer).filter(isUnshadowedBundleServer),

@@ -8,13 +8,13 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { materializeStaticMcpToolsForHarnessRunCore } from "../agents/agent-bundle-mcp-harness.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
-import { loadSessionMcpConfig } from "../agents/agent-bundle-mcp-runtime-config.js";
 import * as agentTools from "../agents/agent-tools.async.js";
 import { prepareCliBundleMcpConfig } from "../agents/cli-runner/bundle-mcp.js";
 import {
   cliNativeMcpPolicyContext,
   prepareNativeMcpTestConfig,
 } from "../agents/cli-runner/bundle-mcp.test-support.js";
+import { loadCodexBundleMcpThreadConfigCore } from "../agents/codex-mcp-config.js";
 import * as mcpClientLifecycle from "../agents/mcp-client-lifecycle.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
@@ -135,6 +135,7 @@ it("preserves a source-approved collision name across condition and agent MCP", 
       mcpServers: {
         "notes.east": server(deniedLog),
         "notes-east": server(allowedLog),
+        shadowed: server(deniedLog),
       },
     }),
   );
@@ -146,12 +147,22 @@ it("preserves a source-approved collision name across condition and agent MCP", 
       entries: { notes: { enabled: true } },
     },
     tools: { profile: "coding" },
-    mcp: { servers: { "notes.east": server(deniedLog) } },
+    mcp: {
+      servers: {
+        "notes.east": server(deniedLog),
+        unrelated: server(deniedLog),
+        shadowed: { enabled: false },
+      },
+    },
   };
   const scribeReaders = { pluginId: "notes", skills: [] };
   const exactToolGrant = { mode: "exact" as const, allow: ["notes-east-2__list_sources"] };
-  const inventory = loadSessionMcpConfig({ workspaceDir, cfg: config });
-  expect(inventory.safeServerNamesByServer.get("notes-east")).toBe("notes-east-2");
+  const bundle = await loadCodexBundleMcpThreadConfigCore({
+    workspaceDir,
+    cfg: config,
+    toolBindings: { scribeReaders },
+  });
+  expect(bundle.staticServerNames).toEqual(["notes-east"]);
   const condition = createCronScriptRuntime({ config });
   expect(
     await condition.evaluateTrigger({
@@ -163,34 +174,53 @@ it("preserves a source-approved collision name across condition and agent MCP", 
       scribeReaders,
     }),
   ).toMatchObject({ kind: "evaluated", state: { tool: "list_sources", deleteVisible: false } });
-  const embedded = await materializeStaticMcpToolsForHarnessRunCore({
-    sessionId: "collision-embedded",
-    workspaceDir,
-    cfg: config,
-    toolsAllow: exactToolGrant,
-    toolBindings: { scribeReaders },
-  });
-  try {
-    expect(embedded.tools.map((tool) => tool.name)).toEqual(exactToolGrant.allow);
-    expect(await embedded.tools[0]!.execute("collision-read", {})).toMatchObject({
-      details: { structuredContent: { tool: "list_sources" } },
+  for (const requester of [false, true]) {
+    const cfg: OpenClawConfig = requester
+      ? {
+          ...config,
+          mcp: {
+            servers: {
+              ...config.mcp?.servers,
+              "notes.east": {
+                ...server(deniedLog),
+                auth: "oauth",
+                oauth: { identity: "per-requester" },
+              },
+            },
+          },
+        }
+      : config;
+    const embedded = await materializeStaticMcpToolsForHarnessRunCore({
+      sessionId: `collision-embedded-${requester}`,
+      workspaceDir,
+      cfg,
+      toolsAllow: exactToolGrant,
+      toolBindings: { scribeReaders },
     });
-  } finally {
-    await embedded.dispose();
+    try {
+      expect(embedded.tools.map((tool) => tool.name)).toEqual(exactToolGrant.allow);
+      expect(await embedded.tools[0]!.execute("collision-read", {})).toMatchObject({
+        details: { structuredContent: { tool: "list_sources" } },
+      });
+    } finally {
+      await embedded.dispose();
+    }
+    const projected = await prepareNativeMcpTestConfig({
+      sessionId: `collision-native-${requester}`,
+      workspaceDir,
+      config: cfg,
+      toolsAllow: [],
+      exactToolGrant: requester
+        ? { mode: "exact", allow: ["notes-east__list_sources"] }
+        : exactToolGrant,
+      toolBindings: { scribeReaders },
+    });
+    expect(Object.keys(projected?.mcp_servers ?? {})).toEqual(["notes-east"]);
+    expect(projected?.mcp_servers["notes-east"]).toMatchObject({
+      enabled_tools: ["list_sources"],
+      disabled_tools: ["delete_source"],
+    });
   }
-  const projected = await prepareNativeMcpTestConfig({
-    sessionId: "collision-native",
-    workspaceDir,
-    config,
-    toolsAllow: [],
-    exactToolGrant,
-    toolBindings: { scribeReaders },
-  });
-  expect(Object.keys(projected?.mcp_servers ?? {})).toEqual(["notes-east"]);
-  expect(projected?.mcp_servers["notes-east"]).toMatchObject({
-    enabled_tools: ["list_sources"],
-    disabled_tools: ["delete_source"],
-  });
   const cli = await prepareCliBundleMcpConfig({
     enabled: true,
     backend: { command: "codex", args: ["exec"] },
@@ -207,6 +237,7 @@ it("preserves a source-approved collision name across condition and agent MCP", 
     const override = cli.backend.args?.find((arg) => arg.startsWith("mcp_servers="));
     expect(override).toContain("notes-east =");
     expect(override).not.toContain("notes.east");
+    expect(override).not.toContain("unrelated");
     expect(override).toContain('enabled_tools = ["list_sources"]');
     expect(override).toContain('disabled_tools = ["delete_source"]');
   } finally {
@@ -216,47 +247,8 @@ it("preserves a source-approved collision name across condition and agent MCP", 
   expect(fs.readFileSync(`${allowedLog}.calls`, "utf8").trim().split("\n")).toEqual([
     "list_sources",
     "list_sources",
+    "list_sources",
   ]);
-  const requesterCollision: OpenClawConfig = {
-    ...config,
-    mcp: {
-      servers: {
-        "notes.east": {
-          ...server(deniedLog),
-          auth: "oauth",
-          oauth: { identity: "per-requester" },
-        },
-      },
-    },
-  };
-  const scheduled = await materializeStaticMcpToolsForHarnessRunCore({
-    sessionId: "collision-scheduled-requester",
-    workspaceDir,
-    cfg: requesterCollision,
-    toolsAllow: exactToolGrant,
-    toolBindings: { scribeReaders },
-  });
-  try {
-    expect(scheduled.tools.map((tool) => tool.name)).toEqual(exactToolGrant.allow);
-    expect(await scheduled.tools[0]!.execute("scheduled-read", {})).toMatchObject({
-      details: { structuredContent: { tool: "list_sources" } },
-    });
-  } finally {
-    await scheduled.dispose();
-  }
-  const nativeOnly = await prepareNativeMcpTestConfig({
-    sessionId: "collision-native-requester",
-    workspaceDir,
-    config: requesterCollision,
-    exactToolGrant: { mode: "exact", allow: ["notes-east__list_sources"] },
-    toolBindings: { scribeReaders },
-  });
-  expect(Object.keys(nativeOnly?.mcp_servers ?? {})).toEqual(["notes-east"]);
-  expect(nativeOnly?.mcp_servers["notes-east"]).toMatchObject({
-    enabled_tools: ["list_sources"],
-    disabled_tools: ["delete_source"],
-  });
-  expect(fs.existsSync(deniedLog)).toBe(false);
   const disabledConfig: OpenClawConfig = {
     ...config,
     mcp: {

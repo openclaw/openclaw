@@ -141,18 +141,19 @@ export function createInstalledSkillTools(
             ) {
               throw new Error("This skill was not approved for the scribe.");
             }
+            const source = await skill.resolveReaderSource?.();
             if (isRecord(readers.clawhub)) {
-              const link = await skill.clawhubLink?.();
               if (
-                !link ||
-                link.slug !== readers.clawhub.slug ||
-                link.registry !== readers.clawhub.registry
+                !source ||
+                !("clawhub" in source) ||
+                source.clawhub.slug !== readers.clawhub.slug ||
+                source.clawhub.registry !== readers.clawhub.registry
               ) {
                 throw new Error(
                   "This skill is no longer installed from the approved ClawHub source.",
                 );
               }
-            } else if (!skill.pluginId || readers.pluginId !== skill.pluginId) {
+            } else if (!source || !("pluginId" in source) || readers.pluginId !== source.pluginId) {
               throw new Error("This skill is no longer provided by the approved plugin.");
             }
           }
