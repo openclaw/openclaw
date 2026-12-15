@@ -623,10 +623,21 @@ support also skips this repair.
 For local tarball targets on npm 12, the archive filename and every parent
 directory must be comma-free. See [Installer path requirements](/install/installer).
 
-OpenClaw-managed npm update and plugin-update commands also clear npm's
+OpenClaw-managed npm update and plugin-update commands clear npm's
 `min-release-age` supply-chain quarantine (or the older `before` config key)
-for the child npm process. That policy exists for general protection, but an
-explicit OpenClaw update means "install the selected release now."
+for the child npm process that performs the install. That policy exists for
+general protection, but an explicit OpenClaw update means "install the
+selected release now."
+
+Updater v2 also stages registry release archives with `npm pack` before that
+install. Its archive preparation can still honor a configured
+`min-release-age`: a target published more recently than the configured
+minimum can appear in the update preview and then be refused during
+preparation (`prepare:pack`). The refusal does not leave a pending trial or
+stop the running Gateway. If you need to install such a target, wait until
+it is older than the configured minimum or run the update in an environment
+where that release-age quarantine is not configured; do not lower the policy
+solely to make one update proceed.
 
 ```bash
 pnpm add -g --allow-build=openclaw openclaw@latest
