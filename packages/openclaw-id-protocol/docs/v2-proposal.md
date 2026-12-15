@@ -272,7 +272,7 @@ Gateway keys. Keep the owner kit on the client. Never send a private key between
   authority to carry forward, including grants, scopes and recovery registrations.
   It excludes the binding digest itself. Grants may have changed since the last key
   rotation. Never take that commitment from the proposed successor. The authority owner
-  must define the snapshot encoding and recheck it atomically with the pinned predecessor,
+  must recheck the snapshot below atomically with the pinned predecessor,
   challenge expiry and single use. Persist the new binding and unchanged relationships
   together. Reject stale or forked publications, including after restart.
 
@@ -295,6 +295,50 @@ hostname continuity, **not physical host continuity**. A copied key can sign els
 Require independent same-host evidence and protected local key custody before committing
 an upgrade; fail closed if unavailable. A lost host permits unlink, not transfer. Full
 reset needs its separate local confirmation, account code and fresh generation.
+
+## Canonical grant snapshot (local proposal)
+
+Call `prepareGrantSnapshot({...ownerContext, bindingDigest}, {subjects, nodes})` on a
+complete, consistent projection of the current authority. The Gateway supplies all live
+owner and member grants, **not** just the recovery store or reset inventory counts. Require
+one owner matching the pinned account. Each subject supplies:
+
+- `grant`: the live `{accountId, role, grantId, scopeDigest}`. A grant ID identifies one
+  incarnation. Rejoining requires a new grant, new device approvals and a separately
+  approved registration before recovery can resume.
+- `registration`: the independently approved Gateway record for this exact account,
+  role, grant ID, claw, generation, initial pin and binding digest, with `recoveryKey`.
+  Use `null` for a member without a kit. Do not infer approval from submitted keys.
+  Before an initial binding exists use `bindingDigest: null` on both the context and
+  prepared registration. This cannot produce a recovery grant.
+- `devices`: every currently admitted `{keys: {ed25519, mlDsa87}, scopeDigest}` pair,
+  excluding enrollment timestamps and operation IDs. Resolve effective device scope
+  against current authority before projection. Digest equality alone cannot test scope
+  containment. A stored but revoked or out-of-scope pair is not live authority.
+
+Nodes are a separate set of `{nodeId, grantId, keyId, scopeDigest}`, never operator
+accounts. The node authority supplies a 32-byte key commitment, not a transport endpoint.
+Scope digests commit to the effective rights determined by their authority owners. This
+contract defines neither new rights nor a node signing profile. Fail closed if the complete
+inventory, approval, key separation or scope projection cannot be established.
+
+`text` is UTF-8-ready JCS of `{v: 2, kind: "grant-snapshot", clawId, generation, rootPin,
+subjects, nodes}`. Each subject flattens the four grant fields, `devices` and the approved
+`recoveryKey` or null. Sort subjects by `accountId`, each device list by `keys.ed25519`
+and nodes by `nodeId` in ascending UTF-16 code-unit order, without locale folding. Reject
+duplicate accounts, grant IDs, node IDs, node keys and reused device or recovery keys.
+Use canonical unpadded base64url. `grantDigest` is SHA-256 of UTF-8
+`openclaw/grant-snapshot/v2`, a zero byte and UTF-8 `text`. It excludes binding keys,
+the rolling binding digest, revision counters, pending requests and notices.
+
+Pass this live `grantDigest` to `prepareClawBinding`. Discovery compares it to the
+independently authenticated current snapshot commitment, not the candidate's own claim.
+Keep membership revision and binding digest in the signed publication envelope. Advance
+registrations to the jointly verified binding atomically; the same grants then hash to
+the same value. Full reset starts a fresh generation, pin and owner grant, not a copy.
+`recoveryGrant(accountId)` returns the registered subject fields for a recovery request
+or null. Recheck against live authority at commit. The Gateway recovery store's
+`predecessorDigest` covers its own binding, revision and records; it is **not** `grantDigest`.
 
 ## Client recovery kit codec (local proposal)
 

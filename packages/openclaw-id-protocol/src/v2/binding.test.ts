@@ -3,6 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   bytesToBase64url,
   canonicalize,
+  clientRecoveryEnrollmentForRequest,
+  clientRecoveryPublicKey,
+  createBrowserDevice,
+  issueClientRecoveryKit,
+  prepareGrantSnapshot,
+  proveClientRecoveryEnrollment,
+  verifyClientRecoveryEnrollment,
   gatewayKeyId,
   issueOwnerKit,
   nativeMlDsa87,
@@ -31,6 +38,43 @@ async function setup() {
     await gatewayKeyId(host.publicKey),
     provider,
   );
+  const ownerRecoveryKey = await clientRecoveryPublicKey(issued.kit, issued.context, provider);
+  const member = { ...issued.context, role: "member", accountId: "acct-b" } as const;
+  const memberKit = await issueClientRecoveryKit(member);
+  const memberRecoveryKey = await clientRecoveryPublicKey(memberKit, member, provider);
+  const scopeDigest = fresh();
+  const ownerDevice = await createBrowserDevice(nativeMlDsa87);
+  const memberDevice = await createBrowserDevice(nativeMlDsa87);
+  const nodes = [{ nodeId: "node-a", grantId: "n1", keyId: fresh(), scopeDigest: fresh() }];
+  function snapshot(bindingDigest: string | null, memberGrant = "m1") {
+    const ownerGrant = {
+      grant: { accountId: issued.context.accountId, role: "owner", grantId: "o1", scopeDigest },
+      registration: {
+        ...issued.context,
+        bindingDigest,
+        grantId: "o1",
+        recoveryKey: ownerRecoveryKey,
+      },
+      devices: bindingDigest ? [{ keys: ownerDevice.signer.keys, scopeDigest }] : [],
+    } as const;
+    const memberSubject = {
+      grant: { accountId: member.accountId, role: "member", grantId: memberGrant, scopeDigest },
+      registration:
+        memberGrant === "m1"
+          ? { ...member, bindingDigest, grantId: memberGrant, recoveryKey: memberRecoveryKey }
+          : null,
+      devices: memberGrant === "m1" ? [{ keys: memberDevice.signer.keys, scopeDigest }] : [],
+    } as const;
+    return prepareGrantSnapshot(
+      { ...issued.context, bindingDigest },
+      {
+        subjects: bindingDigest ? [ownerGrant, memberSubject] : [ownerGrant],
+        nodes: bindingDigest ? nodes : [],
+      },
+    );
+  }
+  const initial = await snapshot(null);
+  expect(initial.recoveryGrant(issued.context.accountId)).toBeNull();
   const request = {
     kind: "setup",
     initial: { ...issued.context, hostname: "a.example.test" },
@@ -38,7 +82,7 @@ async function setup() {
     gatewayKey: host.publicKey,
     challenge: fresh(),
     audience: "discovery.example.test",
-    grantDigest: fresh(),
+    grantDigest: initial.grantDigest,
   } as const;
   const plan = await prepareClawBinding(request);
   const proof = {
@@ -48,7 +92,7 @@ async function setup() {
   };
   const text = canonicalize(proof);
   expect(await plan.verify(text, nativeMlDsa87)).toBe(true);
-  return { issued, host, request, plan, proof, text };
+  return { issued, host, request, plan, proof, text, snapshot, memberKit };
 }
 
 async function upgrade() {
@@ -63,7 +107,7 @@ async function upgrade() {
     gatewayKey: host.publicKey,
     challenge: fresh(),
     audience: prior.request.audience,
-    grantDigest: fresh(),
+    grantDigest: (await prior.snapshot(prior.plan.bindingDigest)).grantDigest,
   } as const;
   const plan = await prepareClawBinding(request);
   if (!plan.currentOwner || !plan.currentGateway) {
@@ -157,6 +201,42 @@ describe("joint v2 binding", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  it("preserves live grants and registered recovery on the new binding, not after rejoin", async () => {
+    const { prior, plan, text, request } = await upgrade();
+    expect(await plan.verify(text, nativeMlDsa87)).toBe(true);
+    const live = await prior.snapshot(plan.bindingDigest);
+    expect(live.grantDigest).not.toBe(prior.plan.binding.grantDigest);
+    expect(live.grantDigest).toBe(plan.binding.grantDigest);
+    const grant = live.recoveryGrant("acct-b");
+    if (!grant) {
+      throw new Error("Missing member recovery registration");
+    }
+    expect(grant.bindingDigest).toBe(plan.bindingDigest);
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const enrollment = await clientRecoveryEnrollmentForRequest({
+      ...grant,
+      keys: signer.keys,
+      operationId: "recovery-a",
+      challenge: fresh(),
+      expiresAtMs: 123456,
+      predecessorDigest: fresh(),
+      predecessorRevision: 5,
+    });
+    const proof = await proveClientRecoveryEnrollment(
+      prior.memberKit,
+      enrollment,
+      signer,
+      provider,
+    );
+    expect(
+      await verifyClientRecoveryEnrollment(enrollment, signer.keys, proof, nativeMlDsa87),
+    ).toBe(true);
+    const changed = await prior.snapshot(prior.plan.bindingDigest, "m2");
+    expect(changed.recoveryGrant("acct-b")).toBeNull();
+    const revised = await prepareClawBinding({ ...request, grantDigest: changed.grantDigest });
+    expect(await revised.verify(text, nativeMlDsa87)).toBe(false);
   });
 
   it("refuses reset, role changes, moves, stale grants and different predecessor or successor", async () => {

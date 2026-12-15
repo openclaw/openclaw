@@ -46,3 +46,4 @@ export {
   type OwnershipChallenge,
 } from "./v2/ownership.js";
 export * from "./v2/binding.js";
+export * from "./v2/grant-snapshot.js";
