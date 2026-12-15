@@ -199,9 +199,13 @@ beforeEach(() => {
 
 describe("resolvePodmanSandboxRuntimeInfo", () => {
   beforeEach(async () => {
+    vi.stubEnv("HOME", os.userInfo().homedir);
     vi.resetModules();
     podmanRuntime = await import("./podman-runtime.js");
     spawnState.infoAvailable.podman = true;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   describe("on a busy host", () => {
@@ -314,7 +318,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
     });
   });
 
-  it.each([
+  it.skipIf(process.platform === "win32").each([
     ["5.0.0", "", "ssh://192.0.2.10/run/user/1000/podman/podman.sock"],
     ["5.0.0", "remote", ""],
     ["4.7.2", "missing", "ssh://192.0.2.10/run/user/1000/podman/podman.sock"],
@@ -356,7 +360,7 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
           .catch((cause: unknown) => cause);
         expect(error).toMatchObject({ code: "INVALID_CONFIG" });
         expect(error instanceof podmanRuntime.UnsupportedPodmanRemoteConnectionError).toBe(
-          identified,
+          identified && (process.platform !== "win32" || !uri.startsWith("ssh:")),
         );
       });
     },
@@ -420,6 +424,24 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
       {
         CONTAINER_CONNECTION: "",
         CONTAINER_HOST: "ssh://local-store/run/user/1000/podman/podman.sock",
+      },
+      async () => {
+        const error: unknown = await podmanRuntime
+          .resolvePodmanSandboxRuntimeInfo()
+          .catch((cause: unknown) => cause);
+        expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+        expect(spawnState.calls.some((call) => call.args[0] === "info")).toBe(true);
+      },
+    );
+  });
+
+  it("retains the probe when Podman and OpenSSH use different homes", async () => {
+    spawnState.infoAvailable.podman = false;
+    await withEnvAsync(
+      {
+        HOME: `${os.userInfo().homedir}-alternate`,
+        CONTAINER_CONNECTION: "",
+        CONTAINER_HOST: "ssh://192.0.2.10/run/user/1000/podman/podman.sock",
       },
       async () => {
         const error: unknown = await podmanRuntime
@@ -635,3 +657,4 @@ describe("execDockerRaw", () => {
     expect((error as Error).message).not.toContain(secret);
   });
 });
+import os from "node:os";

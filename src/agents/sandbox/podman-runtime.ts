@@ -182,6 +182,16 @@ async function isPodmanMachineConnection(params: {
   const machineHost =
     parseHostForAddressChecks(hostname)?.isLocalhost || isLoopbackIpAddress(hostname);
   if (uri.protocol === "ssh:" && !machineHost) {
+    try {
+      if (
+        process.platform === "win32" ||
+        path.resolve(os.homedir()) !== path.resolve(os.userInfo().homedir)
+      ) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
     const ssh = await resolveSshConfig(
       {
         host: hostname,
