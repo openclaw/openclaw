@@ -342,6 +342,14 @@
   grid-template: auto auto / minmax(0, 1fr);
 }
 
+.chat-image-frame--small-actions:has(> .chat-image-badge) {
+  grid-template-rows: minmax(44px, auto) auto;
+}
+
+.chat-image-frame--small-actions:has(> .chat-image-badge) > .chat-image-surface {
+  align-self: start;
+}
+
 .chat-image-badge {
   display: inline-block;
   margin-top: 4px;
