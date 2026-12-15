@@ -15,7 +15,6 @@ import {
 } from "./prepared-model-runtime.configured.js";
 import { materializePreparedModelCatalog } from "./prepared-model-runtime.full-catalog.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
-import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
 
 const harness = (id: string) => ({ agentRuntime: { id } });
 const runtimeIds = ["fixture", "fixture-harness"];
@@ -235,7 +234,7 @@ describe("configured catalog authority", () => {
   });
   it("preserves explicit authored prompt and native-window caps", () => {
     for (const limits of [{ contextTokens: 64_000 }, { contextWindow: 64_000 }]) {
-      const config: OpenClawConfig = makeSingleProviderConfig("fixture", {
+      const config: OpenClawConfig = providerConfig("fixture", {
         baseUrl: discovered.baseUrl,
         models: [
           modelDefinition("new-model", {
@@ -314,7 +313,7 @@ describe("configured catalog authority", () => {
         },
       ],
     });
-    const config: OpenClawConfig = makeSingleProviderConfig("fixture", {
+    const config: OpenClawConfig = providerConfig("fixture", {
       api: "openai-responses",
       baseUrl: "https://catalog.fixture.invalid/v1",
       models: [

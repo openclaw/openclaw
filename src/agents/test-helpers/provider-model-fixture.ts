@@ -1,9 +1,4 @@
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
-import type { ModelProviderConfig } from "../../config/types.models.js";
-
-export function makeSingleProviderConfig(provider: string, entry: ModelProviderConfig) {
-  return { models: { providers: { [provider]: entry } } };
-}
 
 type FixtureModel<TApi extends Api> = Omit<Model<TApi>, "headers"> & {
   headers?: Record<string, string>;

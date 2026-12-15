@@ -40,11 +40,11 @@ import {
   runtimeConfig,
   snapshot as catalogSnapshot,
   token,
+  providerConfig,
 } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as openaiRoutes from "./openai-model-routes.js";
 import { createPreparedAccountCatalogAccess } from "./prepared-model-runtime.catalog-auth.js";
-import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
 
 const entry: ModelCatalogEntry = { provider: "openai", id: "gpt-5.4", name: "GPT" };
 const config: OpenClawConfig = {
@@ -316,7 +316,7 @@ describe("captured model decisions", () => {
   });
 
   it("keeps ordinary host authentication distinct from native login", async () => {
-    const cfg: OpenClawConfig = makeSingleProviderConfig("openai", {
+    const cfg: OpenClawConfig = providerConfig("openai", {
       api: "openai-responses",
       baseUrl: "https://api.openai.com/v1",
       apiKey: "synthetic-host-key",

@@ -1,4 +1,4 @@
-import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { setImmediate } from "node:timers/promises";
@@ -89,7 +89,7 @@ it("releases a retired settled batch sibling while the surviving catalog and aut
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = makeSingleProviderConfig("custom", {
+  const config = providerConfig("custom", {
     baseUrl: "https://retention.invalid/v1",
     api: "openai-completions" as const,
     models: [],
@@ -133,7 +133,7 @@ it("releases superseded catalog inventories across neutral reloads", async () =>
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = makeSingleProviderConfig("custom", {
+  const config = providerConfig("custom", {
     baseUrl: "https://retention.invalid/v1",
     api: "openai-completions" as const,
     models: [],
@@ -338,7 +338,7 @@ it("keeps retained catalog auth facts without retaining a superseded build snaps
     entries: [{ provider: "custom", id: "model", name: "Model" }],
     routeVariants: [],
   }));
-  const config = makeSingleProviderConfig("custom", {
+  const config = providerConfig("custom", {
     baseUrl: "https://retention.invalid/v1",
     api: "openai-completions" as const,
     models: [],

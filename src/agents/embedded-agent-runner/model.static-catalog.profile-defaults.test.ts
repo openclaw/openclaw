@@ -11,12 +11,12 @@ import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plug
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
 import {
   buildThinkingCatalog,
   resolveThinkingDefaultCore,
 } from "../model-thinking-default-core.js";
-import { makeSingleProviderConfig } from "../test-helpers/provider-model-fixture.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 
 vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
@@ -140,7 +140,7 @@ describe("cold bundled profile defaults", () => {
     (level) => {
       const { env } = fixture();
       useProcessEnvironment(env);
-      const cfg: OpenClawConfig = makeSingleProviderConfig("fixture", {
+      const cfg: OpenClawConfig = providerConfig("fixture", {
         api: "openai-completions",
         baseUrl: "https://models.example/v1",
         models: [

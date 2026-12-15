@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import { buildThinkingCatalog, resolveThinkingDefaultCore } from "./model-thinking-default-core.js";
 import { resolveThinkingDefaultWithRuntimeCatalogCore } from "./model-thinking-default.js";
-import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
 
 function savedRow(id: string) {
   return {
@@ -35,14 +35,14 @@ it.each([
 });
 
 it("fills thinking facts a saved configured row omits, keeping its explicit values", () => {
-  const cfg = makeSingleProviderConfig("deepseek", {
+  const cfg = providerConfig("deepseek", {
     baseUrl: "https://api.deepseek.com",
     models: [savedRow("deepseek-v4-pro")],
   });
   expect(resolveThinkingDefaultCore({ cfg, provider: "deepseek", model: "deepseek-v4-pro" })).toBe(
     "high",
   );
-  const overridden = makeSingleProviderConfig("deepseek", {
+  const overridden = providerConfig("deepseek", {
     baseUrl: "https://api.deepseek.com",
     models: [{ ...savedRow("deepseek-v4-pro"), compat: { defaultThinkingLevel: "low" } }],
   });
@@ -52,7 +52,7 @@ it("fills thinking facts a saved configured row omits, keeping its explicit valu
 });
 
 it("keeps the Mistral reasoning profile for a configured proxy row without a map", () => {
-  const cfg = makeSingleProviderConfig("mistral", {
+  const cfg = providerConfig("mistral", {
     api: "openai-completions",
     baseUrl: "https://proxy.example/v1",
     models: [savedRow("mistral-small-latest")],
@@ -85,7 +85,7 @@ it.each([
     levels: ["off", "low", "high", "xhigh", "max"],
   },
 ])("preserves configured Mistral choices for $model", ({ model, overrides, levels }) => {
-  const cfg = makeSingleProviderConfig("mistral", {
+  const cfg = providerConfig("mistral", {
     api: "openai-completions",
     baseUrl: "https://api.mistral.ai/v1",
     models: [{ ...savedRow(model), ...overrides }],
@@ -136,7 +136,7 @@ it.each([
 ] as const)(
   "merges a partial %s/%s map with the bundled row",
   (provider, model, map, levels, level) => {
-    const cfg = makeSingleProviderConfig(provider, {
+    const cfg = providerConfig(provider, {
       baseUrl: "https://example.test/v1",
       models: [{ ...savedRow(model), thinkingLevelMap: map }],
     });
@@ -156,7 +156,7 @@ it("keeps Moonshot K3 max-only for a configured map written for the earlier hook
     xhigh: "max",
     max: "max",
   };
-  const cfg = makeSingleProviderConfig("moonshot", {
+  const cfg = providerConfig("moonshot", {
     baseUrl: "https://api.moonshot.ai/v1",
     models: [{ ...savedRow("kimi-k3"), thinkingLevelMap }],
   });
@@ -165,7 +165,7 @@ it("keeps Moonshot K3 max-only for a configured map written for the earlier hook
 });
 
 it("lets a configured effort list replace the profile a bundled Grok row owns", () => {
-  const cfg = makeSingleProviderConfig("xai", {
+  const cfg = providerConfig("xai", {
     baseUrl: "https://api.x.ai/v1",
     models: [{ ...savedRow("grok-4.3"), compat: { supportedReasoningEfforts: ["none", "high"] } }],
   });

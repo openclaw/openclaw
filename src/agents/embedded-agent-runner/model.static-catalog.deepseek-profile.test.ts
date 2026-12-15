@@ -7,13 +7,13 @@ import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../model-profile-thinking.test-support.js";
 import {
   buildThinkingCatalog,
   resolveThinkingSelectionCore,
 } from "../model-thinking-default-core.js";
-import { makeSingleProviderConfig } from "../test-helpers/provider-model-fixture.js";
 import { createBundledStaticCatalogModelResolver } from "./model.static-catalog.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
@@ -99,7 +99,7 @@ it("selects the authored DeepSeek profile through real cold bundled admission", 
 });
 
 it.each(["low", "high"] as const)("lets explicit %s own the cold catalog default", (level) => {
-  const cfg: OpenClawConfig = makeSingleProviderConfig("deepseek", {
+  const cfg: OpenClawConfig = providerConfig("deepseek", {
     api: "openai-completions",
     baseUrl: "https://api.deepseek.com",
     models: [

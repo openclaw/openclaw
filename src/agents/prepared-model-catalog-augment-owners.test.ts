@@ -3,8 +3,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { providerConfig } from "./model-catalog-fixtures.test-support.js";
 import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
-import { makeSingleProviderConfig } from "./test-helpers/provider-model-fixture.js";
 
 const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-augment-owners-state" };
 
@@ -32,7 +32,7 @@ describe("catalog augment owners", () => {
   it("loads rerank for a configured reranker row", () => {
     expect(
       augmenters(
-        makeSingleProviderConfig("rerank", {
+        providerConfig("rerank", {
           baseUrl: "http://127.0.0.1:9/v1",
           models: [modelDefinition("bge-reranker")],
         }),
@@ -50,7 +50,7 @@ describe("catalog augment owners", () => {
   it("loads clawrouter for a configured row or a credentialed provider", () => {
     expect(
       augmenters(
-        makeSingleProviderConfig("clawrouter", {
+        providerConfig("clawrouter", {
           baseUrl: "https://clawrouter.invalid/v1",
           models: [modelDefinition("openai/gpt-6-luna")],
         }),
