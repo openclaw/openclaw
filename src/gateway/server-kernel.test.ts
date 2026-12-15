@@ -78,7 +78,9 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 
 describe("createGatewayKernel", () => {
   it("defers disabled terminal sessions until the launch policy commits enablement", async () => {
-    const fixture = await createKernelFixture("gateway-kernel-terminal-policy");
+    const fixture = await createKernelFixture("gateway-kernel-terminal-policy", {
+      env: { OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS: "1" },
+    });
     const disabled = { gateway: { terminal: { enabled: false } } };
     let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
     try {
@@ -86,6 +88,7 @@ describe("createGatewayKernel", () => {
       kernel = await fixture.open();
       const { gatewayRequestContext: context, terminalLaunchPolicy: policy } = kernel;
       expect(context.terminalSessions).toBeUndefined();
+      expect(context.gatewayLocalTerminalBlockReason).toContain("deployment administrator");
       policy.prepareConfig({}, { restartPending: false });
       expect(context.terminalSessions).toBeUndefined();
       policy.commitConfig();

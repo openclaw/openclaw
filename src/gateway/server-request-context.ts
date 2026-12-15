@@ -139,7 +139,10 @@ type GatewayRequestContextRuntime = Pick<
       GatewayCoreRuntime["transportBridge"],
       "getPortalService" | "getMcpAppSandboxPort" | "ensureSandboxHostPort"
     >;
-    terminalSessions?: Pick<GatewayCoreRuntime["terminalSessions"], "current">;
+    terminalSessions?: Pick<
+      GatewayCoreRuntime["terminalSessions"],
+      "current" | "gatewayLocalTerminalBlockReason"
+    >;
     terminalLaunchPolicy: Pick<GatewayCoreRuntime["terminalLaunchPolicy"], "resolve" | "isEnabled">;
     approvalSessionEvents: { replay: GatewayRequestContext["listSessionPendingApprovals"] };
     watchNodeHttpRuntime: Pick<
@@ -582,6 +585,7 @@ export function createGatewayRequestContext(
     get terminalSessions() {
       return runtime.terminalSessions?.current;
     },
+    gatewayLocalTerminalBlockReason: runtime.terminalSessions?.gatewayLocalTerminalBlockReason,
     agentRunSeq: runtime.agentRunSeq,
     chatRunState: runtime.chatRunState,
     addChatRun: runtime.addChatRun,

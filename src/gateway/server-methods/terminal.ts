@@ -191,11 +191,8 @@ async function openTerminalSessionWithSource(
     return;
   }
   const manager = context.terminalSessions;
-  if (!manager) {
-    unavailable(context.isTerminalEnabled() ? "terminal is not available" : "terminal is disabled");
-    return;
-  }
-  const localTerminalBlockReason = manager.gatewayLocalTerminalBlockReason;
+  const localTerminalBlockReason =
+    manager?.gatewayLocalTerminalBlockReason ?? context.gatewayLocalTerminalBlockReason;
   if (localTerminalBlockReason) {
     if (!request.catalogNodeId || !request.resolveCatalogPlan) {
       unavailable(localTerminalBlockReason);
@@ -205,6 +202,10 @@ async function openTerminalSessionWithSource(
       unavailable("terminal node is not connected");
       return;
     }
+  }
+  if (!manager) {
+    unavailable(context.isTerminalEnabled() ? "terminal is not available" : "terminal is disabled");
+    return;
   }
   const qualifiedSession = parseAgentSessionKey(request.sessionKey?.trim());
   let launch = context.resolveTerminalLaunchPolicy(request.agentId);

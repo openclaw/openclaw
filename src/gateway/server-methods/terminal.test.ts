@@ -629,14 +629,18 @@ describe("terminal gateway policy", () => {
     },
   );
 
-  it("keeps the disabled response before terminal sessions are created", async () => {
-    const fixture = makeOpts(undefined, { enabled: false });
-    fixture.opts.context.terminalSessions = undefined;
-    await expectOpenFailure(fixture, {
-      code: ErrorCodes.UNAVAILABLE,
-      message: "terminal is disabled",
-    });
-  });
+  it.each([undefined, "disabled by deployment policy"])(
+    "preserves the disabled response before allocation with deployment refusal %s",
+    async (reason) => {
+      const fixture = makeOpts(undefined, { enabled: false });
+      fixture.opts.context.terminalSessions = undefined;
+      fixture.opts.context.gatewayLocalTerminalBlockReason = reason;
+      await expectOpenFailure(fixture, {
+        code: ErrorCodes.UNAVAILABLE,
+        message: reason ?? "terminal is disabled",
+      });
+    },
+  );
 
   it("closes a live session and rejects input after disablement", async () => {
     const { opts, sessions, respond } = makeOpts(
