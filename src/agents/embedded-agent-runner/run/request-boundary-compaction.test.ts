@@ -1023,6 +1023,7 @@ describe("warm text compaction at the request boundary", () => {
     ],
     wrappedChat("deepseek", "deepseek-v4-pro", 384_000),
     wrappedChat("groq", "openai/gpt-oss-120b", 65_536),
+    wrappedChat("openrouter", "openai/gpt-4.1", 8_192),
     wrappedChat("clawrouter", "openai/gpt-oss-120b", 32_768),
     [google, explicitReply, true, false, "google"],
     [{ ...google, api: "google-vertex" }, explicitReply, true, false, "google"],
