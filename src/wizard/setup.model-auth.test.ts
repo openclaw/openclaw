@@ -32,6 +32,11 @@ type ResolvePluginSetupProvider =
 
 const applyAuthChoice = vi.hoisted(() => vi.fn());
 const warnIfModelConfigLooksOff = vi.hoisted(() => vi.fn());
+const resolveDefaultModelAuthStatus = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ status: string; provider?: string; model?: string }> => ({
+    status: "unconfigured",
+  })),
+);
 const resolvePreferredProviderForAuthChoice = vi.hoisted(() => vi.fn());
 const promptDefaultModel = vi.hoisted(() => vi.fn());
 const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
@@ -61,7 +66,10 @@ vi.mock("../commands/auth-choice.apply.js", () => ({
   applyAuthChoice,
   prepareAuthChoice: applyAuthChoice,
 }));
-vi.mock("../commands/auth-choice.model-check.js", () => ({ warnIfModelConfigLooksOff }));
+vi.mock("../commands/auth-choice.model-check.js", () => ({
+  resolveDefaultModelAuthStatus,
+  warnIfModelConfigLooksOff,
+}));
 vi.mock("../plugins/provider-auth-choice-preference.js", () => ({
   resolvePreferredProviderForAuthChoice,
 }));
@@ -264,10 +272,16 @@ describe("runSetupModelAuthStep", () => {
   const expiredAt = Date.now() - 60_000;
   const healthyUntil = Date.now() + 30 * 24 * 60 * 60_000;
   it.each([
-    ["an expired", [expiredAt], ["google"]],
-    ["a healthy", [healthyUntil], []],
-    ["an expired and a working", [expiredAt, healthyUntil], []],
-  ])("tells the provider picker about %s Google sign-in", async (_state, untils, expired) => {
+    ["an expired sign-in with no other usable auth", [expiredAt], "missing", ["google"]],
+    ["an expired sign-in beside usable auth", [expiredAt, healthyUntil], "ready", []],
+    ["a healthy sign-in", [healthyUntil], "ready", []],
+    ["unusable auth without an expired sign-in", [healthyUntil], "missing", []],
+  ])("tells the provider picker about %s", async (_case, untils, authStatus, expired) => {
+    resolveDefaultModelAuthStatus.mockResolvedValueOnce({
+      provider: "google",
+      model: "gemini-4-hydrogen",
+      status: authStatus,
+    });
     ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValueOnce({
       version: 1,
       profiles: Object.fromEntries(
