@@ -98,6 +98,9 @@ export async function buildTalkTranscriptionCatalog(
           ? { ...rawConfig, model: streamingConfig.model }
           : rawConfig;
       const providerConfig =
+        (configured && "resolved" in transcriptionSelection
+          ? transcriptionSelection.resolved?.providerConfig
+          : undefined) ??
         provider.resolveConfig?.({ cfg: config, rawConfig: rawConfigWithModel }) ??
         rawConfigWithModel;
       if (!configured) {
@@ -144,7 +147,7 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
-    ...(streamingProviders.some((entry) => entry.authRoute === "api-key")
+    ...(streamingProviders.some((entry) => entry.authRoute === "api-key" || entry.local === false)
       ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) }
       : {}),
     ...(useMedia ? { streamingProviders } : {}),

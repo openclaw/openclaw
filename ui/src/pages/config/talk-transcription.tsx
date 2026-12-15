@@ -136,6 +136,11 @@ function transcriptionOptions(
                 : "talkPage.transcription.checkEnvironment",
         );
         option.setup = hasKeyOwner && inModels ? "models" : undefined;
+      } else if (provider.local === false) {
+        option.description = t("talkPage.transcription.checkAuth");
+        if (hasKeyOwner && modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id))) {
+          option.setup = "models";
+        }
       } else {
         option.description = t(
           provider.local
