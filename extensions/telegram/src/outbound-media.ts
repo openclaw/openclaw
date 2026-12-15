@@ -86,7 +86,6 @@ export function prepareTelegramOutboundMedia(params: {
   }
   const isVideoNote = deliveryKind === "video" && params.asVideoNote === true;
   const basename = kind === "image" || kind === "video" || kind === "audio" ? kind : "file";
-  // Telegram receives only the multipart filename; retain the detected MIME extension.
   const fileName =
     params.media.fileName ||
     (isGif
@@ -149,7 +148,6 @@ export function resolveTelegramOutboundMediaSenders(params: {
       label,
       operation,
       send: async (effectiveParams) => {
-        // Telegram shows 0:00 for some voice/audio uploads unless duration is explicit.
         const durationMs =
           label === "voice" || label === "audio"
             ? await (audioDurationMsPromise ??= probeAudioDurationMs(params.media.buffer))
@@ -225,8 +223,6 @@ export async function sendTelegramCaptionedMediaWithFallback<T>(params: {
       if (usingPlainCaption || !isTelegramHtmlParseError(err) || !params.plainCaption) {
         throw err;
       }
-      // Captions share the text-send contract: retain visible content after an
-      // HTML parse failure without disturbing the topic, quote, or keyboard.
       logVerbose(
         `telegram ${params.operation} caption HTML rejected; retrying as plain caption: ${formatErrorMessage(
           err,

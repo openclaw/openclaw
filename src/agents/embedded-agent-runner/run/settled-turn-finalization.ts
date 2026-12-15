@@ -28,6 +28,7 @@ import {
   mergeAttemptRunStatsIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
+import { resolveUncheckedFileChanges } from "./attempt-completion-check.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
@@ -38,6 +39,7 @@ import {
 } from "./incomplete-turn-recovery.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
+import { createCutOffSummaryNotice } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalTimeout,
   resolveEmbeddedRunAttemptTerminalOutcome,
@@ -135,8 +137,6 @@ async function prepareSettledTurnFinalization(
       prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout,
     hasTerminalToolPresentation: options.hasTerminalToolPresentation,
     terminalState: input.terminalState,
-    // Terminal preparation reconciles committed tool delivery with the observer.
-    // An absent observer must not generate another answer after a confirmed send.
     replyDeliveryState: prepared.replyDeliveryState,
     settledTurnFinalizationAvailable:
       !input.runParams.providerReviewAcknowledgment &&
@@ -145,7 +145,6 @@ async function prepareSettledTurnFinalization(
   return { prepared, prompt, observeSourceDelivery, priceTerminalUsage };
 }
 
-/** Requests projection only after the canonical delivery and finalization decision. */
 export async function requestSettledTurnFinalizationContext(
   input: TerminalPreparationInput,
   options: SettledTurnFinalizationOptions,
@@ -203,16 +202,18 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     input.finalization,
   );
   let { prepared } = preparation;
-  const { prompt, observeSourceDelivery } = preparation;
+  const { observeSourceDelivery } = preparation;
   const preserveInitial = (finalizationOutcome: "not-attempted" | "failed") => ({
     ...initial,
     prepared,
     lastRunPromptUsage,
     finalizationOutcome,
   });
-  if (!prompt) {
+  if (!preparation.prompt) {
     return preserveInitial("not-attempted");
   }
+  const notice = resolveUncheckedFileChanges(preparedAttempt)?.takeNotice(false);
+  const prompt = notice ? `${preparation.prompt}\n\n${notice}` : preparation.prompt;
   const assertFinalizationActive = resolveAdmittedRunActiveAssertion(
     input.finalization.preparedAttempt.admittedRunContext,
     input.finalization.abortSignal,
@@ -224,7 +225,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   const errorContext = input.terminalBase.activeErrorContext;
   const describeRun = () =>
     `runId=${runParams.runId} sessionId=${runParams.sessionId} provider=${errorContext.provider}/${errorContext.model}`;
-  // Neither empty recovery nor intentional silence replaces a classified failure or tool error.
   const preserveOriginalTerminal =
     Boolean(initial.attempt.lastToolError) ||
     isEmbeddedRunTerminalTimeout(initial.terminalState.outcome) ||
@@ -272,8 +272,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           attempt,
         })
       ) {
-        // Silence ends recovery without replaying work, but is not an authored
-        // answer that can clear the original provider cause and recovery guidance.
         if (!preserveOriginalTerminal) {
           finalization.outcome = "answered";
         }
@@ -318,7 +316,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     finalizerAnswered &&
     finalizationOutcome === "answered" &&
     initial.terminalState.outcome.stopReason === "length";
-  // A summary recovers the reply, but cannot complete work interrupted by a length limit.
   const completion =
     finalizationOutcome !== "answered" && preserveOriginalTerminal
       ? initial
@@ -353,18 +350,13 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     lastRunPromptUsage,
   });
   await preparation.priceTerminalUsage(finalizedPrepared);
-  // A tool-free summary cannot show that the cut-off work finished, so the host
-  // says the turn was cut short instead of presenting the summary as a clean finish.
   if (
     finalizationOutcome === "answered" &&
     finalizedPrepared.payloadsWithToolMedia?.length &&
     isSettledTurnCutOffByLengthLimit(initial.attempt)
   ) {
-    finalizedPrepared.payloadsWithToolMedia.push(
-      setReplyPayloadMetadata({ text: CUT_OFF_SUMMARY_NOTICE_TEXT }, { hostNotice: true }),
-    );
+    finalizedPrepared.payloadsWithToolMedia.push(createCutOffSummaryNotice());
   }
-  // Only a real finalizer answer may cross source-reply suppression.
   finalizedPrepared.payloadsWithToolMedia?.forEach((payload) => {
     if (
       finalizationOutcome === "answered" &&
@@ -376,11 +368,8 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
       setReplyPayloadMetadata(payload, { sessionWriterDeliveryAuthority });
     }
   });
-  // Tool-free finalization cannot resolve failures from the settled tools.
   prepared = {
     ...finalizedPrepared,
-    // A visible recovery answer still needs its final artifacts. Suppress only
-    // source-owned or pending delivery, not transcript completion alone.
     payloadsWithToolMedia:
       finalizedPrepared.sourceReplyDeliveryState === "missing"
         ? finalizedPrepared.payloadsWithToolMedia
@@ -389,7 +378,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
               getReplyPayloadMetadata(payload)?.precedingInputAnswer === true ||
               !isReplyPayloadTerminalContent(payload),
           ),
-    // A failed recovery has no authored answer for stranded-reply recovery.
     ...(finalizationOutcome !== "answered" &&
     runParams.sourceReplyDeliveryMode === "message_tool_only"
       ? {
@@ -404,8 +392,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     terminalToolFailure: prepared.terminalToolFailure,
   };
   if (finalizerAnswered && finalizationOutcome === "answered") {
-    // Recovery owns the selected terminal only after delivery observation and
-    // authority checks; failed or cancelled summaries retain the original facts.
     assertFinalizationActive();
     if (!recoveredLengthStop) {
       runParams.onAttemptTerminalReplaced?.();
@@ -451,8 +437,6 @@ async function runPreparedSettledTurnFinalization(input: {
   createAttemptControls: CreateAttemptControls;
   abortSignal: AbortSignal;
 }): Promise<{ outcome: "answered" | "empty"; attempt: EmbeddedRunAttemptWithReceiptEvidence }> {
-  // The original attempt is closed. Each tool-free retry owns its own deadline
-  // and Stop callbacks, while queue cancellation remains authoritative throughout.
   const controls = input.createAttemptControls({
     admittedRunContext: input.attempt.admittedRunContext,
     abortSignal: input.abortSignal,
@@ -462,8 +446,6 @@ async function runPreparedSettledTurnFinalization(input: {
     }),
   });
   try {
-    // The original attempt scope has closed. Rebind this same admitted child,
-    // rather than retaining the launching parent's expired tool registration.
     const callerIdentity = createAdmittedGatewayToolCallerIdentity({
       admittedRunContext: input.attempt.admittedRunContext,
       agentId: input.attempt.agentId,
@@ -499,9 +481,6 @@ async function runPreparedSettledTurnFinalization(input: {
     const precedingTextEnd = precedingSegments?.at(-1)?.textEnd ?? 0;
     const precedingAssistantTexts =
       precedingTextEnd > 0 ? settledAttempt.assistantTexts.slice(0, precedingTextEnd) : [];
-    // Finalization replaces terminal ownership, not host-private facts from settled tools.
-    // Its response model does not replace the original runtime-owned selection.
-    // Replay, abort, and lifecycle state remain finalizer-local.
     return {
       outcome,
       attempt: {

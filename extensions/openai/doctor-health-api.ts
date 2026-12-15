@@ -7,7 +7,6 @@ function isRetiringDaybreakRef(value: string): boolean {
   return OPENAI_DAYBREAK_MODEL_IDS.some((id) => id === modelId);
 }
 
-/** Advisory only: retirement must not prevent updates or rewrite account-specific model choices. */
 export const daybreakAliasHealthCheck: HealthCheck = {
   id: "openai/daybreak-alias-retirement",
   kind: "plugin",

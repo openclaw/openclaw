@@ -67,7 +67,6 @@ import {
 
 export type { PluginGenerationArtifact } from "./plugin-generation-artifact.types.js";
 
-/** Install snapshots contain unexecuted source bytes, never native admission or live custody. */
 export function capturePluginSourceSnapshot(
   rootDir: string,
   dependencyLookupBoundary?: Parameters<typeof createPluginDependencyResolver>[0],
@@ -166,7 +165,6 @@ export function* createPluginGenerationArtifactSteps(
   const resolveDependency = sourceFacts.resolveDependency;
   const copyPackage = (...args: Parameters<typeof copyPackageSteps>): string =>
     drainPluginGenerationSteps(copyPackageSteps(...args));
-  // Callers canonicalize roots; already-captured packages survive removal of their original files.
   function* copyPackageSteps(
     requestedRoot: string,
     requestedEntry?: string,
@@ -177,10 +175,8 @@ export function* createPluginGenerationArtifactSteps(
     const entry = requestedEntry
       ? (resolveFrozenInput?.(requestedEntry) ?? requestedEntry)
       : undefined;
-    // Install-time aliases belong to the complete closure, including deferred package-map bodies.
     const metadataOnly = requestedMetadataOnly && !sourceOnly && !resolveFrozenInput;
     const boundary = root;
-    // Recovery packages are themselves captures; omit output only when it is nested in this source.
     const outputRoot =
       sourceCapture.outputRoot && isPathInside(boundary, sourceCapture.outputRoot)
         ? sourceCapture.outputRoot
@@ -230,7 +226,6 @@ export function* createPluginGenerationArtifactSteps(
           (isPathInside(boundary, realpathPluginSource(source)) ||
             nativeAdmission.isRetainedReference(source))
         ) {
-          // Unselected branches must not initialize Jiti or validate their tsconfig.
           copy(source, filename);
           scopes.captureMetadata(path.dirname(source));
         }
@@ -309,8 +304,6 @@ export function* createPluginGenerationArtifactSteps(
       captureMetadataOnly = false,
     ): Generator<void, void, void> {
       const captured = yield* copyPackageSteps(dependency.root, undefined, captureMetadataOnly);
-      // Preserve real nested installs; synthetic per-file node_modules confuse native addon roots.
-      // Installed peers also need sibling paths for native assets read directly from disk.
       const lookupDirectory = inPackage(boundary, dependency.lookupDirectory)
         ? path.join(destination, path.relative(boundary, dependency.lookupDirectory))
         : path.join(dependency.lookupDirectory, "node_modules") === sourceModuleRoot
@@ -400,7 +393,6 @@ export function* createPluginGenerationArtifactSteps(
         linkDependency,
       );
       const inspected = retained?.modules?.get(source);
-      // Configured tsconfig mappings must be pinned before later source edits.
       if (!inspected && process.env.JITI_TSCONFIG_PATHS !== undefined) {
         resolution.get(source);
       }
@@ -482,7 +474,6 @@ export function* createPluginGenerationArtifactSteps(
           !specifier.startsWith("#") &&
           resolution.get(source).options.tsconfigPaths
         ) {
-          // Jiti still owns configured source paths; package maps below use captured metadata.
           const mapped = captureObservedReference(
             specifier,
             conditions.includes("require") ? "require" : "import",
@@ -545,14 +536,12 @@ export function* createPluginGenerationArtifactSteps(
         capture: captureModule,
       };
       moduleCaptures.set(target, moduleCapture);
-      // Only Bun previews need deferred-code facts without acquiring unresolved references.
       if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,
         );
         moduleCapture.staticImports = inspection.staticImports;
-        // Shared-host reload links keep their existing inline owner.
         if (!bundledReloadSource) {
           inspectedModules.set(source, inspection);
         }
@@ -579,7 +568,6 @@ export function* createPluginGenerationArtifactSteps(
       } catch (error) {
         planFailure = { error };
       }
-      // Preserve depth-first receipt order and earlier acquisition errors before a later missing dependency.
       for (const [name, dependency] of dependencies) {
         yield* linkDependencySteps(name, dependency);
       }
@@ -621,7 +609,6 @@ export function* createPluginGenerationArtifactSteps(
         sourceRoot,
         path.relative(path.resolve(rootDir), path.resolve(entryFiles![index]!)),
       );
-      // Directory selections capture their files, not a module at the directory path.
       const captured = capturedPaths.get(entry);
       if (captured) {
         capturedPaths.set(alias, captured);
@@ -673,7 +660,6 @@ export function* createPluginGenerationArtifactSteps(
         sourceCapture.linkHost(hostRoot);
         nativeAdmission.linkHost(hostRoot);
       },
-      // The receipt attests the initial snapshot; lazy imports retain their own copied bytes.
       sourceDigest: initialReceipt.sourceDigest,
       ...(sourceOnly || captureForCustody
         ? {

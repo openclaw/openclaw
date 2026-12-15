@@ -11,18 +11,11 @@ import { clampText } from "../lib/format.ts";
 const SIDEBAR_NARRATION_MAX_LENGTH = 120;
 
 export function deriveSidebarNarrationLine(text: string): string {
-  // TRANSITIONAL(marker-retirement): live narration strips inline markers because
-  // streamed drafts still carry them mid-run; persisted data is already clean.
-  // Drop the stripInlineDirectiveTagsForDisplay call when the visibleReplies
-  // default flips to "message_tool".
   const displayText = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
   const heartbeat = stripHeartbeatTokenForDisplay(displayText);
   if (!displayText || heartbeat.shouldSkip || !heartbeat.text) {
     return "";
   }
-  // Fences are dropped before the paragraph split, not just by the shared
-  // flattener: a fenced block contains blank lines, so splitting first would
-  // let code fragments become the "newest paragraph" and win the line.
   const paragraphs = heartbeat.text.replace(/```[\s\S]*?```/g, " ").split(/\n\s*\n/);
   let paragraph = "";
   for (let index = paragraphs.length - 1; index >= 0; index -= 1) {
@@ -85,8 +78,6 @@ export function stripSidebarInternalRuntimeFragment(
     } else if (depth !== 0) {
       depth -= 1;
     }
-    // A stray close at depth zero skips its prefix: the fragment may have
-    // begun inside an already-trimmed block, so stay closed until it passes.
     cursor =
       next + (opening ? INTERNAL_RUNTIME_CONTEXT_BEGIN : INTERNAL_RUNTIME_CONTEXT_END).length;
   }

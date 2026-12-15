@@ -59,7 +59,6 @@ const DEFAULT_MODEL_COST: ModelDefinitionConfig["cost"] = {
   cacheWrite: 0,
 };
 const DEFAULT_MODEL_INPUT: ModelDefinitionConfig["input"] = ["text"];
-// Mistral rejects output caps that fill the context window; keep its repair value conservative.
 const MISTRAL_UNKNOWN_MODEL_SAFE_MAX_TOKENS = 8_192;
 const MISTRAL_SAFE_MAX_TOKENS_BY_MODEL = {
   "devstral-medium-latest": 32_768,
@@ -153,7 +152,6 @@ export function applySessionDefaults(cfg: OpenClawConfig): OpenClawConfig {
   return next;
 }
 
-/** Catalog metadata eligible to fill fields the operator did not author. */
 type CatalogSeedModel = Pick<
   ModelDefinitionConfig,
   | "api"
@@ -168,12 +166,6 @@ type CatalogSeedModel = Pick<
   | "compat"
 >;
 
-/**
- * Indexes plugin manifest catalog rows so configured model entries can inherit
- * metadata the operator omitted. Without this, materialization would turn an
- * override entry that pins only sizing fields into a text-only, non-reasoning,
- * zero-cost model — silently dropping vision-gated tools downstream.
- */
 function buildManifestCatalogModelLookup(
   manifestRegistry: Pick<PluginManifestRegistry, "plugins"> | undefined,
   policies: ReturnType<typeof collectManifestModelIdNormalizationPolicies> | undefined,
@@ -260,11 +252,6 @@ export function applyModelDefaults(
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
 
-        // Config entries are overrides, not full definitions: authored fields
-        // win, the owning catalog row fills omitted fields, and only then do
-        // generic defaults apply. Defaulting straight past the catalog would
-        // erase field absence (for example turning an entry that pins only
-        // contextWindow into a text-only model, dropping vision-gated tools).
         const catalogModel = resolveCatalogModel(providerId, id);
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
@@ -287,7 +274,6 @@ export function applyModelDefaults(
           asPositiveFiniteNumber(catalogModel?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        // An authored provider cap wins; otherwise size the invented cap to the usable window.
         const defaultMaxTokens =
           providerMaxTokens !== undefined
             ? Math.min(providerMaxTokens, maxTokenContextWindow)
@@ -400,7 +386,6 @@ export function applyModelDefaults(
           modelRef !== target &&
           normalizeLowercaseStringOrEmpty(candidate.alias) === normalizedAlias,
       );
-      // Preserve explicit alias ownership when a newer default target is also configured.
       if (aliasAlreadyOwned) {
         continue;
       }

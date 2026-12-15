@@ -1,10 +1,3 @@
-/**
- * Synthetic Readability A/A/B owner benchmark (Node 26).
- * node --import ./scripts/tsx.mjs extensions/web-readability/test/web-content-extractor.bench.ts <output.json>
- * A1/A2 run the unchanged extraction algorithm inline; B invokes the production plugin worker.
- * Five interleaved warmed repetitions, both modes, exact serialized output equality.
- * Longest callback includes promise callbacks; CPU and allocation are measured per thread.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -50,7 +43,6 @@ const corpus = shapes.flatMap((shape, shapeIndex) =>
 const outputPath = process.argv[2];
 assert(outputPath, "Pass an output JSON path");
 const workers = new Set<Worker>();
-// Preserve the original receiver through apply below; binding here would lose each worker.
 // eslint-disable-next-line @typescript-eslint/unbound-method
 const postMessage = Worker.prototype.postMessage;
 Worker.prototype.postMessage = function (...args: Parameters<Worker["postMessage"]>) {
@@ -97,7 +89,6 @@ async function measure(
   const cpu = process.threadCpuUsage();
   const total = process.cpuUsage();
   const start = performance.now();
-  // Start in an observable promise callback, including synchronous work before the first await.
   await Promise.resolve();
   const result = await functions[phase]({ html: page.html, url: page.url, extractMode });
   const wallMs = performance.now() - start;

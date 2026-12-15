@@ -12,7 +12,6 @@ import type {
 import { resolveTelegramApiBase, resolveTelegramTransport } from "./fetch.js";
 
 type TelegramGroupMembershipAuditData = Omit<TelegramGroupMembershipAudit, "elapsedMs">;
-// Telegram getChatMember responses are tiny (< 1 KiB). 4 MiB guards against hostile endpoints.
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export async function auditTelegramGroupMembershipImpl(

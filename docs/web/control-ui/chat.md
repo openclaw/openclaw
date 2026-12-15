@@ -81,9 +81,16 @@ the run **Interrupted** only when the Gateway recorded that run as aborted; a ru
 that ended while its background command keeps working is not marked. This
 presentation does not resume the run or recover an answer that was never saved.
 
+When a reply fails, the transcript shows a short notice where the reply would
+appear. A notice with an explanation or an available recovery action appears as
+a card. The notice does not show technical diagnostics.
+
 Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.
+Archive waits for the session's remaining work, including the final save. If
+cleanup times out, the session stays unarchived. Try **Archive** again after
+cleanup finishes.
 Before you archive or delete a session with enabled linked automations, the
 confirmation shows their names and any available schedules in read-only cards.
 
@@ -95,6 +102,11 @@ or conversation. Consecutive eligible actions share a factual summary such as
 **Read files, ran commands**. Expand the group to inspect individual inputs,
 outputs, and outcomes. Narration and events with their own placement separate
 activity groups.
+
+Claude CLI activity can appear while a turn is running. If the turn finishes
+silently without delivering a reply, Control UI hides its activity. The saved
+transcript still contains the tool calls and results. Activity for delivered
+replies and errors stays visible.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution
@@ -597,7 +609,12 @@ Unicode names and percent-encoded Markdown link destinations. Explicit Markdown
 file links also support spaces, emoji, and punctuation in filenames; for example,
 `[Read notes](notes/caf%C3%A9%20note.md)` opens the workspace file. Bare CSV
 filenames in authored links, such as `[Read inventory](inventory.csv)`, and code
-spans also open the file preview. Plain-text and inline-code file detection stays
+spans also open the file preview. Local `file:` and `sandbox:/` URLs, such as
+`[Open](file:///Users/me/workspace/hello.html)`, open the file they name; file URLs on
+another host stay plain text. A `file:` or `sandbox:/` link inside a sentence stays a
+link; such links on a line that holds nothing else become attachments. When the attachment policy rejects a linked file's type,
+such as an HTML page the agent wrote in its workspace, the reply keeps the link instead
+of showing a failed attachment. Plain-text and inline-code file detection stays
 conservative to avoid turning prose into links. Unprefixed paths such as
 `src/index.ts` require a recognized file extension, so repository names such as
 `openclaw/openclaw.ai` remain text. For uncommon file extensions, use an explicit
@@ -1088,9 +1105,9 @@ Native Codex Code Mode calls show **run JavaScript** when no purpose is availabl
 
 Filesystem paths and credential-shaped values remain readable in tool activity and conversation text. Logs and diagnostic exports retain secret masking. Compact tool labels shorten macOS, Linux, and Windows home-directory prefixes to `~` while retaining the directory and filename.
 
-Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
+Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one notice in the thread and preserves any partial reply. Identical failures without a user message between them share one notice with a repeat count. A recovery card explains what stopped the reply and shows the actions available for that failure. For example, **Choose another model** opens the picker without resending, and **Try again** continues from the failure rather than replaying the original prompt. If the card offers **Open Models**, it opens Models settings in the app for the affected provider and the chat’s agent. It does not start sign-in or change credentials. If OpenClaw temporarily can’t check your sign-in, wait a moment, then use **Try again**. These failures don’t require signing in again. If the chat’s selected saved login is unavailable, the card explains how to choose another login instead of offering **Try again**. Unrecognized failures show a generic explanation, not raw provider diagnostics. Drafting, using another chat, or receiving background plugin updates leaves the current recovery card alone. If a later background failure takes over recovery, the earlier explanation stays visible without its buttons. Sending in the same chat removes the earlier recovery cards before the Gateway answers, even if the send is rejected. The partial reply stays, and a rejected outgoing message keeps its own **Not sent**, **Retry**, and **Discard** controls. Discarding the rejected message does not bring back the card. With browser storage available, reloading an ordinary chat does not bring it back either. Without browser storage, and in Incognito, dismissal stays in the open pane only. Failures shown only as a text row can stay in the thread.
 
-If the provider gives a future reset time, select **Try at [time]** to retry once. Keep the chat open. The notice shows the time, then counts down in the last minute. **Cancel**, **Stop**, or `/stop` in the pane where you set the retry cancels the wait. Editing the draft, changing models, leaving the chat, disconnecting, or receiving newer input also cancels it. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again**. After that, you can stop the reply from any client with permission to stop the session.
+When scheduled retry is available, the card offers **Try at [time]** instead of **Try again**. Keep the chat open to retry once at that time. If the reset time passes with no retry scheduled, **Try again** becomes available. The card keeps its explanation and shows the time, then counts down in the last minute. **Cancel**, **Stop**, Escape, or `/stop` in the pane where you set the retry cancels the wait. Cancelling the wait or editing the draft restores **Try at [time]** while the chat is still on the limited route and the reset is still in the future. Changing models, leaving the chat, disconnecting, or receiving newer input also cancels the wait. Before the reset, a confirmed switch to an eligible model on another provider replaces **Try at [time]** with **Continue**. A confirmed switch to another eligible provider also offers **Continue** when the original provider did not give a reset time. Switching to another model on the same provider keeps **Try at [time]** available because those models may share the limit. Switching models does not resend anything; select **Continue** to resume the reply. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again** and dismisses the card. After that, you can stop the reply from any client with permission to stop the session.
 
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 
@@ -1200,7 +1217,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   </Accordion>
   <Accordion title="Stop and abort">
     - A signed-in person can stop work they started from another browser or device while they still have permission to control that conversation. Each accepted turn keeps its initiating person, including queued follow-ups. Owning or joining a conversation does not grant Stop over another person's work. Administrator access and existing device-bound, internal-tool, and legacy cancellation rules remain unchanged; work without a retained initiating-person identity uses those existing rules.
-    - Click **Stop**. Runs with an exact local run ID call `chat.abort`; when selected-session state reports active work but the Control UI has no local run ID, it calls `sessions.abort` instead. Participant display updates do not interrupt Stop while the request is being prepared. Stop ends the running turn only: follow-ups the Gateway already holds stay queued and run next, and other sessions keep running.
+    - **Stop** keeps your draft. On Gateways that guarantee queue preservation, it matches `/stop` for authorized sessions: both stop the turn and session sub-agents but keep accepted follow-ups. With a known run ID, **Stop** targets just that run on older Gateways, in child chats, or with Send invitation access. Older Gateways may clear the queue on `/stop` or when **Stop** targets the session because no run ID is known. An advertised queue-preserving session Stop that becomes unavailable is not silently replaced with a narrower request.
     - Stopping a run pauses the messages waiting in the composer queue, so the next one does not start on its own. A **Queue paused** row above the queue offers **Resume**, which sends the paused messages in order, and **Clear**, which removes them. Messages you send after stopping are not paused: they go out as usual, ahead of the paused ones. Retrying, steering, or saving an edit of a paused message sends it. The pause lasts until you resume or clear it or the paused messages are gone; reloading the page or opening the conversation in another tab does not keep it. Follow-ups the Gateway already holds follow its own Stop rules.
     - Exact-run Stop cancels that parent's associated sub-agents and Swarm collectors, including their descendants. Successful cancellation prevents selected queued children from starting while running siblings stop; it leaves unrelated parent turns and session-wide queues alone.
     - If Stop reports incomplete descendant cancellation, inspect the remaining native subagent runs with `/subagents list` and ask the agent to retry their cancellation with `subagents`. Do not treat the parent's stopped state as confirmation that every child stopped or that runtime cleanup was instantaneous. See [Sub-agent stopping](/tools/subagents#stopping) for scope details.
@@ -1210,8 +1227,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Reorder the queue from the handle on the left of a queued message: drag it, or focus it and press the up and down arrow keys. The position is stored with the message, so it survives a reload and decides delivery order, not just what the list looks like. Rows already handed to a run — sending, steering, running a command, awaiting settings, or awaiting acknowledgment — hold their place and split the queue: a message moves only among the rows between two of them, so it can never reach the Gateway ahead of work already handed over.
     - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Saving the edit keeps your place in the conversation. It replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
     - **Settings → Appearance → Chat → Follow-ups while the agent is working** can override that server default for the current browser. The page marks an override explicitly and offers **Reset to server default**. `Steer into the active run` sends follow-ups immediately, while `Queue until the run ends` holds them until the run finishes.
-    - Type `/stop` to cancel a run. Plain text like `stop` or `please stop` is a normal message. Typed `/stop` stops the selected session through `sessions.abort`: it aborts the active run and keeps queued follow-ups, which run next. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
-    - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running. The Control UI uses the broader `sessions.abort` path when it has no local run ID.
+    - Plain text like `stop` or `please stop` is a normal message. While offline, both controls can queue a stop only for a known run, so reconnecting cannot stop a newer turn.
+    - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running.
 
   </Accordion>
   <Accordion title="Abort partial retention">
@@ -1612,16 +1629,20 @@ time in `start`, `t`, or `#t` is preserved; unrelated URL parameters are discard
 The dedicated card recognizes YouTube video URLs independently of
 `gateway.controlUi.allowExternalEmbedUrls`. It does not enable arbitrary nested
 iframes in `show_widget`. With `gateway.controlUi.embedSandbox: "strict"`, the card
-offers the watch link without loading a player. Other chat surfaces should use a
-regular YouTube link; the card is a Control UI feature, separate from native inline
-widgets. [Public conversation links](/web/urls#public-session-transcripts) show the
-video as a plain link without loading the player or thumbnail.
+offers the watch link without loading a player. In the iOS transcript, tapping the
+cover plays the video in the reply only when the Gateway's Control UI bootstrap
+reports `scripts` or `trusted`, checked again before each player starts. Otherwise,
+or when the card is narrower than 200 points, the tap opens YouTube. Without a
+cover, the title links to YouTube. Other chat surfaces should use a regular
+YouTube link. [Public conversation links](/web/urls#public-session-transcripts)
+show the video as a plain link without loading the player or thumbnail.
 
 Thumbnails load from `i.ytimg.com`, which contacts Google before playback. After
 activation, the player loads from `www.youtube-nocookie.com`. Its frame sends only
 the Control UI origin as the referrer, never the chat URL or query string; YouTube
-requires that origin to permit embedded playback. Direct video attachments and
-HTML widget media keep their existing behavior.
+requires that origin to permit embedded playback. The iOS player identifies the
+app by its bundle ID instead; it does not send the Gateway address or credentials.
+Direct video attachments and HTML widget media keep their existing behavior.
 
 ## Session Details
 
@@ -1649,6 +1670,9 @@ When the pane becomes too narrow, automatically opened Details collapses. Select
 **Details** to open it as an overlay on narrower screens. Closing it explicitly
 keeps it closed while that conversation remains open, including through progress
 updates, resizing, and temporarily hiding its pane. Selecting **Details** reopens it.
+Interacting with a tool panel in the same chat pane, including closing its tab,
+leaves Details open. Clicking the conversation or another chat pane still dismisses
+undocked Details.
 
 Details groups the available environment, context, people, pull requests,
 subagents, automations, outputs, and task progress. Expandable sections keep

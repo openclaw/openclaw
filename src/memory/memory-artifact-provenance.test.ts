@@ -96,7 +96,6 @@ test("lists one workspace in order and preserves corruption", async ({ tempRoot 
     await seed(workspaceDir, relativePath);
   }
   await seed(path.join(tempRoot, "other"), "memory/other.md");
-  // Raw fault injection models cold storage, outside the resident owner's lifetime.
   await closeOpenClawStateDatabaseAsync();
   let { db } = openOpenClawStateDatabase();
   const update = (assignment: string, condition = "") =>
@@ -166,7 +165,6 @@ test.for(["agent", "untrusted"] as const)(
 test.for(["write", "rollback", "clear"] as const)(
   "preserves concurrent daily provenance when %s conflicts",
   async (operation, { tempRoot }) => {
-    // Daily records stay sticky; a curated record would follow the file bytes instead.
     const address = { workspaceDir: tempRoot, relativePath: "memory/2026-08-20.md" };
     const firstRollback = expectDefined(await write(address, "", "first", 1), "first rollback");
     beforeNextPersist(async () => {
@@ -192,7 +190,6 @@ test.for(["local", "remote document", "remote memory maintenance"] as const)(
     const remote = storage !== "local";
     const storageDir = remote ? path.join(tempRoot, "remote") : tempRoot;
     await mkdir(path.join(storageDir, "memory"), { recursive: true });
-    // Memory maintenance reads whole files; the capped document bridge refuses large ones.
     const memoryFiles =
       storage === "remote memory maintenance"
         ? createWorkspaceMemoryFileClient({
@@ -229,11 +226,9 @@ test.for(["local", "remote document", "remote memory maintenance"] as const)(
       if (remote) {
         await writeFile(path.join(tempRoot, "MEMORY.md"), "local decoy");
       }
-      // A missing file is unreadable and keeps its record.
       await write(address, "", "tainted", 1, "untrusted");
       await expectOrigin(address, "untrusted", 1);
       await writeFile(path.join(storageDir, "MEMORY.md"), "tainted");
-      // An automatic rewrite carries the class of the bytes the owner reads, not a caller's claim.
       await rewrite({ ...address, contentAfter: "tainted, kept", observedAt: 2 });
       await writeFile(path.join(storageDir, "MEMORY.md"), "tainted, kept");
       await expectOrigin(address, "untrusted", 2);

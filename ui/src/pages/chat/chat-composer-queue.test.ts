@@ -28,7 +28,6 @@ import {
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 
 type QueueProps = Parameters<typeof renderChatQueueSolid>[0];
-const queues = new WeakMap<HTMLElement, (props: QueueProps) => void>();
 const keydown = (key: string, extra: KeyboardEventInit = {}) =>
   new KeyboardEvent("keydown", { key, bubbles: true, ...extra });
 const find = (root: ParentNode | null | undefined, part: string) =>
@@ -69,7 +68,7 @@ describe("chat composer steering queue", () => {
     onTestFinished(() => replaceSlashCommands(originalCommands));
     const source = "  @Alex check $review-pr, not `$review-pr`, $unknown, or @Alex  ";
     const mentions = [{ profileId: "alex", start: 2, end: 7 }];
-    const container = renderQueue({ queue: [waiting("a", 1, { text: source, mentions })] });
+    const { container } = renderQueue({ queue: [waiting("a", 1, { text: source, mentions })] });
     const preview = find(container, "text")!;
     expect(preview.title).toBe(source.trim());
     expect(all(preview, "mention").map((node) => node.textContent)).toEqual(["@Alex"]);
@@ -108,10 +107,10 @@ describe("chat composer steering queue", () => {
         },
       },
     ]);
-    const container = renderQueue({
+    const { container } = renderQueue({
       queue: [],
       displayQueue,
-      queuedEdit: queueEdit({ onEdit: vi.fn() }),
+      queuedEdit: { editingId: null, onEdit: vi.fn(), onCancel: vi.fn() },
     });
     expect(text(container, "mention")).toBe("@Alex");
     expect(text(container, "text")).toBe("Ask @Alex about the plan");
@@ -121,7 +120,7 @@ describe("chat composer steering queue", () => {
   it("keeps held messages inline while failed local commands retain retry and discard", () => {
     const onQueueRetry = vi.fn();
     const onQueueRemove = vi.fn();
-    const container = renderQueue({
+    const { container } = renderQueue({
       queue: [
         waiting("message", 1, { sendState: "held", sendAttempts: 1 }),
         waiting("reset", 2, {
@@ -151,7 +150,7 @@ describe("chat composer steering queue", () => {
 
   it("renders one actionable steer control without a duplicate state badge", () => {
     const onQueueSteer = vi.fn();
-    const container = renderQueue({
+    const { container } = renderQueue({
       canAbort: true,
       queue: [waiting("steer-1", 1, { queueMode: "steer", sendState: "waiting-idle" })],
       onQueueSteer,
@@ -167,7 +166,7 @@ describe("chat composer steering queue", () => {
   });
 
   it("keeps the queue identifier on failed and held rows", () => {
-    const container = renderQueue({
+    const { container } = renderQueue({
       queue: [
         waiting("failed", 1, { queueMode: "steer", sendState: "failed", sendError: "rejected" }),
         waiting("held", 2, { sendState: "held" }),
@@ -216,12 +215,14 @@ describe("chat composer steering queue", () => {
     });
     const props = () => ({
       queue: [],
+      onQueueRemove: vi.fn(),
       canAbort: true,
       connected: true,
       displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling),
       onQueueSteer: host.steerQueuedChatMessage,
     });
-    const container = renderQueue(props());
+    const mounted = renderQueue(props());
+    const { container } = mounted;
     const button = find(container, "steer");
     expect(button, "original queued input offers Steer").not.toBeNull();
     button?.click();
@@ -238,7 +239,7 @@ describe("chat composer steering queue", () => {
       runId: input.runId,
       retryQueued: true,
     });
-    renderQueue(props(), container);
+    mounted.update(props());
     expect(view.queuedInputs).toEqual([refused]);
     expect(text(container, "error")).toContain("Message stays queued.");
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
@@ -249,41 +250,36 @@ describe("chat composer steering queue", () => {
 
 function renderQueue(
   options: Omit<QueueProps, "onQueueRemove"> & Partial<Pick<QueueProps, "onQueueRemove">>,
-  container = document.body.appendChild(document.createElement("div")),
 ) {
-  const props: QueueProps = { onQueueRemove: vi.fn(), ...options };
-  const update = queues.get(container);
-  if (update) {
-    update(props);
-  } else {
-    const view = mountSolid(renderChatQueueSolid, props, container);
-    queues.set(container, (nextProps) => view.update(nextProps));
-    onTestFinished(() => {
-      queues.delete(container);
-      view.dispose();
-    });
-  }
-  return container;
+  return mountSolid(
+    renderChatQueueSolid,
+    { onQueueRemove: vi.fn(), ...options },
+    document.body.appendChild(document.createElement("div")),
+  );
 }
 
-function queueEdit(overrides: Partial<NonNullable<QueueProps["queuedEdit"]>>) {
-  return { editingId: null, onCancel: vi.fn(), ...overrides };
-}
-function editFixture(editingText?: string) {
-  const callbacks = { onEditChange: vi.fn(), onEditSubmit: vi.fn(), onCancel: vi.fn() };
+function editFixture(initialText?: string, initialMentions?: readonly HumanMention[]) {
+  const change = vi.fn();
+  const submit = vi.fn();
+  const cancel = vi.fn();
   const props = {
     queue: [waiting("a", 1)],
-    queuedEdit: queueEdit({ editingId: "a", editingText, ...callbacks }),
+    onQueueRemove: vi.fn(),
+    queuedEdit: {
+      editingId: "a",
+      editingText: initialText,
+      editingMentions: initialMentions,
+      onEditChange: change,
+      onEditSubmit: submit,
+      onCancel: cancel,
+    },
   };
-  const container = renderQueue(props);
-  return {
-    props,
-    container,
-    editor: container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!,
-    change: callbacks.onEditChange,
-    submit: callbacks.onEditSubmit,
-    cancel: callbacks.onCancel,
-  };
+  const mounted = renderQueue(props);
+  const { container } = mounted;
+  const editor = container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+  const publishDraft = (editingText: string, editingMentions?: readonly HumanMention[]) =>
+    mounted.update({ ...props, queuedEdit: { ...props.queuedEdit, editingText, editingMentions } });
+  return { container, editor, publishDraft, change, submit, cancel };
 }
 
 const waiting = (
@@ -298,7 +294,7 @@ const items = (
 
 describe("chat composer queue reordering", () => {
   it("caps long queues and records both scroll boundaries", () => {
-    const container = renderQueue({ queue: items("abcd") });
+    const { container } = renderQueue({ queue: items("abcd") });
     const scroll = find(container, "scroll")!;
     Object.defineProperties(scroll, {
       clientHeight: { configurable: true, value: 149 },
@@ -320,8 +316,7 @@ describe("chat composer queue reordering", () => {
     const cancelFrame = vi.fn();
     vi.stubGlobal("requestAnimationFrame", requestFrame);
     vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-    const container = renderQueue({ queue: items("abcd"), onQueueMove: vi.fn() });
-    // Settle text measurement before observing the drag's animation frames.
+    const { container } = renderQueue({ queue: items("abcd"), onQueueMove: vi.fn() });
     frames.splice(0).forEach((frame) => frame(0));
     requestFrame.mockClear();
     const scroll = find(container, "scroll")!;
@@ -339,40 +334,36 @@ describe("chat composer queue reordering", () => {
     expect(cancelFrame).toHaveBeenCalled();
   });
 
-  it.each([false, true])("ignores non-reorder gestures (editing=%s)", (editing) => {
+  it("ignores Enter on a reorder grip", () => {
     const onQueueMove = vi.fn();
-    const container = renderQueue({
-      queue: items(editing ? "abc" : "ab"),
-      queuedEdit: editing ? queueEdit({ editingId: "b" }) : undefined,
-      onQueueMove,
-    });
-
-    const rows = all(container, "item");
-    const grips = rows.map((row) => find(row, "grip"));
-    if (editing) {
-      expect(grips.map((grip) => grip!.hasAttribute("disabled"))).toEqual([true, true, true]);
-      expect(rows[1]?.classList.contains("chat-queue__item--editing")).toBe(true);
-    }
-
-    const event = keydown(editing ? "ArrowUp" : "Enter", { cancelable: true });
-    grips[editing ? 1 : 0]!.dispatchEvent(event);
-
+    const { container } = renderQueue({ queue: items("ab"), onQueueMove });
+    const event = keydown("Enter", { cancelable: true });
+    find(container, "grip")!.dispatchEvent(event);
     expect(onQueueMove).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
   });
 
   it("renders the inline editor while keeping other rows actionable", () => {
     const onQueueRemove = vi.fn();
-    const container = renderQueue({
+    const onQueueMove = vi.fn();
+    const { container } = renderQueue({
       canAbort: true,
       queue: items("abc", "waiting-idle"),
-      queuedEdit: queueEdit({ editingId: "b", onEdit: vi.fn() }),
+      queuedEdit: { editingId: "b", onEdit: vi.fn(), onCancel: vi.fn() },
       onQueueSteer: vi.fn(),
-      onQueueMove: vi.fn(),
+      onQueueMove,
       onQueueRemove,
     });
 
     const rows = all(container, "item");
+    const grips = rows.map((row) => find(row, "grip")!);
+    expect(grips.map((grip) => grip.hasAttribute("disabled"))).toEqual([true, true, true]);
+    expect(rows[1]?.classList.contains("chat-queue__item--editing")).toBe(true);
+    const event = keydown("ArrowUp", { cancelable: true });
+    grips[1]!.dispatchEvent(event);
+    expect(onQueueMove).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+
     const has = (part: string) => rows.map((row) => find(row, part) !== null);
     expect(has("overflow")).toEqual([true, false, true]);
     expect(has("action")).toEqual([true, false, true]);
@@ -390,7 +381,7 @@ describe("chat composer queue reordering", () => {
 
   it.each([false, true])("routes queue editing on mobile=%s", (mobile) => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(mobile ? "Android" : "Windows");
-    const { props, container, editor, change, submit, cancel } = editFixture("a draft");
+    const { publishDraft, container, editor, change, submit, cancel } = editFixture("a draft");
     expect(editor.value).toBe("a draft");
     editor.dispatchEvent(new FocusEvent("focus"));
     expect(editor.selectionStart).toBe(editor.value.length);
@@ -398,8 +389,6 @@ describe("chat composer queue reordering", () => {
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     expect(change).toHaveBeenCalledWith("updated draft");
     const valueWrites = vi.spyOn(editor, "value", "set");
-    const publishDraft = (editingText: string) =>
-      renderQueue({ ...props, queuedEdit: { ...props.queuedEdit, editingText } }, container);
     publishDraft("updated draft");
     expect(find(container, "edit-input")).toBe(editor);
     expect(valueWrites).not.toHaveBeenCalled();
@@ -444,31 +433,11 @@ describe("chat composer queue reordering", () => {
   });
 
   it("edits and explicitly removes queued recipients without reassigning identical labels", () => {
-    let editingText = "@Alex @Alex";
-    let editingMentions: readonly HumanMention[] = [
+    const { container, editor, change, publishDraft } = editFixture("@Alex @Alex", [
       { profileId: "first-alex", start: 0, end: 5 },
       { profileId: "second-alex", start: 6, end: 11 },
-    ];
-    const container = document.body.appendChild(document.createElement("div"));
-    const draw = () =>
-      renderQueue(
-        {
-          queue: [{ ...waiting("a", 1), text: "@Alex @Alex" }],
-          queuedEdit: queueEdit({
-            editingId: "a",
-            editingText,
-            editingMentions,
-            onEditChange: (draft, mentions) => {
-              editingText = draft;
-              editingMentions = mentions ?? [];
-              draw();
-            },
-          }),
-        },
-        container,
-      );
-    draw();
-    const editor = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    ]);
+    change.mockImplementation(publishDraft);
     editor.setSelectionRange(0, 6);
     editor.dispatchEvent(
       new InputEvent("beforeinput", { bubbles: true, inputType: "deleteContentBackward" }),
@@ -477,16 +446,18 @@ describe("chat composer queue reordering", () => {
     editor.dispatchEvent(
       new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
     );
-    expect(editingMentions).toEqual([{ profileId: "second-alex", start: 0, end: 5 }]);
+    expect(change).toHaveBeenLastCalledWith("@Alex", [
+      { profileId: "second-alex", start: 0, end: 5 },
+    ]);
     expect(container.textContent).not.toContain("Notify or invite:");
     container.querySelector<HTMLButtonElement>('button[aria-label="Remove mention"]')!.click();
-    expect(editingMentions).toEqual([]);
+    expect(change).toHaveBeenLastCalledWith("@Alex", []);
     expect(editor.value).toBe("@Alex");
     expect(container.textContent).not.toContain("Notify or invite:");
   });
 
   it("projects applying settings once and preserves the steer affordance", () => {
-    const container = renderQueue({
+    const { container } = renderQueue({
       canAbort: true,
       queue: [
         waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
@@ -506,7 +477,7 @@ describe("chat composer queue reordering", () => {
 
   it("reports the drop position of the row the message was dropped on", () => {
     const onQueueMove = vi.fn();
-    const container = renderQueue({ queue: items("abc"), onQueueMove });
+    const { container } = renderQueue({ queue: items("abc"), onQueueMove });
     const rows = all(container, "item");
     drag(rows[0]!, "drop", {
       dataTransfer: {
@@ -554,7 +525,8 @@ it("keeps a revoked author’s queued text Not sent with copy and remove, withou
         inputId: id.slice("pending-input:".length),
       }),
   });
-  const container = renderQueue(props());
+  const mounted = renderQueue(props());
+  const { container } = mounted;
   expect(all(container, "item").map((row) => row.getAttribute("data-chat-queue-item"))).toEqual([
     `pending-input:${input.id}`,
   ]);
@@ -570,7 +542,7 @@ it("keeps a revoked author’s queued text Not sent with copy and remove, withou
   remove.click();
   await waitForSolid(() => expect(pending()).toEqual([dismissed]));
   expect(own).toHaveBeenLastCalledWith(expect.objectContaining({ inputIds: [input.id] }));
-  renderQueue(props(), container);
+  mounted.update(props());
   expect(all(container, "item")).toHaveLength(0);
   expect(container.textContent).not.toContain("Keep my accepted input");
 });

@@ -43,8 +43,6 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir);
   let canonical = resolved;
   try {
-    // Provenance follows the physical workspace so symlink or junction aliases
-    // cannot split the writer and reader into different trust records.
     canonical = realpathSync.native(resolved);
   } catch (error) {
     if (!isMissingPathError(error)) {
@@ -55,7 +53,6 @@ function normalizeWorkspaceKey(workspaceDir: string): string {
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-/** Root MEMORY.md/USER.md and personal USER.md: records certify only the bytes they hashed. */
 function isCuratedMemoryArtifactPath(relativePath: string): boolean {
   return (
     ["MEMORY.md", "memory.md", "USER.md"].includes(relativePath) ||
@@ -188,9 +185,6 @@ async function reserveMemoryArtifactWrite(
   let observation = await store.observe(address.storeKey);
   for (;;) {
     previous = normalizeStoredProvenance(observation.value, address);
-    // A stale curated record means an unrecorded writer (Control UI, editor,
-    // sync) replaced the bytes it certified; classify as if no record exists.
-    // Daily files keep the record sticky so flush quarantine survives edits.
     const certified = previous && provenanceForHash(previous, beforeHash);
     const originClass =
       params.originClass === "agent" &&
@@ -268,11 +262,6 @@ function provenanceForHash(
   return toPublicProvenance(stored);
 }
 
-/**
- * Automatic rewrite of a curated file (dreaming promotion, memory forget). The owner reads the
- * current bytes itself, so the new bytes inherit their class: a caller cannot mark untrusted
- * content trusted. Daily files are not recorded; their quarantine stays sticky.
- */
 export async function recordCuratedMemoryArtifactRewrite(params: {
   workspaceDir: string;
   relativePath: string;
@@ -302,7 +291,6 @@ export async function recordCuratedMemoryArtifactRewrite(params: {
 async function readCurrentBytes(workspaceDir: string, relativePath: string): Promise<Uint8Array> {
   const access = getAgentWorkspaceAccess(workspaceDir);
   const filePath = path.join(workspaceDir, relativePath);
-  // Memory maintenance reads curated files whole; the document bridge applies the bootstrap cap.
   const maintenance = access?.memoryFiles?.maintenance;
   if (maintenance) {
     return await maintenance.readFile(filePath);
@@ -316,8 +304,6 @@ async function readCurrentBytes(workspaceDir: string, relativePath: string): Pro
 }
 
 function readPendingHostFileHash(workspaceDir: string, relativePath: string) {
-  // Pending reservations describe the Gateway host publication, not a remote workspace copy.
-  // A missing file has no published bytes; other read failures retain the recorded class.
   return fs
     .readFile(path.join(workspaceDir, relativePath))
     .then(sha256Hex, (error: unknown) => (isMissingPathError(error) ? null : undefined));
@@ -364,7 +350,6 @@ export async function readMemoryArtifactProvenance(params: {
     return undefined;
   }
   if (stored.pendingWrite || isCuratedMemoryArtifactPath(address.relativePath)) {
-    // An unreadable file keeps its recorded class.
     const currentHash =
       params.fileHash ??
       (await (stored.pendingWrite
@@ -382,14 +367,12 @@ export async function listMemoryArtifactProvenance(params: {
   workspaceDir: string;
 }): Promise<Array<{ relativePath: string; provenance: MemoryArtifactProvenance }>> {
   const workspaceKey = sha256Hex(normalizeWorkspaceKey(params.workspaceDir));
-  // The adjacent ASCII separators bound exactly this workspace's key prefix.
   const entries = await openStore().entriesInKeyRange({
     keyStartInclusive: `${workspaceKey}:`,
     keyEndExclusive: `${workspaceKey};`,
     limit: Number.MAX_SAFE_INTEGER,
     order: "asc",
   });
-  // Stable sorting preserves the store's key order when creation times tie.
   const selected = [];
   for (const entry of entries.toSorted((left, right) => left.createdAt - right.createdAt)) {
     const stored = normalizeStoredProvenance(entry.value, {

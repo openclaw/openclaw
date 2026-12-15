@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { resolveStateDir } from "../config/paths.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import type { DatabaseEngineId } from "../infra/database-engine/types.js";
@@ -28,6 +27,7 @@ import {
   runUpdateSqliteMigrationAsync,
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   DAEMON_RUNTIME_PIN_SCHEMA_SQL,
   LAUNCHD_OPERATOR_DISABLE_SCHEMA_SQL,
@@ -48,10 +48,6 @@ const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   schemaDependent: true,
   read: (value) => (value === true ? true : undefined),
 };
-
-export function resolveDaemonRuntimePinStorePath(env: NodeJS.ProcessEnv): string {
-  return path.join(resolveStateDir(env), "control", "services.sqlite");
-}
 
 function openDaemonRuntimePinDatabase(pathname: string, writable: boolean) {
   const directory = path.dirname(pathname);
@@ -150,7 +146,6 @@ export type LaunchAgentOperatorDisableCommand = {
   action: "read" | "record" | "clear";
 };
 
-/** Shares the service store's private open, schema admission and update migration custody. */
 export function applyLaunchAgentOperatorDisable({
   pathname,
   serviceTarget,
@@ -159,7 +154,6 @@ export function applyLaunchAgentOperatorDisable({
   type OperatorDisableDatabase = { launchd_operator_disables: { service_target: string } };
   if (action !== "record") {
     const held = withDaemonServiceStore(pathname, false, (db) => {
-      // Existing v1 stores acquire this table on the first explicit disable.
       if (
         !db
           .prepare(
@@ -204,7 +198,6 @@ export function applyLaunchAgentOperatorDisable({
   return action === "record";
 }
 
-/** Doctor prepares the target before its shared-source transaction and retains the same handle. */
 export async function withPreparedDaemonRuntimePinStore<T>(
   env: NodeJS.ProcessEnv,
   operation: (owner: { database: DatabaseSync; path: string; created: boolean }) => Promise<T>,
@@ -256,7 +249,6 @@ function admitDaemonRuntimePinStore<T>(
   return writable ? runSqliteImmediateTransactionSync(db, () => operation(db)) : operation(db);
 }
 
-/** A different spelling can reuse a completed receipt only for the same existing source. */
 export function daemonRuntimePinMigrationSourcesMatch(recorded: string, current: string): boolean {
   if (recorded === current) {
     return true;
@@ -268,7 +260,6 @@ export function daemonRuntimePinMigrationSourcesMatch(recorded: string, current:
   }
 }
 
-/** The versioned receipt is independent of pin-data admission until a pin is used. */
 export function readDaemonRuntimePinMigrationReceipt(env: NodeJS.ProcessEnv) {
   return withDaemonRuntimePinDatabase(resolveDaemonRuntimePinStorePath(env), false, (db) => {
     try {
@@ -280,7 +271,6 @@ export function readDaemonRuntimePinMigrationReceipt(env: NodeJS.ProcessEnv) {
           .where("version", "=", 1),
       );
     } catch (error) {
-      // A crash before schema creation leaves an empty file; normal migration admits it.
       if (
         error instanceof Error &&
         /no such table: daemon_runtime_pin_migration/u.test(error.message)

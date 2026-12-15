@@ -94,8 +94,6 @@ export function applyResponsesServiceTierPricing(
     serviceTier === "ultrafast" &&
     /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
   ) {
-    // GPT-6.2 launch pricing: 3x through February 28, then 6x March 1 Pacific.
-    // https://developers.openai.com/api/docs/models/gpt-6.2-sol (2026-11-17)
     multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
   }
   if (multiplier === 1) {
@@ -166,7 +164,6 @@ export function applyCommonResponsesParams<TApi extends Api>(
   }
   params.reasoning = { effort: effort as NonNullable<typeof params.reasoning>["effort"] };
   if (effort !== "none" && (options?.reasoningEffort || options?.reasoningSummary !== undefined)) {
-    // Explicit null disables summaries; only an omitted summary defaults to auto.
     params.reasoning.summary =
       options?.reasoningSummary === undefined ? "auto" : options.reasoningSummary;
     params.include = ["reasoning.encrypted_content"];
@@ -322,7 +319,6 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       isRecord(rawError) &&
       rawError.code === "misalignment_policy_violation"
     ) {
-      // The ordinary API has no reviewed-continuation contract. Preserve findings only.
       const review = readOpenAIMisalignmentReview(rawError.misalignment, false);
       appendAssistantMessageDiagnostic(output, {
         type: "provider_refusal",

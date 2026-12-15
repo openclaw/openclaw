@@ -66,7 +66,6 @@ it.each(["config", "session", undefined, "invalid patch"] as const)(
     if (source === "config") {
       expectFailure(error, /Path escapes sandbox root/, configHint);
       expect(hint).toContain("tools.fs.workspaceOnly");
-      // The model sees the rejection, never the way to lift it.
       expect(error).not.toMatchObject({ message: expect.stringContaining("workspaceOnly") });
     } else if (source === "session") {
       expect(hint).toContain("full permission mode");
@@ -86,7 +85,6 @@ it.each(["host path", "bridge", "declared mapping"] as const)(
       bridge.pathMappings = [];
     } else {
       bridge.resolvePath = ({ filePath }) => {
-        // A bridge can use the same wording without the host-owned escape marker.
         if (boundary === "bridge") {
           throw new Error(sandboxEscape);
         }

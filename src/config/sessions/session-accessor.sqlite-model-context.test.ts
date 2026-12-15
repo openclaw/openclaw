@@ -109,7 +109,6 @@ it("retains accepted background artifacts across bounded placement and compactio
         );
       }
       if (round === 0) {
-        // An ordinary append refreshes the warm navigation cache before recovery places the result.
         await manager.appendCustomEntryAsync("recovery-checkpoint", {});
       }
     }
@@ -146,8 +145,6 @@ it("retains accepted background artifacts across bounded placement and compactio
       next,
     ]);
     const tail = { maxBytes: 16384, maxEvents: 2 };
-    // The second model-context read reuses the navigation cache after the source's physical row
-    // left its retained suffix.
     for (const read of [
       () => SessionManager.openBoundedAsync(scope, tail),
       () => SessionManager.openModelContextAsync(scope, { limits: tail }),

@@ -6,11 +6,9 @@ import type { SessionSuggestionsListResult } from "../../../../packages/gateway-
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -66,15 +64,10 @@ function createReconnectRequest(
   return makeRequestMock({
     "chat.startup": startup,
     "agents.list": makeBootRoster(),
-    "chat.metadata": { commands: [] },
-    "models.list": { models: [] },
-    "models.authStatus": { ts: 1, providers: [] },
-    "sessions.branches.list": { branches: [] },
     "sessions.subscribe": { subscribed: true },
     "sessions.list": sessionsResult([], 0),
     "sessions.messages.subscribe": (params: { key: string }) => ({ key: params.key }),
     "question.list": { questions: [] },
-    "sessions.companion.state": { exchanges: [] },
     ...handlers,
   });
 }
@@ -88,15 +81,19 @@ function reconnectPane(
   return { request, client, ...createTestChatPane({ client }) };
 }
 
+function approvalReply(key: string) {
+  return {
+    key,
+    approvalReplay: { sessionKey: key, approvals: [], updatedAtMs: 1, truncated: false },
+  };
+}
+
 function openingPane(approvals = false) {
   let connectSent = createDeferred<boolean>();
   let generation = 0;
   const requested = createDeferred();
   const approvalRequested = createDeferred();
-  const approval = createDeferred<{
-    key: string;
-    approvalReplay: { sessionKey: string; approvals: [] };
-  }>();
+  const approval = createDeferred<ReturnType<typeof approvalReply>>();
   const subscription = createDeferred<{
     key: string;
     initialHistory: { ok: true; payload: ChatHistoryResult };
@@ -105,23 +102,21 @@ function openingPane(approvals = false) {
     messages: [{ role: "assistant", content: [{ type: "text", text: "Pipelined transcript" }] }],
     sessionId: "pipeline-session",
   } satisfies ChatHistoryResult;
-  const request = createReconnectRequest(history, {
+  const requestApproval = vi.fn(() => approval.promise);
+  const fixture = reconnectPane(history, {
     "sessions.messages.subscribe": (params: { includeApprovals?: boolean }) => {
       if (params.includeApprovals) {
         approvalRequested.resolve();
-        return approval.promise;
+        return requestApproval();
       }
       requested.resolve();
       return subscription.promise;
     },
   });
-  const client = createTestGatewayClient(request);
-  Object.defineProperties(client, {
+  Object.defineProperties(fixture.client, {
     connectSent: { configurable: true, get: () => connectSent.promise },
     connectionGeneration: { configurable: true, get: () => generation },
   });
-  const fixture = createTestChatPane({ client });
-  fixture.state.loadAssistantIdentity = vi.fn(async () => undefined);
   fixture.state.chatMessage = "Unsent draft";
   fixture.pane.sessionKey = fixture.state.sessionKey;
   const hello = sessionMutationGatewayHello([
@@ -142,7 +137,7 @@ function openingPane(approvals = false) {
   fixture.pane.applyGatewaySnapshot({ ...connected, phase: "connecting", hello: null });
   return {
     ...fixture,
-    request,
+    requestApproval,
     requested: requested.promise,
     approvalRequested: approvalRequested.promise,
     approval,
@@ -162,10 +157,7 @@ function openingPane(approvals = false) {
 }
 
 function presentationPane() {
-  const fixture = createTestChatPane({
-    client: { request: vi.fn() } as unknown as GatewayBrowserClient,
-    sessions: {} as SessionCapability,
-  });
+  const fixture = createTestChatPane();
   fixture.pane.render = emptyPresentation;
   return fixture;
 }
@@ -352,20 +344,7 @@ describe("chat pane connection lifecycle", () => {
         }),
       );
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);
-      const original = h.request.getMockImplementation()!;
-      h.request.mockImplementation((...args) =>
-        args[0] === "sessions.messages.subscribe"
-          ? Promise.resolve({
-              key: h.state.sessionKey,
-              approvalReplay: {
-                sessionKey: h.state.sessionKey,
-                approvals: [],
-                updatedAtMs: 1,
-                truncated: false,
-              },
-            })
-          : original(...args),
-      );
+      h.requestApproval.mockResolvedValue(approvalReply(h.state.sessionKey));
       const before = requestCalls(h.request, "sessions.messages.subscribe").length;
       if (entry === "foreground") {
         h.pane.presented = false;
@@ -387,24 +366,18 @@ describe("chat pane connection lifecycle", () => {
   );
 
   it("does not reuse a live observer from a retired connection", async () => {
-    let available = true;
+    const subscribe = vi.fn(({ key }: { key: string }) => Promise.resolve({ key }));
     const h = reconnectPane(
       { messages: [], sessionId: "reconnected" },
-      {
-        "sessions.messages.subscribe": (params: { key: string }) => {
-          if (!available) {
-            throw new Error("New connection admission failed");
-          }
-          return { key: params.key };
-        },
-      },
+      { "sessions.messages.subscribe": subscribe },
     );
     await expect(syncSelectedSessionMessageSubscription(h.state)).resolves.toBe(true);
-    available = false;
+    const connected = h.pane.context.gateway.snapshot;
+    subscribe.mockRejectedValue(new Error("New connection admission failed"));
     disconnect(h.pane);
     expect(h.state.chatSessionMessageSubscription).toBeNull();
-    h.pane.applyGatewaySnapshot(h.pane.context.gateway.snapshot);
-    await expect(syncSelectedSessionMessageSubscription(h.state)).resolves.toBe(false);
+    h.pane.applyGatewaySnapshot(connected);
+    await expect(chatHistoryRequests(h.state).subscriptionReady).resolves.toBe(false);
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
@@ -504,7 +477,6 @@ describe("chat pane connection lifecycle", () => {
       expect(h.state.connected).toBe(false);
       expect(h.sessions.captureConnectionScope()).toBeNull();
 
-      // The first challenge advances generation from zero; the same dispatch receipt survives it.
       h.dispatchConnect();
       if (helloFirst) {
         expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(0);
@@ -563,10 +535,7 @@ describe("chat pane connection lifecycle", () => {
       if (approvals) {
         await h.approvalRequested;
         expect(h.state.chatSessionMessageSubscription?.includeApprovals).not.toBe(true);
-        h.approval.resolve({
-          key: h.state.sessionKey,
-          approvalReplay: { sessionKey: h.state.sessionKey, approvals: [] },
-        });
+        h.approval.resolve(approvalReply(h.state.sessionKey));
         await waitForSolid(() =>
           expect(h.state.chatSessionMessageSubscription?.includeApprovals).toBe(true),
         );
@@ -589,7 +558,6 @@ describe("chat pane connection lifecycle", () => {
       if (failure === "authentication failure") {
         h.dispatchConnect();
         await h.requested;
-        // A closed transport rejects pending RPCs before publishing its offline snapshot.
         h.subscription.reject(new Error("Connection rejected during authentication"));
       }
       h.retireConnect();
@@ -661,7 +629,6 @@ describe("chat pane connection lifecycle", () => {
       const artifactReads = requestCalls(nextRequest, "artifacts.list");
       expect(artifactReads).toHaveLength(1);
       expect(artifactReads[0]![1]).not.toHaveProperty("messageRole");
-      // A retired UI cleanup must not release the still-visible Files consumer.
       releaseDetails?.();
       releaseDetails?.();
     }
@@ -669,11 +636,9 @@ describe("chat pane connection lifecycle", () => {
 
   it("adopts a persisted draft when recovery becomes ready without a transcript event", async () => {
     const text = "Saved draft from the previous tab";
-    const request = createReconnectRequest({ messages: [], sessionId: "empty-session" });
-    const client = createTestGatewayClient(request);
+    const { client, pane, state } = reconnectPane({ messages: [], sessionId: "empty-session" });
     let recoveryReady = false;
     Object.defineProperty(client, "recoveryScopeReady", { get: () => recoveryReady });
-    const { pane, state } = createTestChatPane({ client });
     const scope = {
       gatewayOwner: state.settings.gatewayUrl,
       recoveryScope: "test-recovery-scope",
@@ -740,7 +705,6 @@ describe("chat pane connection lifecycle", () => {
       pane.sessionKey = row.key;
       state.sessionsResult = sessions.state.result;
       state.sessionsResultAgentId = "main";
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       pane.connectedClient = null;
       const snapshot = pane.context.gateway.snapshot;
       const presence = ["owner", "alice"].map((id) => ({ ts: 0, user: { id } }));
@@ -793,7 +757,6 @@ describe("chat pane connection lifecycle", () => {
         messages: [canonical],
         sessionId: "pairing-session",
       });
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       const hello = sessionMutationGatewayHello();
       pane.context.gateway.snapshot.selfUser = { id: "fixture-user-before" };
       const connected = {
@@ -913,7 +876,6 @@ describe("chat pane connection lifecycle", () => {
     setConnected(lifecycle, true);
     connectPaneTestView(lifecycle);
     await lifecycle.updateComplete;
-    // A disposed Solid root remounts once while hidden; measure the reveal independently.
     flush();
     const remountedReads = performUpdate.mock.calls.length;
     state.assistantName = "Latest remounted hidden update";
@@ -932,10 +894,8 @@ describe("chat pane connection lifecycle", () => {
   });
 
   it("retires connection-owned work and fully tears down realtime Talk on disconnect", () => {
-    const client = { request: vi.fn() } as unknown as GatewayBrowserClient;
     const retireModelOverride = vi.fn();
     const { pane, state } = createTestChatPane({
-      client,
       sessions: createSessionCapabilityFixture({ retireModelOverride }),
     });
     state.sessionKey = "global";
@@ -995,7 +955,6 @@ describe("chat pane connection lifecycle", () => {
         document.documentElement.setAttribute("data-openclaw-remote-ingress", "true");
       }
       const { request, client, pane, state } = reconnectPane({ messages: [] });
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       const hello = sessionMutationGatewayHello(
         full ? ["operator.admin"] : ["operator.read", "operator.write"],
       );
@@ -1056,7 +1015,6 @@ describe("chat pane connection lifecycle", () => {
         } else {
           stopping = handleAbortChat(state, { preserveDraft: true });
         }
-        // The normal same-client producer publishes current roster defaults after Hello.
         applyChatAgentsList(
           state,
           {
@@ -1104,7 +1062,6 @@ describe("chat pane connection lifecycle", () => {
     const { pane, state, request } = reconnectPane(new Promise<ChatHistoryResult>(() => {}), {
       "chat.abort": { aborted: true },
     });
-    state.loadAssistantIdentity = vi.fn(async () => {});
     const snapshot = pane.context.gateway.snapshot;
     disconnect(pane);
     state.sessionKey = "agent:main";

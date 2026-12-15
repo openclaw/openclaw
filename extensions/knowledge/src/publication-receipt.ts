@@ -3,7 +3,6 @@ import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import { encodeClaimPlan, type Plan, type Prepared } from "./storage-types.js";
 
-/** Describe the accepted operation from the same prepared records written to its journal. */
 export function publicationReceipt(
   requestId: string,
   prepared: Prepared,
@@ -64,13 +63,11 @@ export function publicationReceipt(
   return receipt;
 }
 
-/** Each source keeps its own identity and inherits the group's publication and checkpoint. */
 export function claimReceipt(receipt: Receipt, requestId: string, record: LoadedRecord): Receipt {
   const { id, path, revision, hash } = record;
   return { ...receipt, requestId, id, path, revision, hash };
 }
 
-/** Prepare the single file plan and the ordinary receipts that remain readable after a downgrade. */
 export function claimPublication(
   plan: Plan,
   receipt: Receipt,
@@ -89,8 +86,6 @@ export function claimPublication(
       const i = indices.get(`${plan.scope}/${p}`);
       return i === undefined ? [] : [i];
     });
-    // The manifest and record summary support the released journal and activity readers.
-    // Only the group plan can install claim files.
     const stub = {
       bulk: true,
       scope: plan.scope,

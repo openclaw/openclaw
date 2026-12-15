@@ -1,5 +1,3 @@
-// Edit tool tests cover exact-match diagnostics, post-write recovery, newline
-// preservation, and custom operations.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -175,8 +173,6 @@ describe("edit tool", () => {
   });
 
   it("recovers success after a post-write throw when the edit already applied", async () => {
-    // Some backends throw after flushing content; a readback match is the
-    // contract that lets the tool report success without duplicating edits.
     const filePath = await createTempFile('const value = "foo";\r\n');
     const operations = createEditOperations(async (absolutePath, content) => {
       await fs.writeFile(absolutePath, content, "utf-8");
@@ -369,8 +365,8 @@ describe("edit tool", () => {
     const filePath = await createTempFile("alpha beta gamma\n");
 
     const result = await executeEdit(tool, filePath, [
-      { oldText: "alpha", newText: "alpha" }, // no-op
-      { oldText: "gamma", newText: "GAMMA" }, // real change
+      { oldText: "alpha", newText: "alpha" },
+      { oldText: "gamma", newText: "GAMMA" },
     ]);
 
     const tcText = expectDefined(result.content[0], "result.content[0] test invariant");

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared owner for trusted release child dispatch, approval, and completion.
+
 set -euo pipefail
 
 openclaw_npm_expected_workflow_ref="${GITHUB_REF}"
@@ -11,16 +11,16 @@ if [[ "${RELEASE_TAG:-}" == *-alpha.* || "${RELEASE_NPM_DIST_TAG:-}" == alpha ||
   return 1 2>/dev/null || exit 1
 fi
 
-# Read-only gh calls retry transient API failures; mutations never retry here.
+
 gh_read() {
   local attempt output status stderr_file
   local retryable='HTTP[^0-9]*(5[0-9]{2}|429)|rate limit|timeout|timed out|connection|EOF|TLS'
   if [[ "$1" == --accepted-run ]]; then
-    # GitHub can return 404 just after returning the exact run ID from dispatch.
+
     retryable+='|HTTP[^0-9]*404'
     shift
   fi
-  # Child watchers run concurrently; each read owns its diagnostic file.
+
   stderr_file="$(mktemp "${RUNNER_TEMP:-/tmp}/gh-read-stderr.XXXXXX")" || return 1
   for attempt in 1 2 3 4; do
     if output="$(gh "$@" 2>"$stderr_file")"; then
@@ -88,8 +88,8 @@ resolve_child_workflow_ref() {
   local workflow_full_ref="$1"
 
   if [[ "${workflow_full_ref}" =~ ^refs/tags/(release-publish/[a-f0-9]{12}-[1-9][0-9]*)$ ]]; then
-    # Request validation already proves this is the exact live
-    # lightweight tag; dispatch revalidates it immediately before use.
+
+
     printf '%s\n' "${BASH_REMATCH[1]}"
     return 0
   fi
@@ -137,8 +137,8 @@ cleanup_clawhub_children() {
     [[ -n "$run_id" ]] || continue
     run_json="$(gh_read api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")" || { failed=1; continue; }
     [[ "$(jq -r '.status' <<< "$run_json")" != completed ]] || continue
-    # A cancel request does not end a job waiting on an environment gate
-    # (Plugin ClawHub New's clawhub-plugin-bootstrap); reject it first.
+
+
     reject_pending_deployments "$run_id"
     if ! gh run cancel --repo "$GITHUB_REPOSITORY" "$run_id"; then
       echo "::warning::Could not cancel ClawHub child ${run_id}; inspect https://github.com/${GITHUB_REPOSITORY}/actions/runs/${run_id}." >&2
@@ -193,10 +193,10 @@ sweep_superseded_children() {
   local parent_started_at="" deadline=$((SECONDS + ${RELEASE_CHILD_SWEEP_TIMEOUT_SECONDS:-300}))
   release_active_children=""
   if [[ "$workflow" == plugin-npm-release.yml ]]; then
-    # Plugin npm titles carry no parent tuple. Reclaim them only while no other
-    # core publish parent is live, so a waiting child's owner is necessarily terminal.
-    # The protected workflow names detached ClawHub runs explicitly; they never
-    # own npm children and must not prevent reclamation of an old npm slot.
+
+
+
+
     for run_state in requested action_required waiting pending queued in_progress; do
       runs="$(gh_read run list --repo "$GITHUB_REPOSITORY" --workflow openclaw-release-publish.yml \
         --status "$run_state" --limit 1000 --json databaseId,displayTitle,headBranch)" || return 1
@@ -215,7 +215,7 @@ sweep_superseded_children() {
   for run_state in requested action_required waiting pending queued in_progress; do
     runs="$(gh_read run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
       --status "$run_state" --limit 1000 --json databaseId,displayTitle,headBranch,url,createdAt)" || return 1
-    # A capped inventory cannot prove that a new publisher has a free slot.
+
     [[ "$(jq 'length' <<< "$runs")" -lt 1000 ]] || return 1
     while IFS= read -r run; do
       run_id="$(jq -r '.databaseId' <<< "$run")"
@@ -245,8 +245,8 @@ sweep_superseded_children() {
       release_child_has_no_active_jobs "$run_id" || continue
       if [[ "$workflow" != plugin-npm-release.yml ]]; then
         parent_json="$(gh_read api "repos/${GITHUB_REPOSITORY}/actions/runs/${parent_id}")" || return 1
-        # Correlation is not authority: preserve live or successful parents,
-        # except an earlier attempt of this same parent run.
+
+
         jq -e --arg repo "$GITHUB_REPOSITORY" --arg id "$parent_id" --argjson attempt "$parent_attempt" \
           --arg current "$GITHUB_RUN_ID" --argjson current_attempt "$GITHUB_RUN_ATTEMPT" '
           (.id | tostring) == $id and .repository.full_name == $repo and .head_repository.full_name == $repo and
@@ -258,7 +258,7 @@ sweep_superseded_children() {
       fi
       reject_pending_deployments "$run_id"
       gh run cancel --repo "$GITHUB_REPOSITORY" "$run_id" >&2 || echo "::warning::Child ${run_id} cancellation request failed." >&2
-      # GitHub cancellation is asynchronous; share one budget across all children.
+
       while true; do
         run_json="$(gh_read api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")" || return 1
         [[ "$(jq -r '.status' <<< "$run_json")" != completed ]] || break
@@ -266,8 +266,8 @@ sweep_superseded_children() {
           hint="Superseded ${workflow} child cancellation unconfirmed. $(print_child_cancel_hint "$run_id" 2>&1)"
           echo "::warning::${hint}" >&2
           echo "- ${hint}" >> "$GITHUB_STEP_SUMMARY"
-          # Only core npm has a per-run publish slot and a live-parent check
-          # immediately before publication; the plugin slots remain occupied.
+
+
           if [[ "$workflow" != openclaw-npm-release.yml ]]; then
             echo "Publisher slot for ${workflow} remains occupied; refusing before child dispatch." >&2
             return 1
@@ -295,7 +295,7 @@ require_clawhub_dispatch_available() {
     branch="$(jq -r '.headBranch // ""' <<< "$run")"
     if [[ "$title" != "${workflow} [${RELEASE_TAG:-}] publish parent="* ]] &&
       [[ "$title" == "${workflow} ["*"] publish parent="* || "$title" == "${workflow} ["*"] validation parent="* || "$branch" != "$workflow_ref" || "$workflow" == plugin-clawhub-new.yml ]]; then
-      # Only the normal publisher retains the unidentified same-ref slot guard.
+
       continue
     fi
     echo "ClawHub dispatch blocked by $(jq -r '.status' <<< "$run") run: $(jq -r '.url' <<< "$run")" >&2
@@ -351,7 +351,7 @@ dispatch_workflow_at_ref() {
       '$inputs + {($key): $value}')"
   done
 
-  # Carry the exact reviewed exception through the existing publication dispatch owner.
+
   case "$workflow" in
     openclaw-release-publish.yml|openclaw-npm-release.yml|plugin-npm-release.yml|plugin-clawhub-release.yml|plugin-clawhub-new.yml|plugin-clawhub-recovery.yml)
       if [[ -n "${FAST_TRACK_REQUEST_JSON:-}" ]]; then
@@ -367,16 +367,16 @@ dispatch_workflow_at_ref() {
     --arg ref "$workflow_ref" \
     --argjson inputs "$inputs_json" \
     '{ref: $ref, inputs: $inputs}')"
-  # Ref and asset queries can outlive native qualification. Check the attested
-  # approval's exact native attempt after those reads and immediately before POST.
+
+
   if [[ "$workflow" == "android-release.yml" ]]; then
     node "${BASH_SOURCE[0]%/*}/../android-native-ci.mjs" \
       "${RUNNER_TEMP}/android-release-approval/approval.json" || return 1
   fi
-  # API 2026-03-10 removed return_run_details and always returns the
-  # workflow_run_id, API run_url, and browser html_url in a 200 response.
+
+
   if [[ "$workflow" == plugin-npm-release.yml && "$(jq -r '.prepared_artifact // ""' <<< "$inputs_json")" != "" ]]; then
-    # Reauthenticate Q after all ref/field work, at the existing dispatch owner.
+
     PREPARED_NPM_ARTIFACT="$(jq -r '.prepared_artifact' <<< "$inputs_json")" \
       PREPARED_NPM_FRV_RUN_ID="$(jq -r '.full_release_validation_run_id // ""' <<< "$inputs_json")" \
       PREPARED_NPM_FRV_RUN_ATTEMPT="$(jq -r '.full_release_validation_run_attempt // ""' <<< "$inputs_json")" \
@@ -399,8 +399,8 @@ dispatch_workflow_at_ref() {
     report_child_dispatch_unknown "$workflow" "$workflow_ref" "response has no valid workflow_run_id"
     return 1
   }
-  # Record acceptance before optional metadata or awaited verification can fail.
-  # This observation is not approval authority; SHA verification still gates use.
+
+
   local output_key="" env_key=""
   case "$workflow" in
     openclaw-release-publish.yml) output_key=detached_clawhub_run_id; env_key=RELEASE_DETACHED_CLAWHUB_RUN_ID ;;
@@ -465,8 +465,8 @@ print_pending_deployments() {
   done < <(printf '%s' "${pending_json}" | jq -r '.[] | [.environment.id, .environment.name, .current_user_can_approve] | @tsv')
 }
 
-# Returns 0 after a matching approval, 1 when no gate is ready yet, and 2 for
-# identity or mutation failures that must not be retried as "pending".
+
+
 approve_pending_deployments() {
   local workflow="$1"
   local run_id="$2"
@@ -556,8 +556,8 @@ wait_for_run() {
       break
     fi
     jobs_json="$(gh_read run view --repo "$GITHUB_REPOSITORY" "$run_id" --json jobs --jq '.jobs' || true)"
-    # Job-level continue-on-error preserves the run conclusion, not raw job results.
-    # Only this notification is optional; publication and admission failures still block.
+
+
     failed_json="$(jq -c --arg workflow "$workflow" '
       [.[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped")
         | select(($workflow == "openclaw-npm-release.yml" and
@@ -578,7 +578,7 @@ wait_for_run() {
         echo "${workflow} has ambiguous ${started_job} jobs." >&2
         return 1
       fi
-      # The publisher can advance independently once its job starts.
+
       if jq -e 'length == 1 and (.[0].status == "in_progress" or (.[0].status == "completed" and .[0].conclusion == "success"))' <<< "${started_jobs}" >/dev/null; then
         verify_child_run_sha "$workflow" "$run_id" "$expected_sha" || return 1
         echo "${workflow} ${started_job} started: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
@@ -595,9 +595,9 @@ wait_for_run() {
       fi
       last_state="$state"
     fi
-    # The deployment gate can appear after the run first reports
-    # waiting without changing updatedAt. Retry every poll so that
-    # propagation lag cannot strand an approved release.
+
+
+
     if [[ "${approve_environments}" == "true" ]]; then
       approval_status=0
       approve_pending_deployments "${workflow}" "${run_id}" "${expected_sha}" ||
@@ -683,8 +683,8 @@ guard_existing_public_release() {
     echo "Public release verification does not match release SHA ${TARGET_SHA}." >&2
     return 1
   fi
-  # A partial public release is resumable. The upload owner compares existing
-  # immutable evidence and attaches missing assets after registry verification.
+
+
   echo "- GitHub release: resuming canonical public page; evidence will be verified and completed" >> "$GITHUB_STEP_SUMMARY"
 }
 
@@ -706,10 +706,10 @@ resolve_openclaw_npm_publish_state() {
     return 0
   fi
 
-  # A published core package means a prior publish run already got
-  # that far. Resume is only safe when the registry serves the exact
-  # tarball this tag's preflight built; the same version from any
-  # other artifact is immutable on npm and needs a correction tag.
+
+
+
+
   artifact_name="${PREFLIGHT_ARTIFACT_NAME:-openclaw-npm-preflight-${RELEASE_TAG}}"
   manifest_dir="${RUNNER_TEMP}/openclaw-npm-resume-preflight"
   rm -rf "${manifest_dir}"
@@ -727,8 +727,8 @@ resolve_openclaw_npm_publish_state() {
   fi
   published_tarball_url="$(npm view "openclaw@${release_version}" dist.tarball)"
   published_tarball_path="${manifest_dir}/published.tgz"
-  # Keep registry identity verification bounded if a connected
-  # tarball endpoint stops transferring during a release resume.
+
+
   curl -fsSL \
     --connect-timeout 10 \
     --max-time 120 \
@@ -809,7 +809,7 @@ append_clawhub_dispatch_args() {
   done < <(jq -r --arg target "${target}" '.[$target].inputs | to_entries[] | [.key, .value] | @tsv' "${clawhub_plan_path}")
 }
 
-# Rendering and canonical readback must use the same frozen notice context.
+
 run_github_release_notes() {
   local regular_stable_version="" notice_body_file="" release_json
   local -a render_args=(
@@ -821,11 +821,11 @@ run_github_release_notes() {
   if [[ "${RELEASE_NPM_DIST_TAG:-}" == "extended-stable" ]]; then
     render_args+=(--main-package-version "$(jq -er '.version | strings' "${GITHUB_WORKSPACE}/.release-harness/package.json")")
     if [[ -f "${RUNNER_TEMP}/release-notes.md" ]]; then
-      # Preparation already froze Latest. Reuse it across later workflow steps.
+
       notice_body_file="${RUNNER_TEMP}/release-notes.md"
     elif release_json="$(gh_read release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,body 2>/dev/null)" &&
       [[ "$(printf '%s' "${release_json}" | jq -r .isDraft)" == false ]]; then
-      # A fresh recovery keeps the public notice even after Latest has advanced.
+
       notice_body_file="${RUNNER_TEMP}/existing-public-release-body.md"
       printf '%s' "${release_json}" | jq -er '.body | strings' > "${notice_body_file}" || return 1
       assert_initial_release_body "$(cat "${notice_body_file}")" || return 1
@@ -923,10 +923,10 @@ create_or_update_github_release() {
   if existing_state="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json isDraft,body 2>/dev/null)"; then
     existing_body="$(printf '%s' "${existing_state}" | jq -er '.body | strings')" || return 1
     assert_initial_release_body "${existing_body}" || return 1
-    # A public page only reaches this call after
-    # guard_existing_public_release accepted it as canonical; leave
-    # it untouched so a failed resume cannot strip its verification
-    # proof before the proof append re-runs.
+
+
+
+
     if [[ "$(printf '%s' "${existing_state}" | jq -r '.isDraft')" != "true" ]]; then
       existing_body_file="${RUNNER_TEMP}/existing-public-release-notes.md"
       printf '%s' "$(printf '%s' "${existing_state}" | jq -r '.body')" > "${existing_body_file}"
@@ -937,7 +937,7 @@ create_or_update_github_release() {
       echo "Public release notes are no longer canonical; refusing to overwrite them." >&2
       return 1
     fi
-    # Latest promotion is invalid while this existing release remains a draft.
+
     verify_release_tag_target || return 1
     gh release edit "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" \
       --title "${title}" \
@@ -996,9 +996,9 @@ verify_android_release_asset_contract() {
     echo "Android release APK digest does not match its checksum manifest." >&2
     return 1
   fi
-  # Explicit guard: this function doubles as an `if` predicate, where
-  # bash suppresses errexit, so a failed attestation must not fall
-  # through to the summary echo.
+
+
+
   gh attestation verify "${verify_dir}/OpenClaw-Android.apk" \
     --repo "${GITHUB_REPOSITORY}" \
     --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/android-release.yml" \
@@ -1063,8 +1063,8 @@ NODE
     echo "- Linux: existing same-tag AppImage, Debian package, signed updater manifest, and checksums verified; no build requested." >> "$GITHUB_STEP_SUMMARY"
     return 0
   fi
-  # A successful request hands ownership to the independent Linux builder.
-  # Search every page without API filters, whose results stop at 1,000 runs.
+
+
   for ((request_page=1; ; request_page++)); do
     requests="$(gh_read api "repos/${GITHUB_REPOSITORY}/actions/workflows/linux-app-release-request.yml/runs?per_page=100&page=${request_page}")" || return 1
     existing_request="$(jq -c --arg title "Linux App Release Request [${RELEASE_TAG}] desktop=" '
@@ -1088,8 +1088,8 @@ NODE
   workflow_sha="$(gh_read api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" \
     --jq '.object.sha | select(test("^[a-f0-9]{40}$"))')" || return 1
   verify_release_tag_target || return 1
-  # The request belongs to current main; its existing workflow_run builder
-  # validates the title, exact main SHA, release ancestry, and signing trust.
+
+
   request_run_id="$(dispatch_workflow_at_ref main "$workflow_sha" linux-app-release-request.yml \
     -f tag="$RELEASE_TAG" -f desktop-test-bundles=false)" || return 1
   jq -n --arg tag "$RELEASE_TAG" --arg sourceSha "$TARGET_SHA" --arg requestRunId "$request_run_id" --arg workflowSha "$workflow_sha" \
@@ -1112,8 +1112,8 @@ promote_windows_release_assets() {
     -f tag="${RELEASE_TAG}" \
     -f windows_node_tag="${WINDOWS_NODE_TAG}" \
     -f expected_installer_digests="${WINDOWS_NODE_INSTALLER_DIGESTS}")" || return 1
-  # Native promotion owns its terminal evidence; do not join it back into
-  # the npm/Docker publisher after the GitHub release has been finalized.
+
+
   echo "- Windows Hub: detached; completion and failure evidence at https://github.com/${GITHUB_REPOSITORY}/actions/runs/${windows_node_run_id}" >> "$GITHUB_STEP_SUMMARY"
 }
 
@@ -1121,9 +1121,9 @@ promote_android_release_asset() {
   if ! is_android_release; then
     return 0
   fi
-  # Retry-safe: the asset contract is the done-condition, so a prior
-  # publish run's verified APK promotion is reused instead of
-  # re-running the Android child workflow.
+
+
+
   if verify_android_release_asset_contract >/dev/null 2>&1; then
     android_release_note="- Android APK: previously published assets verified; https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/OpenClaw-Android.apk"
     echo "${android_release_note}" >> "${GITHUB_STEP_SUMMARY}"
@@ -1160,7 +1160,7 @@ upload_dependency_evidence_release_asset() {
 
   if [[ ! -d "${download_dir}/dependency-evidence" ]] &&
     [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
-    # Reauthenticate the exact approved build-only artifact, not just packet presence.
+
     BUILD_ONLY_NPM_DIR="$download_dir" node --input-type=module <<'NODE' || return 1
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -1244,9 +1244,9 @@ attach_or_verify_release_asset() {
 replace_release_asset() {
   local source_path="$1"
   local asset_name="$2"
-  # Postpublish evidence embeds this run's id, so resumable retries
-  # regenerate it; the newest verification replaces the asset while
-  # prior copies persist as workflow artifacts.
+
+
+
   verify_release_tag_target || return 1
   gh release upload "${RELEASE_TAG}" "${source_path}#${asset_name}" \
     --repo "${GITHUB_REPOSITORY}" --clobber
@@ -1405,8 +1405,8 @@ verify_published_release() {
     --evidence-out "${evidence_path}"
     --skip-github-release
   )
-  # Resumed publications retain the original publisher, whose tooling identity
-  # can differ from the current parent and plugin workflows.
+
+
   if [[ -n "${openclaw_npm_run_id// }" ]]; then
     verify_args+=(--openclaw-npm-run "${openclaw_npm_run_id}")
   fi
@@ -1499,8 +1499,8 @@ NODE
       } + ($validation | {conclusion} | with_entries(select(.value != null)))]
     ' \
     "${evidence_path}" > "${evidence_path}.next"
-  # Expose a success receipt only after both verifier and parent binding pass.
-  # The no-clobber link also refuses a stale receipt without deleting history.
+
+
   ln "${evidence_path}.next" "${canonical_evidence_path}"
   record_postpublish_diagnostics binding-success
   echo "postpublish_evidence_ready=true" >> "$GITHUB_OUTPUT"
@@ -1593,8 +1593,8 @@ writeFileSync(proofFile, section);
 NODE
 
   render_github_release_notes "${notes_file}" "${proof_file}" "${metadata_file}"
-  # Re-read immediately before this independent body writer. A docs publication
-  # may have completed since the initial publication/resume guard ran.
+
+
   current_body="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')" || return 1
   assert_initial_release_body "${current_body}" || return 1
   verify_release_tag_target || return 1

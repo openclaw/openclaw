@@ -46,7 +46,6 @@ it("consumes prepared DOM once and can prewarm another visible mount", () => {
   });
   expect(second.container.innerHTML).toBe(view.container.innerHTML);
   expect(parses).toBe(1);
-  // Ordinary remounts keep only HTML; an explicit prewarm rebuilds one fragment.
   expect(prewarmSanitizedMarkdown(source, {})).toBe(false);
   expect(prewarmSanitizedMarkdown(source, {}, "fragment")).toBe(true);
   expect(prewarmSanitizedMarkdown(source, {}, "fragment")).toBe(false);
@@ -314,7 +313,6 @@ it("mounts prepared blocks without per-block templates and registers root and ne
 
   reconciler.updateHtml(content);
 
-  // One private parse serves every opaque block; their insertion needs no template.
   expect(create.mock.calls.filter(([tag]) => tag === "template")).toHaveLength(1);
   expect(register.mock.calls.map(([element]) => element.textContent)).toEqual([
     "Root title",

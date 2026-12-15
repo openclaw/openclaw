@@ -501,7 +501,6 @@ it.each(["committed", "unknown"] as const)(
     expect(await pendingResults(claim)).toMatchObject([
       { claimId: claim.claimId, gatewayInstanceId: placements.workspaceResultInstanceId() },
     ]);
-    // Fixture recovery settles the retained fence; an unknown ACK cannot release it.
     await settleResult(claim);
   },
 );
@@ -736,7 +735,6 @@ it("keeps a later same-byte native claim authoritative when the old release repl
     return receive(slot, reply, owner);
   });
   const releasing = placements.releaseTurn(claim);
-  // Commit receipts and command replies arrive on separate ports.
   const [deliver] = await Promise.all([replyArrived.promise, releaseCommitted.promise]);
   let pendingDelivery: (() => void) | undefined = deliver;
   let next: Awaited<ReturnType<typeof placements.prepareTurnClaimAuthority>> | undefined;

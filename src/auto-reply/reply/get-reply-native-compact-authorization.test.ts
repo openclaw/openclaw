@@ -49,7 +49,6 @@ describe("native command authorization delivery", () => {
       });
       expect(command.isAuthorizedSender).toBe(false);
 
-      // Keep the real router: a canned handler reply would conceal compact's missing refusal.
       const result = await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
         maybeResolveNativeSlashCommandFastReply({
           ctx,

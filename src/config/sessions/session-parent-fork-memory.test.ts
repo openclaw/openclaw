@@ -17,7 +17,6 @@ import {
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 
-// The real adapters must never open native storage or allocate database workers.
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
   DatabaseSync: vi.fn(function () {

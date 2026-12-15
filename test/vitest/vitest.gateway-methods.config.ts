@@ -1,4 +1,3 @@
-// Vitest gateway methods config wires the gateway methods test shard.
 import {
   gatewayMethodsTestInclude,
   gatewayMethodsTestExclude,
@@ -10,7 +9,6 @@ export function createGatewayMethodsVitestConfig(env?: Record<string, string | u
     dir: ".",
     env,
     exclude: gatewayMethodsTestExclude,
-    // Gateway child projects share one include file; preserve this project's ownership.
     intersectIncludeFile: true,
     name: "gateway-methods",
     pool: "forks",

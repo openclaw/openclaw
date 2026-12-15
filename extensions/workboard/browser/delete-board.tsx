@@ -82,10 +82,8 @@ export function deleteWorkboardBoard(
           return;
         }
         const pending = remove();
-        // The host can close the dialog before the admitted write settles.
         void pending.catch(() => undefined);
         void setCompletion(pending);
-        // Clear the previous error before saving holds its own presentation.
         await Promise.resolve();
         if (!closed) {
           await presentSaving(pending).catch(() => undefined);

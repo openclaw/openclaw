@@ -199,7 +199,6 @@ describe("physical session disk usage", () => {
         return worker;
       });
     await withRuntimeWorkerGeneration(async (bind) => {
-      // Only the shared-state helper joins this generation; disk scans keep their own drain.
       bind((url) => (url.href === stateReadUrl.href ? ownedStateReadUrl : url));
       const mutation = withSessionHistoryBudgetSweepsForTest(async () => {
         try {
@@ -400,7 +399,6 @@ describe("physical session disk usage", () => {
         const entered = createDeferredCore();
         const release = createDeferredCore();
         const terminate = retiringWorker.terminate.bind(retiringWorker);
-        // Observe the worker being drained; other pools may retire workers concurrently.
         const retirement = vi
           .spyOn(retiringWorker, "terminate")
           .mockImplementationOnce(async () => {
@@ -457,7 +455,6 @@ describe("physical session disk usage", () => {
         spy.mockRestore();
         const run = this.run.bind(this);
         spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(gateScan);
-        // Hold every scan slot so overload does not depend on worker startup timing.
         return run(async () => {
           await release.promise;
           return input;

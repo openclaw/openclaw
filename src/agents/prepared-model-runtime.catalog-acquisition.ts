@@ -22,7 +22,6 @@ export function coversCatalogAcquisition(
   held: CatalogAcquisitionScope,
   scope: CatalogAcquisitionScope,
 ) {
-  // A warm ordinary acquisition cannot satisfy an explicit refresh or a different replay mode.
   return (
     covers(held.providers, scope.providers) &&
     covers(held.nativeProviders, scope.nativeProviders) &&
@@ -36,7 +35,6 @@ export function pendingNativeRefresh(
   registry: Pick<PluginRegistry, "agentHarnesses"> | undefined,
   normalizeProvider: (provider: string) => string,
 ) {
-  // The admitted acquisition owns its demand even while another native lookup is running.
   return pending?.refresh
     ? pending.nativeProviders?.filter((provider) =>
         registry?.agentHarnesses.some(

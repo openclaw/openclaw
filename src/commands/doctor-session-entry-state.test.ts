@@ -153,17 +153,7 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     activeWriterRunId: "live-writer",
   });
   const nonterminal = seedEntry("nonterminal-unmatched", { ...custody, status: "interrupted" });
-  const notice = {
-    createdAt: 1,
-    context: { channel: "telegram", to: "synthetic-recipient" },
-    intentId: "retained",
-    state: "acknowledged",
-  };
-  const terminal = seedEntry("done-unmatched", {
-    ...custody,
-    status: "done",
-    pendingDeliveryNotice: notice,
-  });
+  const terminal = seedEntry("done-unmatched", { ...custody, status: "done" });
   const matched = seedEntry("matched", {
     mainRestartRecovery: {
       cycleId: "matched-cycle",
@@ -205,7 +195,6 @@ it("backs up and retires terminal unmatched restart custody only in Doctor", asy
     updatedAt: 42,
     delivery: { kind: "none" },
     status: "done",
-    pendingDeliveryNotice: notice,
     activeWriterRunId: "different-writer",
     lifecycleRunId: "different-lifecycle",
   });

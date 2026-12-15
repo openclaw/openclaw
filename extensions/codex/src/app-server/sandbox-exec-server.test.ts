@@ -433,9 +433,7 @@ it.runIf(process.platform !== "win32")(
         if (pid) {
           try {
             process.kill(-pid, "SIGKILL");
-          } catch {
-            // The owner already reaped the process group.
-          }
+          } catch {}
         }
         await releaseCodexSandboxExecServerEnvironment(sandbox);
       }
@@ -452,7 +450,6 @@ it("selects a new environment after its physical client exits", async () => {
   await vi.waitFor(() => expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false));
   const nextClient = createClient();
   const second = await register(sandbox, nextClient);
-  // Codex keeps the selected environment instance while its ID and cwd stay equal.
   expect(second?.environmentId).toMatch(/^openclaw-sandbox-/u);
   expect(second?.environmentId).not.toBe(first?.environmentId);
   const socket = await openSocket(execServerUrlFromClient(nextClient));
@@ -471,7 +468,6 @@ it.runIf(process.platform !== "win32")(
           argv: [
             "/bin/sh",
             "-c",
-            // Prevent implicit shell exec optimization, which otherwise hides the extra process.
             `export BACKEND_EXEC_PID=$$; trap 'printf "BACKEND_EXIT\\n"; exit 99' EXIT; ${command}`,
           ],
           env: { ...env, PATH: process.env.PATH },

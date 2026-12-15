@@ -139,7 +139,6 @@ it.each([
         await expectText(restoredPath(source), raw);
       }
       await expectText(restoredPath(state.statePath("ordinary.txt")), "ordinary");
-      // Ensure parsing uses restored includes, never the originals.
       await fs.rename(
         path.join(path.dirname(state.configPath), "parts"),
         state.path("original-parts"),
@@ -223,7 +222,6 @@ it.each(["missing", "alias", "leaf", "replacement", "unreadable"])(
       }
       await expectRefused(state);
       if (discoveryFailure) {
-        // An unresolved graph may still be exported explicitly as root-only.
         const rootOnly = await backup({ output: state.path("root-only.tar.gz"), onlyConfig: true });
         await verify(rootOnly.archivePath);
       } else if (kind === "leaf") {

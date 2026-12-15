@@ -314,7 +314,6 @@ describe("invocation-owned session mutations", () => {
           false,
         ]);
         expect(respond).toHaveBeenCalledOnce();
-        // A narrow caller never selects a run outside its admitted chat; nothing is stopped.
         expect(respond.mock.calls[0]?.[0]).toBe(true);
         if (!broad) {
           expect([...context.dedupe]).toEqual(before);
@@ -407,7 +406,6 @@ describe("invocation-owned session mutations", () => {
             const runId = `${kind}-${explicit}-${mismatch}`;
             const requestKey = mismatch === "missing-target" ? "agent:main:missing" : key;
             const run = createActiveRun(mismatch === "key" ? "agent:main:other" : requestKey, {
-              // An unbound source cannot publish a native operation with an empty incarnation.
               queued: kind !== "active" || mismatch === "unbound" || mismatch === "missing-target",
               agentId: "main",
               sessionId:
@@ -477,7 +475,6 @@ describe("invocation-owned session mutations", () => {
           owner: { connId: client.connId },
         };
         const first = createActiveRun(key, target);
-        // One controller has one active turn; only queued rows retain a second input.
         const second = kind === "queued" ? createActiveRun(key, target) : undefined;
         let replacement: ReturnType<typeof createActiveRun> | undefined;
         runs.set("first", first);
@@ -487,7 +484,6 @@ describe("invocation-owned session mutations", () => {
         first.input.abortSignal.addEventListener(
           "abort",
           () => {
-            // Reserve successors after Stop captures the original mailbox inputs.
             replacement = createActiveRun(key, target);
             runs.set("second", replacement);
           },

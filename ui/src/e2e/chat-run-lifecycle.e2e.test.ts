@@ -1,4 +1,3 @@
-// Control UI E2E tests cover chat run lifecycle behavior through the Gateway WebSocket.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
@@ -18,13 +17,11 @@ const CHAT_RUN_STATUS_TOAST_DURATION_MS = 5_000;
 const SESSION_EVENT_REFRESH_DEBOUNCE_MS = 5_000;
 const rosterMatch = { includeGlobal: true };
 
-// Browser contexts preserve test isolation; keep one process warm for this file.
 let activePage: Page | undefined;
 
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
 const mainSessionKey = "agent:main:main";
 const draft = "keep this draft";
-const noAbort = { ok: true, aborted: false, runIds: [] };
 const noSessionAbort = { ok: true, abortedRunId: null, status: "no-active-run" };
 function historyMessage(content: string, timestamp = Date.now(), role = "assistant") {
   return { role, content, timestamp };
@@ -55,11 +52,11 @@ async function openAbortable(runId: string) {
   return { page, ...(await openMockAbortableRun(page, suite.server.baseUrl, runId)) };
 }
 type Abortable = Awaited<ReturnType<typeof openAbortable>>;
-async function requestStop({ gateway, stop, sessionKey, runId, composer }: Abortable, after = 0) {
-  await gateway.deferNext("chat.abort");
+async function requestStop({ gateway, stop, sessionKey, composer }: Abortable, after = 0) {
+  await gateway.deferNext("sessions.abort");
   await stop.click();
-  const abort = await gateway.waitForRequest("chat.abort", { after });
-  expect(abort.params).toEqual({ sessionKey, runId, userInitiated: true });
+  const abort = await gateway.waitForRequest("sessions.abort", { after });
+  expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
   await composer.fill(draft);
 }
 async function expectDraft(composer: Locator, stop: Locator, state: "visible" | "detached") {
@@ -282,7 +279,6 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     const composer = page.locator(".agent-chat__input textarea");
     await composer.fill("First attempt");
-    // Freeze wall time without pausing the animation frames that publish sends.
     const firstStartedAt = Date.now();
     await page.clock.setFixedTime(firstStartedAt);
     const messages: Record<string, unknown>[] = [];
@@ -359,14 +355,11 @@ suite.define(() => {
     });
     await page.clock.setFixedTime(firstStartedAt + 994_000);
     const reply = {
-      // Creation precedes the long final request; the saved write marks its completion.
       ...historyMessage("Success after the earlier failure.", firstStartedAt + 983_000),
       ...openAiAuthor,
       __openclaw: { id: "successful-reply", runId, recordTimestampMs: firstStartedAt + 994_000 },
     };
     messages.push(reply);
-    // The same canonical history must survive a full page reload, not just
-    // the live terminal projection or its retained local timestamps.
     const completedSession = {
       key: sessionKey,
       sessionId: `session:${sessionKey}`,
@@ -380,7 +373,6 @@ suite.define(() => {
       runtimeMs: 13_000,
       updatedAt: firstStartedAt + 994_000,
     };
-    // A terminal event also refreshes the roster; every read must retain its timing.
     await gateway.setSessionsListResponse({ sessions: [completedSession] });
     await gateway.setMethodResponse("chat.history", {
       ...prepareChatHistoryFixture(messages),
@@ -592,7 +584,7 @@ suite.define(() => {
     );
     const historyCount = (await gateway.getRequests("chat.history")).length;
     await requestStop(run);
-    await gateway.resolveDeferred("chat.abort", noAbort);
+    await gateway.resolveDeferred("sessions.abort", noSessionAbort);
     await gateway.waitForRequest("chat.history", { after: historyCount });
     await bubbleText(page, "The reply is waiting for cleanup.").waitFor();
     await runningTool.waitFor({ state: "visible" });
@@ -607,10 +599,12 @@ suite.define(() => {
     const { page, gateway, sessionKey, runId, stop, composer } = run;
     const historyCount = (await gateway.getRequests("chat.history")).length;
     await requestStop(run);
-    // Deferred responses do not synthesize chat.abort lifecycle events.
-    await gateway.resolveDeferred("chat.abort", { ok: true, aborted: true, runIds: [runId] });
+    await gateway.resolveDeferred("sessions.abort", {
+      ok: true,
+      status: "aborted",
+      abortedRunId: runId,
+    });
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
-    // An answer retires visual activity, not the accepted abort's run ownership.
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
@@ -650,7 +644,7 @@ suite.define(() => {
     const historyCount = (await gateway.getRequests("chat.history")).length;
     await gateway.deferNext("chat.history");
     await requestStop(run);
-    await gateway.resolveDeferred("chat.abort", noAbort);
+    await gateway.resolveDeferred("sessions.abort", noSessionAbort);
     await gateway.waitForRequest("chat.history", { after: historyCount });
     await gateway.rejectDeferred("chat.history", {
       code: "UNAVAILABLE",
@@ -670,9 +664,9 @@ suite.define(() => {
       completedHistory(sessionKey, runId, "The reply recovered after retry."),
     );
     const retryHistoryCount = (await gateway.getRequests("chat.history")).length;
-    const abortCount = (await gateway.getRequests("chat.abort")).length;
+    const abortCount = (await gateway.getRequests("sessions.abort")).length;
     await requestStop(run, abortCount);
-    await gateway.resolveDeferred("chat.abort", noAbort);
+    await gateway.resolveDeferred("sessions.abort", noSessionAbort);
     await gateway.waitForRequest("chat.history", { after: retryHistoryCount });
     await bubbleText(page, "The reply recovered after retry.").waitFor();
     await error.waitFor({ state: "detached" });
@@ -719,8 +713,6 @@ suite.define(() => {
     const abort = await gateway.waitForRequest("sessions.abort");
     expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
     expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-    // Post-Stop reads begin when the Gateway answers Stop. Publishing them earlier
-    // lets a still-pending startup read settle the run before Stop is clicked.
     await gateway.setMethodResponse("chat.history", {
       messages: [{ role: "assistant", content: "Cached activity has finished." }],
       sessionId: `session:${sessionKey}`,
@@ -730,7 +722,6 @@ suite.define(() => {
     await composer.fill("keep this draft");
     await gateway.resolveDeferred("sessions.abort", noSessionAbort);
     await gateway.waitForRequest("chat.history", { after: historyCount });
-    // A newer sidebar read may publish while Stop's history is still pending.
     await evaluateControlUiContext(page, async (application) => {
       await application.sessions.refreshList({ force: true });
     });
@@ -770,7 +761,6 @@ suite.define(() => {
     await writeFile(join(suite.artifactDir, "compaction-savings.png"), frame.png);
     console.log("COMPACTION_SAVINGS_PROOF", suite.artifactDir);
     await page.locator(".agent-chat__input textarea").fill("keep working");
-    // Fix wall time without freezing the mock ACK and rendering timers.
     const startedAt = Date.now();
     await page.clock.setFixedTime(startedAt);
     await sendButton(page).click();
@@ -800,7 +790,6 @@ suite.define(() => {
       if (terminalState === "error") {
         const readMatch = { key: "agent:main:main", unread: false };
         const readsBeforeError = (await gateway.getRequests("sessions.patch", readMatch)).length;
-        // Inspect the terminal result before the visible pane acknowledges it as read.
         await gateway.deferNext("sessions.patch", readMatch);
         await gateway.emitGatewayEvent("chat", {
           runId,
@@ -814,7 +803,6 @@ suite.define(() => {
             match: readMatch,
           });
           await page.getByRole("alert").filter({ hasText: diagnostic }).waitFor();
-          // Home stays a navigation button; the shared row owns terminal attention.
           await expect
             .poll(() =>
               evaluateControlUiContext(page, (application) => {
@@ -874,8 +862,6 @@ suite.define(() => {
       expect(await stopButton(page).count()).toBe(0);
       expect(await mainSessionRunIndicator.count()).toBe(0);
 
-      // Event timestamps must follow the page's virtual clock so freshness checks
-      // see the same elapsed suppression window that the UI just observed.
       const otherSessionUpdatedAt = await page.evaluate(() => Date.now());
       const emitOther = await deferRosterEvent(page, gateway);
       await emitOther({
@@ -888,8 +874,6 @@ suite.define(() => {
       await expectIdle(page);
       await gateway.resolveDeferred("sessions.list");
 
-      // Re-publish after the former 10-second suppression window. The completed
-      // run identity stays terminal until the Gateway publishes different state.
       await page.clock.fastForward(CHAT_RUN_STATUS_TOAST_DURATION_MS + 250);
       const lateStaleUpdatedAt = await page.evaluate(() => Date.now());
       const emitLateStale = await deferRosterEvent(page, gateway);

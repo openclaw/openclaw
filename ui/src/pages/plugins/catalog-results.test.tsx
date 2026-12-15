@@ -155,7 +155,6 @@ describe("renderPluginCatalogResults", () => {
     signIn()!.click();
     expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
 
-    // Operators who cannot sign in, and disabled or failing plugins, keep the plain status.
     update(container, { ...props, onSignIn: undefined });
     await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
     expect(signIn()).toBeNull();
@@ -511,7 +510,6 @@ describe("renderPluginCatalogResults", () => {
       container.querySelectorAll<SVGElement>(".plugin-catalog-chip svg"),
     ).slice(3);
     expect(shapes(icons.slice(0, -1))).toEqual(shapes(expected.container.querySelectorAll("svg")));
-    // Entertainment keeps the popcorn artwork rather than the plugin-supplied box.
     expect(icons.at(-1)?.querySelector('path[d="M10 22 9 8"]')).toBeTruthy();
   });
 

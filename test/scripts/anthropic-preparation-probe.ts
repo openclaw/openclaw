@@ -23,7 +23,6 @@ assert.ok(
   JSON.stringify({ plugins: registry.plugins, diagnostics: registry.diagnostics }),
 );
 const loader = getPluginModuleLoaderStats();
-// The loader deliberately selects Jiti on Bun and native require on Node.
 const isBun = Boolean(process.versions.bun);
 assert.deepEqual(
   {

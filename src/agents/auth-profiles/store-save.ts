@@ -61,8 +61,6 @@ export function buildLocalAuthProfileStoreForSave(params: {
     Object.entries(localStore.profiles).filter(([profileId, credential]) => {
       const inherited = params.getScopedSharedAuthStore()?.profiles[profileId];
       if (inherited && !params.persistedStores.localStore?.profiles[profileId]) {
-        // Runtime state updates must not turn read-through credentials into local copies.
-        // Compare persisted shapes so a materialized SecretRef stays inherited too.
         const secrets = buildPersistedAuthProfileSecretsStore({
           version: AUTH_STORE_VERSION,
           profiles: { [profileId]: credential },
@@ -90,8 +88,6 @@ export function buildLocalAuthProfileStoreForSave(params: {
         params.store.runtimeExternalProfileIds?.includes(profileId) &&
         !params.persistedStores.localStore?.profiles[profileId]
       ) {
-        // Runtime external profiles are normally overlays. Persist only when they
-        // have explicit local state or differ from the runtime snapshot.
         const runtimeCredential = (
           params.runtimeStore ??
           getRuntimeAuthProfileStoreSnapshotAtDatabasePath(params.owner.databasePath)

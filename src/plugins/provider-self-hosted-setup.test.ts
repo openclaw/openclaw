@@ -27,14 +27,12 @@ vi.mock("../logging/subsystem.js", () => ({
 
 beforeEach(() => vi.clearAllMocks());
 
-// Mirrors SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES in the source under test. Kept in
-// sync deliberately so the regression asserts the body is capped, not drained.
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 
 function createUnboundedJsonStream() {
   const state = { cancelCount: 0, bytesPulled: 0 };
-  const chunk = new Uint8Array(CHUNK_BYTES).fill(0x20); // ASCII spaces: valid stream, never closes
+  const chunk = new Uint8Array(CHUNK_BYTES).fill(0x20);
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
       state.bytesPulled += chunk.byteLength;
@@ -306,7 +304,6 @@ describe("discoverOpenAICompatibleLocalModels", () => {
         contextTokens: 65_536,
         maxTokens: 32_768,
       }),
-      // The 32K served window keeps half for the prompt.
       expectedModel("qwen/router-b", {
         contextWindow: 131_072,
         contextTokens: 32_768,
@@ -352,7 +349,6 @@ describe("discoverOpenAICompatibleLocalModels", () => {
         endpoint === "props" ? "llama.cpp" : "vLLM",
         endpoint === "props" ? llamaUrl : vllmUrl,
       );
-      // A model overflow rejects discovery; a props overflow preserves the catalog.
       expect(models).toEqual(
         endpoint === "props" ? [expectedModel("qwen3.6-mxfp4-moe", { maxTokens: 32_768 })] : [],
       );

@@ -37,7 +37,6 @@ export async function buildCommandsListResult(params: {
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
-  /** Admitted project root and its file host, selected before session creation. */
   projectSkillRoot?: ExecutionSkillWorkspace;
   provider?: string;
   scope?: "native" | "text" | "both";
@@ -111,7 +110,6 @@ export async function buildCommandsListResult(params: {
       ...(nativeName ? { nativeName: truncateUtf16Safe(nativeName, COMMAND_NAME_MAX_LENGTH) } : {}),
       ...(textAliases ? { textAliases } : {}),
       description: truncateUtf16Safe(cmd.description ?? "", COMMAND_DESCRIPTION_MAX_LENGTH),
-      // The v2026.8.1 SDK category remains accepted, but clients use the current Tools group.
       ...(cmd.category ? { category: cmd.category === "docks" ? "tools" : cmd.category } : {}),
       source: skill ? "skill" : "native",
       scope: cmd.scope,

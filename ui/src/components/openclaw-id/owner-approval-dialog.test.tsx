@@ -9,7 +9,6 @@ import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showOwnerApprovalDialog } from "./owner-approval-dialog.tsx";
 import { showOwnerDevicesDialog } from "./owner-devices-dialog.tsx";
 
-// Dialogs open only while the enabled feature's lifetime runs.
 let endFeature = () => {};
 beforeEach(() => {
   endFeature = startOpenClawIdFeatureLifetime();

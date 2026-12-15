@@ -59,12 +59,10 @@ it.each([false, true, null])(
     await tick(300_750);
     expect(kill).not.toHaveBeenCalled();
     if (inspecting === false) {
-      // A suspended observer cannot diagnose a main-thread wedge on laptop wake.
       vi.setSystemTime(Date.now() + 600_000);
       await tick(Date.now() + 250);
       expect(kill).not.toHaveBeenCalled();
     }
-    // A completed turn resets the deadline; separate short stalls never accumulate.
     const resumedAt = Date.now();
     observer.heartbeat[0] = BigInt(resumedAt);
     await tick(resumedAt + 299_750);

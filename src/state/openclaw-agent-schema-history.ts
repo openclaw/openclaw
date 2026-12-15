@@ -38,7 +38,10 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
-import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
+import {
+  withLegacyAgentStorageSchema,
+  withoutAgentOptionalReferencesIndex,
+} from "./openclaw-agent-storage-schema.js";
 import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentToolUsage,
@@ -50,7 +53,6 @@ import {
   AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 
-// Schema 21–24 kept every raw writer observable through this required trigger group.
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
 CREATE TRIGGER IF NOT EXISTS session_nodes_entry_valid_after_insert
 AFTER INSERT ON session_nodes
@@ -181,7 +183,6 @@ BEGIN
 END;
 `;
 
-/** Historical preflight compares the trigger contract those releases actually wrote. */
 function withLegacyCanonicalSessionValidationTriggers(schema: string): string {
   return schema
     .replace(
@@ -202,7 +203,6 @@ export const LEGACY_CANONICAL_VALIDATION_TRIGGER_NAMES = Object.freeze(
   ].map((match) => match[1]!),
 );
 
-/** The schema owner installs the pending queue before seeding imported keys. */
 export function canonicalSessionValidationSchemaSql(schema = OPENCLAW_AGENT_SCHEMA_SQL): string {
   return extractSqliteTableSchema(schema, "session_canonical_validation_pending", {
     endMarker: "CREATE TABLE IF NOT EXISTS conversations (",
@@ -210,7 +210,6 @@ export function canonicalSessionValidationSchemaSql(schema = OPENCLAW_AGENT_SCHE
   });
 }
 
-/** Historical migration preflights cannot require the schema-21 validation projection. */
 function withoutCanonicalSessionValidationSchema(schema: string): string {
   if (!schema.includes("CREATE TABLE IF NOT EXISTS session_canonical_validation_pending (")) {
     return schema;
@@ -218,7 +217,6 @@ function withoutCanonicalSessionValidationSchema(schema: string): string {
   return schema.replace(canonicalSessionValidationSchemaSql(schema), "");
 }
 
-/** Derived fields introduced together by agent schema 26. JSON remains canonical. */
 export const AGENT_JSON_PREDICATE_COLUMNS = {
   session_nodes: ["session_started_at", "has_optional_references"],
   transcript_events: [
@@ -246,7 +244,6 @@ export const AGENT_JSON_PREDICATE_COLUMN_DECLARATIONS = {
   navigation_valid: "INTEGER NOT NULL DEFAULT 1",
 };
 
-/** Historical admission compares the schema before predicate columns existed. */
 function withoutAgentJsonPredicateColumns(schema: string): string {
   let historicalSchema = schema;
   for (const [column, declaration] of Object.entries(AGENT_JSON_PREDICATE_COLUMN_DECLARATIONS)) {
@@ -279,7 +276,6 @@ export function sessionParticipantsSchemaSql(): string {
   });
 }
 
-/** Historical structural/media validation must not require a future identity key. */
 function withLegacySessionParticipantsSchema(sql: string): string {
   return withoutCanonicalSessionValidationSchema(sql).replace(
     sessionParticipantsSchemaSql().trim(),
@@ -301,7 +297,6 @@ CREATE TABLE state_leases (
 ) STRICT;
 `;
 
-/** Historical admission and migration witnesses retain the pre-sequence contract. */
 export function withoutOutboxEnqueueSequence(schema: string): string {
   return schema.replace(
     "  enqueue_sequence INTEGER PRIMARY KEY,\n  advancement_key TEXT NOT NULL UNIQUE,",
@@ -315,7 +310,6 @@ const LEGACY_PARENT_INDEX = `CREATE INDEX IF NOT EXISTS idx_agent_transcript_eve
 
 `;
 
-/** Historical admission must compare the indexes installed by that release. */
 function withLegacyAgentWriteLayout(schema: string): string {
   return schema
     .replace(
@@ -332,7 +326,9 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = OPENCLAW_AGENT_SCHEMA_SQL.replace(
+export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX =
+  withoutAgentOptionalReferencesIndex(OPENCLAW_AGENT_SCHEMA_SQL);
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
   ",\n  archive_undo_marker TEXT\n",
   "\n",
 );
@@ -352,14 +348,12 @@ const AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS = withoutAgentCreationOperations(
   AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS,
 );
 
-// Same-version schema-39 additions must not rewrite earlier admission contracts.
 const AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES =
   AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS.replace(
     /\nCREATE INDEX IF NOT EXISTS idx_agent_(?:session_input_completions_session_key|conversation_deliveries_source_session)\b[^;]*;\n/gu,
     "",
   );
 
-/** Compare historical migration targets against only the representation they support. */
 export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
   const schemaSql =
     targetVersion < 39
@@ -376,7 +370,9 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
                 ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
                 : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
                   ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
-                  : OPENCLAW_AGENT_SCHEMA_SQL;
+                  : targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+                    ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
+                    : OPENCLAW_AGENT_SCHEMA_SQL;
   const navigationSchemaSql =
     targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
       ? withoutAgentColdNavigation(schemaSql)

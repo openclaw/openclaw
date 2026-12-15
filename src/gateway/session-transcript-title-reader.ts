@@ -19,7 +19,6 @@ const EMPTY_SESSION_TITLE_FIELDS: SessionTitleFields = {
   lastMessagePreview: null,
 };
 
-/** Read normalized task text through the existing bounded history owner. Command metadata is attempt-local. */
 export async function readSessionTitleFieldsFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
   opts?: { includeInterSession?: boolean; skillCommands?: SkillCommandSpec[] },

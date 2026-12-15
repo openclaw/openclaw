@@ -25,7 +25,6 @@ export type ScratchTreeResult = {
 export const SCRATCH_MAX_ENTRIES = 2_000_000;
 export const SCRATCH_DELETE_BATCH_SIZE = 128;
 
-/** Recursive filesystem work stays in the filesystem isolate; admission stays with its caller. */
 export async function walkScratchTree(
   command: ScratchTreeRequest,
   assertCurrent: () => void,
@@ -77,7 +76,6 @@ export async function walkScratchTree(
           symlinks: "reject",
         })) {
           const childNewest = await walk(path.join(relativePath, child.name), child, depth + 1);
-          // Refreshing a shared Git object is not activity in every linked checkout.
           newest = Math.max(
             newest,
             objectDirectory && child.isFile && child.nlink > 1 ? stat.mtimeMs : childNewest,

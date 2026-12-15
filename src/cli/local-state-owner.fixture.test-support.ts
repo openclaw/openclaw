@@ -18,7 +18,6 @@ const ownerTransport = vi.hoisted(() => ({
   current: true,
 }));
 const initialTransport = { ...ownerTransport };
-// Model the separate CLI's lack of hosted custody while retaining the real physical owner and writer guards.
 vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/gateway-state-owner.js")>();
   return {

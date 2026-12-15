@@ -1,10 +1,3 @@
-// Feishu delivery trace goldens: replayable wire-level lifecycle recordings.
-//
-// IN events are fed straight into the reply-dispatcher plan (dispatcher,
-// delivery, and replyOptions callbacks); OUT
-// events are recorded at the mocked Lark SDK client and the mocked CardKit
-// HTTP fetch, so streaming-card entity calls are captured at the wire seam.
-// Refresh goldens with OPENCLAW_TRACE_UPDATE=1 (see delivery-trace harness docs).
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   deliveryTraceScenarios,
@@ -84,10 +77,6 @@ vi.mock("./client.js", async (importOriginal) => {
   };
 });
 
-// Module-scoped runtime stub (not the shared global runtime slot) so
-// isolate=false workers never leak this stub into other feishu test files.
-// channel.text uses the real chunking/table helpers because overflow
-// pagination behavior is part of the recorded lifecycle.
 vi.mock("./runtime.js", async () => {
   const replyChunking = await import("openclaw/plugin-sdk/reply-chunking");
   const textChunking = await import("openclaw/plugin-sdk/text-chunking");
@@ -119,8 +108,6 @@ vi.mock("./runtime.js", async () => {
   };
 });
 
-// Keep the real streaming-card behavior (throttle, CardKit sequences, close
-// settings) and inject only a hermetic recording fetch for its HTTP calls.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
@@ -143,8 +130,6 @@ let feishuPlugin: typeof import("./channel.js").feishuPlugin;
 let streamingStartBackoffUntilByAccount: StreamingStartBackoffMap;
 
 beforeAll(async () => {
-  // Collection can share a worker with suites that mock the same Feishu modules.
-  // Reload only after this file's hoisted mocks are registered.
   vi.resetModules();
   ({ createFeishuReplyDispatcher } = await import("./reply-dispatcher.js"));
   ({ feishuOutbound } = await import("./outbound.js"));
@@ -300,15 +285,10 @@ function createRecordingCardKitFetch(): typeof fetch {
         traceState.cardContents.set(cardId, content);
       };
       if (wirePath === "/auth/v3/tenant_access_token/internal") {
-        // Recorded without the request body: credentials and token values never
-        // belong in committed goldens, and the run-scoped app id must not leak
-        // into byte-stable fixtures.
         record(undefined, { code: 0 });
         return jsonResponse({
           code: 0,
           msg: "ok",
-          // Short dummy value: autoreview's secret scanner rejects longer
-          // token-keyed strings even in fixtures.
           tenant_access_token: "tat-dummy",
           expire: 7200,
         });
@@ -366,13 +346,9 @@ function makeTraceAccount(scenario: DeliveryTraceScenarioName): ResolvedFeishuAc
     accountId: "main",
     enabled: true,
     configured: true,
-    // Run-unique app id busts the module-level CardKit token cache so every
-    // scenario (and any same-worker re-run) records exactly one token fetch.
     appId: `app-${scenario}-${traceState.setupCount}`,
     appSecret: "test-secret",
     domain: "feishu",
-    // Nested streaming.mode "partial" matches the retired `streaming: true`
-    // boolean, so the recorded wire goldens stay byte-identical.
     config: FeishuConfigSchema.parse({ renderMode: "auto", streaming: { mode: "partial" } }),
   };
 }
@@ -422,8 +398,6 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
         await options.onReplyStart?.();
         break;
       case "partial":
-        // Shared traces express block-local partials. The channel callback receives
-        // cumulative text until onAssistantMessageStart opens a new logical scope.
         created.replyOptions.onPartialReply?.({ text: `${completedText}${step.text}` });
         break;
       case "block-final":
@@ -451,7 +425,6 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
         );
         break;
       case "cancel":
-        // An aborted run stops emitting payloads; closeout happens on idle.
         break;
       case "idle":
         await options.onIdle?.();
@@ -657,7 +630,6 @@ describe("feishu delivery trace goldens", () => {
               created.replyOptions.onPartialReply?.({ text: "Found the answer." });
             }
             if (silentContinuation) {
-              // A NO_REPLY continuation starts a message but emits no visible partial.
               created.replyOptions.onAssistantMessageStart?.(3);
             }
             await created.delivery.deliver(

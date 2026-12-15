@@ -1,17 +1,3 @@
-/**
- * Stopped-stream reconciliation owner benchmark with a real local Docker engine.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-stopped-stream-measure.ts
- *   --output .local/buf595-owner-base --iterations 200 --revision <base-sha>
- * Omit --revision for the working-tree quiescence owner. Run fresh AB/BA processes.
- * --instrument allocation samples main-thread allocations separately from timing.
- * A real parent mounts the synthetic directory. A real child is created and then
- * removed by stopDockerPersistentExec, whose extinction proof binds the fixture's
- * stopped receipt. Registry/persistence are explicit in-memory boundary fixtures;
- * no Gateway or durable state/lease is measured. Container CLI calls, parent pause
- * and resume, daemon checks and missing-child inspection use the real engine.
- * Report owner CPU/allocation and engine calls per operation separately from the
- * real-Gateway convoy harness. This is not proof of production call frequency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -143,7 +129,6 @@ registerHooks({
     if (relative === ownerFile) {
       code = ownerSource;
     }
-    // These are the declared owner boundary fixtures, not production registry receipts.
     if (relative === "src/agents/sandbox/registry.ts") {
       code = `
     export const readRegistry = globalThis.__buf595Stopped.read;
@@ -159,7 +144,6 @@ registerHooks({
     if (relative === "src/agents/sandbox/browser-bridges.ts") {
       code = "export const BROWSER_BRIDGES = new Map();";
     }
-    // Preserve real engine operations while avoiding unrelated provisioning imports.
     if (relative === "src/agents/sandbox/docker.ts") {
       code = `
     export { DOCKER_SANDBOX_ENGINE, execContainer } from './container-engine.js';

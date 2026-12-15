@@ -51,7 +51,6 @@ it.each(["replacement", "metadata"] as const)(
                 unresolvedPluginIds: [],
               },
               assertCurrent() {
-                // Publication changes after the first record binds, before the next starts.
                 if (!changed && selected.setupModules.size === 1) {
                   changed = true;
                   if (mode === "replacement") {

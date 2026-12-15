@@ -1,4 +1,3 @@
-// Compare already-built production UIs; all Gateway data and media are synthetic.
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -207,7 +206,6 @@ try {
   }
   for (const profile of profiles) {
     for (let pair = 0; pair < pairs; pair++) {
-      // Alternate AB/BA order to avoid consistently charging warming/drift to one side.
       for (const variant of pair % 2 ? [...servers.keys()].toReversed() : servers.keys()) {
         const slot = servers[variant]!;
         const prefix = `${profile}-${pair + 1}-${variant}`;
@@ -328,7 +326,6 @@ try {
               },
             ],
           }));
-          // Let the mock's transcript owner serve this benchmark's media messages.
           const methodResponses = { ...fixture.scenario.methodResponses };
           delete methodResponses["chat.startup"];
           delete methodResponses["chat.history"];
@@ -367,7 +364,6 @@ try {
                   ? photograph
                   : icon;
             if (profile === "remote") {
-              // Only real HTTP requests share this 10 Mbps budget after one RTT.
               mediaTransferAt =
                 Math.max(Date.now() + 100, mediaTransferAt) + Buffer.byteLength(body) / 1250;
               await new Promise((resolve) => {
@@ -388,7 +384,6 @@ try {
             };
           });
           await installMockGateway(page, scenario);
-          // The server owns bootstrap and media; interception would disable HTTP cache.
           await page.unrouteAll();
           await cdp?.send("Performance.enable", { timeDomain: "threadTicks" });
           await page.goto(
@@ -400,7 +395,6 @@ try {
           await page.locator("[data-online-user-id]").first().waitFor();
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           await frames(page);
-          // CLS excludes shifts within 500 ms of input; finish the roster click's window.
           await page.waitForTimeout(550);
           if (pair === 0) {
             await page.screenshot({ path: path.join(artifactDir, `${prefix}-pending.png`) });
@@ -431,13 +425,11 @@ try {
             const deadline = Date.now() + 30_000;
             let settledFrames = 0;
             while (settledFrames < 2) {
-              // Allow intersection admission and fetch-to-img handoff before testing quiescence.
               await frames(page);
               const loading =
                 pendingMedia.size > 0 ||
                 (await page.evaluate(() =>
                   [...document.images].some((image) => {
-                    // Unadmitted off-screen placeholders have neither src nor loading state.
                     if (
                       image.dataset.linkFaviconState !== "loading" &&
                       (!image.src || image.complete)
@@ -524,7 +516,6 @@ try {
           }
           const beforeScroll = await metrics(cdp);
           const scrollStarted = performance.now();
-          // Descend through the transcript, then remount the starting images.
           for (const fraction of [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 0, 1]) {
             await page.locator(".chat-thread").evaluate((element, amount) => {
               element.scrollTop = (element.scrollHeight - element.clientHeight) * amount;
@@ -569,8 +560,6 @@ try {
               ),
             );
           }
-          // Retire the native app host, preserving the document for lifetime measurement.
-          // Settings intentionally parks the transcript and cannot prove disposal.
           await cdp?.send("HeapProfiler.collectGarbage");
           const beforeDisconnect = await metrics(cdp);
           await page.locator("openclaw-app").evaluate((element) => element.remove());
@@ -693,7 +682,6 @@ try {
                   ),
                 }
               : null,
-            // Server requests are wire admissions, not decoded bytes or complete downloads.
             networkDownloads: null,
           };
           results.push(result);

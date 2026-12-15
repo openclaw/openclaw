@@ -1,4 +1,3 @@
-// Runtime exit-listener probe preload: each isolate owns its process emitter, even with a shared PID.
 import { defaultMaxListeners } from "node:events";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

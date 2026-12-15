@@ -1,4 +1,3 @@
-// Covers default device identity SQLite path under the state dir.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

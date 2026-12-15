@@ -105,7 +105,6 @@ it("publishes the complete immutable generation with only useful eligible sideca
   await compile(inputs);
   const output = at("ui-output/assets/plugins/workboard");
   const revisions = await fs.readdir(output);
-  // The inventory must retain the existing catalog's declaration/capability/byte hash.
   expect(revisions).toEqual([revision]);
   for (const [name, body] of files) {
     const target = path.join(output, revisions[0]!, name);
@@ -260,7 +259,6 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
-  // Chat matches ordinary Gateway activations before Settings opens.
   const boot = await Promise.all(
     extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
       readText(at("ui-output", file)),
