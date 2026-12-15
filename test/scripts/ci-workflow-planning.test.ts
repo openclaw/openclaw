@@ -6871,10 +6871,12 @@ describe("ci workflow guards", () => {
     for (const [sharing, needsSdk, selection, modes] of [
       ["true", true, "", ["restore-run"]],
       ["true", true, "{}", ["restore-run"]],
+      ["true", false, "{}", []],
       ["true", undefined, "", ["restore-main"]],
       ["true", undefined, "{}", []],
       ["false", true, "", ["restore-main"]],
       ["false", true, "{}", ["restore-main"]],
+      ["false", false, "{}", []],
       ["false", undefined, "", ["restore-main"]],
       ["false", undefined, "{}", ["restore-main"]],
     ] as const) {
