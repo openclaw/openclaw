@@ -348,26 +348,17 @@ export async function resolveOllamaDiscoveryResult(params: {
                 usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
                   : undefined;
-              const contextWindow =
-                usesNativeApi && configured.contextWindow === undefined
-                  ? model.contextWindow
-                  : undefined;
-              const contextTokens =
+              const hasContext =
                 usesNativeApi &&
-                configured.contextTokens === undefined &&
-                model.contextTokens !== undefined
-                  ? Math.min(model.contextTokens, configured.contextWindow ?? model.contextTokens)
-                  : undefined;
-              return thinkingLevelMap ||
-                model.parameterCount !== undefined ||
-                contextWindow !== undefined ||
-                contextTokens !== undefined
+                (model.contextTokens !== undefined ||
+                  (model.contextWindow !== undefined && configured.contextWindow === undefined));
+              return thinkingLevelMap || model.parameterCount !== undefined || hasContext
                 ? [
                     {
                       ...configured,
                       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-                      ...(contextWindow !== undefined ? { contextWindow } : {}),
-                      ...(contextTokens !== undefined ? { contextTokens } : {}),
+                      contextWindow: usesNativeApi ? model.contextWindow : undefined,
+                      contextTokens: usesNativeApi ? model.contextTokens : undefined,
                       ...(model.parameterCount !== undefined
                         ? { parameterCount: model.parameterCount }
                         : {}),
