@@ -283,8 +283,11 @@ export function createApprovalHandlers(
       }
       const live = params.pluginApprovalManager.getLiveSnapshot(snapshot.id);
       const creator = canResolveParticipationExecApproval(live, client);
+      const includeParticipation = rawParams.includeParticipation === true;
       const approval =
-        creator === true ? revealParticipationApprovalDetail(snapshot, live) : snapshot;
+        creator === true
+          ? revealParticipationApprovalDetail(snapshot, live, includeParticipation)
+          : snapshot;
       const reviewEvidence =
         rawParams.includeReviewEvidence &&
         creator !== false &&
@@ -297,7 +300,9 @@ export function createApprovalHandlers(
         {
           approval,
           ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
-          ...(live?.participation?.creatorOnly && approval.status === "pending"
+          ...(includeParticipation &&
+          live?.participation?.creatorOnly &&
+          approval.status === "pending"
             ? { canDecide: creator === true }
             : {}),
         },

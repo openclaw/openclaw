@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
@@ -23,6 +24,22 @@ vi.mock("../infra/plugin-approvals.js", async (importOriginal) => {
     },
   };
 });
+
+type GatewayEvent = { event?: string; payload?: unknown };
+
+const RELEASED_ANDROID_PLUGIN_PRESENTATION_KEYS = new Set([
+  "kind",
+  "title",
+  "description",
+  "detail",
+  "severity",
+  "pluginId",
+  "toolName",
+  "agentId",
+  "scope",
+  "allowedDecisions",
+  "externalResolution",
+]);
 
 type Requested = { id: string; canDecide?: boolean; request: Record<string, unknown> };
 
@@ -88,7 +105,13 @@ it("holds a participant's call outside their access for the session creator", as
   };
   await withInvitedGuestGateway(
     signal,
-    async ({ sender, invited, gateway, carol, providerReplies, state, events }) => {
+    async ({ sender, invited, gateway, carol, providerReplies, state, events, connectCreator }) => {
+      const updatedEvents: GatewayEvent[] = [];
+      const updated = await connectCreator(
+        "creator-updated-device",
+        [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE],
+        (event) => updatedEvents.push(event),
+      );
       const { key } = await sender.request<{ key: string }>(
         "sessions.create",
         { agentId: "main", label: "Access requests", visibility: "shared", permissionMode: "full" },
@@ -149,7 +172,59 @@ it("holds a participant's call outside their access for the session creator", as
       expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
       expect(detail.endsWith("…[truncated]")).toBe(true);
       expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
-      expect(allowCard.request.hasReviewEvidence).toBe(true);
+      expect(allowCard.request).not.toHaveProperty("hasReviewEvidence");
+      const updatedCard = await vi.waitFor(() =>
+        expectDefined(
+          updatedEvents.find(
+            (event) =>
+              event.event === "plugin.approval.requested" &&
+              isRecord(event.payload) &&
+              event.payload.id === allowCard.id,
+          ),
+          "updated creator card",
+        ),
+      );
+      expect(updatedCard.payload).toMatchObject({
+        canDecide: true,
+        request: { detail, hasReviewEvidence: true, allowedDecisions: ["allow-once", "deny"] },
+      });
+      type Listed = { id: string; request: Record<string, unknown> }[];
+      const releasedList = await sender.request<Listed>("plugin.approval.list", {}, { signal });
+      const updatedList = await updated.request<Listed>("plugin.approval.list", {}, { signal });
+      expect(releasedList.find(({ id }) => id === allowCard.id)?.request).not.toHaveProperty(
+        "hasReviewEvidence",
+      );
+      expect(updatedList.find(({ id }) => id === allowCard.id)?.request).toMatchObject({
+        hasReviewEvidence: true,
+      });
+      const released = await sender.request<{
+        approval: { presentation: Record<string, unknown> };
+      }>("approval.get", { id: allowCard.id }, { signal });
+      expect(Object.keys(released)).toEqual(["approval"]);
+      expect(
+        Object.keys(released.approval.presentation).filter(
+          (field) => !RELEASED_ANDROID_PLUGIN_PRESENTATION_KEYS.has(field),
+        ),
+      ).toEqual([]);
+      expect(released.approval.presentation).toMatchObject({
+        detail,
+        allowedDecisions: ["allow-once", "deny"],
+      });
+      type Replay = {
+        approvalReplay?: { approvals: { id: string; presentation: Record<string, unknown> }[] };
+      };
+      const replayed = async (client: typeof sender) =>
+        (
+          await client.request<Replay>(
+            "sessions.messages.subscribe",
+            { key, includeApprovals: true },
+            { signal },
+          )
+        ).approvalReplay?.approvals.find(({ id }) => id === allowCard.id)?.presentation;
+      const releasedReplay = await replayed(sender);
+      expect(releasedReplay).toMatchObject({ detail });
+      expect(releasedReplay).not.toHaveProperty("hasReviewEvidence");
+      expect(await replayed(updated)).toMatchObject({ detail, hasReviewEvidence: true });
       expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
         false,
       );
@@ -166,19 +241,20 @@ it("holds a participant's call outside their access for the session creator", as
         approval: { presentation: { detail?: string; hasReviewEvidence?: boolean } };
         reviewEvidence?: string;
       };
-      const pending = await sender.request<Read>(
+      const pending = await sender.request<Read & { canDecide?: boolean }>(
         "approval.get",
-        { id: allowCard.id, includeReviewEvidence: true },
+        { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
         { signal },
       );
       expect(pending.approval.presentation).toMatchObject({ detail, hasReviewEvidence: true });
+      expect(pending.canDecide).toBe(true);
       const shown = JSON.parse(expectDefined(pending.reviewEvidence, "full arguments")) as {
         content: string;
       };
       expect(shown).toEqual({ path: fileA, content: longContent });
       const other = await invited.request<Read>(
         "approval.get",
-        { id: allowCard.id, includeReviewEvidence: true },
+        { id: allowCard.id, includeReviewEvidence: true, includeParticipation: true },
         { signal },
       );
       expect(other.approval.presentation.detail).toBe(
@@ -186,6 +262,7 @@ it("holds a participant's call outside their access for the session creator", as
       );
       expect(other).not.toHaveProperty("reviewEvidence");
       expect(other.approval.presentation).not.toHaveProperty("hasReviewEvidence");
+      expect(other).toMatchObject({ canDecide: false });
       expect(JSON.stringify(other)).not.toContain("ALLOWED_ONCE");
       await sender.request(
         "plugin.approval.resolve",

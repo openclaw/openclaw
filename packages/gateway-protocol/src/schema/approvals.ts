@@ -243,6 +243,7 @@ export const TerminalApprovalSnapshotSchema = Type.Union([
 export const ApprovalGetParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   includeReviewEvidence: Type.Optional(Type.Boolean()),
+  includeParticipation: Type.Optional(Type.Boolean()),
 });
 
 export const ApprovalGetResultSchema = closedObject({

@@ -217,7 +217,11 @@ describe("unified approval handlers", () => {
     record.pluginReviewEvidence = '{"path":"PARTICIPANT_SECRET.txt","content":"FULL"}';
     await managers.plugin.register(record, 600_000);
     const redacted = { detail: "Only the session creator can see the arguments of this call." };
-    const live = await request("approval.get", { id: record.id, includeReviewEvidence: true });
+    const live = await request("approval.get", {
+      id: record.id,
+      includeReviewEvidence: true,
+      includeParticipation: true,
+    });
     expect(live.result).toMatchObject({ approval: { status: "pending", presentation: redacted } });
     expect(live.result).not.toHaveProperty("reviewEvidence");
     expect(live.result).toMatchObject({ canDecide: false });
@@ -387,7 +391,7 @@ describe("unified approval handlers", () => {
       pluginApprovalManager: fixture.managers.plugin,
     };
     const registry = createRequestGatewayMethodRegistry(handlers);
-    const body = { id: record.id, includeReviewEvidence: true };
+    const body = { id: record.id, includeReviewEvidence: true, includeParticipation: true };
     const review = async (client: ReturnType<typeof createProfileClient>) => {
       const admission = authorizeGatewayMethod("approval.get", client, body, registry, context);
       return admission.error

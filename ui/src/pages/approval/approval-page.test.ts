@@ -260,8 +260,43 @@ it("lets a session-scoped creator read the full arguments of their participant's
   const { page } = await createPage(request, operator(["operator.write"]), id);
   await waitForSolid(() => expect(text(page, "[data-plugin-review-evidence]")).toBe(full));
   expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending");
-  expect(request.mock.calls[0]).toEqual(["approval.get", { id, includeReviewEvidence: true }]);
+  expect(request.mock.calls[0]).toEqual([
+    "approval.get",
+    { id, includeParticipation: true, includeReviewEvidence: true },
+  ]);
 });
+
+it.each(["pending", "failed"] as const)(
+  "drops a creator-only preview and canDecide when the Gateway client is replaced and its lookup is %s",
+  async (outcome) => {
+    const id = "plugin:participant-write";
+    const pending = pendingApproval({
+      id,
+      presentation: {
+        kind: "plugin",
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: '{"path":"creator-only.txt"}',
+        severity: "warning",
+        allowedDecisions: ["allow-once", "deny"],
+      },
+    });
+    const first = vi.fn<GatewayRequestHandler>(async () => ({ ...get(pending), canDecide: true }));
+    const { page, source } = await createPage(first, operator(["operator.read"]), id);
+    await waitForSolid(() => expect(decision(page).disabled).toBe(false));
+    expect(page.textContent).toContain("creator-only.txt");
+    const lookup = Promise.withResolvers<ApprovalGetResult>();
+    source.update({ client: createTestGatewayClient(() => lookup.promise) });
+    if (outcome === "failed") {
+      lookup.reject(new Error("temporary Gateway failure"));
+    }
+    await settle(page, 3);
+    expect(page.textContent).not.toContain("creator-only.txt");
+    expect(
+      page.querySelector<HTMLButtonElement>('[data-decision="allow-once"]')?.disabled ?? true,
+    ).toBe(true);
+  },
+);
 
 it("renders complete plugin evidence from the same canonical request and retains ordinary actions", async () => {
   const id = "plugin:complete";
@@ -306,6 +341,7 @@ it("renders complete plugin evidence from the same canonical request and retains
   await waitForSolid(() =>
     expect(request).toHaveBeenCalledWith("approval.get", {
       id,
+      includeParticipation: true,
       includeReviewEvidence: false,
     }),
   );
@@ -862,7 +898,10 @@ it.each(["expired", "cancelled"] as const)(
     expect(text(page, ".approval-page__terminal")).toBe("You can close this page.");
     expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
     expect(request.mock.calls).toEqual([
-      ["approval.get", { id: approval.id, includeReviewEvidence: true }],
+      [
+        "approval.get",
+        { id: approval.id, includeParticipation: true, includeReviewEvidence: true },
+      ],
     ]);
   },
 );
@@ -904,7 +943,10 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
         expect(text(page, '[role="alert"]')).toContain("operator.approvals");
       }
     }
-    const lookup = ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }];
+    const lookup = [
+      "approval.get",
+      { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+    ];
     expect(request.mock.calls).toEqual(access === "revoked" ? [lookup, lookup] : [lookup]);
   },
 );
@@ -979,12 +1021,19 @@ it.each(["id", "client"])(
     }
     await settle(page);
     expect(request.mock.calls).toEqual([
-      ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }],
-      ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }],
+      [
+        "approval.get",
+        { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+      ],
+      [
+        "approval.get",
+        { id: "exec:approval-1", includeParticipation: true, includeReviewEvidence: true },
+      ],
       [
         "approval.get",
         {
           id: change === "id" ? "exec:approval-3" : "exec:approval-1",
+          includeParticipation: true,
           includeReviewEvidence: true,
         },
       ],

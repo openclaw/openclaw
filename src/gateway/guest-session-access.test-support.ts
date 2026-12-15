@@ -343,6 +343,25 @@ async function startInvitedGuestGateway(
       invited = await connectInvited();
       await gateway.server.startupSettled;
     },
+    async connectCreator(device: string, caps: string[], onEvent: (event: GatewayEvent) => void) {
+      const client = await connectGatewayClient({
+        signal,
+        url: `wss://127.0.0.1:${gateway.port}`,
+        tlsFingerprint,
+        origin,
+        edgeAuthHeaders: headers(senderEmail),
+        clientName: "openclaw-control-ui",
+        mode: "webchat",
+        scopes: ["operator.admin"],
+        caps,
+        onEvent,
+        deviceIdentity: loadOrCreateDeviceIdentity({
+          path: state.path(device, "client", "credentials.sqlite"),
+        }),
+      });
+      cleanup.defer(() => disconnectGatewayClient(client));
+      return client;
+    },
     async connectMember(who: "carol" | "dave", device: string) {
       const client = await connectMember(`${who}@committed-mention.example.test`, device);
       cleanup.defer(() => disconnectGatewayClient(client));

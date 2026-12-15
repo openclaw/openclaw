@@ -167,6 +167,7 @@ function createApprovalPage(
       retirePresentation();
       clearPollTimer();
       state.approval = null;
+      state.canDecide = undefined;
       state.pluginReviewEvidence = null;
       state.systemAgentEvidence = null;
       state.systemAgentEvidenceUnavailable = false;
@@ -216,8 +217,9 @@ function createApprovalPage(
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
       }
-      if (approvalAccessChanged && !state.approvalsAccess) {
+      if (clientChanged || (approvalAccessChanged && !state.approvalsAccess)) {
         state.approval = null;
+        state.canDecide = undefined;
       }
       if (snapshot.phase !== "connected" || !snapshot.client) {
         if (approvalId()) {
@@ -281,6 +283,7 @@ function createApprovalPage(
     try {
       const result = await client.request<ApprovalGetResult>("approval.get", {
         id,
+        includeParticipation: true,
         includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
       });
       if (!isCurrentOperation(client, generation, id)) {
