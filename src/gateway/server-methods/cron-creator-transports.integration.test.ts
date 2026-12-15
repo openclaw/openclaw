@@ -6,7 +6,10 @@ import {
   withinTest,
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
-import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -231,6 +234,7 @@ it("edits the requester’s personal automations from any conversation without b
     work: (tools: CreatorTransportTools) => Promise<void>,
     transport: "embedded" | "cli" = "embedded",
     incognito = false,
+    recovery: "gateway" | "unavailable" = "gateway",
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
@@ -243,13 +247,17 @@ it("edits the requester’s personal automations from any conversation without b
       }),
       "signed-in operator",
     );
+    const authority =
+      recovery === "unavailable"
+        ? createAdmittedRunOperatorAuthority({ ...source.authority, recoverySnapshot: undefined })
+        : source.authority;
     const runId = "personal-" + ++sequence;
     const options = {
       runId,
       resolvedSessionKey: session.sessionKey,
       client,
-      grant: source.authority.grant,
-      operatorAuthority: source.authority,
+      grant: authority.grant,
+      operatorAuthority: authority,
       spawnedBy: session.entry.spawnedBy,
       hasExplicitOrigin: false,
       hasRestoredCronContinuation: session.entry.cronRunContinuation !== undefined,
@@ -297,7 +305,7 @@ it("edits the requester’s personal automations from any conversation without b
                 }
               }
             }),
-            source.authority,
+            authority,
             { sessionKey: session.sessionKey, operatorProfileId: profileId },
             session,
           ),
@@ -475,6 +483,36 @@ it("edits the requester’s personal automations from any conversation without b
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
+  // Model the missing Gateway snapshot at the tool boundary, not Discord authentication.
+  const sharedChat = sessionRow(
+    { sessionKey: "agent:main:discord:channel:123", sessionId: "linked" },
+    bob,
+    bob,
+  );
+  const readWatch = async () => (await fixture.read()).find((job) => job.id === uiJob.id);
+  const before = await readWatch();
+  for (const profileId of [bob, alice]) {
+    await turn(
+      profileId,
+      sharedChat,
+      async (tools) => {
+        const edit = tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: uiJob.id,
+          job: { payload: { kind: "agentTurn", message: "Edited from shared chat" } },
+        });
+        if (profileId === alice) {
+          await expect(edit).rejects.toThrow(/original authenticated authority/i);
+        } else {
+          await expect(edit).rejects.toThrow();
+        }
+      },
+      "embedded",
+      false,
+      "unavailable",
+    );
+    expect(await readWatch()).toEqual(before);
+  }
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
