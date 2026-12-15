@@ -1734,7 +1734,6 @@
 ["src/agents/subagents/registry/subagent-registry.lifecycle-waits.test.ts","./subagent-registry.test-helpers.js","cc85c61e897a75aeade31c94b764a0669ac543e6734202d377ede8bf97e423ca",1]
 ["src/agents/subagents/registry/subagent-registry.mocks.shared.ts","../../../gateway/call.js","05f66d69ed3f79a3f468fd610e280dc38f48e814e4ff9f63e47a9caac5333aaa",1]
 ["src/agents/subagents/registry/subagent-registry.mocks.shared.ts","../../../infra/agent-events.js","ce6b293ab6996ce8aa7c0ece808a03e1f7ba720b0a88a61fd8c667b1881ed1d0",1]
-["src/agents/subagents/registry/subagent-registry.mocks.shared.ts","../../../infra/agent-run-registry.js","0a7f5e340a581082065d55eaffc8e1e4777fb2dd53a99e3d8a3422531893976e",1]
 ["src/agents/subagents/registry/subagent-registry.persistence.mocks.test-support.ts","../../../browser-lifecycle-cleanup.js","c486cd3c82e7a0bb29b7d3299d563b1eb6ca6bdd3af4ac2445a29a7a57c0f015",1]
 ["src/agents/subagents/registry/subagent-registry.persistence.mocks.test-support.ts","../../timeout.js","602b6d7a51e1765b75c2b7d93094ee80c888927e7c40fdb3beef1ea01ccd87cb",1]
 ["src/agents/subagents/registry/subagent-registry.persistence.mocks.test-support.ts","./subagent-registry.runtime.js","45a7250e5aa0fea0998a98cedce524778ee332792561fb256f5a01ba3568600d",1]
