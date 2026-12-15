@@ -234,7 +234,7 @@ const sandboxConfig: OpenClawConfig = {
 };
 const sandboxSearch = makeInput(
   {
-    params: { config: sandboxConfig },
+    params: { agentId: "coder", config: sandboxConfig },
     resolveManagedNativeTools: () => ["Agent", "Workflow", "WebSearch"],
   },
   ordinary,
