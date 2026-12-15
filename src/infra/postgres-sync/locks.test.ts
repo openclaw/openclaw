@@ -13,6 +13,7 @@ import {
   readSqliteDatabaseWriteTokenForPath,
   readSqliteDatabaseScopedWriteTokenForPath,
   retainSqliteDatabaseWriteScopesForPath,
+  trackSqliteDatabaseAdmissionWorker,
 } from "../sqlite-database-admission.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -50,6 +51,9 @@ function launch(options: Omit<PostgresLockWorkerInput, "connection" | "gates">) 
     { ...options, connection, gates: gates.buffer },
     { connection: connection! },
   );
+  if (options.mode === "receipt") {
+    trackSqliteDatabaseAdmissionWorker(worker);
+  }
   const stopped = new Promise<void>((resolve) => {
     worker.once("exit", () => resolve());
   });
