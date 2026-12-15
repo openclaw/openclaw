@@ -361,6 +361,27 @@ it("reports WhatsApp setup server failures without suggesting a new link", async
   expect(issue?.fix).not.toMatch(/relink/i);
 });
 
+it.each([500, 515])(
+  "does not diagnose an outage from a setup stream error %i",
+  async (statusCode) => {
+    vi.mocked(waitForWaConnection).mockRejectedValueOnce(
+      Object.assign(new Error("Stream Errored (unknown)"), { output: { statusCode } }),
+    );
+    const { runtime, run, statuses } = startMonitor({
+      reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 1, factor: 1.1 },
+    });
+    await run;
+    const [issue] = collectWhatsAppStatusIssues([
+      { ...statuses.at(-1), accountId: "default", enabled: true, linked: true },
+    ]);
+    expect(issue?.message).toContain("Stream Errored (unknown)");
+    for (const guidance of [issue?.fix, mockStringMessages(runtime.error).at(-1)]) {
+      expect(guidance).toMatch(/restart/i);
+      expect(guidance).not.toMatch(/service|outage|relink/i);
+    }
+  },
+);
+
 it("marks an opening-phase remote logout as a terminal disconnect", async () => {
   vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 401 } });
   const { runtime, run, listenerFactory, sleep, statuses } = startMonitor({

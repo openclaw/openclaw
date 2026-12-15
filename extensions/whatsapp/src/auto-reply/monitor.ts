@@ -39,7 +39,7 @@ import {
   resolveReconnectPolicy,
   sleepWithAbort,
 } from "../reconnect.js";
-import { setupFailureDetail } from "../session-errors.js";
+import { isWhatsApp5xx, setupFailureDetail } from "../session-errors.js";
 import { formatError, getWebAuthAgeMs, readWebSelfId } from "../session.js";
 import { resolveWhatsAppSocketTiming } from "../socket-timing.js";
 import { getRuntimeConfig } from "./config.runtime.js";
@@ -304,11 +304,8 @@ export async function monitorWebChannel(
         }
         const decision = setupDecision ?? controller.consumeReconnectAttempt();
         const normalized = setupDecision?.normalized;
-        const serverFailure =
-          normalized?.statusCode != null &&
-          normalized.statusCode >= 500 &&
-          normalized.statusCode < 600;
-        const detail = serverFailure ? setupFailureDetail(error) : undefined;
+        const setup5xx = isWhatsApp5xx(normalized?.statusCode);
+        const detail = setup5xx ? setupFailureDetail(error) : undefined;
         const setupStatus = `status ${normalized?.statusLabel}${detail ? `: ${detail}` : ""}`;
         statusController.noteReconnectAttempts(decision.reconnectAttempts);
         statusController.noteClose({
@@ -345,8 +342,8 @@ export async function monitorWebChannel(
           } else {
             runtime.error(
               `WhatsApp Web connection closed during setup (${setupStatus}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. ` +
-                (serverFailure
-                  ? "Check WhatsApp service availability, then restart the channel."
+                (setup5xx
+                  ? "Restart the channel and check the disconnect reason if it fails again."
                   : `Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`),
             );
           }

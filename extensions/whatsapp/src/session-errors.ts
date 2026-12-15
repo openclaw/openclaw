@@ -68,7 +68,10 @@ export function getStatusCode(err: unknown) {
   );
 }
 
-// Baileys puts the <failure> attributes in Boom.data, not the public payload.
+export function isWhatsApp5xx(status: number | undefined): boolean {
+  return status !== undefined && status >= 500 && status < 600;
+}
+
 export function setupFailureDetail(error: unknown): string | undefined {
   if (
     !(error instanceof Error) ||
@@ -79,7 +82,6 @@ export function setupFailureDetail(error: unknown): string | undefined {
     return undefined;
   }
   const { message, location } = error.data;
-  // Only short, single-line diagnostic labels belong in logs and channel status.
   if (typeof message !== "string" || !/^[a-zA-Z][a-zA-Z _-]{0,95}$/.test(message)) {
     return undefined;
   }

@@ -5,6 +5,7 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { collectIssuesForEnabledAccounts, isRecord } from "openclaw/plugin-sdk/status-helpers";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isWhatsApp5xx } from "./session-errors.js";
 
 const RECENT_DISCONNECT_WARNING_WINDOW_MS = 15 * 60 * 1000;
 
@@ -56,11 +57,9 @@ export function collectWhatsAppStatusIssues(
       const relink = `Run: ${formatCliCommand("openclaw channels login")} (scan QR on the gateway host).`;
       const repair =
         linked &&
-        lastDisconnect?.status != null &&
-        lastDisconnect.status >= 500 &&
-        lastDisconnect.status < 600 &&
+        isWhatsApp5xx(lastDisconnect?.status) &&
         (healthState === "stopped" || healthState === "reconnecting")
-          ? "Check WhatsApp service availability. If the channel has stopped, restart it when service returns."
+          ? "If the channel has stopped, restart it. Check the disconnect reason if it fails again."
           : `Run: ${formatCliCommand("openclaw doctor")} (or restart the gateway). If it persists, relink via channels login and check logs.`;
       const linkedRuntimePrefix = linked ? "Linked but " : "";
       const addRuntimeIssue = (label: string, includeReconnectAttempts = true) =>
