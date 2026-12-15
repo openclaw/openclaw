@@ -136,6 +136,19 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     ]);
   });
 
+  it("publishes a raw autocommit without participating in the managed store fence", async () => {
+    const identity = await fixture();
+    await admin.query("BEGIN");
+    await admin.query("SELECT pg_advisory_xact_lock($1::bigint)", [identity.key]);
+    const writer = launch({ ...identity, mode: "raw", id: "raw", lockTimeoutMs: 1_000 });
+    workers.push(writer);
+    await writer.wait("ready");
+    writer.release(0);
+    const outcome = await writer.wait("done");
+    expect(outcome.after).not.toBe(outcome.before);
+    expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([{ id: "raw" }]);
+  });
+
   it("admits concurrent worker writers before locking, so host admission cannot deadlock them", async () => {
     const identity = await fixture();
     const first = launch({ ...identity, mode: "worker", id: "first", holdAdmission: true });
@@ -268,6 +281,84 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
       await expect(writer.exited).rejects.toThrow(/lock timeout/);
       workers.splice(workers.indexOf(writer), 1);
       expect(await rows(`SELECT id FROM "${identity.schema}".events`)).toEqual([]);
+    },
+  );
+
+  it.each(["advisory", "row"] as const)(
+    "does not revive a lease that expires while waiting for %s locks",
+    async (held) => {
+      const identity = await fixture();
+      await admin.query(`CREATE TABLE "${identity.schema}".state_leases (
+        scope TEXT NOT NULL, lease_key TEXT NOT NULL, owner TEXT NOT NULL,
+        expires_at BIGINT, heartbeat_at BIGINT, updated_at BIGINT, payload_json TEXT,
+        PRIMARY KEY (scope, lease_key)
+      )`);
+      const writer = launch({
+        ...identity,
+        mode: "renewal",
+        id: "expiry-wait",
+        lockTimeoutMs: 5_000,
+        renewals: [
+          { scope: "test", key: "short", owner: "held", leaseMs: 300_000 },
+          { scope: "test", key: "long", owner: "held", leaseMs: 300_000 },
+        ],
+      });
+      workers.push(writer);
+      await writer.wait("ready");
+      const expiresAt = Date.now() + 1_000;
+      await admin.query(
+        `INSERT INTO "${identity.schema}".state_leases VALUES
+          ('test', 'short', 'held', $1, 0, 0, 'short-payload'),
+          ('test', 'long', 'held', $2, 0, 0, 'long-payload')`,
+        [expiresAt, expiresAt + 300_000],
+      );
+      await admin.query("BEGIN");
+      if (held === "advisory") {
+        await admin.query("SELECT pg_advisory_xact_lock($1::bigint)", [identity.key]);
+      } else {
+        await admin.query(
+          `SELECT lease_key FROM "${identity.schema}".state_leases WHERE lease_key = 'short' FOR UPDATE`,
+        );
+      }
+      writer.release(0);
+      await expect
+        .poll(async () => {
+          const result = await admin.query<{ blocked: boolean }>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked",
+          );
+          return result.rows[0]?.blocked;
+        })
+        .toBe(true);
+      expect(Date.now()).toBeLessThan(expiresAt);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, Math.max(1, expiresAt - Date.now() + 25));
+      });
+      await admin.query("COMMIT");
+      const outcome = await writer.wait("done");
+      expect(outcome.batchExecutions).toBe(1);
+      expect(outcome.outcomes).toEqual([undefined, expect.any(Number)]);
+      const extended = outcome.outcomes?.[1];
+      assert(extended !== undefined);
+      expect(extended - 300_000).toBeGreaterThan(expiresAt);
+      expect(
+        await rows(`SELECT lease_key, expires_at, heartbeat_at, updated_at, payload_json
+          FROM "${identity.schema}".state_leases ORDER BY lease_key`),
+      ).toEqual([
+        {
+          lease_key: "long",
+          expires_at: String(extended),
+          heartbeat_at: String(extended - 300_000),
+          updated_at: String(extended - 300_000),
+          payload_json: "long-payload",
+        },
+        {
+          lease_key: "short",
+          expires_at: String(expiresAt),
+          heartbeat_at: "0",
+          updated_at: "0",
+          payload_json: "short-payload",
+        },
+      ]);
     },
   );
 

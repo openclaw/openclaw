@@ -28,7 +28,8 @@ export type PostgresLockWorkerInput = Record<
     | "increment"
     | "renewal"
     | "managed"
-    | "maintenance";
+    | "maintenance"
+    | "raw";
   lockTimeoutMs?: number;
   renewals?: Array<{ scope: string; key: string; owner: string; leaseMs: number }>;
   holdStatement?: boolean;
@@ -118,6 +119,8 @@ try {
         ),
       );
       post("done", { before, after: token(), value: outcomes[0], outcomes, batchExecutions });
+    } else if (input.mode === "raw") {
+      statement();
     } else if (input.mode === "single") {
       runSqliteSingleStatementSync(db, statement);
     } else if (input.mode === "maintenance") {

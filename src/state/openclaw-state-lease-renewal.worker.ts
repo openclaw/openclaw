@@ -1,3 +1,4 @@
+import type { ExpressionBuilder } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
@@ -53,50 +54,71 @@ export function createStateLeaseRenewalScheduler(getDatabase: () => EngineConnec
     try {
       const expiries = first.execute(() => {
         const db = getDatabase();
-        const renewedAt = Date.now();
-        const query = getNodeSqliteKysely<Pick<DB, "state_leases">>(db)
-          .updateTable("state_leases")
-          .set((eb) => {
-            const predicate = (entry: StateLeaseRenewal) =>
+        const query = getNodeSqliteKysely<Pick<DB, "state_leases">>(db);
+        const matchingOwners = (eb: ExpressionBuilder<Pick<DB, "state_leases">, "state_leases">) =>
+          eb.or(
+            due.map((entry) =>
               eb.and([
                 eb("scope", "=", entry.identity.scope),
                 eb("lease_key", "=", entry.identity.key),
                 eb("owner", "=", entry.identity.owner),
-              ]);
-            let expiry = eb
-              .case()
-              .when(predicate(first))
-              .then(eb.val(renewedAt + first.leaseMs));
-            for (const entry of due.slice(1)) {
-              expiry = expiry.when(predicate(entry)).then(eb.val(renewedAt + entry.leaseMs));
-            }
-            return {
-              expires_at: expiry.else(eb.ref("expires_at")).end(),
-              heartbeat_at: renewedAt,
-              updated_at: renewedAt,
-            };
-          })
-          .where("expires_at", ">", renewedAt)
-          .where((eb) =>
-            eb.or(
-              due.map((entry) =>
-                eb.and([
-                  eb("scope", "=", entry.identity.scope),
-                  eb("lease_key", "=", entry.identity.key),
-                  eb("owner", "=", entry.identity.owner),
-                ]),
-              ),
+              ]),
             ),
-          )
-          .returning(["scope", "lease_key", "owner", "expires_at"]);
+          );
+        const update = () => {
+          const renewedAt = Date.now();
+          return executeSqliteQuerySync(
+            db,
+            query
+              .updateTable("state_leases")
+              .set((eb) => {
+                const predicate = (entry: StateLeaseRenewal) =>
+                  eb.and([
+                    eb("scope", "=", entry.identity.scope),
+                    eb("lease_key", "=", entry.identity.key),
+                    eb("owner", "=", entry.identity.owner),
+                  ]);
+                let expiry = eb
+                  .case()
+                  .when(predicate(first))
+                  .then(eb.val(renewedAt + first.leaseMs));
+                for (const entry of due.slice(1)) {
+                  expiry = expiry.when(predicate(entry)).then(eb.val(renewedAt + entry.leaseMs));
+                }
+                return {
+                  expires_at: expiry.else(eb.ref("expires_at")).end(),
+                  heartbeat_at: renewedAt,
+                  updated_at: renewedAt,
+                };
+              })
+              .where("expires_at", ">", renewedAt)
+              .where(matchingOwners)
+              .returning(["scope", "lease_key", "owner", "expires_at"]),
+          ).rows;
+        };
         const renew = () =>
           withSqliteDatabaseWriteScope(
             db,
             due.map((entry) => stateLeaseWriteScope(entry.identity)),
             () =>
-              runSqliteSingleStatementSync(db, () => executeSqliteQuerySync(db, query).rows, {
-                concurrent: true,
-              }),
+              isPostgresSqlConnection(db)
+                ? db.runTransaction(
+                    () => {
+                      executeSqliteQuerySync(
+                        db,
+                        query
+                          .selectFrom("state_leases")
+                          .select(["scope", "lease_key", "owner"])
+                          .where(matchingOwners)
+                          .orderBy("scope")
+                          .orderBy("lease_key")
+                          .forUpdate(),
+                      );
+                      return update();
+                    },
+                    { concurrent: true },
+                  )
+                : runSqliteSingleStatementSync(db, update),
           );
         const rows = isPostgresSqlConnection(db)
           ? renew()

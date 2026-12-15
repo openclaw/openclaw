@@ -3392,10 +3392,10 @@ Independent lease heartbeats for the same physical state database share one
 worker, native connection, and earliest-deadline timer. Due renewals update their
 exact owners in one statement, retaining each lease's own expiry and cleanup.
 Matching renewal intervals share a deadline; joining one may renew a lease early.
-State leases renew at one third of their TTL without a fixed 30-second cap.
-The Gateway SQL owner renews every 100 seconds for its 300-second lease TTL;
-heartbeat age is diagnostic and never proves that an owner stopped. The separate
-filesystem owner still renews every 15 seconds. Renewal keeps its FULL commit
+State leases default to one third of their TTL without a fixed 30-second cap.
+The Gateway SQL owner explicitly requests a 15-second interval for its
+300-second lease TTL. The separate filesystem owner also uses a 15-second
+interval. Heartbeat age is diagnostic and never proves that an owner stopped. Renewal keeps its FULL commit
 durability: an in-progress commit can still hold SQLite's single writer lock.
 Startup identity repair and
 explicit verification retain their current checks. Closing one lease leaves its siblings running;
