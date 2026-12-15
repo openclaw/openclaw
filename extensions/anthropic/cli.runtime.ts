@@ -47,6 +47,7 @@ type ClaudeCliTurn = {
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
   taskNotifications: Map<string, "queued" | "replayed">;
+  replayedTaskId?: string;
   injectedInputs: Map<
     string,
     {
@@ -475,6 +476,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
   const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (replay && !parentRuns) {
+    turn.replayedTaskId = replayedTaskId;
+  }
   if (isRecord(replay) && Array.isArray(replay.content)) {
     replay.content = replay.content.filter(
       (block: unknown) => !isRecord(block) || block.type !== "image",
@@ -504,19 +508,25 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let holdsForInput = false;
   let priorInputResult = false;
   const replayOrigin = isRecord(message.origin) ? message.origin : undefined;
+  const submittedReplay =
+    message.type === "user" &&
+    message.isReplay === true &&
+    typeof message.uuid === "string" &&
+    turn.submittedInputUuids.has(message.uuid);
   const notificationReplay =
     message.type === "user" &&
     message.isReplay === true &&
     (replayedTaskId !== undefined || replayOrigin?.kind === "task-notification");
-  let projectedMessage = notificationReplay
-    ? {
-        ...message,
-        openclaw_current_input_task:
-          (typeof message.uuid === "string" && turn.submittedInputUuids.has(message.uuid)) ||
-          (replayedTaskId !== undefined &&
-            session.taskOwners.get(replayedTaskId) === turn.inputUuid),
-      }
-    : message;
+  let projectedMessage =
+    submittedReplay || notificationReplay
+      ? {
+          ...message,
+          openclaw_current_input_task:
+            submittedReplay ||
+            (replayedTaskId !== undefined &&
+              session.taskOwners.get(replayedTaskId) === turn.inputUuid),
+        }
+      : message;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
@@ -530,8 +540,11 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       taskNotification && origin.subkind === undefined
         ? typeof origin.runId === "string"
           ? session.taskRuns.get(origin.runId)
-          : turn.taskNotifications.keys().next().value
+          : (turn.replayedTaskId ?? turn.taskNotifications.keys().next().value)
         : undefined;
+    if (!parentRuns) {
+      turn.replayedTaskId = undefined;
+    }
     const currentInputTask =
       answersSubmittedInput ||
       (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);

@@ -156,6 +156,7 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
   const started = new Map<string, Task>();
   const pending = new Map<string, Task>();
   let currentQuery = true;
+  let replayedTaskId: string | undefined;
   return (record: Record<string, unknown>): boolean => {
     if (record.type === "system" && !isClaudeSubagentRecord(record)) {
       if (record.subtype === "background_tasks_changed" && Array.isArray(record.tasks)) {
@@ -207,8 +208,9 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
             ? first.text
             : "";
       const taskId = /^<task-notification>\s*<task-id>([^<]+)<\/task-id>/u.exec(text)?.[1];
+      replayedTaskId = taskId;
       if (taskId || origin?.kind === "task-notification") {
-        const task = taskId ? started.get(taskId) : undefined;
+        const task = taskId ? (pending.get(taskId) ?? started.get(taskId)) : undefined;
         currentQuery =
           typeof record.openclaw_current_input_task === "boolean"
             ? record.openclaw_current_input_task
@@ -228,14 +230,14 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
     const originRunId = origin?.runId;
     const match =
       taskNotification && origin.subkind === undefined
-        ? typeof originRunId === "string"
-          ? [...pending].find(([, receipt]) => receipt.runId === originRunId)
+        ? typeof originRunId === "string" || replayedTaskId !== undefined
+          ? [...pending].find(([id, receipt]) =>
+              typeof originRunId === "string"
+                ? receipt.runId === originRunId
+                : id === replayedTaskId,
+            )
           : pending.entries().next().value
         : undefined;
-    if (match) {
-      pending.delete(match[0]);
-      started.delete(match[0]);
-    }
     const accepted =
       !isClaudeSubagentRecord(record) &&
       (typeof record.openclaw_current_input_task === "boolean"
@@ -243,7 +245,12 @@ export function createClaudeTaskResultFilter(parentTools: ReadonlyMap<string, un
         : taskNotification
           ? match?.[1].current === true
           : currentQuery);
+    if (match && accepted) {
+      pending.delete(match[0]);
+      started.delete(match[0]);
+    }
     if (!isClaudeSubagentRecord(record)) {
+      replayedTaskId = undefined;
       currentQuery = true;
     }
     return accepted;

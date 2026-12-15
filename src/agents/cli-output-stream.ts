@@ -231,7 +231,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
-  const handleCustomJsonlLine = (line: string, rawLine: string): boolean => {
+  const handleCustomJsonlLine = (line: string, rawLine: string, account = true): boolean => {
     const lifecycle = cliOutputLifecycle.parseCliBackendLifecycleLine({
       line,
       backendId: providerId,
@@ -261,7 +261,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         return true;
       }
     }
-    if (claudeStreamJson && !accountOutput(rawLine.length + 1)) {
+    if (claudeStreamJson && account && !accountOutput(rawLine.length + 1)) {
       return true;
     }
     if (lifecycle) {
@@ -661,6 +661,25 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
     const decodedRecords = claudeStreamJson ? decodeCliRecords(line) : undefined;
+    if (decodedRecords && decodedRecords.length > 1) {
+      const charge = chargeClaudeStreamJsonLine(undefined, rawLine);
+      if (!accountOutput(charge.chars + 1, charge.countsFrame)) {
+        return;
+      }
+      for (const parsed of decodedRecords) {
+        if (parseErrorText) {
+          break;
+        }
+        if (!acceptsTaskResult(parsed)) {
+          continue;
+        }
+        const fragment = JSON.stringify(parsed);
+        if (!handleCustomJsonlLine(fragment, fragment, false)) {
+          handleParsedRecord(parsed);
+        }
+      }
+      return;
+    }
     const acceptedRecords = decodedRecords?.filter(acceptsTaskResult);
     if (
       acceptedRecords?.length === decodedRecords?.length &&

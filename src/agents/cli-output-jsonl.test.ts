@@ -206,6 +206,90 @@ describe("parseCliJsonl", () => {
     });
 
     it.each([false, true])(
+      "retains owned receipts across a foreign replay without a run ID: %s",
+      (native) => {
+        const parser = createClaudeParser();
+        parser.push(
+          joinJsonlFrames(
+            ...task(true),
+            replay("foreign", native ? { openclaw_current_input_task: false } : {}),
+            resultFrame("foreign answer", {
+              origin: { kind: "task-notification" },
+              usage: { input_tokens: 40, output_tokens: 2 },
+            }),
+            "",
+          ),
+        );
+        expect(parser.hasTerminalResult()).toBe(false);
+        expect(parser.getOutput()?.text ?? "").not.toContain("foreign answer");
+        parser.push(
+          joinJsonlFrames(
+            replay("owned"),
+            resultFrame("owned answer", {
+              origin: { kind: "task-notification" },
+              usage: positive,
+            }),
+            "",
+          ),
+        );
+        parser.finish();
+        expect(parser.getOutput()?.text).toBe("owned answer");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
+    it("uses the completion receipt to own live frames when start omitted its tool ID", () => {
+      const [launch, start, complete] = task(true);
+      const { tool_use_id: _tool, ...startWithoutTool } = start!;
+      const emitted: string[] = [];
+      const parser = createClaudeParser({ onAssistantDelta: ({ text }) => emitted.push(text) });
+      parser.push(
+        joinJsonlFrames(
+          launch,
+          startWithoutTool,
+          { ...complete, tool_use_id: "launch" },
+          replay("owned"),
+          ...textFrames("measured reply", "measured reply"),
+          measuredCall("measured reply", positive),
+          resultFrame("owned answer", {
+            origin: { kind: "task-notification" },
+            openclaw_source_reply: true,
+          }),
+          "",
+        ),
+      );
+      parser.finish();
+      expect(emitted.join("")).toContain("measured reply");
+      expect(parser.getOutput()?.text).toBe("owned answer");
+      expect(settled(parser.getOutput()!)).toBe(12);
+    });
+
+    it.each([false, true])(
+      "admits and projects packed records in order with a custom parser: %s",
+      (custom) => {
+        const [launch, start, complete] = task(true);
+        const parser = createClaudeParser(custom ? { parseJsonlEvent: () => null } : {});
+        parser.push(JSON.stringify(launch) + " " + JSON.stringify(start) + "\n");
+        parser.push(
+          joinJsonlFrames(
+            complete,
+            replay("owned"),
+            measuredCall("owned answer", positive),
+            resultFrame("owned answer", {
+              origin: { kind: "task-notification" },
+              openclaw_source_reply: true,
+            }),
+            "",
+          ),
+        );
+        parser.finish();
+        expect(parser.hasTerminalResult()).toBe(true);
+        expect(parser.getOutput()?.text).toBe("owned answer");
+        expect(settled(parser.getOutput()!)).toBe(12);
+      },
+    );
+
+    it.each([false, true])(
       "attributes replayed assistant and stream frames before emission: %s",
       (owned) => {
         const emitted: string[] = [];
