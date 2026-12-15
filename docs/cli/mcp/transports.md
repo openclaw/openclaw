@@ -121,6 +121,8 @@ When a server has no client registration for OpenClaw yet, OpenClaw registers it
 
 Upgrades from the retired `<state-dir>/mcp-oauth/*.json` store are handled only by `openclaw doctor --fix`. Runtime code never reads, writes, or falls back to those files.
 
+OpenClaw reuses a saved client registration or token only when it records the authorization server that issued it, so it never presents those credentials to a different server. Sign-ins saved before OpenClaw recorded the issuer, including ones imported from the retired JSON store, show as needing sign-in. Sign in again to replace them; until then, OpenClaw withholds that server's account tools as described below.
+
 Until shared credentials are available, OpenClaw withholds that server's account tools instead of failing the agent turn. The owner can ask the agent to connect in a direct chat and get a sign-in button with the same reply (**Sign in** in the Control UI, `Connect <name>` in other channels), or run `openclaw mcp login <name>` while the Gateway runs. The sign-in address goes only to the button, never into the model's text. This also renews a credential that needs sign-in again, even one first signed in through another callback; its saved tokens stay until the new sign-in completes. After approval, send another message to use the server; no Gateway restart is needed. Shared sign-in buttons are not posted in group chats.
 
 If a server rejects a token with `insufficient_scope`, OpenClaw preserves the requested scope and asks for `openclaw mcp login <name>` instead of repeating a refresh that cannot grant new scope. That login starts a new authorization request while keeping the previous token until replacement credentials are saved.
@@ -249,6 +251,13 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. A legacy-only counteroffer can select the `initialize` handshake. OpenClaw also tries that handshake when an older server rejects or leaves the discovery probe unanswered. A version error that lists modern revisions with no modern overlap ends the attempt, including when it also lists an older revision. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. Ordinary session tools use the `initialize` handshake over `stdio` and `sse`.
 
 Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
+
+For an `initialize` handshake, HTTP 429 responses are
+retried up to twice within the existing connection timeout. OpenClaw waits for
+`Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
+missing or invalid. Tool calls are not replayed. If a rejected initialization
+already allocated a session, OpenClaw disposes that session through its normal
+failure handling.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

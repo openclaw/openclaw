@@ -30,6 +30,7 @@ export type CiTimingRun = {
   id: number;
   createdAt: string;
   completeInventory: boolean;
+  selectedInventory: boolean;
   pullRequestMergeRef?: boolean;
   changedUiFiles?: string[];
   logs: (
@@ -1034,6 +1035,7 @@ function readDirectTargetLog(
       last: number;
       stage: "begin" | "running" | "passed" | "invalid";
       matchedFile: boolean;
+      reportedSeconds: number;
     }
   >();
   for (const line of text.split("\n")) {
@@ -1045,7 +1047,13 @@ function readDirectTargetLog(
     const target = row[2]!;
     const body = row[3]!.trim();
     if (body === "begin") {
-      active.set(target, { start: timestamp, last: timestamp, stage: "begin", matchedFile: false });
+      active.set(target, {
+        start: timestamp,
+        last: timestamp,
+        stage: "begin",
+        matchedFile: false,
+        reportedSeconds: 0,
+      });
       continue;
     }
     const span = active.get(target);
@@ -1060,7 +1068,7 @@ function readDirectTargetLog(
     if (body.startsWith("end (exit ")) {
       const elapsed = (timestamp - span.start) / 1000;
       if (body === "end (exit 0)" && span.stage === "passed" && elapsed > 0) {
-        recordSample(samples, target, elapsed);
+        recordSample(samples, target, Math.max(elapsed, span.reportedSeconds));
         if (workerCeilings) {
           const ceilings = workerCeilings.get(target) ?? new Set();
           ceilings.add(typeof workers === "number" ? workers : "ambiguous");
@@ -1077,10 +1085,10 @@ function readDirectTargetLog(
     } else if (passedVitestFile.exec(body)?.[1] === target && span.stage === "running") {
       span.matchedFile = true;
     } else if (body.startsWith("[test] passed ")) {
+      const completed = /^\[test\] passed 1 Vitest shard in (\d+(?:\.\d+)?)s$/u.exec(body);
+      span.reportedSeconds = Number(completed?.[1]);
       span.stage =
-        span.stage === "running" &&
-        span.matchedFile &&
-        /^\[test\] passed 1 Vitest shard in [\d.]+s$/u.test(body)
+        span.stage === "running" && span.matchedFile && Number.isFinite(span.reportedSeconds)
           ? "passed"
           : "invalid";
     }
@@ -1405,6 +1413,7 @@ export function refitTestTimings(
     if (retained) {
       retained.logs.push(...run.logs);
       retained.completeInventory = retained.completeInventory && run.completeInventory;
+      retained.selectedInventory ||= run.selectedInventory;
       retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
       retained.changedUiFiles = [
         ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
@@ -1466,7 +1475,7 @@ export function refitTestTimings(
               runtime,
               descriptors,
               ceilings,
-              run.pullRequestMergeRef === true,
+              run.selectedInventory,
             );
             for (const [key, values] of compact[profile]) {
               for (const value of values) {
@@ -1548,7 +1557,7 @@ export function refitTestTimings(
       const generations = recordCompleteParentSamples(
         current[profile],
         observedParents[profile],
-        !run.pullRequestMergeRef && !run.logs.some((log) => log.kind === "release-packed"),
+        !run.selectedInventory && !run.logs.some((log) => log.kind === "release-packed"),
       );
       for (const sample of generations) {
         parentSamples.push(Object.assign(sample, { runId: run.id, profile }));

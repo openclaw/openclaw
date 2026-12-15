@@ -150,6 +150,12 @@ export type CronRuntimeMutationInputs = {
   };
 };
 
+export type CronRunEventPlan = {
+  outcomeIndex: number;
+  job: CronJob;
+  nextOccurrenceAtMs?: number;
+};
+
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
@@ -163,6 +169,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -259,7 +266,7 @@ export type CronRuntimeMutationContracts = {
       changed: boolean;
       upsertedJobs: CronJob[];
       removedJobs: CronJob[];
-      eventPlans: Array<{ outcomeIndex: number; job: CronJob }>;
+      eventPlans: CronRunEventPlan[];
       notifications: CronNotificationIntent[];
       logs: CronRunRecoveryOutcome["logs"];
     };
