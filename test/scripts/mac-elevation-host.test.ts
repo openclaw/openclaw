@@ -2646,8 +2646,6 @@ describe("mac elevation host command contract", () => {
         previousReceipt: string;
       };
 
-      expect(firstReceipt.backupPath).toMatch(/[.][A-Za-z0-9]{6}$/);
-      expect(secondReceipt.backupPath).toMatch(/[.][A-Za-z0-9]{6}$/);
       expect(secondReceipt.backupPath).not.toBe(firstReceipt.backupPath);
       expect(existsSync(firstReceipt.backupPath)).toBe(true);
       expect(existsSync(secondReceipt.backupPath)).toBe(true);

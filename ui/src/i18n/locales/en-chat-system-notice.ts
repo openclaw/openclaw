@@ -28,6 +28,8 @@ const catalog = {
         incompatible: "Settings differ from this reply. Message stays queued.",
         busy: "This message is already being handled. Its position will update shortly.",
       },
+      stuck:
+        "The earlier turn is stuck and could not be stopped. This message runs only if that turn is cleared. Start a new session to continue now.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",

@@ -469,6 +469,11 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  pendingFirstRunWelcome?: {
+    locale: import("../../shared/control-ui-locale.js").Locale;
+    agentName: string;
+    cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
+  };
   titleFallbackReady?: true;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;

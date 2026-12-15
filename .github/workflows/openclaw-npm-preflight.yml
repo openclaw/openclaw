@@ -789,6 +789,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
 
+      - name: Check generated release files
+        run: pnpm release:generated:check
+
       - &acquire_prepared_npm
         name: Acquire exact prepared npm package
         id: prepared_bundle
@@ -838,7 +841,6 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
-          pnpm release:generated:check
           tooling_dir="${GITHUB_WORKSPACE}/.artifacts/plugin-sdk-release-tooling"
           if [[ "$(git -C "$tooling_dir" rev-parse HEAD)" != "$WORKFLOW_SHA" ]] || [[ -n "$(git -C "$tooling_dir" status --porcelain)" ]]; then
             echo "Trusted release-check tooling does not match the workflow SHA." >&2

@@ -51,6 +51,7 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
     ...memoryAudienceFields,
     ...(params.privateSession ? { privateSession: true } : {}),
     ...(params.sandboxed !== undefined ? { sandboxed: params.sandboxed } : {}),
+    ...(params.readOnly !== undefined ? { readOnly: params.readOnly } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
     ...(params.modelProviderId ? { modelProviderId: params.modelProviderId } : {}),
     ...(params.modelId ? { modelId: params.modelId } : {}),

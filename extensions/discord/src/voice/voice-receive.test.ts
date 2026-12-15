@@ -1,5 +1,10 @@
 import { PassThrough } from "node:stream";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+  createTestPluginServiceScheduler,
+} from "openclaw/plugin-sdk/plugin-test-api";
 import type { DiscordVoiceIngressContext } from "./ingress.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
@@ -255,8 +260,8 @@ defineDiscordVoiceTests((h) => {
   );
 
   it("suppresses followed-user reconciliation until the poisoned-DAVE cooldown expires", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const start = Date.parse("2026-01-01T00:00:00.000Z");
+    const clock = createGatewaySchedulerClock(start);
     h.makePoisonedDaveConnections(1);
     const client = h.createClient();
     client.rest.get.mockResolvedValue({
@@ -264,10 +269,18 @@ defineDiscordVoiceTests((h) => {
       user_id: "u-owner",
       channel_id: "1001",
     });
-    const manager = h.createFollowManager({}, client, { guilds: { g1: {} } });
+    const manager = h.createFollowManager(
+      {},
+      client,
+      { guilds: { g1: {} } },
+      undefined,
+      createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock)),
+    );
+    const wallClock = vi.spyOn(Date, "now").mockReturnValue(start);
     const following = h.getVoiceFollowing(manager);
-    const reconcileOnNextTick = async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+    const reconcileAt = async (offsetMs: number) => {
+      wallClock.mockReturnValue(start + offsetMs);
+      await clock.advanceTo(start + offsetMs);
       await following["followUsersReconcileTask"];
     };
 
@@ -291,20 +304,24 @@ defineDiscordVoiceTests((h) => {
       await expect(leave.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
       expect(manager.status()).toEqual([]);
 
-      await reconcileOnNextTick();
+      await reconcileAt(10_000);
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
       const followedUsers = following.followedUserChannels;
       expect(followedUsers.get("g1:u-owner")?.channelId).toBe("1001");
 
-      await reconcileOnNextTick();
-      await reconcileOnNextTick();
+      await reconcileAt(20_000);
+      expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
+      await reconcileAt(h.DECRYPT_FAILURE_WINDOW_MS);
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(3);
       h.expectConnectedStatus(manager, "1001");
     } finally {
-      await manager.destroy();
-      vi.useRealTimers();
+      try {
+        await manager.destroy();
+      } finally {
+        wallClock.mockRestore();
+      }
     }
   });
 

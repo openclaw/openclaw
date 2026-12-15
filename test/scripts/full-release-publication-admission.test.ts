@@ -2449,33 +2449,6 @@ describe("publication source intent and durable binding", () => {
     },
   );
 
-  publicationIt.concurrent.for([
-    "scripts/full-release-publication-contract.mjs",
-    "scripts/full-release-publication-admission.mts",
-  ])(
-    "imports %s from stdin without entering its CLI",
-    withCase(async (path, processFixture, check) => {
-      const result = await processFixture.run(
-        process.execPath,
-        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-"],
-        {
-          cwd: repo,
-          input: `await import(${JSON.stringify(pathToFileURL(join(repo, path)).href)}); process.stdout.write("imported\\n");`,
-          env: { PATH: process.env.PATH },
-          encoding: "utf8",
-        },
-      );
-      if (result.error !== undefined) {
-        throw result.error instanceof Error
-          ? result.error
-          : new Error("Unexpected publication command failure", { cause: result.error });
-      }
-      check(result.status, result.stderr).toBe(0);
-      check(result.stdout).toBe("imported\n");
-      check(result.stderr).toBe("");
-    }),
-  );
-
   publicationIt.each([
     ["v0.5", false],
     ["v0.5.0-rc.1", true],

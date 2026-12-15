@@ -77,6 +77,9 @@ const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
   session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
   entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
 ) STRICT`;
+const SESSION_WINDOWS_SQL = `CREATE TABLE session_windows (
+  session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -85,10 +88,8 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
-  db.exec(`CREATE TABLE session_windows (
-    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
-  ) STRICT;
-  CREATE TABLE transcript_events (
+  db.exec(SESSION_WINDOWS_SQL);
+  db.exec(`CREATE TABLE transcript_events (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
   ) STRICT;
   CREATE TABLE transcript_rewrite_watermarks (
@@ -581,6 +582,7 @@ it("adds rollup facts to report tables created before them, again after a rollba
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
     db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")

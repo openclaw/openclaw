@@ -39,6 +39,7 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
+import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
@@ -226,6 +227,7 @@ export async function resolveEmbeddedRunTerminal(input: {
             attempt,
           }),
           hasTerminalToolPresentation: Boolean(input.readTerminalToolPresentation()),
+          currentUserIdempotencyKey: persistedUserTurnKey(runParams.userTurnTranscriptRecorder),
         })
       : [null, null];
   const emptyResponseRetryCounter = textToolCallAttempt

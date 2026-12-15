@@ -24,7 +24,11 @@ import {
   type ReplyExpectation,
 } from "../../reply-completion.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
@@ -434,6 +438,7 @@ export function isSettledTurnCutOffByLengthLimit(
 export function resolveSettledToolTerminalContinuation(
   params: IncompleteTurnRecoveryParams & {
     allowEmptyStopContinuation?: boolean;
+    currentUserIdempotencyKey?: string;
     replyDeliveryState: ReplyDeliveryState;
     payloadCount: number;
     hasTerminalToolPresentation?: boolean;
@@ -510,7 +515,9 @@ export function resolveSettledToolTerminalContinuation(
       }`;
   return {
     instruction:
-      allToolsProvenSettled && (failedToolNames.size > 0 || hasStaleToolError)
+      allToolsProvenSettled &&
+      (failedToolNames.size > 0 || hasStaleToolError) &&
+      !turnHoldsToolFailureInstruction(attempt.messagesSnapshot, params.currentUserIdempotencyKey)
         ? `${instruction} ${TOOL_FAILURE_INSTRUCTION}`
         : instruction,
     disableTools: !keepTools,
@@ -616,6 +623,7 @@ export function resolveNonVisibleTurnRetryInstructions(
     replyDeliveryState: ReplyDeliveryState;
     settledToolPayloadCount: number;
     hasTerminalToolPresentation?: boolean;
+    currentUserIdempotencyKey?: string;
   },
 ): [reasoningOnly: string | null, emptyResponse: string | null] {
   const settled = resolveSettledToolTerminalContinuation({
@@ -680,6 +688,7 @@ export function resolveSettledTurnFinalizationRequest(input: {
     aborted: terminalAborted,
     timedOut: terminalTimedOut,
     attempt: input.attempt,
+    currentUserIdempotencyKey: persistedUserTurnKey(input.runParams.userTurnTranscriptRecorder),
   });
   return continuation?.disableTools ? continuation.instruction : null;
 }

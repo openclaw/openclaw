@@ -32,6 +32,7 @@ import { collectMcpTransportIssues } from "./mcp-config-normalize.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import {
+  appendChannelSchemaEnumHint,
   bundledChannelIds,
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
@@ -71,7 +72,12 @@ export type ValidateConfigWithPluginsParams = {
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
 };
 
-type ChannelSchema = { schema: Record<string, unknown>; pluginId?: string; origin: PluginOrigin };
+type ChannelSchema = {
+  schema: Record<string, unknown>;
+  pluginId?: string;
+  origin: PluginOrigin;
+  uiHints?: Readonly<Record<string, unknown>>;
+};
 
 type RegistryInfo = {
   registry: PluginManifestRegistry;
@@ -237,6 +243,7 @@ export function validatePreparedConfigWithPlugins(
             schema: entry.configSchema,
             pluginId: entry.schemaPluginOrigin === "bundled" ? undefined : entry.schemaPluginId,
             origin: entry.schemaPluginOrigin,
+            uiHints: entry.schemaPluginOrigin === "bundled" ? entry.configUiHints : undefined,
           });
         }
       }
@@ -248,7 +255,7 @@ export function validatePreparedConfigWithPlugins(
     const fallback = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast(
       (entry) => entry.channelId === channelId,
     );
-    return fallback && { schema: fallback.schema, origin: "bundled" };
+    return fallback && { schema: fallback.schema, origin: "bundled", uiHints: fallback.uiHints };
   };
 
   const dmPolicyMetadata = hasChannelDmPolicyDependencyWarningCandidates(parsedConfig)
@@ -567,7 +574,11 @@ export function validatePreparedConfigWithPlugins(
           issues.push({
             path:
               error.path === "<root>" ? `channels.${trimmed}` : `channels.${trimmed}.${error.path}`,
-            message: formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
+            message: appendChannelSchemaEnumHint(
+              formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
+              error,
+              channelSchema.uiHints,
+            ),
             allowedValues: error.allowedValues,
             allowedValuesHiddenCount: error.allowedValuesHiddenCount,
           });

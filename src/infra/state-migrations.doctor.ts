@@ -111,7 +111,7 @@ import {
   resolveLegacyStateMigrationOwner,
 } from "./state-migrations.legacy-owner.js";
 import {
-  inspectLegacyAgentDir,
+  inspectLegacyAgentDirSource,
   migrateLegacyAgentDir,
   migrateLegacySessions,
 } from "./state-migrations.legacy-sessions.js";
@@ -396,7 +396,7 @@ async function detectLegacyStateMigrationsInReadSnapshot(
                 warning: `Legacy agent source is outside the copied state snapshot: ${source.legacyDir}. Run openclaw doctor --fix on the original installation.`,
               }
             : { status: "empty" as const }
-          : await inspectLegacyAgentDir(source.legacyDir);
+          : await inspectLegacyAgentDirSource(source.legacyDir);
         return { source, inspection, outsideSnapshot };
       }),
   );

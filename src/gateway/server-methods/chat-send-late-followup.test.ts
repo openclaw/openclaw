@@ -52,6 +52,10 @@ describe("chat.send late queued follow-up disposition", () => {
           { text: "queued", isStatusNotice: true },
           { queueAdmissionNotice: "queued" },
         ),
+        setReplyPayloadMetadata(
+          { text: "stuck", isStatusNotice: true },
+          { queueAdmissionNotice: "stuck" },
+        ),
         ...retained,
       ],
       completion: { kind: "progress" as const },

@@ -13,6 +13,8 @@ import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import {
@@ -347,6 +349,7 @@ export async function runManagerTurn(params: {
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
             const attemptHost = new AbortController();
+            let watchdogAttempt: SessionControllerWatchdogAttempt | undefined;
             let toolLoopback: ReturnType<AcpTurnToolLoopbackBinder["bind"]> | undefined;
             try {
               runtimeLocator = {
@@ -464,7 +467,18 @@ export async function runManagerTurn(params: {
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
-              const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              watchdogAttempt =
+                operation && !signal.aborted
+                  ? operation.watchdog.attachAttempt({
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        signal.throwIfAborted();
+                        modelExecution?.assertCurrent();
+                        assertSessionControllerOperation(operation);
+                      },
+                    })
+                  : undefined;
+              const reportProgress = createAcpTurnProgressReporter(watchdogAttempt, signal);
               const cursorBeforeTurn = handle.lastRequestId;
               const { ownerPluginId, agent: acpAgent } = ensured;
               const approvals =
@@ -709,6 +723,7 @@ export async function runManagerTurn(params: {
                 cached.eviction = undefined;
               }
               attemptHost.abort();
+              watchdogAttempt?.close();
               await toolLoopback?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
