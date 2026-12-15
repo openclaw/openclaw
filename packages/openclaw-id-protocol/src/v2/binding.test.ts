@@ -19,6 +19,11 @@ import {
   proveOwnership,
   randomBytes,
   signGrantPublication,
+  signDiscoveryProjection,
+  verifyDiscoveryProjection,
+  signDiscoveryRoute,
+  verifyDiscoveryRoute,
+  type IrohEndpointKey,
   verifyGrantPublication,
   utf8,
   type BindingRequest,
@@ -278,6 +283,76 @@ describe("joint v2 binding", () => {
     expect(utf8(JSON.stringify({ binding: text, snapshot: publication })).length).toBeLessThan(
       1024 * 1024,
     );
+    const initialRows = { members: [], ownerPeerKeys: [], memberPeerKeys: [], nodePeerKeys: [] };
+    const rows = { ...initialRows, members: [{ accountId: "acct-b", role: "operator" }] };
+    const setupRows = await signDiscoveryProjection(
+      initial,
+      setupText,
+      initialRows,
+      prior.host.signPublication,
+      nativeMlDsa87,
+    );
+    const setupEvidence = await verifyDiscoveryProjection(
+      initial,
+      setupText,
+      setupRows,
+      nativeMlDsa87,
+    );
+    if (!setupEvidence) {
+      throw new Error("Missing initial projection");
+    }
+    const listed = { ...initial, previous: setupEvidence.checkpoint };
+    const memberRows = await signDiscoveryProjection(
+      listed,
+      memberText,
+      rows,
+      prior.host.signPublication,
+      nativeMlDsa87,
+    );
+    const before = await verifyDiscoveryProjection(listed, memberText, memberRows, nativeMlDsa87);
+    if (!before) {
+      throw new Error("Missing member projection");
+    }
+    const transition = { ...successor, previous: before.checkpoint };
+    const after = await signDiscoveryProjection(
+      transition,
+      publication,
+      rows,
+      host.signPublication,
+      nativeMlDsa87,
+    );
+    expect(
+      (await verifyDiscoveryProjection(transition, publication, after, nativeMlDsa87))?.checkpoint
+        .projectionDigest,
+    ).toBe(before.checkpoint.projectionDigest);
+    await expect(
+      signDiscoveryProjection(
+        transition,
+        publication,
+        initialRows,
+        host.signPublication,
+        nativeMlDsa87,
+      ),
+    ).rejects.toThrow();
+    expect(
+      await verifyDiscoveryProjection(transition, publication, memberRows, nativeMlDsa87),
+    ).toBeNull();
+    const endpoint: IrohEndpointKey = `iroh:${"ab".repeat(32)}`;
+    const priorRoute = await signDiscoveryRoute(initial, endpoint, prior.host.signPublication);
+    const route = await verifyDiscoveryRoute(initial, priorRoute, nativeMlDsa87);
+    if (!route) {
+      throw new Error("Missing initial route");
+    }
+    const routeState = {
+      binding: plan.binding,
+      bindingDigest: plan.bindingDigest,
+      previous: route.checkpoint,
+    };
+    const nextRoute = await signDiscoveryRoute(routeState, endpoint, host.signPublication);
+    expect((await verifyDiscoveryRoute(routeState, nextRoute, nativeMlDsa87))?.serverKey).toBe(
+      endpoint,
+    );
+    expect(await verifyDiscoveryRoute(routeState, priorRoute, nativeMlDsa87)).toBeNull();
     const retired = await signGrantPublication(successor, member, prior.host.signPublication);
     expect(await verifyGrantPublication(successor, retired, nativeMlDsa87)).toBeNull();
     expect(

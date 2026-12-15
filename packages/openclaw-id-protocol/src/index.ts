@@ -52,4 +52,11 @@ export {
   type ClawBinding,
 } from "./v2/binding.js";
 export * from "./v2/grant-snapshot.js";
-export * from "./v2/grant-publication.js";
+export {
+  signGrantPublication,
+  verifyGrantPublication,
+  type GrantCheckpoint,
+  type GrantPublication,
+  type GrantPublicationState,
+} from "./v2/grant-publication.js";
+export * from "./v2/discovery-projection.js";
