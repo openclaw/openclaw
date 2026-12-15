@@ -205,6 +205,8 @@ export async function resolveSandboxRecoverableTmpfsMounts(params: {
     );
     if (!owner || owner.type === "tmpfs") {
       destinations.add(entry.destination);
+    } else if (entry.destination !== owner.destination) {
+      throw ambiguous();
     }
   }
   return [...destinations];
