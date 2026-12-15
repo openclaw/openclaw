@@ -431,11 +431,16 @@ export function createSessionPrefetch(
     if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
       return;
     }
-    // Only a link inside the keyed row is a navigation intent. Controls sharing the row
-    // (pin, archive, touch menu, child toggle) must not warm the transcript.
-    const onLink = path
-      .slice(0, rowIndex < 0 ? path.length : rowIndex + 1)
-      .some((target) => target instanceof HTMLAnchorElement);
+    // A sidebar row shares its keyed container with pin, archive, touch menu and child
+    // toggle controls; only its link is a navigation intent. Other keyed rows in the
+    // shell (such as the Subagents transcript opener) keep arming intent from their
+    // own controls.
+    const sidebarRow = Boolean(row?.classList.contains("sidebar-recent-session"));
+    const onLink =
+      !sidebarRow ||
+      path
+        .slice(0, rowIndex < 0 ? path.length : rowIndex + 1)
+        .some((target) => target instanceof HTMLAnchorElement);
     const sessionKey = row && onLink ? (row.dataset.sessionKey ?? null) : null;
     if (sessionKey !== intentSessionKey) {
       intentSessionKey = sessionKey;

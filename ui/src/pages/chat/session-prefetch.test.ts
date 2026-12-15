@@ -56,6 +56,7 @@ describe("session navigation intent prefetch", () => {
     const request = historyRequest();
     updatePrefetch(prefetchState(request, [row(key, NOW - 1)]));
     const rowElement = document.createElement("div");
+    rowElement.className = "sidebar-recent-session";
     rowElement.dataset.sessionKey = key;
     const link = document.createElement("a");
     link.href = "#";
@@ -76,6 +77,27 @@ describe("session navigation intent prefetch", () => {
       expect(request).not.toHaveBeenCalled();
 
       link.dispatchEvent(new Event("pointerover", { bubbles: true }));
+      await advancePrefetch();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      rowElement.remove();
+    }
+  });
+
+  it("keeps warming from a keyed transcript opener outside the sidebar", async () => {
+    const key = "agent:main:subagent-row-opener";
+    const request = historyRequest();
+    updatePrefetch(prefetchState(request, [row(key, NOW - 1)]));
+    const rowElement = document.createElement("div");
+    rowElement.className = "subagents-desktop__row";
+    rowElement.dataset.sessionKey = key;
+    const opener = document.createElement("button");
+    opener.type = "button";
+    rowElement.append(opener);
+    fixture.shell.append(rowElement);
+
+    try {
+      opener.dispatchEvent(new Event("focusin", { bubbles: true }));
       await advancePrefetch();
       expect(request).toHaveBeenCalledOnce();
     } finally {
