@@ -154,9 +154,9 @@ struct ChatToolGroupRow: View {
     let open: () -> Void
     var body: some View {
         Button(action: self.open) {
-            ChatToolRowLabel(asset: "wrench", disclosure: .zero) {
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .lineLimit(1)
+                    .font(OpenClawChatTypography.callout)
             }
             // Keep the settled label on the working line’s baseline without moving the answer below it.
             .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)

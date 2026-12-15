@@ -3,7 +3,11 @@ import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js"
 import type { StreamFn } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
-import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
+import {
+  findDeclaredTool,
+  resolveToolCallName,
+  type ToolCallGuard,
+} from "./attempt-tool-call-name-resolution.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
 const BLANK_TOOL_CALL_NAME_DESCRIPTION = "blank tool name";
@@ -34,7 +38,7 @@ function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void
 export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
-  guardOptions?: { unknownToolThreshold?: number },
+  guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
@@ -79,11 +83,19 @@ export function wrapStreamFnTrimToolCallNames(
           }
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
-          const normalized = resolveToolCallName(
-            typeof block.name === "string" ? block.name : "",
-            allowedToolNames,
-            rawId,
-          );
+          const requested = typeof block.name === "string" ? block.name.trim() : "";
+          const declared = findDeclaredTool(requested, context.tools, guardOptions);
+          const normalized = declared
+            ? declared.callable
+              ? declared.name
+              : requested
+            : resolveToolCallName(
+                requested,
+                allowedToolNames,
+                rawId,
+                false,
+                guardOptions?.reservedToolNames,
+              );
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
@@ -92,11 +104,8 @@ export function wrapStreamFnTrimToolCallNames(
             usedIds.add(trimmedId);
           }
 
-          const rawBlockName = block.name;
-          const hasStringName = typeof rawBlockName === "string";
-          const rawName = hasStringName ? rawBlockName.trim() : "";
-          if (!rawName) {
-            if (hasStringName) {
+          if (!normalized) {
+            if (typeof block.name === "string") {
               sawBlankStringToolCall = true;
             } else {
               sawIncompleteToolCall = true;
@@ -106,11 +115,11 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          if (hasStringName && allowedToolNames?.has(rawBlockName)) {
+          if (declared?.callable ?? allowedToolNames.has(normalized)) {
             sawAllowedToolCall = true;
             continue;
           }
-          const normalizedUnknownToolName = normalizeToolPolicyName(rawName);
+          const normalizedUnknownToolName = normalizeToolPolicyName(normalized);
           if (!unknownToolName) {
             unknownToolName = normalizedUnknownToolName;
           } else if (unknownToolName !== normalizedUnknownToolName) {

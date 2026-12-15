@@ -299,18 +299,16 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         return existing;
       }
     }
-    const cardsById = new Map(cards.map((card) => [card.id, card]));
-    const parentCards = parents.map((parentId) => {
-      const parent = cardsById.get(parentId);
-      if (!parent) {
-        throw new Error(`card not found: ${parentId}`);
-      }
+    const resolvedParentIds = new Set<string>();
+    for (const parentId of parents) {
+      const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      return parent;
-    });
+      resolvedParentIds.add(parent.id);
+    }
+    const [onlyParentId] = resolvedParentIds;
     const childAutomation =
-      parents.length === 1
-        ? { ...automation, createdByCardId: automation?.createdByCardId ?? parents[0] }
+      resolvedParentIds.size === 1
+        ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
@@ -396,8 +394,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     } else {
       await this.store.register(card.id, { version: 1, card });
     }
-    for (const parent of parentCards) {
-      card = await this.linkCardsDirect(parent.id, card.id, now, {
+    for (const parentId of resolvedParentIds) {
+      card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
       });

@@ -90,6 +90,8 @@ describe("setupCommand", () => {
           agents: { defaults: { workspace }, entries: { main: {} } },
           gateway: { mode: "local" },
         });
+        expect(raw.agents?.entries?.main).not.toHaveProperty("name");
+        expect(raw.agents?.entries?.main).not.toHaveProperty("identity");
         expect(raw.messages?.queue).toBeUndefined();
         const snapshot = await readConfigFileSnapshot();
         expect(snapshot.valid).toBe(true);
