@@ -198,6 +198,30 @@ class MainViewModelTest {
   }
 
   @Test
+  fun turningAssistantTalkOffDropsPendingStart() {
+    val (viewModel, prefs) = createViewModel()
+    viewModel.setForeground(true)
+    prefs.setOnboardingCompleted(true)
+    val launch = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)))
+
+    viewModel.handleAssistantLaunch(launch)
+    val waiting = requireNotNull(viewModel.pendingAssistantTalkStart.value)
+    viewModel.setAssistantStartsTalk(true)
+    assertEquals(waiting, viewModel.pendingAssistantTalkStart.value)
+    viewModel.setAssistantStartsTalk(false)
+    assertNull(viewModel.pendingAssistantTalkStart.value)
+    assertFalse(viewModel.consumeAssistantTalkStart(waiting))
+
+    viewModel.setAssistantStartsTalk(true)
+    viewModel.handleAssistantLaunch(launch)
+    val prompting = requireNotNull(viewModel.pendingAssistantTalkStart.value)
+    assertTrue(viewModel.consumeAssistantTalkStart(prompting))
+    assertTrue(viewModel.beginTalkPermissionRequest(prompting, talkTarget))
+    viewModel.setAssistantStartsTalk(false)
+    assertEquals(MainViewModel.AssistantTalkStartRefusal.Superseded, viewModel.assistantTalkStartRefusal(requireNotNull(requireNotNull(viewModel.takeTalkPermissionRequest()).assistantRequest)))
+  }
+
+  @Test
   fun systemAssistantTalkRequestReplacesPendingAndIsConsumedOnce() {
     val (viewModel, _) = createViewModel()
     val request = requireNotNull(parseAssistantLaunchIntent(Intent(Intent.ACTION_ASSIST)))

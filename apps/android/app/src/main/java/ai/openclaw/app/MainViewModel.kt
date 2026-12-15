@@ -1414,7 +1414,11 @@ class MainViewModel internal constructor(
 
   fun setSpeakerEnabled(enabled: Boolean): Unit = ensureRuntime().setSpeakerEnabled(enabled)
 
-  fun setAssistantStartsTalk(enabled: Boolean): Unit = prefs.setAssistantStartsTalk(enabled)
+  fun setAssistantStartsTalk(enabled: Boolean) {
+    prefs.setAssistantStartsTalk(enabled)
+    // Opting out also drops a start that still waits for the Gateway or the microphone prompt.
+    if (!enabled) clearAssistantTalkStart()
+  }
 
   fun setPreferredAudioInputDevice(key: String?): Unit = ensureRuntime().setPreferredAudioInputDevice(key)
 
