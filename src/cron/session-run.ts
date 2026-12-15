@@ -320,9 +320,7 @@ export async function runCronSessionTurn(
           noticesStarted = true;
         },
         sourceDelivery: delivery?.sourceDelivery,
-        ...(resultConversation && {
-          resultConversation: { sessionKey: resultConversation.sessionKey },
-        }),
+        ...(resultConversation && { resultConversation }),
         finalizePromptForResolvedTools: delivery
           ? (candidate) =>
               finalizeCronPromptForResolvedTools({
