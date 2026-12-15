@@ -45,6 +45,7 @@ beforeEach(async () => {
   await replaceSessionEntry({ storePath, sessionKey: OWNER }, {
     sessionKey: OWNER,
     sessionId: "claim-boundaries-owner",
+    lifecycleRevision: "claim-boundaries-rev-1",
     updatedAt: Date.now(),
     status: "done",
   } as never);
@@ -277,5 +278,52 @@ describe("in-process spawn outcomes (RFC §5.4.4, 'In-process spawn failures')",
     expect(failed?.status).toBe("failed");
     expect(failed?.failureReason).toContain("DELEGATE spawn error: workspace unavailable");
     expect(await interruptedNoticeRows()).toHaveLength(1);
+  });
+});
+
+it("ELLIOTT row1a witness: no captured occurrence retains owed notice after replacement", async () => {
+  const { getDelegateRecord, updateDelegateRecord } = await import("./delegate-flow-store.js");
+  const { recoverPendingContinuationDelegates } = await import("./delegate-dispatch-recovery.js");
+  const record = await enqueuePendingDelegate(OWNER, {
+    task: "ELLIOTT_ROW1A_TASK_CANARY",
+    delayMs: 0,
+  });
+  const current = await getDelegateRecord(record.recordId);
+  if (!current) throw new Error("missing fixture record");
+  const failed = await updateDelegateRecord({
+    record: current,
+    changes: { claimedRequesterOccurrence: null, persistedChainState: null },
+    patch: {
+      status: "failed",
+      failureReason: "spawn-interrupted",
+      terminalNoticePending: "delegate-spawn-interrupted",
+    },
+  });
+  expect(failed.applied).toBe(true);
+  await replaceSessionEntry(
+    { storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }), sessionKey: OWNER },
+    {
+      sessionKey: OWNER,
+      sessionId: "replacement-r2",
+      lifecycleRevision: "r2",
+      updatedAt: Date.now(),
+      status: "done",
+    } as never,
+  );
+  setRuntimeConfigSnapshot({ agents: { defaults: { continuation: { enabled: false } } } } as never);
+  await recoverPendingContinuationDelegates();
+  await recoverPendingContinuationDelegates();
+  const notices = await interruptedNoticeRows();
+  const stored = await readCustodyRecordForTest(record.recordId);
+  expect({
+    taskNoticeCount: notices.filter(
+      (row) => row.kind === "systemEvent" && row.text.includes("ELLIOTT_ROW1A_TASK_CANARY"),
+    ).length,
+    owed: stored?.terminalNoticePending,
+    spawns: spawnSubagentDirectMock.mock.calls.length,
+  }).toEqual({
+    taskNoticeCount: 0,
+    owed: "delegate-spawn-interrupted",
+    spawns: 0,
   });
 });

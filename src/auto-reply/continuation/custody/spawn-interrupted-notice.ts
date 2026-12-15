@@ -39,6 +39,7 @@ export function buildContinuationSpawnInterruptedNotice(params: {
   sessionKey: string;
   source: ContinuationSpawnInterruptedSource;
   task: string;
+  expectedRequesterOccurrence?: { sessionId: string; lifecycleRevision: string };
 }): QueuedSessionDeliveryPayload {
   return {
     kind: "systemEvent",
@@ -53,5 +54,8 @@ export function buildContinuationSpawnInterruptedNotice(params: {
     idempotencyKey: sourceIdempotencyKey(params.source),
     // The row must outlive the in-memory event until the prompt adopts it.
     awaitPromptAdoption: true,
+    ...(params.expectedRequesterOccurrence
+      ? { expectedRequesterOccurrence: params.expectedRequesterOccurrence }
+      : {}),
   };
 }

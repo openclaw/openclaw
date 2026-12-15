@@ -386,6 +386,47 @@ describe("restart recovery of queued continuation deliveries", () => {
     },
   );
 
+  it("ELLIOTT row1b witness: production notice payload must not replay after requester replacement", async () => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "elliott-row1b",
+        childRunIds: ["continuation:elliott-row1b:1"],
+      },
+      task: "ELLIOTT_ROW1B_TASK_CANARY",
+    });
+    // Real producer through serialization and real replay; not a database crash test.
+    const entry = JSON.parse(
+      JSON.stringify({
+        ...payload,
+        id: "elliott-row1b-notice",
+        enqueuedAt: Date.now(),
+        retryCount: 0,
+      }),
+    );
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: { sessionId: "replacement-r2", lifecycleRevision: "r2", updatedAt: 2 },
+      store: {},
+      storePath: "/tmp/sessions.json",
+      canonicalKey: "agent:main:main",
+      storeKeys: ["agent:main:main"],
+      legacyKey: undefined,
+    });
+    mocks.isSessionRecipientAuthorityCurrent.mockReturnValue(false);
+    await deliverQueuedSessionDelivery({
+      deps: {} as never,
+      stateDir: testState.stateDir,
+      entry,
+    }).catch(() => undefined);
+    expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+  });
+
   it("preserves distinct durable identities for identical recovered system events", async () => {
     const createEntry = (id: string) =>
       ({

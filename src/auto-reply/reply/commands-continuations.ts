@@ -99,7 +99,11 @@ async function listLiveElections(sessionKey: string, agentId: string): Promise<s
       kinds: ["delegate"],
       statuses: ["failed"],
     })
-  ).filter((record) => record.terminalNoticePending === "delegate-spawn-interrupted");
+  ).filter(
+    (record) =>
+      record.terminalNoticePending === "delegate-spawn-interrupted" ||
+      record.failureReason === "spawn-interrupted",
+  );
   for (const record of owedFailed) {
     const state = decodeDelegateState(record);
     const planned = state?.persistedChainState?.expectedRequesterOccurrence;

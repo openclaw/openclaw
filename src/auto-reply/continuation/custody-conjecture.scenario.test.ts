@@ -910,44 +910,50 @@ describe("RFC §5.4.4 reset at any boundary", () => {
     });
   });
 
-  it("a claimed delegate (boundary 2/3) that reset keeps spawns no second child after a restart, and the payload is gone", async () => {
-    await withGateway(async (gateway, stateDir) => {
-      const canary = "custody-conjecture-reset-claimed-canary-91b0e7";
-      await crashWhileClaimed(gateway, "tool", { attachmentCanary: canary });
-      expect(durableFilesHolding(stateDir, canary)).not.toEqual([]);
+  it.each(["tool", "token"] as const)(
+    "a claimed %s-form delegate (boundary 2/3) that reset keeps spawns no second child after a restart, and the payload is gone",
+    async (form) => {
+      await withGateway(async (gateway, stateDir) => {
+        const canary = "custody-conjecture-reset-claimed-canary-91b0e7";
+        await crashWhileClaimed(gateway, form, form === "tool" ? { attachmentCanary: canary } : {});
+        if (form === "tool") {
+          expect(durableFilesHolding(stateDir, canary)).not.toEqual([]);
+        }
 
-      await gateway.resetOwnerSession();
+        await gateway.resetOwnerSession();
 
-      // Row 2: forgetting happens immediately at /reset (active claim with attachment), leaving
-      // only the minimal non-content fencing record and zero canary bytes on disk.
-      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
-      const { listContinuationRecords } = await import("./custody/custody-store.js");
-      const afterResetRecords = await listContinuationRecords({
-        ownerSessionKey: OWNER,
-        kinds: ["delegate"],
+        // Row 2 / ROUND 4 (Option A): forgetting happens immediately at /reset for BOTH tool
+        // (with attachment) and token (no attachment) active claims, leaving only the minimal
+        // non-content fencing record and zero task/canary bytes on disk.
+        expect(durableFilesHolding(stateDir, canary)).toEqual([]);
+        const { listContinuationRecords } = await import("./custody/custody-store.js");
+        const afterResetRecords = await listContinuationRecords({
+          ownerSessionKey: OWNER,
+          kinds: ["delegate"],
+        });
+        expect(afterResetRecords).toHaveLength(1);
+        expect(afterResetRecords[0]).toMatchObject({
+          status: "running",
+          phase: "Held after session reset: payload released",
+        });
+        expect(afterResetRecords[0]?.attachmentId).toBeUndefined();
+        expect(afterResetRecords[0]?.stateJson).not.toContain("publish the release notes");
+        expect(afterResetRecords[0]?.stateJson).not.toContain(canary);
+
+        let restarted = await restartGateway();
+        await restarted.runStartupRecovery();
+        expect(spawnedTasks()).toHaveLength(1);
+        expect(await restarted.interruptedNotices()).toHaveLength(0);
+        expect(durableFilesHolding(stateDir, canary)).toEqual([]);
+
+        restarted = await restartGateway();
+        await restarted.runStartupRecovery();
+        expect(spawnedTasks()).toHaveLength(1);
+        expect(await restarted.interruptedNotices()).toHaveLength(0);
+        expect(durableFilesHolding(stateDir, canary)).toEqual([]);
       });
-      expect(afterResetRecords).toHaveLength(1);
-      expect(afterResetRecords[0]).toMatchObject({
-        status: "running",
-        phase: "Held after session reset: payload released",
-      });
-      expect(afterResetRecords[0]?.attachmentId).toBeUndefined();
-      expect(afterResetRecords[0]?.stateJson).not.toContain("publish the release notes");
-      expect(afterResetRecords[0]?.stateJson).not.toContain(canary);
-
-      let restarted = await restartGateway();
-      await restarted.runStartupRecovery();
-      expect(spawnedTasks()).toHaveLength(1);
-      expect(await restarted.interruptedNotices()).toHaveLength(0);
-      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
-
-      restarted = await restartGateway();
-      await restarted.runStartupRecovery();
-      expect(spawnedTasks()).toHaveLength(1);
-      expect(await restarted.interruptedNotices()).toHaveLength(0);
-      expect(durableFilesHolding(stateDir, canary)).toEqual([]);
-    });
-  });
+    },
+  );
 
   it("[§5.4 re-home] delete releases the attachment payload immediately, not at the next startup (§5.4.9 item 6)", async () => {
     await withGateway(async (gateway, stateDir) => {

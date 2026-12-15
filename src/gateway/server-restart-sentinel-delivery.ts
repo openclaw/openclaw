@@ -7,6 +7,7 @@ import { reportRefusedContinuationReturn } from "../auto-reply/continuation/retu
 import { deliverQueuedPostCompactionDelegate } from "../auto-reply/reply/post-compaction-delegate-delivery.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   isSessionRecipientAuthorityCurrentInWorker,
   withCurrentSessionRecipientAuthority,
@@ -258,6 +259,21 @@ export async function deliverQueuedSessionDeliveryCore(params: {
     }
     throw new SessionDeliveryDeferredError("continuation return is held by a pending reset", {
       heldByOwner: true,
+    });
+  }
+  const expectedRequesterOccurrence = params.entry.expectedRequesterOccurrence;
+  const isInterruptedNotice =
+    params.entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true;
+  if (
+    expectedRequesterOccurrence
+      ? !entry || !isSameSessionOccurrence(entry, expectedRequesterOccurrence)
+      : isInterruptedNotice
+  ) {
+    refuseStaleAuthorityReplay({
+      sessionKey: canonicalKey,
+      agentId: params.entry.agentId ?? agentId,
+      queueId: params.entry.id,
+      stateDir,
     });
   }
   const recipientAuthority = params.entry.recipientAuthority;

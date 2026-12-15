@@ -93,40 +93,44 @@ export async function deliverOwedDelegateNotice(
     planned?.sessionId && planned?.lifecycleRevision
       ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
       : state?.claimedRequesterOccurrence;
-  if (capturedOccurrence) {
-    let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
-    try {
-      const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
-      const storePath = resolveSessionStorePathCore(
-        getRuntimeConfig().session?.store,
-        agentId ? { agentId } : {},
-      );
-      currentEntry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey: record.ownerSessionKey,
-        storePath,
-      });
-    } catch {
-      currentEntry = undefined;
-    }
-    if (
-      !currentEntry?.sessionId ||
-      !isSameSessionOccurrence(
-        {
-          sessionId: currentEntry.sessionId,
-          ...(currentEntry.lifecycleRevision
-            ? { lifecycleRevision: currentEntry.lifecycleRevision }
-            : {}),
-        },
-        capturedOccurrence,
-      )
-    ) {
-      log.warn(
-        `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence changed or is unreadable`,
-      );
-      return undefined;
-    }
+  if (!capturedOccurrence) {
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because no requester occurrence was captured`,
+    );
+    return undefined;
+  }
+  let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
+  try {
+    const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
+    const storePath = resolveSessionStorePathCore(
+      getRuntimeConfig().session?.store,
+      agentId ? { agentId } : {},
+    );
+    currentEntry = loadSessionEntry({
+      hydrateSkillPromptRefs: false,
+      readConsistency: "latest",
+      sessionKey: record.ownerSessionKey,
+      storePath,
+    });
+  } catch {
+    currentEntry = undefined;
+  }
+  if (
+    !currentEntry?.sessionId ||
+    !isSameSessionOccurrence(
+      {
+        sessionId: currentEntry.sessionId,
+        ...(currentEntry.lifecycleRevision
+          ? { lifecycleRevision: currentEntry.lifecycleRevision }
+          : {}),
+      },
+      capturedOccurrence,
+    )
+  ) {
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence changed or is unreadable`,
+    );
+    return undefined;
   }
   const task = state?.task ?? "";
   const now = Date.now();
@@ -134,6 +138,7 @@ export async function deliverOwedDelegateNotice(
     sessionKey: record.ownerSessionKey,
     source: interruptedNoticeSource(record),
     task,
+    expectedRequesterOccurrence: capturedOccurrence,
   });
   const { bound } = prepareSessionDeliveryEnqueue(notice, now);
   const settled = await settleContinuationNotice({

@@ -42,22 +42,6 @@ export function registerContinuationDispatchClaim(params: {
   };
 }
 
-export function hasActiveContinuationDispatchClaim(params: {
-  sessionKey: string;
-  flowId: string;
-}): boolean {
-  const claims = activeDispatchClaims.get(params.sessionKey);
-  if (!claims) {
-    return false;
-  }
-  for (const claim of claims) {
-    if (claim.flowId === params.flowId) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function abortContinuationDispatchClaims(sessionKey: string): void {
   const claims = activeDispatchClaims.get(sessionKey);
   activeDispatchClaims.delete(sessionKey);

@@ -113,6 +113,10 @@ type QueuedSessionDeliveryGenericPayload =
       sessionKey: string;
       text: string;
       recipientAuthority?: SessionRecipientAuthority;
+      expectedRequesterOccurrence?: {
+        sessionId: string;
+        lifecycleRevision: string;
+      };
       deliveryContext?: SessionDeliveryContext;
       idempotencyKey?: string;
       /**
@@ -334,6 +338,13 @@ const QueuedPlainSystemEventSchema = z
     sessionKey: z.string(),
     text: z.string(),
     recipientAuthority: SessionRecipientAuthoritySchema.optional(),
+    expectedRequesterOccurrence: z
+      .object({
+        sessionId: z.string().min(1),
+        lifecycleRevision: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     deliveryContext: QueuedGenericDeliveryContextSchema.optional(),
     idempotencyKey: z.string().optional(),
     awaitPromptAdoption: z.boolean().optional(),

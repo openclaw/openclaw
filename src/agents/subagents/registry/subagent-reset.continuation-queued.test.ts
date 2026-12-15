@@ -282,9 +282,10 @@ it("an automatic reset with no retention scope re-arms the kept wake in its post
   expect(await releasedAt(work.recordId)).toBeGreaterThanOrEqual(work.dueAt);
 });
 
-it("a delegate claimed before the reset spawns once after it, never twice", async () => {
+it("a delegate claimed before the reset is forgotten and fenced at /reset: resuming the paused claimant never spawns for the successor or re-persists the payload (ROUND 2 ruling)", async () => {
   await writeSession(parentKey, "parent", "before-reset");
-  const delegate = await enqueuePendingDelegate(parentKey, { task: "claimed across the swap" });
+  const secretTask = "claimed across the swap";
+  const delegate = await enqueuePendingDelegate(parentKey, { task: secretTask });
   let reached!: () => void;
   const atSpawn = new Promise<void>((resolve) => {
     reached = resolve;
@@ -294,7 +295,7 @@ it("a delegate claimed before the reset spawns once after it, never twice", asyn
     release = resolve;
   });
   doubles.spawnReached = reached;
-  // The replaced head's own drain: it claims the delegate, then the reset lands before spawn.
+  // The replaced head's own drain: it claims the delegate, then /reset lands while paused in spawn.
   const replacedHeadDrain = dispatchToolDelegates({
     sessionKey: parentKey,
     chainState: { currentChainCount: 0, chainStartedAt: Date.now(), accumulatedChainTokens: 0 },
@@ -305,30 +306,50 @@ it("a delegate claimed before the reset spawns once after it, never twice", asyn
   expect(await readRecord(delegate.recordId)).toMatchObject({ status: "running" });
 
   await reset("rpc");
+  // ROUND 2/4 ruling (Option A): /reset immediately scrubs the active claim's task/payload and
+  // bumps revision so the paused claimant is fenced at its commit point.
+  const afterReset = await readRecord(delegate.recordId);
+  expect(afterReset).toMatchObject({
+    status: "running",
+    phase: "Held after session reset: payload released",
+  });
+  expect(afterReset?.stateJson).not.toContain(secretTask);
+
   doubles.spawnGate = undefined;
   release();
   await replacedHeadDrain;
 
-  // The aborted claim never dispatched, so it went back to the queue rather than ending.
-  expect(spawnsFor("claimed across the swap")).toHaveLength(0);
-  expect(await readRecord(delegate.recordId)).toMatchObject({ status: "queued" });
-  // The successor's own drain spawns it.
+  // Resuming the paused claimant must never spawn, requeue, or re-persist the pre-reset task.
+  expect(spawnsFor(secretTask)).toHaveLength(0);
+  const afterResume = await readRecord(delegate.recordId);
+  expect(afterResume).toMatchObject({
+    status: "running",
+    phase: "Held after session reset: payload released",
+  });
+  expect(afterResume?.stateJson).not.toContain(secretTask);
+
+  // Neither successor drain nor cold recovery spawns or redirects the reset-covered claim.
   await dispatchToolDelegates({
     sessionKey: parentKey,
     chainState: { currentChainCount: 0, chainStartedAt: Date.now(), accumulatedChainTokens: 0 },
     ctx: { sessionKey: parentKey },
     maxChainLength: 8,
   });
-  expect(spawnsFor("claimed across the swap")).toHaveLength(1);
-  const settled = await readRecord(delegate.recordId);
-  expect(settled).toMatchObject({ status: "succeeded", handoff: { target: "subagent_runs" } });
-  // The second attempt's run ID is the one admitted; the first attempt is recorded, not reused.
-  expect(settled!.spawnAttempts).toHaveLength(2);
-  expect(spawnsFor("claimed across the swap")[0]!.childRunId).toBe(
-    settled!.spawnAttempts[1]!.childRunId,
-  );
   await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
-  expect(spawnsFor("claimed across the swap")).toHaveLength(1);
+  expect(spawnsFor(secretTask)).toHaveLength(0);
+
+  const { handleContinuationsCommand } =
+    await import("../../../auto-reply/reply/commands-continuations.js");
+  const { baseCommandTestConfig, buildCommandTestParams } =
+    await import("../../../auto-reply/reply/commands.test-harness.js");
+  const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+  cmdParams.sessionKey = parentKey;
+  cmdParams.agentId = "main";
+  cmdParams.command.senderIsOwner = true;
+  const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+  expect(listing).toContain(delegate.recordId);
+  expect(listing).toContain("Held recovery claims");
+  expect(listing).not.toContain(secretTask);
 });
 
 it("a claim the reset kept and a crash left unresolved never spawns, never redirects a notice to the successor, releases its content, and stays held", async () => {
@@ -451,6 +472,136 @@ it("an owed interrupted notice from a pre-reset occurrence is never delivered to
     await import("../../../auto-reply/reply/commands-continuations.js");
   const { baseCommandTestConfig, buildCommandTestParams } =
     await import("../../../auto-reply/reply/commands.test-harness.js");
+  const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+  cmdParams.sessionKey = parentKey;
+  cmdParams.agentId = "main";
+  cmdParams.command.senderIsOwner = true;
+  const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+  expect(listing).toContain(delegate.recordId);
+  expect(listing).toContain("held: interrupted notice suppressed");
+  expect(listing).not.toContain(secretTask);
+});
+
+it("an owed interrupted notice with no captured occurrence is held without clearing terminalNoticePending or exposing task text (1a)", async () => {
+  const { claimContinuationSpawnAttempt, updateContinuationRecords } =
+    await import("../../../auto-reply/continuation/custody/custody-store.js");
+  const { peekSystemEventEntries } = await import("../../../infra/system-events.js");
+  const { handleContinuationsCommand } =
+    await import("../../../auto-reply/reply/commands-continuations.js");
+  const { baseCommandTestConfig, buildCommandTestParams } =
+    await import("../../../auto-reply/reply/commands.test-harness.js");
+  await writeSession(parentKey, "parent", "r1-live");
+  const secretTask = "unproven-no-occurrence-secret-task-8314";
+  const delegate = await enqueuePendingDelegate(parentKey, { task: secretTask });
+  // Legacy/unproven claim: claimed without capturing claimedRequesterOccurrence.
+  const claimed = await claimContinuationSpawnAttempt({
+    recordId: delegate.recordId,
+    ownerSessionKey: parentKey,
+    expectedRevision: delegate.revision,
+    now: Date.now(),
+  });
+  expect(claimed.outcome).toBe("claimed");
+  const current = (await readRecord(delegate.recordId))!;
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: current.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  await recoverPendingContinuationDelegates({ includeRunningUpdatedAtOrBefore: Date.now() });
+
+  const notices = peekSystemEventEntries(parentKey).filter((entry) =>
+    entry.text.includes("delegate-spawn-interrupted"),
+  );
+  expect(notices).toHaveLength(0);
+  expect(await readRecord(delegate.recordId)).toMatchObject({
+    status: "failed",
+    terminalNoticePending: "delegate-spawn-interrupted",
+  });
+  const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
+  cmdParams.sessionKey = parentKey;
+  cmdParams.agentId = "main";
+  cmdParams.command.senderIsOwner = true;
+  const listing = (await handleContinuationsCommand(cmdParams, true))?.reply?.text ?? "";
+  expect(listing).toContain(delegate.recordId);
+  expect(listing).toContain("held: interrupted notice suppressed");
+  expect(listing).not.toContain(secretTask);
+});
+
+it("a queued interrupted notice bound to r1 is refused on restart replay after replacement to r2 and stays inspectable without payload (1b)", async () => {
+  const { updateContinuationRecords } =
+    await import("../../../auto-reply/continuation/custody/custody-store.js");
+  const { deliverOwedDelegateNotice } =
+    await import("../../../auto-reply/continuation/delegate-spawn-interrupted.js");
+  const { recoverPendingProducedSessionDeliveries } =
+    await import("../../../gateway/server-restart-sentinel.js");
+  const { captureOpenClawStateWorkerContext } =
+    await import("../../../state/openclaw-state-worker-context.js");
+  const { drainSystemEventEntries, peekSystemEventEntries } =
+    await import("../../../infra/system-events.js");
+  const { handleContinuationsCommand } =
+    await import("../../../auto-reply/reply/commands-continuations.js");
+  const { baseCommandTestConfig, buildCommandTestParams } =
+    await import("../../../auto-reply/reply/commands.test-harness.js");
+
+  await writeSession(parentKey, "parent-r1", "r1-orig");
+  const secretTask = "queued-notice-r1-secret-task-9421";
+  const delegate = await enqueuePendingDelegate(parentKey, { task: secretTask });
+  const [claimed] = await consumePendingDelegates(parentKey);
+  expect(claimed?.claimedRequesterOccurrence).toEqual({
+    sessionId: "parent-r1",
+    lifecycleRevision: "r1-orig",
+  });
+  const current = (await readRecord(delegate.recordId))!;
+  const updated = await updateContinuationRecords(
+    [
+      {
+        recordId: current.recordId,
+        ownerSessionKey: parentKey,
+        expectedRevision: current.revision,
+        patch: {
+          status: "failed",
+          phase: "Delegate spawn interrupted before admission could be proven",
+          failureReason: "spawn-interrupted",
+          terminalNoticePending: "delegate-spawn-interrupted",
+        },
+      },
+    ],
+    { now: Date.now() },
+  );
+  expect(updated.outcome).toBe("applied");
+
+  // Queue the notice while r1 is still live, then simulate crash before prompt adoption.
+  const settled = await deliverOwedDelegateNotice((await readRecord(delegate.recordId)) as never);
+  expect(settled?.entryId).toBeDefined();
+  drainSystemEventEntries(parentKey);
+
+  // Replace the session to r2 before restart replay runs.
+  await writeSession(parentKey, "parent-r2", "r2-replacement");
+  await recoverPendingProducedSessionDeliveries({
+    deps: {} as never,
+    queueContext: captureOpenClawStateWorkerContext(),
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    maxEnqueuedAt: Date.now() + 1_000,
+  });
+
+  const notices = peekSystemEventEntries(parentKey).filter((entry) =>
+    entry.text.includes("delegate-spawn-interrupted"),
+  );
+  expect(notices).toHaveLength(0);
+
   const cmdParams = buildCommandTestParams("/continuations", baseCommandTestConfig);
   cmdParams.sessionKey = parentKey;
   cmdParams.agentId = "main";
