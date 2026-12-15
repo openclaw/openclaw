@@ -1,4 +1,3 @@
-// Google tests cover transport stream plugin behavior.
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
@@ -415,20 +414,14 @@ function googleToolResultMessage(name: "screenshot" | "weather"): Record<string,
   };
 }
 
-function buildGoogleToolResultParams(
-  content: Array<Record<string, unknown>>,
-  options: {
-    model?: Partial<Model<"google-generative-ai">>;
-    toolName?: string;
-  } = {},
-) {
-  return buildGoogleGenerativeAiParams(buildGeminiModel(options.model), {
+function buildGoogleToolResultParams(content: Array<Record<string, unknown>>) {
+  return buildGoogleGenerativeAiParams(buildGeminiModel(), {
     messages: [
       googleToolCallAssistantTurn(),
       {
         role: "toolResult",
         toolCallId: "call_1",
-        toolName: options.toolName ?? "lookup",
+        toolName: "lookup",
         content,
         isError: false,
         timestamp: 1,
@@ -1616,7 +1609,6 @@ describe("google transport stream", () => {
     guardedFetchMock.mockResolvedValueOnce(buildRawSseResponse(sse));
     const result = await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
     expect(result.stopReason).toBe("error");
-    // Agent retry classifies this exact text as a transient disconnect.
     expect(result.errorMessage).toBe("Google SSE stream ended with an incomplete frame");
   });
 
@@ -1865,7 +1857,6 @@ describe("google transport stream", () => {
       options: { reasoning: "high", onResponse },
     });
 
-    // Advance only after callback entry so host load cannot race recovery.
     await hookStarted;
     await vi.advanceTimersByTimeAsync(9);
     expect(guardedFetchMock).toHaveBeenCalledOnce();
@@ -1926,12 +1917,10 @@ describe("google transport stream", () => {
     const cancel = vi.fn();
     guardedFetchMock.mockResolvedValueOnce(
       new Response(
-        new ReadableStream<Uint8Array>({
-          pull() {
-            resolveBodyRead();
-          },
-          cancel,
-        }),
+        new ReadableStream<Uint8Array>(
+          { pull: () => resolveBodyRead(), cancel },
+          { highWaterMark: 0 },
+        ),
         { headers: { "content-type": "text/event-stream" } },
       ),
     );
@@ -2218,8 +2207,6 @@ describe("google transport stream", () => {
     });
 
     const pendingRefresh = resolveGoogleVertexAuthorizedUserHeaders(tokenFetchMock);
-    // Attach the rejection handler before advancing fake time so the expected
-    // timeout cannot surface as an unhandled rejection between timer ticks.
     const refreshError = pendingRefresh.catch((error: unknown) => error);
     await vi.waitFor(() => expect(tokenFetchMock).toHaveBeenCalledOnce());
     const signal = observedSignal;
@@ -2563,40 +2550,30 @@ describe("google transport stream", () => {
     },
   );
 
-  it("does not trust cross-provider tool-call thought signatures for non-Gemini-3 models", () => {
-    const model = buildGeminiModel({
-      id: "gemini-2.5-pro",
-      name: "Gemini 2.5 Pro",
-    });
-
-    const params = buildGoogleGenerativeAiParams(model, {
-      messages: [
-        {
-          role: "assistant",
-          provider: "anthropic",
-          api: "anthropic-messages",
-          model: "claude-opus-4-7",
-          stopReason: "toolUse",
-          timestamp: 0,
-          content: [
-            {
-              type: "toolCall",
-              id: "call_1",
-              name: "lookup",
-              arguments: { q: "hello" },
-              thoughtSignature: "Zm9yZWlnbl9zaWc=",
-            },
-          ],
-        },
-      ],
-    } as never);
-
+  it("replays unsigned tool calls with the skip sentinel for Gemini 2.5 ids", () => {
+    const params = buildGoogleGenerativeAiParams(
+      buildGeminiModel({ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }),
+      {
+        messages: [
+          googleToolCallAssistantTurn({
+            provider: "anthropic",
+            api: "anthropic-messages",
+            model: "claude-opus-4-7",
+            thoughtSignature: "Zm9yZWlnbl9zaWc=",
+          }),
+        ],
+      } as never,
+    );
     expect(params.contents[0]).toEqual({
       role: "model",
-      parts: [{ functionCall: { name: "lookup", args: { q: "hello" } } }],
+      parts: [
+        {
+          functionCall: { name: "lookup", args: { q: "hello" } },
+          thoughtSignature: "skip_thought_signature_validator",
+        },
+      ],
     });
     expect(JSON.stringify(params.contents)).not.toContain("Zm9yZWlnbl9zaWc=");
-    expect(JSON.stringify(params.contents)).not.toContain("skip_thought_signature_validator");
   });
 
   it.each([{ stop: [] }, { stop: ["</tool>", "\n\nObservation:"] }])(
@@ -2781,5 +2758,3 @@ describe("google transport stream", () => {
     },
   );
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

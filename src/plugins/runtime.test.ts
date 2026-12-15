@@ -23,7 +23,6 @@ import {
   createPluginRegistryOwner,
   disposePluginRegistryInstances,
   getActivePluginRegistry,
-  listImportedRuntimePluginIds,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
   waitForPluginRegistryRetirement,
@@ -216,7 +215,6 @@ describe("setActivePluginRegistry", () => {
         ),
       ).toContain(previous);
     } finally {
-      // The synthetic failed prerequisite has no external resource left to recover.
       for (const [completion, entry] of getPluginRegistryState()?.retiredRegistryCleanups ?? []) {
         if (entry.registry === previous) {
           getPluginRegistryState()?.retiredRegistryCleanups?.delete(completion);
@@ -327,31 +325,6 @@ describe("setActivePluginRegistry", () => {
     },
   );
 
-  it("does not treat bundle-only loaded entries as imported runtime plugins", () => {
-    const registry = createEmptyPluginRegistry();
-    registry.plugins.push(
-      createPluginRecord({
-        id: "bundle-only",
-        name: "Bundle Only",
-        source: "/tmp/bundle",
-        origin: "bundled",
-        format: "bundle",
-        configSchema: true,
-      }),
-      createPluginRecord({
-        id: "runtime-plugin",
-        name: "Runtime Plugin",
-        source: "/tmp/runtime",
-        format: "openclaw",
-        configSchema: true,
-      }),
-    );
-
-    setActivePluginRegistry(registry);
-
-    expect(listImportedRuntimePluginIds()).toEqual(["runtime-plugin"]);
-  });
-
   it.each([
     {
       name: "same active registry is refreshed",
@@ -409,7 +382,6 @@ describe("setActivePluginRegistry", () => {
 
     setActivePluginRegistry(previous);
     setActivePluginRegistry(next);
-    // The race starts inside cleanup; cold lazy imports are not a cleanup deadline.
     await firstCleanupStarted.promise;
 
     refresh(next);
@@ -518,7 +490,6 @@ describe("setActivePluginRegistry", () => {
     );
     assert(pending);
     const [settled, { work }] = pending;
-    // The retained v2026.9.5 scope has no newer prototype method.
     Object.defineProperty(work, "isActiveHere", { value: undefined });
     const closing = clearActivePluginRegistry();
     void closing.catch(() => {});

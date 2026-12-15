@@ -10,12 +10,10 @@ import {
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createTranscriptCaptureAppends } from "../../transcripts/capture-appends.js";
 import { activeSessions } from "../../transcripts/capture-startup.js";
-import type {
-  TranscriptSessionDescriptor,
-  TranscriptSourceProvider,
-} from "../../transcripts/provider-types.js";
+import type { TranscriptSourceProvider } from "../../transcripts/provider-types.js";
 import { type TranscriptsStore, transcriptSessionSelector } from "../../transcripts/store.js";
 import { summarizeTranscripts } from "../../transcripts/summary.js";
+import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { createTranscriptsTool } from "./transcripts-tool.js";
 import { useTranscriptTestState } from "./transcripts-tool.test-support.js";
 
@@ -252,7 +250,6 @@ describe("transcripts read actions", () => {
       await store.appendUtteranceForSession(session, { text });
       const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
       const { db } = openOpenClawStateDatabase({ env });
-      // A pending SELECT would prevent the provider's committed write from checkpointing.
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       return { ok: true, value: undefined };
     });

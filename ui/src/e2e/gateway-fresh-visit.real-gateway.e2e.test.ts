@@ -184,7 +184,6 @@ suite.define(() => {
             throw new Error("The isolated Gateway did not accept its restart intent");
           }
           process.kill(pid, "SIGUSR2");
-          // A fast clean restart can finish between HTTP readiness polls.
           await expect.poll(() => shutdownAnnounced).toBe(true);
           expect(await shell?.evaluate((element) => element.isConnected)).toBe(true);
           expect(await composer.inputValue()).toBe(draft);
@@ -283,8 +282,6 @@ suite.define(() => {
     const ingress = await startDisposableGatewayIngress(instance.port);
     try {
       await instance.stopGateway();
-      // A proxied fetch is not a socket-liveness verdict. The fixture disables its idle listener;
-      // binding and releasing this owned port proves no Gateway listener remains.
       const portProbe = createNetServer();
       const bound = once(portProbe, "listening");
       try {

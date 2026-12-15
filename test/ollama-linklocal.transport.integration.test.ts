@@ -1,5 +1,3 @@
-// The real guard admits DNS answers before this Mac topology fixture maps the
-// transport onto loopback. This proves HTTP behavior, not native Podman routing.
 import type { LookupAddress } from "node:dns";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -23,10 +21,15 @@ const fixture = vi.hoisted(() => ({
   redirectLocation: "",
 }));
 
-vi.mock("node:dns/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:dns/promises")>()),
-  lookup: (hostname: string) => fixture.lookup(hostname),
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: (hostname: string) => fixture.lookup(hostname),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 vi.mock("../src/infra/net/runtime-fetch.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/infra/net/runtime-fetch.js")>();
@@ -38,8 +41,6 @@ vi.mock("../src/infra/net/runtime-fetch.js", async (importOriginal) => {
     ) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       fixture.attempts.push(url.toString());
-      // DNS policy and final authority run before replacing the unavailable
-      // Podman route with a real HTTP connection on this Mac.
       const { dispatcher: _dispatcher, ...requestInit } = init ?? {};
       return await fetch(`${fixture.transportBase}${url.pathname}${url.search}`, requestInit);
     },
@@ -180,7 +181,7 @@ it("rejects authority closed while DNS is pending before any HTTP attempt", asyn
     },
   );
   resolved.resolve([{ address: "169.254.1.2", family: 4 }]);
-  await expect(pending).rejects.toThrow("no longer active");
+  await expect(pending).rejects.toThrow("The guarded request ended.");
   expect(fixture).toMatchObject({ attempts: [], requests: [] });
 });
 

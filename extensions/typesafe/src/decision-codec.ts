@@ -25,7 +25,6 @@ export function decodeTypeSafeDecisionResult(
   batch: TypeSafeDecisionBatch,
   evaluation: Evaluation,
 ): DecisionBatchResultV2 | undefined {
-  // Native metadata is not part of the decision accounting contract.
   const result = decodeSystemOneResponse(batch, {
     model: evaluation.model,
     answers: evaluation.answers,
@@ -37,11 +36,9 @@ export function decodeTypeSafeDecisionResult(
   return validateDecisionResultV2(batch, result) ? result : undefined;
 }
 
-/** Preserve the admitted native subset; tagged image state adds referenced assets. */
 export function translateTypeSafeDecisionBatch(
   batch: DecisionBatchV2,
 ): { batch: TypeSafeDecisionBatch; assets?: ImageAssets } | undefined {
-  // Admit the full envelope before replacing image bytes with references.
   if (!validateDecisionBatchV2(batch)) {
     return undefined;
   }
@@ -58,7 +55,6 @@ export function translateTypeSafeDecisionBatch(
   ) {
     return undefined;
   }
-  // TypeSafe replaces references inside strings; a UUID must not occur in caller text.
   const callerText = JSON.stringify([batch.state.text, batch.questions]);
   let ref = randomUUID();
   while (callerText.includes(ref)) {
@@ -94,7 +90,6 @@ export function encodeTypeSafeLocalInput(parsed: EvaluationInput): EvaluationInp
       questions[id] = {
         ...question,
         instructions,
-        // Send explicit text so the returned legend can be verified without reproducing Kev's renderer.
         criteria: question.criteria.map((level) =>
           typeof level === "string" ? level : level === null ? "" : JSON.stringify(level),
         ),

@@ -19,11 +19,9 @@ type ScheduledOperatorSourceParams = {
   agentId: string;
   sessionKey?: string;
   sourceRunId: string;
-  /** A direct human reauthorizing an already source-bound job supplies a real Gateway snapshot. */
   independent?: boolean;
 };
 
-/** Retains authenticated permission independently of where the automation will execute. */
 export function captureScheduledOperatorSource(
   params: ScheduledOperatorSourceParams,
 ): RestartRecoveryOperatorSource | undefined {
@@ -32,10 +30,9 @@ export function captureScheduledOperatorSource(
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  authority.assertCurrent();
   const independent = Boolean(authority.openclawIdPrincipal || params.independent);
   const unavailable = () => {
-    if (independent) {
+    if (independent || authority.participationCeiling) {
       throw new Error(
         "The original authenticated authority could not be retained for this automation.",
       );
@@ -48,7 +45,6 @@ export function captureScheduledOperatorSource(
   }
   let source: RestartRecoveryOperatorSource;
   if (independent) {
-    // No conversation IDs or contents are needed to retain the authenticated device grant.
     source = {
       version: 1,
       kind: "gateway",
@@ -69,16 +65,12 @@ export function captureScheduledOperatorSource(
       isAcpSessionKey(sessionKey) ||
       isAgentHarnessSessionKey(sessionKey)
     ) {
-      return undefined;
+      return unavailable();
     }
     source = {
       version: 1,
       agentId: params.agentId,
       sessionKey,
-      sessionId: entry.sessionId,
-      ...(entry.lifecycleRevision !== undefined
-        ? { lifecycleRevision: entry.lifecycleRevision }
-        : {}),
       sourceRunId: params.sourceRunId,
       snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
     };

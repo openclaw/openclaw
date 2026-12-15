@@ -1,14 +1,3 @@
-/**
- * Measure receipt adoption only: 64 retained managers, 10,240 synthetic transcript
- * entries, 5,000 historical keyed-user receipts. The reload is already prepared;
- * this excludes SQLite, model execution and Gateway load. Correctness lives in the
- * manager and prompt-admission integration regressions.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/keyed-user-replay-measure.ts
- * Add --owner-file src/agents/sessions/.session-manager-append.base.ts for a saved
- * sibling baseline; --allocation enables a separate 1 KiB sampled allocation pass.
- * Compare rejection/success counts and CPU/allocation; no whole-Gateway claim.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -18,7 +7,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SessionMessageEntry } from "../../src/agents/sessions/session-manager-types.js";
 import { CURRENT_SESSION_VERSION } from "../../src/config/sessions/version.js";
-import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-input.types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -89,12 +79,7 @@ accepted = rejected = 0;
 global.gc?.();
 const inspector = new Session();
 if (values.allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 1024,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 1024);
 }
 const hostLoad = loadavg();
 const cpuStart = process.threadCpuUsage();

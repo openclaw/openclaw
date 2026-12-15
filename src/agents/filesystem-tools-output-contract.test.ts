@@ -283,7 +283,7 @@ it("validates edit changed and no-op results", async () => {
   await expectResult(tool, edit("before"), { changed: true });
   await expectResult(tool, edit("after"), { changed: false }, true);
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    "{ changed: false } | { changed: true; diff: string; patch: string; firstChangedLine?: number }",
+    "{ changed: false } | { changed: true; diff: string; firstChangedLine?: number }",
   );
 });
 
@@ -300,7 +300,7 @@ it("validates write created, overwrite, unknown-state, and no-op results", async
   await check("large-created.txt", large, { changed: true, created: true }, true);
   expectContract(tool, { changed: true });
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    "{ changed: false } | { changed: true; created: true; diff: string; patch: string; firstChangedLine?: number } | { changed: true; created: false; diff: string; patch: string; firstChangedLine?: number } | { changed: true; created?: boolean }",
+    "{ changed: false } | { changed: true; created: false; diff: string; firstChangedLine?: number } | { changed: true; created?: boolean }",
   );
 });
 

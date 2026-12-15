@@ -178,7 +178,6 @@ describe("createDiscordVoiceCommand", () => {
     expect(await runAs(ownerId)).toMatchObject({ content: "Left voice." });
     expect(leaveSpy).toHaveBeenCalledTimes(1);
 
-    // The live policy reader sees owner reassignment before the next privileged effect.
     cfg = { ...cfg, commands: { ownerAllowFrom: [`discord:user:${otherId}`] } };
     expect(await runAs(ownerId)).toMatchObject({
       content: "You are not authorized to use this command.",

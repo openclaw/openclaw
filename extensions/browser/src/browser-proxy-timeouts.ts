@@ -8,7 +8,6 @@ export function resolveBrowserProxyTimeoutMs(timeoutMs?: number): number {
   return resolveTimerTimeoutMs(timeoutMs, DEFAULT_BROWSER_PROXY_TIMEOUT_MS);
 }
 
-/** Leave time for browser diagnostics to cross the node and Gateway watchdogs. */
 export function resolveBrowserProxyTimeouts(timeoutMs?: number) {
   const proxyTimeoutMs = Math.min(
     resolveBrowserProxyTimeoutMs(timeoutMs),

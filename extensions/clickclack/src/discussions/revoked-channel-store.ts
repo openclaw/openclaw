@@ -16,7 +16,6 @@ type RevokedDiscussionChannel = {
   serverBaseUrl: string;
   channelId: string;
   revokedAt: number;
-  /** Cleanup revokes its captured owner; legacy and unbound-channel markers revoke the room. */
   binding?: ClickClackDiscussionBinding;
 };
 
@@ -25,7 +24,6 @@ const MAX_REVOKED_CHANNELS = 100_000;
 const STORE_OPTIONS = {
   namespace: REVOKED_CHANNELS_NAMESPACE,
   maxEntries: MAX_REVOKED_CHANNELS,
-  // Retain evidence for channels that could not be archived; never evict authority.
   overflowPolicy: "reject-new",
 } as const;
 const storesByRuntime = new WeakMap<
@@ -39,8 +37,6 @@ const nativeStoresByRuntime = new WeakMap<
 const legacyAdoptionsByRuntime = new WeakMap<PluginRuntime, Promise<void>>();
 const legacyAdoptedRuntimes = new WeakSet<PluginRuntime>();
 
-// Keys must be portable to PostgreSQL (no NUL) and bounded in length; a hex
-// digest of the encoded pair is both.
 function revokedChannelKey(params: { serverBaseUrl: string; channelId: string }): string {
   return createHash("sha256")
     .update(JSON.stringify([params.serverBaseUrl.replace(/\/+$/u, ""), params.channelId]), "utf8")
@@ -48,10 +44,6 @@ function revokedChannelKey(params: { serverBaseUrl: string; channelId: string })
     .slice(0, 32);
 }
 
-// Markers written before the digest key used a NUL-joined key, which only SQLite
-// could store. They are authority evidence, so re-key them once per runtime by
-// listing the namespace; PostgreSQL refuses NUL in key operations and never held
-// one. Synchronous authority reads deny access until adoption succeeds.
 export function adoptLegacyMarkers(runtime: PluginRuntime): Promise<void> {
   let adoption = legacyAdoptionsByRuntime.get(runtime);
   if (!adoption) {
@@ -81,7 +73,6 @@ function getStore(runtime: PluginRuntime): PluginStateKeyedStore<RevokedDiscussi
   return created;
 }
 
-/** Records managed ownership before its live binding is released. */
 export async function markClickClackDiscussionChannelRevoked(
   runtime: PluginRuntime,
   sessionKey: string,
@@ -101,11 +92,9 @@ export async function markClickClackDiscussionChannelRevoked(
     const owner = await bindings.observeCurrent(sessionKey);
     const isCurrent = isDeepStrictEqual(owner.binding, binding);
     const observed = await getStore(runtime).observe(revokedChannelKey(value));
-    // A legacy or quarantine marker revokes the whole channel and must never be narrowed.
     if (observed.value && !observed.value.binding) {
       return isCurrent;
     }
-    // Obsolete cleanup may record an unmarked old channel, but cannot replace newer evidence.
     if (!isCurrent && observed.value) {
       return false;
     }
@@ -170,7 +159,6 @@ export async function clearClickClackDiscussionChannelRevoked(params: {
   await getStore(params.runtime).delete(revokedChannelKey(params));
 }
 
-/** Distinguishes a released managed channel from a genuinely ordinary channel. */
 export function isClickClackDiscussionChannelRevoked(params: {
   runtime: PluginRuntime;
   serverBaseUrl: string;
@@ -180,7 +168,6 @@ export function isClickClackDiscussionChannelRevoked(params: {
   if (!legacyAdoptedRuntimes.has(params.runtime)) {
     return true;
   }
-  // Final tool/disclosure authority must observe released synchronous SDK writes.
   let store = nativeStoresByRuntime.get(params.runtime);
   if (!store) {
     store = params.runtime.state.openSyncKeyedStore<RevokedDiscussionChannel>(STORE_OPTIONS);

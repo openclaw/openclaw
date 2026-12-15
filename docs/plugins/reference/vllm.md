@@ -20,6 +20,7 @@ Adds vLLM model provider support to OpenClaw.
 ## Surface
 
 - Providers: `vllm`
+- Contracts: `realtimeVoiceProviders`
 
 ## Related docs
 

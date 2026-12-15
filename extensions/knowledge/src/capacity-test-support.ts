@@ -1,5 +1,3 @@
-// Large-record fixtures: one saved page whose body is grown by an external
-// Markdown edit, with Git checkpoints disabled so capacity tests stay isolated.
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +12,6 @@ const noGit = {
   },
 } as unknown as GitHistory;
 
-/** Retain large fixture bodies as ordinary external Markdown edits, never production data. */
 export async function capacityFixture(tempDirs: { make(prefix: string): string }, bytes = 180000) {
   const base = tempDirs.make("knowledge-capacity-");
   const f = await createVault(base),
@@ -28,7 +25,6 @@ export async function capacityFixture(tempDirs: { make(prefix: string): string }
   );
   const file = path.join(f.root, "private", saved.path),
     original = await readFile(file, "utf8");
-  // Keep the saved frontmatter and replace only the body.
   const header = original.slice(0, original.length - "original".length);
   const unit = "Capacity needle paragraph with Unicode é.\n";
   const body = unit.repeat(

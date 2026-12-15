@@ -16,7 +16,8 @@ import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.j
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
 const STATE_DIR_CHECK_TIMEOUT_MS = 3_000;
@@ -37,7 +38,6 @@ export async function inspectInstalledGatewayStatePaths(
 > {
   try {
     const serviceEnv = { ...process.env };
-    // CLI overrides select its store; only recorded service values describe the other store.
     delete serviceEnv.OPENCLAW_STATE_DIR;
     delete serviceEnv.OPENCLAW_CONFIG_PATH;
     delete serviceEnv.OPENCLAW_HOME;
@@ -75,7 +75,6 @@ export function compareCliGatewayStateDirs(params: {
   source: "live Gateway" | "installed Gateway service";
   mode: "refuse" | "warn";
   command?: string;
-  /** Inherited `KEY=value` that picked the installed service instead of this profile's own. */
   serviceSelector?: string;
 }): CliGatewayStateDirOutcome {
   const cliStateDir = resolveIdentityPathViaExistingAncestorSync(params.cliStateDir);
@@ -121,6 +120,7 @@ export async function checkCliGatewayStateDir(params: {
   command: string;
   config?: OpenClawConfig;
 }): Promise<CliGatewayStateDirOutcome> {
+  const signal = getAsyncWorkSignal();
   const cliStateDir = resolveStateDir(process.env);
   const cliConfigPath = resolveConfigPath(process.env);
   const details = buildGatewayConnectionDetails({ config: params.config });
@@ -141,6 +141,7 @@ export async function checkCliGatewayStateDir(params: {
       scopes: [ADMIN_SCOPE],
       sharedStateMode: "read-only",
       timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
+      signal,
       onHelloOk: (value) => {
         hello = value;
       },
@@ -148,6 +149,7 @@ export async function checkCliGatewayStateDir(params: {
   } catch (error) {
     connectionError = error;
   }
+  signal?.throwIfAborted();
   if (hello?.snapshot.stateDir) {
     return compareCliGatewayStateDirs({
       cliStateDir,
@@ -161,14 +163,13 @@ export async function checkCliGatewayStateDir(params: {
   }
 
   const servicePaths = await inspectInstalledGatewayStatePaths();
+  signal?.throwIfAborted();
   if (servicePaths.kind === "unknown") {
     return { kind: "warn", message: GATEWAY_SERVICE_PATHS_UNVERIFIED };
   }
   if (servicePaths.kind === "known") {
-    // Name the active backend's selector only when clearing it would pick this profile's service.
     const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);
     const selectorValue = conflict && process.env[conflict.envKey]?.trim();
-    // Systemd discovery also finds this profile's legacy unit name; clearing a selector for it changes nothing.
     const selectsLegacyUnit =
       conflict?.envKey === "OPENCLAW_SYSTEMD_UNIT" &&
       resolveGatewaySystemdServiceNameCandidates(process.env.OPENCLAW_PROFILE).some(
@@ -195,7 +196,9 @@ export async function checkCliGatewayStateDir(params: {
       timeoutMs: STATE_DIR_CHECK_TIMEOUT_MS,
       includeDetails: false,
       suppressStoredDeviceAuth: true,
+      signal,
     });
+    signal?.throwIfAborted();
     if (probe.gatewayReached) {
       return {
         kind: "warn",

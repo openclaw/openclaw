@@ -247,6 +247,7 @@ suite.define(() => {
       expect(await sidebar.locator("[data-online-user-id]").count()).toBe(120);
       await onlineWrite.evaluate(({ done }) => done);
       await onlineWrite.dispose();
+      await page.goBack();
 
       const dashboard = page
         .frameLocator("openclaw-board-view mcp-app-view iframe")
@@ -260,7 +261,6 @@ suite.define(() => {
       });
       expect(fontState).toContainEqual({ family: "TeamMetric", status: "loaded" });
       const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-      // Use the gutter outside widget frames and sample after native wheel delivery.
       await thread.hover({ position: { x: 24, y: 24 } });
       const coverage = await thread.evaluateHandle((element) => {
         const initialTop = element.scrollTop;
@@ -302,8 +302,6 @@ suite.define(() => {
       ).toBe(true);
 
       await navigateToControlUiSession(page, fixture.selectedSessionKey);
-      await sidebar.locator('[data-navigation-view="online"]').click();
-      await sidebar.locator('[data-online-user-id="team-person-120"]').waitFor();
       const details = await openChatDetails(page);
       const sectionSelector = '[data-details-group], [data-progress-card-placement="details"]';
       const sections = details.locator(sectionSelector);
@@ -332,13 +330,13 @@ suite.define(() => {
           );
       const warmInput: Parameters<typeof persistColdLoadWarmState>[0] = {
         sessionKey: fixture.selectedSessionKey,
-        sidebarView: "online",
+        sidebarView: "sessions",
       };
       const warm = await page.evaluate(persistColdLoadWarmState, warmInput);
       expect(warm).toMatchObject({
         databaseVersion: 8,
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
-        sidebarView: "online",
+        sidebarView: "sessions",
         sidebarPeople: 120,
       });
       expect(warm.messages).toBeLessThanOrEqual(80);
@@ -362,28 +360,8 @@ suite.define(() => {
         { sessionKey: fixture.selectedSessionKey, text: mutation },
       );
       await page.evaluate(persistColdLoadWarmState, warmInput);
-      const presence = fixture.events.find((frame) => frame.event === "presence");
-      if (!presence) {
-        throw new Error("The Team fixture must include presence events");
-      }
-      const sidebarWrite = await observeStoreWrite(page, {
-        store: "sidebarSnapshots",
-        people: 119,
-      });
-      await gateway.emitGatewayEvent("presence", {
-        presence: presence.payload.presence
-          .filter((entry) => entry.user?.id !== "team-person-120")
-          .map(ownPresence),
-      });
-      await sidebar.locator('[data-online-user-id="team-person-120"]').waitFor({
-        state: "detached",
-      });
-      expect(await sidebar.locator("[data-online-user-id]").count()).toBe(119);
-      await sidebarWrite.evaluate(({ done }) => done);
-      await sidebarWrite.dispose();
       const mutated = await page.evaluate(readStoredWarmState, warmInput);
       expect(JSON.stringify(mutated.transcript)).toContain(mutation);
-      expect(mutated.sidebar).not.toEqual(baseline.sidebar);
       const draftWrite = await observeStoreWrite(page, {
         store: "composerDrafts",
         text: "Synthetic streaming input",
@@ -426,7 +404,6 @@ suite.define(() => {
       for (const [control, method] of controls) {
         expect(await control.getAttribute("aria-disabled")).toBe("true");
         expect(await control.getAttribute("disabled")).toBeNull();
-        // Forced inputs still need settled disclosure geometry to hit their intended controls.
         await control.scrollIntoViewIfNeeded();
         await waitForLayoutSettled(
           page,
@@ -460,9 +437,6 @@ suite.define(() => {
         expect(await element.evaluate((node) => node.isConnected)).toBe(true);
         await element.dispose();
       }
-      await sidebar.locator('[data-navigation-view="online"][aria-pressed="true"]').waitFor();
-      await sidebar.locator('[data-online-user-id="team-person-120"]').waitFor();
-      expect(await sidebar.locator("[data-online-user-id]").count()).toBe(120);
       expect(await composer.inputValue()).toBe("");
       await page.locator(".chat-pane__header").first().waitFor();
     });
@@ -511,7 +485,6 @@ suite.define(() => {
             "cron.list": queryHandler("cron.list", (params) => fixture.listCronJobs(params)),
           },
         });
-        // Native HTTP, including ticketed media, must retain Chromium's real cache.
         await page.unroute("**/control-ui-config.json");
         const media = ["/api/artifacts/download/", "/__openclaw__/assistant-media"].map((path) =>
           page.waitForResponse(
@@ -531,7 +504,9 @@ suite.define(() => {
         const complete = async () => {
           for (const source of facts.updateSources) {
             await thread
-              .locator(`.chat-session-activity__summary a[data-session-key="${source.sessionKey}"]`)
+              .locator(
+                `.chat-group--inter-session .chat-reply-attribution a[data-session-key="${source.sessionKey}"]`,
+              )
               .getByText(source.title, { exact: true })
               .waitFor();
           }
@@ -592,9 +567,18 @@ suite.define(() => {
         const requests = http.requests.length;
         await page.reload();
         await gateway.waitForRequest("connect");
-        await thread.locator(".chat-session-activity__summary").last().waitFor();
+        await thread.locator(".chat-group--inter-session .chat-bubble").last().waitFor();
         await page.screenshot({ path: `${suite.artifactDir}/cached-session-updates.png` });
         await complete();
+        const firstRows = await page.evaluate(
+          () => Reflect.get(window, "__warmReload").read().rowFacts.firstRowFacts,
+        );
+        expect(firstRows).toContainEqual(
+          expect.objectContaining({
+            cached: true,
+            counts: expect.objectContaining({ activity: 1 }),
+          }),
+        );
         for (const method of ["sessions.resolve", "controlUi.sessionPreview"]) {
           expect(await gateway.getRequests(method)).toHaveLength(0);
         }
@@ -619,7 +603,6 @@ suite.define(() => {
           () => Reflect.get(window, "__warmReload").read().lateRowFacts,
         );
         expect(proof).toMatchObject({ measuredPaint: true, visualChanges: 0 });
-        // ResizeObserver can leave a 1/64 px rounding residual after cached row hydration.
         expect(Math.abs(proof.heightDelta ?? Infinity)).toBeLessThanOrEqual(0.5);
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
         for (const kind of ["links", "images", "notices", "avatars"]) {

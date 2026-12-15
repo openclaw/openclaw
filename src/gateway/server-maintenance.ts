@@ -2,6 +2,9 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
+import { resolveAllAgentSessionStoreTargetsAsync } from "../config/sessions/targets-runtime.js";
+import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   hasAgentRunContextExecutionOwner,
@@ -22,6 +25,7 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { pruneOrphanedDeliveryQueueMedia } from "../infra/outbound/delivery-queue-media-spool.js";
 import { generateSecureInt } from "../infra/secure-random.js";
+import { reclaimAbandonedSqliteSnapshots } from "../infra/sqlite-readonly-worker.js";
 import { checkTelemetryUpdate } from "../infra/telemetry.js";
 import { cleanOldMedia, pruneOutboundMedia, prunePlaybackTranscodeCache } from "../media/store.js";
 import {
@@ -41,6 +45,8 @@ import {
 } from "./channel-thaw-restart.js";
 import { pruneStaleControlPlaneBuckets } from "./control-plane-rate-limit.js";
 import type { HealthSummary } from "./health/types.js";
+import { cleanupManagedOutgoingMediaRecords } from "./managed-image-attachments.js";
+import { measureGatewayPeriodicMaintenanceChild } from "./restart-trace.js";
 import {
   chatAbortMarkerTimestampMs,
   type ChatRunEntry,
@@ -65,19 +71,14 @@ import { setBroadcastHealthUpdate } from "./server/health-state.js";
 import { startSessionColdStorageMaintenance } from "./session-cold-storage-maintenance.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
+import { sweepUnreachableSessionYields } from "./session-yield-sweep.js";
 import { checkGatewayInstallationReplacement } from "./stale-install.js";
 import { startWorktreeMaintenance } from "./worktree-maintenance.js";
 
-// Hourly sweep plus a one-day grace bounds orphan storage without racing the
-// stage-before-row-commit window.
 const DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS = 60 * 60_000;
-// Maintenance phases can run 10s early; keep cleanup beyond the two-minute reconnect wave.
 const MEDIA_CLEANUP_STARTUP_DELAY_MS = 130_000;
 const TELEMETRY_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
-// A real host freeze loses at least 45s beyond the expected maintenance cadence;
-// shorter gaps are ordinary event-loop load and must not churn channel sockets.
 const HOST_THAW_MIN_FROZEN_MS = 45_000;
-// Allow active turns to settle over 20 normal ticks without retaining stale recovery work.
 const HOST_THAW_RESTART_WINDOW_MS = 10 * 60_000;
 
 type HostThawChannelRestartOutcome =
@@ -154,6 +155,16 @@ export function startGatewayMaintenanceTimers(params: {
     });
   };
   let periodicTasksStopPromise: Promise<void> | undefined;
+  let subagentArchiveSweep:
+    | {
+        cfg: OpenClawConfig;
+        stores: Awaited<ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync>>;
+        storeIndex: number;
+        cursor?: string;
+        archived: number;
+      }
+    | undefined;
+  let nextSubagentArchiveSweepAt = 0;
   setBroadcastHealthUpdate((snap: HealthSummary) => {
     params.broadcast("health", snap, {
       stateVersion: {
@@ -174,8 +185,6 @@ export function startGatewayMaintenanceTimers(params: {
     if (!snapshot.idle) {
       return { status: "retry", reason: "active-work" };
     }
-    // Inspection and admission commit are synchronous: no new work can enter
-    // between them, and a busy tick never changes the admission phase.
     let invalidated = false;
     const admission = tryBeginGatewaySuspendAdmission(
       () => {
@@ -292,14 +301,11 @@ export function startGatewayMaintenanceTimers(params: {
     if (gapMs >= TICK_INTERVAL_MS + HOST_THAW_MIN_FROZEN_MS) {
       const cpuCoreRatio = cpuMs / gapMs;
       if (cpuCoreRatio >= 0.5) {
-        // Keep load evidence intact; ordinary maintenance owns health and presence.
         params.logHealth.info(
           `host timing gap attributed to event-loop load: gap ${Math.round(gapMs)}ms, CPU ratio ${cpuCoreRatio.toFixed(2)}; skipping thaw recovery`,
         );
       } else {
         pendingFrozenMs = Math.max(pendingFrozenMs ?? 0, gapMs - TICK_INTERVAL_MS);
-        // Capture before admission checks or any awaited recovery step: another
-        // owner may replace these accounts while this thaw waits for idle work.
         const targets = captureThawRestartTargets(
           params.channelManager,
           pendingChannelRestart?.targets,
@@ -312,8 +318,6 @@ export function startGatewayMaintenanceTimers(params: {
       }
     }
     expireChannelRestart();
-    // Suspension/restart owns the closed period. Recovery must wait rather than
-    // waking channels while the controller deliberately keeps the gateway quiet.
     if ((pendingFrozenMs === undefined && !pendingChannelRestart) || isThawAdmissionClosed()) {
       return;
     }
@@ -335,9 +339,8 @@ export function startGatewayMaintenanceTimers(params: {
       delayMs,
       run: async () => {
         try {
-          await checkTelemetryUpdate(params.getRuntimeConfig);
+          await checkTelemetryUpdate(params.getRuntimeConfig, scheduler.signal);
         } catch {
-          // Telemetry retries on its next jittered maintenance deadline.
         } finally {
           if (!scheduler.signal.aborted) {
             scheduleTelemetry(
@@ -362,14 +365,84 @@ export function startGatewayMaintenanceTimers(params: {
       params.logHealth.error(`host thaw recovery failed: ${formatError(error)}`),
     ),
   );
+  scheduler.schedule({
+    id: "maintenance:subagent-archive",
+    delayMs: 1_000,
+    everyMs: 1_000,
+    run: async () => {
+      if (
+        scheduler.signal.aborted ||
+        isGatewayWorkAdmissionClosed() ||
+        pendingFrozenMs !== undefined ||
+        pendingChannelRestart !== undefined ||
+        scheduler.now() - lastTickAtMs >= TICK_INTERVAL_MS + HOST_THAW_MIN_FROZEN_MS ||
+        scheduler.now() < nextSubagentArchiveSweepAt
+      ) {
+        return;
+      }
+      await runWithGatewayDetachedWorkAdmission(
+        async () => {
+          const cfg = params.getRuntimeConfig();
+          if (subagentArchiveSweep?.cfg !== cfg) {
+            subagentArchiveSweep = {
+              cfg,
+              stores: await resolveAllAgentSessionStoreTargetsAsync(cfg),
+              storeIndex: 0,
+              archived: 0,
+            };
+          }
+          const sweep = subagentArchiveSweep;
+          const store = sweep.stores[sweep.storeIndex];
+          if (!store) {
+            if (sweep.archived > 0) {
+              params.logHealth.info(
+                "Session maintenance archived " + sweep.archived + " subagent descendant(s)",
+              );
+            }
+            subagentArchiveSweep = undefined;
+            nextSubagentArchiveSweepAt = scheduler.now() + 5 * 60_000;
+            return;
+          }
+          try {
+            const page = await reconcileSubagentArchivePage({
+              cfg,
+              store,
+              afterSessionKey: sweep.cursor,
+              signal: scheduler.signal,
+            });
+            sweep.archived += page.archived;
+            sweep.cursor = page.nextSessionKey;
+          } catch (error) {
+            if (scheduler.signal.aborted) {
+              return;
+            }
+            sweep.cursor = undefined;
+            params.logHealth.error(
+              "Subagent archive maintenance deferred a store: " + formatError(error),
+            );
+          }
+          if (sweep.cursor === undefined) {
+            sweep.storeIndex += 1;
+          }
+        },
+        "runtime:subagent-archive",
+        scheduler.signal,
+      ).catch((error: unknown) => {
+        if (!scheduler.signal.aborted) {
+          nextSubagentArchiveSweepAt = scheduler.now() + 60_000;
+          params.logHealth.error(
+            "Subagent archive maintenance could not start: " + formatError(error),
+          );
+        }
+      });
+    },
+  });
   schedulePeriodic("tick", TICK_INTERVAL_MS, () => {
     const payload = { ts: scheduler.now() };
     params.broadcast("tick", payload);
     params.nodeSendToAllSubscribed("tick", payload);
   });
 
-  // Warm once; an unobserved Gateway needs no periodic snapshot. Health requests
-  // refresh stale snapshots, and connected clients still receive passive updates.
   let initialHealthRefresh = true;
   schedulePeriodic(
     "health",
@@ -400,8 +473,6 @@ export function startGatewayMaintenanceTimers(params: {
     onError: (message) => params.logHealth.error(`managed worktree cleanup failed: ${message}`),
   });
 
-  // Queue tombstone expiry and reference-aware media GC share one maintenance
-  // cycle even when the general media TTL sweep is disabled.
   const mediaScheduler = params.scheduler.scope();
   const mediaCleanupAtMs = mediaScheduler.now() + MEDIA_CLEANUP_STARTUP_DELAY_MS;
   const runDeliveryQueueMediaGc =
@@ -441,7 +512,6 @@ export function startGatewayMaintenanceTimers(params: {
 
   scheduleMedia("tool-usage-retention", async () => {
     try {
-      const { pruneRegisteredAgentToolUsage } = await import("../config/sessions/tool-usage.js");
       if (mediaScheduler.signal.aborted || isGatewayWorkAdmissionClosed()) {
         return;
       }
@@ -463,8 +533,6 @@ export function startGatewayMaintenanceTimers(params: {
 
   scheduleMedia("sqlite-snapshots", async () => {
     try {
-      const { reclaimAbandonedSqliteSnapshots } =
-        await import("../infra/sqlite-snapshot-reclamation.js");
       const result = await reclaimAbandonedSqliteSnapshots(mediaScheduler.signal);
       if (result.removed || result.skipped) {
         params.logHealth.info(
@@ -476,7 +544,7 @@ export function startGatewayMaintenanceTimers(params: {
     }
   });
 
-  schedulePeriodic("dedupe", 60_000, () => {
+  schedulePeriodic("dedupe", 60_000, async () => {
     const AGENT_RUN_SEQ_MAX = 10_000;
     const now = scheduler.now();
     pruneExpiredArtifactDownloads(now);
@@ -511,14 +579,16 @@ export function startGatewayMaintenanceTimers(params: {
       return isFutureDateTimestampMs(expiresAtMs, { nowMs: now });
     };
     const isActiveRunDedupeKey = (key: string, dedupeEntry: DedupeEntry) => {
-      // Keep idempotency records for active runs so retries cannot create
-      // duplicate chat/agent work while a command is still draining.
       const runId = resolveDedupeRunId(key, dedupeEntry);
       const entry = runId ? sources.get(runId) : undefined;
       return entry !== undefined && (entry.adapter.kind === "agent") === key.startsWith("agent:");
     };
     for (const [k, v] of params.dedupe) {
-      if (isActiveRunDedupeKey(k, v) || isPendingAcceptedRunDedupeKey(k, v)) {
+      if (
+        v.retainUntilSettled ||
+        isActiveRunDedupeKey(k, v) ||
+        isPendingAcceptedRunDedupeKey(k, v)
+      ) {
         continue;
       }
       if (now - v.ts > DEDUPE_TTL_MS) {
@@ -543,11 +613,8 @@ export function startGatewayMaintenanceTimers(params: {
     pruneMapToMaxSize(params.agentRunSeq, AGENT_RUN_SEQ_MAX);
 
     const ABORTED_RUN_TTL_MS = 60 * 60_000;
-    // Prune expired control-plane rate-limit buckets to prevent unbounded
-    // growth when many unique clients connect over time.
     pruneStaleControlPlaneBuckets(now);
 
-    // Idle execution and queued delivery retain their projection until their owners settle.
     for (const [runId, record] of params.chatRunState.runs) {
       if (
         sources.has(runId) ||
@@ -564,36 +631,40 @@ export function startGatewayMaintenanceTimers(params: {
       } else if (now - record.lastActivityAt <= ABORTED_RUN_TTL_MS) {
         continue;
       }
-      while (params.chatRunState.registry.shift(runId)) {
-        // No execution or delivery owner remains to consume these registrations.
-      }
+      while (params.chatRunState.registry.shift(runId)) {}
       params.chatRunState.clearRun(runId);
     }
-    // Sweep stale agent run contexts (orphaned when lifecycle end/error is missed).
     sweepStaleRunContexts();
+    if (params.resolveGatewayContext && !isGatewayWorkAdmissionClosed()) {
+      const resolveGatewayContext = params.resolveGatewayContext;
+      await runWithGatewayDetachedWorkAdmission(
+        () => sweepUnreachableSessionYields(resolveGatewayContext, restartDrainSignal),
+        "runtime:yield-settlement",
+        restartDrainSignal,
+      );
+    }
   });
 
-  const runManagedOutgoingMediaGc = async () => {
-    const { cleanupManagedOutgoingMediaRecords } = await import("./managed-image-attachments.js");
-    return await cleanupManagedOutgoingMediaRecords({
+  const runManagedOutgoingMediaGc = () =>
+    cleanupManagedOutgoingMediaRecords({
+      scheduledSweep: {
+        intervalMs: DELIVERY_QUEUE_MEDIA_GC_INTERVAL_MS,
+        signal: mediaScheduler.signal,
+      },
       hasActiveSessionRun: (sessionKey, agentId) => {
         const cfg = params.getRuntimeConfig();
-        const defaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
-        if (!agentId && !defaultAgentId) {
+        const ownerAgentId = agentId ?? tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+        if (!ownerAgentId) {
           return false;
         }
         return hasRegisteredChatRunForSessionKey({
-          storePath: resolveSessionStorePathCore(cfg.session?.store, {
-            agentId: agentId ?? defaultAgentId,
-          }),
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: ownerAgentId }),
           resolveGatewayContext: params.resolveGatewayContext,
           sessionKey,
-          agentId,
-          defaultAgentId,
+          agentId: ownerAgentId,
         });
       },
     });
-  };
   let mediaCleanupStarted = false;
   const startMediaCleanup = () => {
     if (mediaScheduler.signal.aborted || mediaCleanupStarted) {
@@ -647,14 +718,15 @@ export function startGatewayMaintenanceTimers(params: {
     if (!periodicTasksStopPromise) {
       restartDrainSignal.removeEventListener("abort", onRestartDrain);
       periodicTasksStopPromise = Promise.allSettled([
-        scheduler.stop(),
-        worktreeMaintenance.stop(),
-        sessionColdStorageMaintenance.stop(),
-        stopMediaCleanup(),
+        measureGatewayPeriodicMaintenanceChild("scheduler", () => scheduler.stop()),
+        measureGatewayPeriodicMaintenanceChild("worktree", () => worktreeMaintenance.stop()),
+        measureGatewayPeriodicMaintenanceChild("session-cold-storage", () =>
+          sessionColdStorageMaintenance.stop(),
+        ),
+        measureGatewayPeriodicMaintenanceChild("media-cleanup", stopMediaCleanup),
       ]).then((results) => {
         throwSettledAggregate(results, "Gateway periodic maintenance failed to stop");
       });
-      // Drain starts before shutdown joins; retain failures for its warning report.
       void periodicTasksStopPromise.catch(() => {});
     }
     return periodicTasksStopPromise;

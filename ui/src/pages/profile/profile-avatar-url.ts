@@ -19,8 +19,6 @@ export function userProfileAvatarUrl(
     } else if (url.protocol === "wss:") {
       url.protocol = "https:";
     }
-    // The shared avatar loader authenticates cross-origin Gateway requests and
-    // turns their response into a local blob accepted by the Control UI CSP.
     if (!["http:", "https:"].includes(url.protocol)) {
       return null;
     }

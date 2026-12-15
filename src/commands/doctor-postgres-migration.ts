@@ -1,24 +1,24 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
-import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-attribution.js";
+import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
   prunePostgresSchemaCaptures,
 } from "../snapshot/database-backup.js";
+import { doctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 
-/** Retain the exact predecessor under the same custody as the version runner. */
 export async function backupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
 ): Promise<{ changes: string[]; generation?: string }> {
+  maintenance.assertAdmission();
   const prefix = `${sourcePath}.pre-startup-migration-`;
   const captureId = randomUUID();
-  const directory = `${prefix}${captureId}.postgres.bak`;
+  const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
   maintenance.assertAdmission();
-  // Server captures outlive the setting; drop the ones whose backup was removed.
   const pruned = await prunePostgresSchemaCaptures(sourcePath, config, prefix);
   maintenance.assertAdmission();
   const before = hasUpdateDoctorMigrationCapture()

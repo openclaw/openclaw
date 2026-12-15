@@ -1,4 +1,3 @@
-// Whatsapp tests cover action runtime plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/routing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,15 +52,18 @@ describe("handleWhatsAppAction", () => {
     });
   });
 
-  it("adds reactions", async () => {
-    await handleWhatsAppAction(reaction, enabledConfig);
-    expectLastReactionSend({
-      chat: "+123",
-      messageId: "msg1",
-      emoji: "✅",
-      accountId: DEFAULT_ACCOUNT_ID,
-    });
-  });
+  it.each([{}, { fromMe: "true", remove: "true" }])(
+    "adds reactions with flags %j",
+    async (flags) => {
+      await handleWhatsAppAction({ ...reaction, ...flags }, enabledConfig);
+      expectLastReactionSend({
+        chat: "+123",
+        messageId: "msg1",
+        emoji: "✅",
+        accountId: DEFAULT_ACCOUNT_ID,
+      });
+    },
+  );
 
   it("removes reactions on empty emoji", async () => {
     await handleWhatsAppAction(

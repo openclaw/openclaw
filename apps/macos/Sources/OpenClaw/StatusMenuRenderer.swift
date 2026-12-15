@@ -262,7 +262,7 @@ final class StatusMenuRenderer: NSObject {
         case .openClawIDSignIn:
             (String(localized: "Sign in with OpenClaw ID…"), "person.crop.circle")
         case .dashboard:
-            (String(localized: "Open Dashboard"), "gauge")
+            (String(localized: "Open OpenClaw"), "gauge")
         case .quickChat:
             (String(localized: "Quick Chat"), "text.bubble")
         case .talkMode:
@@ -275,6 +275,8 @@ final class StatusMenuRenderer: NSObject {
             (String(localized: "Settings…"), "gearshape")
         case .connection:
             (String(localized: "Connection…"), "point.3.connected.trianglepath.dotted")
+        case .localGatewayCredentialHelp:
+            (ControlChannel.tokenHelpTitle, "questionmark.circle")
         case .debug:
             (String(localized: "Debug"), "ladybug")
         case .about:
@@ -336,6 +338,8 @@ final class StatusMenuRenderer: NSObject {
             AppNavigationActions.openSettings()
         case .connection:
             AppNavigationActions.openConnection()
+        case .localGatewayCredentialHelp:
+            AppActivation.shared.open(ControlChannel.tokenHelpURL)
         case .about:
             AppNavigationActions.openAbout()
         case .quit:

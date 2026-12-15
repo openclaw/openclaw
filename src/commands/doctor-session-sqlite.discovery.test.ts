@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { loadExactSessionEntry as loadEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { importSqliteSessionRows } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
-import { searchSessionTranscriptsReadOnlySync as searchTranscripts } from "../config/sessions/session-transcript-search.js";
+import { searchSessionTranscriptsReadOnlySync as searchTranscripts } from "../config/sessions/session-transcript-search.worker.js";
 import {
   readMigrationArtifactIdentity,
   moveMigrationArtifact,
@@ -124,7 +124,6 @@ async function publishArchive(
   };
   recordPlannedMigrationMoves(run, target, [move]);
   await moveMigrationArtifact(sourcePath, archivePath, move.artifact!.identity);
-  // Publish against the live device, then model the retained receipt's pre-remount identity.
   if (remounted) {
     move.artifact!.identity.dev = String(BigInt(move.artifact!.identity.dev) + 1n);
   }
@@ -305,7 +304,6 @@ it("recovers a completed old archive once, preserves bytes, and does not resurre
       deleteTranscriptWithoutArchive: true,
     });
     expect(search("archivedneedle")).toEqual([]);
-    // Keep the acknowledgment when a later unacknowledged move coalesces onto it.
     const duplicate = `${archive}.duplicate`;
     fs.copyFileSync(archive, duplicate);
     const acknowledged = {
@@ -356,7 +354,6 @@ it("recover settles identical repeated archives across retained manifests and na
       }
       completeRun(old, target);
     }
-    // Later retries retained both source claims; the latest failed run moved nothing.
     for (let attempt = 0; attempt < 3; attempt++) {
       const retry = createSessionSqliteMigrationRun(state.env, [target]);
       recordPlannedMigrationMoves(retry, target, attempt < 2 ? moves : []);
@@ -486,7 +483,7 @@ it("keeps diagnostic, deleted, and ambiguous inputs out of searchable history", 
     expectBytes(archived);
   }));
 
-it.each(["device changed", "metadata changed"])(
+it.each(["device changed", "metadata changed", "legacy cron stub"])(
   "uses a 2026.9.4 archived registry under current SQLite state: %s",
   (archiveState) =>
     withOpenClawTestState({ label: "doctor-archived-lineage" }, async (state) => {
@@ -502,8 +499,10 @@ it.each(["device changed", "metadata changed"])(
           previousSessionId: id,
           usageFamilySessionIds: [id],
         },
+        ...(archiveState === "legacy cron stub"
+          ? { "agent:main:cron:legacy-stub": { updatedAt: 1, label: "Retained job" } }
+          : {}),
       });
-      // v2026.9.4 wrote manifest v3 with the same dev/ino/mtimeNs/size/sha256 identity.
       const remounted = archiveState === "device changed";
       const saved = await retainSources(state, [store, original], {
         version: "2026.9.4",
@@ -521,8 +520,23 @@ it.each(["device changed", "metadata changed"])(
         },
       });
       const before = entry(key);
+      const expectedIssues =
+        archiveState === "legacy cron stub"
+          ? [
+              expect.objectContaining({
+                code: "entry_invalid",
+                sessionKey: "agent:main:cron:legacy-stub",
+              }),
+            ]
+          : [];
       const preview = await run("dry-run");
-      expect(preview.totals).toMatchObject({ legacyEntries: 1, issues: 0, sqliteEntries: 1 });
+      expect(preview.totals).toMatchObject({
+        legacyEntries: 1,
+        issues: expectedIssues.length,
+        sqliteEntries: 1,
+      });
+      expect(issues(preview)).toEqual(expectedIssues);
+      expect(search("archivedfamilyneedle")).toEqual([]);
       if (archiveState === "metadata changed") {
         const registry = [...saved.keys()].find((file) => file.includes("legacy-store."))!;
         fs.utimesSync(registry, new Date(0), new Date(0));
@@ -549,14 +563,41 @@ it.each(["device changed", "metadata changed"])(
         expect(inspected.totals).toMatchObject({ sqliteEntries: 1, issues: 0 });
         expect(search("archivedfamilyneedle")).toEqual([]);
       } else {
-        const report = await run("import");
-        expect(issues(report)).toEqual([]);
+        const report = await run("recover");
+        expect(issues(report)).toEqual(expectedIssues);
         expect(search("archivedfamilyneedle")).toMatchObject([{ sessionId: id, sessionKey: key }]);
+        const repeated = await run("recover");
+        expect(repeated.totals).toMatchObject(noImports);
+        expect(search("archivedfamilyneedle")).toHaveLength(1);
       }
       expect(entry(key)).toEqual(before);
       expectBytes(saved);
     }),
 );
+
+it.each([
+  { name: "invalid JSON", bytes: Buffer.from("{") },
+  { name: "non-object JSON", bytes: Buffer.from("[]") },
+  { name: "invalid UTF-8", bytes: Buffer.from([0x7b, 0x22, 0xc0, 0xaf, 0x22, 0x3a, 0x31, 0x7d]) },
+])("defers history when a verified archived registry contains $name", async ({ bytes }) => {
+  await withOpenClawTestState({ label: "doctor-malformed-archived-registry" }, async (state) => {
+    const { sessions, store, run, search } = discoveryState(state);
+    const original = path.join(sessions, "77777777-7777-4777-8777-777777777777.jsonl");
+    fs.writeFileSync(
+      original,
+      transcript("77777777-7777-4777-8777-777777777777", "protectedhistoryneedle"),
+    );
+    fs.writeFileSync(store, bytes);
+    const saved = await retainSources(state, [store, original]);
+    const report = await run("recover");
+    expect(report.totals).toMatchObject(noImports);
+    expect(issues(report)).toMatchObject([{ code: "historical_transcript_deferred" }]);
+    expect(search("protectedhistoryneedle")).toEqual([]);
+    const [registry, historical] = [...saved.keys()];
+    expect(fs.readFileSync(registry!)).toEqual(bytes);
+    expectFiles(saved.get(historical!)!, historical!);
+  });
+});
 
 it.each(["restored", "bytes changed", "mtime changed", "hard linked"] as const)(
   "recovers only a verified inode-only restored registry: %s",

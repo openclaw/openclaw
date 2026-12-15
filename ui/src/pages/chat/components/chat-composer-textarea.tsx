@@ -2,16 +2,16 @@ import { createMemo } from "solid-js";
 import { isMobileBrowserPlatform } from "../../../lib/browser-platform.ts";
 import { syncComposerInput } from "../../../lib/composer-input.ts";
 import { clearCompositionEnd } from "../../../lib/ime.ts";
-import { createMentionComposerBinding } from "../../../lib/reactive/composer-editor.ts";
+import { createReferenceComposerBinding } from "../../../lib/reactive/composer-editor.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
-import { insertComposerDictation } from "../composer-dictation.ts";
 import { handleChatAttachmentPaste } from "./chat-attachments.ts";
 import {
   handleTextareaOverflowInteraction,
   handleTextareaOverflowScroll,
+  paneDomId,
 } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import { ComposerPluginPromptSlot } from "./chat-composer-plugin-prompt-slot.tsx";
@@ -36,20 +36,18 @@ export function renderComposerTextarea(
     const draft = context().visibleDraft;
     const dictation = context().dictation;
     return dictation?.active
-      ? insertComposerDictation(
-          state.dictationSelection?.value ?? draft,
-          dictation.transcript,
-          state.dictationSelection?.start ?? draft.length,
-          state.dictationSelection?.end ?? draft.length,
-        ).value
+      ? (dictation.placeTranscript(dictation.transcript, state.dictationSelection, {
+          start: draft.length,
+          end: draft.length,
+          value: draft,
+        })?.value ?? draft)
       : draft;
   });
   const valueRef = liveValue(() => {
     const next = value();
-    // The native IME preview owns the field until composition commits.
     return ownerState.composerComposing && element ? element.value : next;
   }, syncComposerInput);
-  const editorRef = createMentionComposerBinding(
+  const editorRef = createReferenceComposerBinding(
     () => composer.getMentions?.() ?? composer.mentions ?? [],
     ownerState.mentionMenu.selectedAvatarUrls,
   );
@@ -64,9 +62,15 @@ export function renderComposerTextarea(
       }
     };
   });
+  const inputId = paneDomId(composer.paneId, "input");
   return (
     <>
+      {}
+      <label class="sr-only" for={inputId} aria-hidden="true">
+        {t("chat.composer.composerInput")}
+      </label>
       <textarea
+        id={inputId}
         data-composer-mentions={JSON.stringify(composer.mentions)}
         ref={[textareaRef, editorRef]}
 
@@ -143,8 +147,10 @@ export function renderComposerTextarea(
           context().handleBlur(event);
         }}
         onPaste={(event: ClipboardEvent) => {
-          if (context().canCompose && !composer.suggestionComposer) {
-            handleChatAttachmentPaste(event, composer);
+          if (context().canCompose) {
+            handleChatAttachmentPaste(event, composer, {
+              imagesOnly: context().goalComposer.mode?.action === "edit",
+            });
           }
         }}
         aria-label={t("chat.composer.composerInput")}

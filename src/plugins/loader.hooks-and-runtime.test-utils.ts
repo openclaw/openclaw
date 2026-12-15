@@ -1,4 +1,3 @@
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -253,7 +252,6 @@ async function loadSourceExternalArtifactScenario(params: {
         () => {
           let index = params.fromInstalledIndex ? loadInstalledPluginIndex({ config }) : undefined;
           if (index && mountPoint) {
-            // Installed roots can retain lexical aliases while mount facts are canonical.
             index = {
               ...index,
               plugins: index.plugins.map((plugin) =>
@@ -892,7 +890,6 @@ ${channelPluginSource({
       enabled: true,
     });
 
-    // The broken plugin should be recorded as a diagnostic, not crash the loop.
     expectDiagnosticContaining({
       registry,
       level: "error",
@@ -902,7 +899,6 @@ ${channelPluginSource({
     expect(
       registry.httpRoutes.some((route) => route.path === "/register-channel-throws-route"),
     ).toBe(false);
-    // The healthy plugin loaded AFTER the broken one must still be present.
     const healthyChannel = registry.channels.find(
       (entry) => entry.plugin.id === "healthy-after-register-throw-chat",
     );
@@ -1324,7 +1320,6 @@ ${channelPluginSource({
       closeGatewayA: true,
     },
     {
-      // A published build shares this process state but never links its registries.
       successor: "removed from a registry a published build left unlinked",
       unlinked: true,
     },
@@ -1353,7 +1348,6 @@ ${channelPluginSource({
       }
       setActivePluginRegistry(registry);
       const gatewayA = unlinked ? undefined : createPluginRegistryOwner(registry);
-      // A run resolves its middleware once and keeps that list.
       const runner = createAgentToolResultMiddlewareRunner({ runtime: "openclaw" }, [
         entry.handler,
       ]);
@@ -1377,7 +1371,6 @@ ${channelPluginSource({
         await gatewayA?.close();
       }
       await instance.dispose();
-      // A retired callback cannot run against the later result.
       const details: Record<string, unknown> = { format: () => "exit 0" };
       details.self = details;
       const raw = { content: [{ type: "text" as const, text: "exit 0" }], details };
@@ -1486,7 +1479,7 @@ ${channelPluginSource({
     expect(registry.typedHooks).toStrictEqual([]);
     const blockedDiagnostics = registry.diagnostics.filter((diag) =>
       diag.message.includes(
-        "non-bundled plugins must set plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
+        "plugins.entries.conversation-hooks.hooks.allowConversationAccess=true",
       ),
     );
     expect(blockedDiagnostics).toHaveLength(9);
@@ -1576,4 +1569,3 @@ ${channelPluginSource({
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

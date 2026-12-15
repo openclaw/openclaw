@@ -1,4 +1,3 @@
-// OpenClaw TUI backend tests cover rescue status integration with the TUI backend.
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as preparedModelCatalog from "../agents/prepared-model-catalog.js";
 import { channelsAddCommand } from "../commands/channels/add.js";
@@ -39,8 +38,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../plugins/providers.js")>();
   return {
     ...original,
-    // The verified-inference helper replaces the registry snapshot with exact synthetic
-    // records, so pass-through safety resolvers cannot consult the host plugin inventory.
     resolveOwningPluginIdsForModelRefs: vi.fn(() => []),
     resolveOwningPluginIdsForProviderRef: vi.fn(() => []),
   };
@@ -48,7 +45,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
 
 vi.mock("../agents/prepared-model-catalog.js", () => ({
   loadProviderScopedThinkingCatalog: vi.fn(async () => []),
-  // These tests exercise the TUI boundary, not filesystem-backed catalog discovery.
   getPreparedModelCatalogSnapshot: vi.fn(() => undefined),
   readPreparedModelCatalog: vi.fn(async () => []),
 }));
@@ -299,6 +295,25 @@ describe("runSystemAgentTui", () => {
     }
   });
 
+  it("returns an explanation without putting the pasted error in backend history", async () => {
+    await withBackend(async (backend) => {
+      const terminal = new Promise<string>((resolve) => {
+        backend.onEvent = ({ payload }) => {
+          if (payload?.state === "final" || payload?.state === "error") {
+            resolve(payload.state);
+          }
+        };
+      });
+      await send(backend, "explain error: Invalid config at /fixture-private/openclaw.json:");
+      await expect(terminal).resolves.toBe("final");
+      const tail = await history(backend, 2);
+      expect(tail.messages.map((entry) => entry.content[0]?.text)).toEqual([
+        "Explain error: [error text omitted]",
+        expect.stringContaining("`openclaw config validate`"),
+      ]);
+    });
+  });
+
   it("reports the verified model without its auth profile and the effective thinking level", async () => {
     const config: OpenClawConfig = {
       ...verifiedConfig,
@@ -352,7 +367,6 @@ describe("runSystemAgentTui", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         await send(backend, "hello");
-        // Wait for the fire-and-forget response path to emit its final event.
         await new Promise((resolve) => {
           setTimeout(resolve, 50);
         });

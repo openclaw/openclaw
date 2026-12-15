@@ -6,7 +6,6 @@ import type { AcpRuntime, AcpRuntimeTurnInput } from "@openclaw/acp-core/runtime
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { consumeAcpTurnStream } from "../../acp/control-plane/manager.turn-stream.js";
-import { DEFAULT_CRON_MAX_CONCURRENT_RUNS } from "../../config/cron-limits.js";
 import type { HookMappingConfig } from "../../config/types.hooks.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RunCronAgentTurnResult } from "../../cron/isolated-agent/run.types.js";
@@ -497,7 +496,6 @@ describe("gateway hook early-failure recovery", () => {
       };
 
       const result = await dispatcher.dispatchHookAgentTurn(unsafePluginTurn, "imap");
-      // Drain a closed lane after the regression fails; expired admission still fences execution.
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(createConfig(false)));
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
@@ -595,9 +593,10 @@ describe("gateway hook early-failure recovery", () => {
     async (expire) => {
       const config = { agents: createConfig(false).agents };
       mocks.getRuntimeConfig.mockReturnValue(config);
-      applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(config));
+      const lanes = resolveGatewayLaneConcurrency(config);
+      applyGatewayLaneConcurrency(lanes);
       const releaseCron = createDeferred();
-      const cronRuns = Array.from({ length: DEFAULT_CRON_MAX_CONCURRENT_RUNS }, () =>
+      const cronRuns = Array.from({ length: lanes.cron }, () =>
         enqueueCommandInLane(CommandLane.CronNested, async () => await releaseCron.promise),
       );
       const onStart = queueHookRunner();
@@ -609,7 +608,7 @@ describe("gateway hook early-failure recovery", () => {
       try {
         await vi.waitFor(() =>
           expect(getCommandLaneSnapshot(CommandLane.CronNested)).toMatchObject({
-            activeCount: DEFAULT_CRON_MAX_CONCURRENT_RUNS,
+            activeCount: lanes.cron,
             queuedCount: 1,
           }),
         );
@@ -744,8 +743,6 @@ describe("hook background admission", () => {
 
   it("admits slow fan-out items past the bounded deadline instead of canceling them", async () => {
     mocks.getRuntimeConfig.mockReturnValue(config);
-    // Execution starts well after the 20ms bounded admission deadline,
-    // mirroring cold concurrent workspace prep.
     mocks.runCronIsolatedAgentTurn.mockImplementation(
       async (params: { onExecutionStarted?: () => void; abortSignal?: AbortSignal }) => {
         await delay(60);

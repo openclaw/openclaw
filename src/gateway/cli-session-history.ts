@@ -1,8 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-// Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -28,6 +26,7 @@ import {
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -44,11 +43,11 @@ import type {
 export type CliHistoryRevision = {
   database: EngineConnection;
   generation?: string;
+  updatedAt: number | null;
   indexedSeq: number;
   leafEventId: string | null;
 };
 export type CliHistoryReaders = SessionTranscriptPageReader & {
-  // Durable cache admission supplies a revision; uncached process-held reads use page fences.
   readHistoryRevision?: () => CliHistoryRevision | Promise<CliHistoryRevision>;
 };
 type Readers = CliHistoryReaders;
@@ -74,7 +73,6 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-/** Only this worker owns derived native history; requests receive selected rows. */
 export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
@@ -82,8 +80,8 @@ export async function prepareCliSessionHistoryReader(
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = getCliSessionBinding(params.entry, "claude-cli");
-  if (!binding?.sessionId || !params.sessionId || !params.storePath) {
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
@@ -107,7 +105,6 @@ export async function prepareCliSessionHistoryReader(
       offset: params.offset,
       readOnly: true,
       deferProfileDisplay: true,
-      // The history worker prepares current cron labels after selecting the page.
       resolveCronJobName: () => undefined,
     });
     if (tail.rawMessages.length) {
@@ -115,10 +112,9 @@ export async function prepareCliSessionHistoryReader(
     }
   }
   const native = {
-    cliSessionId: binding.sessionId,
+    ...binding,
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
-    reseedReceipt: binding.reseedReceipt,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
@@ -127,7 +123,7 @@ export async function prepareCliSessionHistoryReader(
     return undefined;
   }
   const revisionKey = (value: CliHistoryRevision) =>
-    JSON.stringify([value.generation, value.indexedSeq, value.leafEventId]);
+    JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
@@ -153,13 +149,13 @@ export async function prepareCliSessionHistoryReader(
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
     try {
-      await visitClaudeCliSessionMessages(
+      const complete = await visitClaudeCliSessionMessages(
         source[0],
         native,
         (message) => index.appendImported(message),
         source[2],
       );
-      if (!index.importedCount) {
+      if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
@@ -203,7 +199,6 @@ export async function prepareCliSessionHistoryReader(
         if (!page.messages.length) {
           break;
         }
-        // A preceding announce may live in the next older chunk. Defer one boundary row.
         const oldestMessage = page.messages[0];
         const filtered = dropPreSessionStartAnnouncePairs(
           boundaryMessage === undefined ? page.messages : [...page.messages, boundaryMessage],
@@ -251,16 +246,12 @@ export async function prepareCliSessionHistoryReader(
       throw error;
     }
   }
-  // Refresh LRU only after a completed admission.
   if (cached.database) {
     indexes.delete(identity);
     indexes.set(identity, cached);
   }
   const index = cached.index;
   const indexCursorSource = createTranscriptDisplaySource([key]);
-  // Set once this request reads a closed reset interval or archive through the
-  // canonical anchor reader. Every row on that page, including rows retained into
-  // the current window, then keeps its canonical sequence.
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);
@@ -415,11 +406,6 @@ export async function prepareCliSessionHistoryReader(
         options: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[1],
       ) => {
         const ordinal = index.ordinal(options.messageId);
-        // The index covers only the latest reset window, and reset clears CLI bindings.
-        // Closed reset intervals and archives keep the canonical anchor contract; rows
-        // indexed here stay subject to merge and display filtering. Cursors stay on the
-        // source that issued them, because a closed interval shares its retained rows
-        // and closing reset marker with the index.
         if (
           ordinal === undefined ||
           canonicalAnchorPage ||
@@ -454,7 +440,6 @@ async function readCanonicalOrImportedMessage(
   return local.found || local.historyHidden ? local : readImported(local);
 }
 
-/** Canonical IDs retain archive access; imported-only IDs use the page owner's admitted index. */
 export async function readChatHistoryMessageFromReaders(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,

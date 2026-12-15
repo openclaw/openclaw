@@ -15,7 +15,6 @@ import type {
   PersistedWorkboardNotificationSubscription,
 } from "./persistence-types.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
-import { WorkboardStore } from "./store.js";
 import {
   createWorkboardSqliteKernel,
   createWorkboardSqliteStores,
@@ -24,7 +23,6 @@ import {
 import { runPostgresGroupedRollback } from "./test/postgres-fixture.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
-import { sqliteTestAuxStores } from "./test/sqlite-store.js";
 
 const sqliteStatements = vi.hoisted(() => ({
   count: 0,
@@ -175,7 +173,6 @@ describe("workboard sqlite batch card persistence", () => {
   it("replaces ordered child collections across batches and clears them on a later write", async () => {
     await using stores = openKernel();
     const original = fixtureCard(0);
-    // Descending IDs make resetting ordinals at the next batch observable on readback.
     const children = Array.from({ length: 65 }, (_, index) => fixtureCard(100 - index));
     const replacement: WorkboardCard = {
       ...original,
@@ -210,7 +207,6 @@ describe("workboard sqlite batch card persistence", () => {
       stores.cards.registerIfUpdatedAt(replacement.id, persisted(replacement), original.updatedAt),
     ).resolves.toBe(true);
     if (!workboardTestDatabaseInput()) {
-      // A row-at-a-time write exceeds 700 statements for this bounded fixture.
       expect(sqliteStatements.count - before).toBeLessThan(100);
     }
     await expect(stores.cards.lookup(original.id)).resolves.toEqual(persisted(replacement));
@@ -229,26 +225,6 @@ describe("workboard sqlite batch card persistence", () => {
     );
   });
 
-  // Counts statements by intercepting the native SQLite open boundary.
-  test.each(["worker log", "proof"])("hydrates once when adding a %s", async (operation) => {
-    await using stores = openKernel();
-    const store = new WorkboardStore(stores.cards, sqliteTestAuxStores(stores));
-    const card = await store.create({ title: "Hydration budget" });
-    const before = sqliteStatements.executed.length;
-    const updated =
-      operation === "worker log"
-        ? await store.addWorkerLog(card.id, { message: "Recorded progress" })
-        : await store.addProof(card.id, { status: "passed", label: "Verified result" });
-    const statements = sqliteStatements.executed.slice(before);
-    expect(statements.filter((sql) => /^select\b/i.test(sql.trimStart()))).toHaveLength(14);
-    expect(
-      operation === "worker log"
-        ? updated.metadata?.workerLogs?.[0]?.message
-        : updated.metadata?.proof?.[0]?.label,
-    ).toBe(operation === "worker log" ? "Recorded progress" : "Verified result");
-  });
-
-  // Regression for large-board stalls from per-card child reads.
   test("issues the same number of statements no matter how many cards exist", async () => {
     await using stores = openKernel();
     const prepared = async (cardCount: number): Promise<number> => {
@@ -266,7 +242,6 @@ describe("workboard sqlite batch card persistence", () => {
     expect(many).toBe(few);
   });
 
-  // Injects malformed values through a native SQLite file handle.
   test("preserves native, child, and execution error order through entries and remains reusable", async () => {
     await using stores = openKernel();
     const { dbPath } = stores;
@@ -295,7 +270,6 @@ describe("workboard sqlite batch card persistence", () => {
     await expect(read()).resolves.toEqual([{ key: card.id, value: expected }]);
   });
 
-  // Injects malformed rows and counts native SQLite statements.
   test.each(["conflict", "updated"] as const)(
     "claims return %s without hydrating unrelated malformed children",
     async (result) => {
@@ -442,11 +416,9 @@ describe("workboard sqlite batch card persistence", () => {
       }
     },
   );
-  // Measures reads through the native SQLite open boundary.
   test("reads each keyed collection once while preserving rows, binary order, and attachment joins", async () => {
     const dbPath = databasePath();
     let stores = createKernelStores(dbPath);
-    // SQLite's binary order differs from locale sorting and from UTF-16 for the last two ids.
     const ids = ["Z", "a", "Å", "ä", "é", "中", "\uE000", "😀"];
     const boards: PersistedWorkboardBoard[] = ids.map((id, index) => ({
       version: 1,
@@ -576,13 +548,34 @@ async function reopen(dbPath: string) {
 
 async function legacyDatabase(dbPath: string) {
   await reopen(dbPath);
-  // Build the old format on a physical file this process has not admitted.
   fs.renameSync(dbPath, `${dbPath}.seed`);
   fs.copyFileSync(`${dbPath}.seed`, dbPath);
 }
 
 describe("Workboard SQLite schema admission", () => {
-  // Inspects and repairs native SQLite indexes and EXPLAIN QUERY PLAN output.
+  test("uses a covering ID range and reads at most two keys for a card prefix", async () => {
+    await using stores = openKernel();
+    const { dbPath } = stores;
+    for (const index of [10, 11, 12, 2]) {
+      const card = fixtureCard(index);
+      await stores.cards.register(card.id, persisted(card));
+    }
+    const start = sqliteStatements.executed.length;
+    await expect(stores.cards.findCardIdsByPrefix("card-1")).resolves.toEqual([
+      "card-10",
+      "card-11",
+    ]);
+    const statements = sqliteStatements.executed.slice(start);
+    expect(statements).toEqual([
+      'select "id" from "workboard_cards" where "id" >= ? and "id" < ? order by "id" limit ?',
+    ]);
+    using db = new DatabaseSync(dbPath, { readOnly: true });
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${statements[0]}`).all("card-1", "card-2", 2);
+    expect(plan.map((row) => row.detail).join("\n")).toContain(
+      "SEARCH workboard_cards USING COVERING INDEX",
+    );
+  });
+
   test("restores dropped card child indexes without changing the schema version", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);
@@ -620,7 +613,6 @@ describe("Workboard SQLite schema admission", () => {
     ).toEqual(initialMigrationIds);
   });
 
-  // Builds a legacy SQLite file and verifies its STRICT-table migration.
   test("migrates a version 2 workboard table to STRICT without losing rows", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);

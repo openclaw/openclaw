@@ -96,10 +96,10 @@ suite.define(() => {
       await page.reload();
       await waitForControlUiGatewayReady(page);
       const retainedTurn = paneFor(page).locator(".chat-group.user", { hasText: message });
-      await retainedTurn.locator("time.chat-group-timestamp").waitFor();
-      expect(await retainedTurn.locator(".chat-send-status").count()).toBe(0);
+      const status = retainedTurn.getByRole("status");
+      await status.filter({ hasText: "Waiting to send" }).waitFor();
+      expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
-      // Automatic replay waits for a private copy of the complete Blob payload.
       expect(await releasePreviewReads()).toBeGreaterThan(0);
       await expect
         .poll(async () => (await readQueue(page))[0]?.attachmentPayload?.key)
@@ -113,6 +113,8 @@ suite.define(() => {
       await expectPayload(page, recovered.attachmentPayload.key);
       const retried = await gateway.waitForRequest("chat.send");
       expect(retried.params).toEqual(sent.params);
+      await status.filter({ hasText: "Sending…" }).waitFor();
+      expect(await retainedTurn.locator(".chat-send-status button").count()).toBe(0);
       await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
@@ -133,10 +135,13 @@ suite.define(() => {
           /(?:^|\})\s*\.chat-queue\s*\{/u.test(readFileSync(path.join(assetsDir, file), "utf8")),
       );
       expect(queueStyles).toHaveLength(1);
-      // Vite can reject the queue's CSS preload before requesting its JavaScript.
       const isQueueAsset = (text: string) =>
         queueModule.test(text) || text.includes(`/assets/${queueStyles[0]}`);
       await page.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+        });
         window.addEventListener("vite:preloadError", (event) => {
           console.debug(
             "outbox-preload-error: " + String((event as Event & { payload?: unknown }).payload),
@@ -258,7 +263,6 @@ suite.define(() => {
           .poll(async () => (await readQueue(removedDuplicate))[0]?.attachmentPayload?.key)
           .not.toBe(original.attachmentPayload?.key);
         await expect.poll(() => payloadCount(page)).toBe(3);
-        // Routine replay is quiet; discard remains available when delivery needs reconnecting.
         await disconnect(removedDuplicate, removalGateway);
         await paneFor(removedDuplicate)
           .locator('.chat-send-status[data-send-state="waiting-reconnect"]')
@@ -268,7 +272,6 @@ suite.define(() => {
         await expectPayload(page, original.attachmentPayload.key);
         await expectRequestCountStable(removalGateway, "chat.send", 1);
         const lateDuplicate = await duplicateTab(context, page);
-        // Retiring the source releases only its own bundle, preserving the live copy.
         await paneFor(page)
           .getByRole("button", { name: /Remove queued message/ })
           .click();
@@ -339,7 +342,6 @@ suite.define(() => {
             document.documentElement.dataset.outboxClaimName = name;
             document.documentElement.dataset.outboxClaimGranted = String(lock !== null);
             document.documentElement.dataset.outboxClaimState = "blocked";
-            // Native arbitration has already decided; delay only its callback delivery.
             return latch.then(() => callback(lock));
           };
         }
@@ -356,7 +358,6 @@ suite.define(() => {
           }
           return nativeRequest(name, optionsOrCallback, delay(name, callback));
         }
-        // Only this duplicate's LockManager changes; source ownership stays native.
         manager.request = delayedRequest;
       }, releaseEvent);
       const duplicateGateway = await installGateway(duplicate);

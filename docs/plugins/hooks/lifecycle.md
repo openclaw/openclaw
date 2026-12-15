@@ -21,6 +21,10 @@ blocks installation when enabled but unavailable.
 `security.installPolicy` in a process where plugin hooks have already been
 loaded, such as Gateway-backed install flows. Trusted official and bundled
 install paths can skip this hook; they still run the operator install policy.
+For skill dependency recipes, bundled skills and managed skills tracked by
+ClawHub skip the hook and the non-bundled-source warning. Local or untracked
+managed skills and skills from `skills.load.extraDirs` get the warning and
+run the hook when it is loaded.
 It is useful for plugin-owned observations, warnings, and compatibility checks,
 but it is not the primary enterprise or host security boundary for installs. The
 `builtinScan` field remains in the event payload for compatibility, but

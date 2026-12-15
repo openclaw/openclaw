@@ -17,12 +17,14 @@ import {
 } from "../../components/lobster-pet-contract.ts";
 import { createBackgroundLayoutRef } from "../../components/session-background-layout-context.tsx";
 import { createSidebarRendererLoader } from "../../components/sidebar-renderer-loader.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../../lib/browser-platform.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
+  preserveComposerActionTarget,
   syncComposerInput,
 } from "../../lib/composer-input.ts";
 import {
@@ -30,7 +32,7 @@ import {
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../lib/ime.ts";
-import { createMentionComposerBinding } from "../../lib/reactive/composer-editor.ts";
+import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
 import { connectedElementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
@@ -43,6 +45,7 @@ import {
   handleChatAttachmentPaste,
 } from "../chat/components/chat-attachments.ts";
 import { AttachmentPreview, AttachmentReadStatus } from "../chat/components/chat-attachments.tsx";
+import { ComposerTalkStartButton } from "../chat/components/chat-composer-controls.tsx";
 import {
   adjustTextareaHeight,
   handleTextareaOverflowInteraction,
@@ -62,11 +65,8 @@ import {
   ComposerWidthEdge,
   prepareComposerWidthEdge,
 } from "../chat/components/chat-composer-width-ref.tsx";
-import {
-  NewSessionPlusMenu,
-  NewSessionSelectionStatus,
-  StartControl,
-} from "./composer-capability-controls.tsx";
+import { ChatLazyBoundary } from "../chat/components/chat-lazy-boundary.tsx";
+import { NewSessionPlusMenu, StartControl } from "./composer-capability-controls.tsx";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { createComposerPlaceholder } from "./composer-placeholder.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
@@ -87,7 +87,6 @@ function submitNewSession(
   options.onSubmit();
 }
 
-/** Draft message box styled as the chat composer shell so both pickers match. */
 function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessionComposerTextarea) {
   const { attachmentDraft, context } = options;
   const readSignal = attachmentDraft.reads.readSignal;
@@ -143,9 +142,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       return;
     }
     const hasSubmitModifier = event.metaKey || event.ctrlKey;
-    // While plain Enter sends, the modified chord starts in the background like
-    // the command palette. A modifier-enter preference keeps it for Send, so
-    // Shift selects the background start there.
     const isBackgroundShortcut = hasSubmitModifier && (event.shiftKey || !options.requiresModifier);
     const background = Boolean(!event.altKey && isBackgroundShortcut && options.onBackgroundSubmit);
     if (!background && (event.shiftKey || (options.requiresModifier && !hasSubmitModifier))) {
@@ -155,8 +151,6 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
       event.preventDefault();
       return;
     }
-    // A reasoned gate consumes the press and reveals its explanation.
-    // Only silent gates (busy button, empty draft) keep Enter native.
     if (options.canSubmit || options.submitDisabledReason !== undefined) {
       event.preventDefault();
       if (background) {
@@ -294,16 +288,16 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
 }
 
-// Gate rendering, not a shared pending promise: drafts retired before idle
-// must not leave lazy read callbacks retaining their DOM. Admission stays warm.
 const [petAdmitted, admitPet] = createSignal(false);
 const LobsterPet = lazy(() => import("../../components/lobster-pet.tsx"), {
   export: "LobsterPet",
 });
+const ChatInviteAccess = lazy(() => import("../chat/components/chat-invite-access.tsx"), {
+  export: "ChatInviteAccess",
+});
 
 type NewSessionComposerFrame = ReturnType<typeof prepareComposer>;
 
-/** The draft-keyed field owns its editor/history; same-draft updates retain both. */
 function NewSessionComposerInput(props: {
   options: NewSessionComposerOptions;
   frame: NewSessionComposerFrame;
@@ -312,7 +306,7 @@ function NewSessionComposerInput(props: {
 }) {
   const textarea = useContext(NewSessionComposerTextareaContext);
   const messageValue = createLiveValue(() => props.frame.visibleMessage, syncComposerInput);
-  const editorRef = createMentionComposerBinding(
+  const editorRef = createReferenceComposerBinding(
     () => props.options.getMentions?.() ?? props.options.mentions ?? [],
     textarea.mentionMenu.selectedAvatarUrls,
   );
@@ -469,7 +463,6 @@ export function NewSessionComposer(props: {
   });
   const frame = createMemo(() => prepareComposer(options(), textarea));
   const placeholder = createComposerPlaceholder(options, textarea);
-  // The textarea owner retires stale command requests and closes menus when its scope changes.
   createEffect(
     () =>
       [
@@ -529,6 +522,13 @@ export function NewSessionComposer(props: {
       onDragLeave={(event) => frame().attachmentDropHandlers.onDragleave(event)}
       onDragOver={(event) => frame().attachmentDropHandlers.onDragover(event)}
     >
+      <Show when={options().dictationError}>
+        {(error) => (
+          <InlineAlert tone="danger" class="new-session-page__error new-session-page__alert">
+            {error()}
+          </InlineAlert>
+        )}
+      </Show>
       <div
         ref={(element) => {
           composer = element;
@@ -589,12 +589,34 @@ export function NewSessionComposer(props: {
         </Show>
         <HumanMentionMenuView args={[textarea.mentionMenu, frame().mentionMenuHost]} />
         <EmojiMenu args={[textarea.emojiMenu, "new-session", textarea.getTextarea()]} />
+        <Show
+          when={
+            frame().mentionDirectory?.inviteAccessAvailable &&
+            frame()
+              .mentionMenuHost.getMentions()
+              .some((mention) => mention.access !== undefined)
+          }
+        >
+          <ChatLazyBoundary>
+            <ChatInviteAccess
+              text={frame().visibleMessage}
+              mentions={frame().mentionMenuHost.getMentions()}
+              options={textarea.mentionMenu.selectedInviteOptions}
+              onChange={(mentions) => {
+                frame().mentionMenuHost.commitDraft(frame().visibleMessage, mentions);
+                focusComposerInput(textarea.getTextarea(), { preventScroll: true });
+              }}
+            />
+          </ChatLazyBoundary>
+        </Show>
         <Show when={!options().nativeTerminal}>
           <ChatAttachmentInputs {...frame().attachmentProps} inputHandle={inputHandle} />
         </Show>
         <AttachmentPreview {...frame().attachmentProps} readRevision={frame()} />
-        <AttachmentReadStatus pendingReads={options().attachmentDraft.reads.pendingReads} />
-        <div class="agent-chat__composer-lede">{options().dictationStatus}</div>
+        <AttachmentReadStatus
+          pendingReads={options().attachmentDraft.reads.pendingReads}
+          videoStatus={options().attachmentDraft.reads.videoPreparationStatus?.message}
+        />
         <div class="agent-chat__composer-input-row">
           <div class="agent-chat__composer-combobox">
             <Show when={frame().skillMenuVisible}>
@@ -624,7 +646,11 @@ export function NewSessionComposer(props: {
             </span>
           </div>
         </div>
-        <div class="agent-chat__composer-footer" ref={(element) => (footer = element)}>
+        <div
+          class="agent-chat__composer-footer"
+          onMouseDown={preserveComposerActionTarget}
+          ref={(element) => (footer = element)}
+        >
           <div
             class="agent-chat__composer-lead"
             ref={(element) => {
@@ -639,9 +665,6 @@ export function NewSessionComposer(props: {
               />
             </Show>
             {options().permissionControl}
-            <Show when={!options().nativeTerminal}>
-              <NewSessionSelectionStatus options={options()} />
-            </Show>
           </div>
           <div class="agent-chat__composer-trail">
             <div class="agent-chat__composer-controls">
@@ -664,6 +687,7 @@ export function NewSessionComposer(props: {
                 </div>
               </Show>
             </div>
+            {options().dictationStatus}
             <div
               class="agent-chat__composer-actions"
               ref={(element) => {
@@ -672,10 +696,17 @@ export function NewSessionComposer(props: {
             >
               {options().voiceControl}
               <Show when={!options().dictationActive}>
-                <StartControl
-                  options={options()}
-                  onSubmit={() => submitNewSession(options(), textarea)}
-                />
+                <Show
+                  when={options().onStartTalk}
+                  fallback={
+                    <StartControl
+                      options={options()}
+                      onSubmit={() => submitNewSession(options(), textarea)}
+                    />
+                  }
+                >
+                  {(start) => <ComposerTalkStartButton onStart={() => start()()} />}
+                </Show>
               </Show>
             </div>
           </div>

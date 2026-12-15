@@ -35,7 +35,6 @@ describe("BrowserPanel take control", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(controller.controlling).toBe(true);
 
-    // Navigation renews the panel's view operations; the control check must survive it.
     await controller.openUrl(NEXT_URL, { newTab: false });
     held = false;
     await vi.advanceTimersByTimeAsync(30_000);
@@ -51,7 +50,6 @@ describe("BrowserPanel take control", () => {
     [true, "the browser is on the Gateway host"],
   ])("offers Take control only when the Gateway confirms it (%s: %s)", async (available) => {
     stubScreenshotMedia();
-    // No preferred tab: the panel has no route of its own and follows default routing.
     const { controller } = panelScenario(undefined, undefined, {
       "/tabs": async () => ({ running: true, tabs: [makeTab("stable-tab", FIRST_URL, "Page")] }),
       "/control": async () => ({ available, controlled: false, byYou: false }),
@@ -72,7 +70,6 @@ describe("BrowserPanel take control", () => {
     [{ target: "node", node: "browser-node", profile: "openclaw" } as const, false],
   ])("offers Take control after following a preferred tab on %o: %s", async (route, available) => {
     stubScreenshotMedia();
-    // A node-routed request reaches the routes without the panel's Control UI connection.
     const { controller } = panelScenario(undefined, undefined, {
       "/tabs": async () => ({ running: true, tabs: [makeTab("stable-tab", FIRST_URL, "Page")] }),
       "/tabs/focus": async () => ({ ok: true }),
@@ -85,7 +82,6 @@ describe("BrowserPanel take control", () => {
       "/act": async () => metrics(FIRST_URL),
     });
 
-    // The panel follows an agent's tab through selectTab, without refreshAll.
     await controller.selectTab("stable-tab", route);
     await vi.waitFor(() => expect(controller.activeTargetId).toBe("stable-tab"));
     await Promise.resolve();

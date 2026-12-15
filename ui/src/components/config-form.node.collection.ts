@@ -20,10 +20,8 @@ const UNSET_MAP_SOURCE_IDENTITY = Symbol("unset-map-source");
 
 type ConfigFieldShape = "scalar" | "collection" | "object";
 
-// Rows read top to bottom: settings first, then what they can add, then what opens further.
 const SHAPE_ORDER: Record<ConfigFieldShape, number> = { scalar: 0, collection: 1, object: 2 };
 
-// Groups naming a model read together, the main one first, whatever their keys sort to.
 function modelGroupRank(key: string): number {
   if (key === "model") {
     return 0;
@@ -71,7 +69,6 @@ const significantWords = (label: string) =>
       .filter((word) => word.length > 2),
   );
 
-/** An object holding one setting needs no disclosure if that setting's label still reads alone. */
 function loneSettingKey(
   schema: JsonSchema,
   path: Array<string | number>,
@@ -105,10 +102,6 @@ function onlyGroupKey(schema: JsonSchema): string | undefined {
     : undefined;
 }
 
-/**
- * Help of objects that render in place under this one. The row or section that remains takes
- * it on, so their words stay available.
- */
 export function collectLiftedHelp(
   schema: JsonSchema,
   path: Array<string | number>,
@@ -135,7 +128,6 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       : false;
   const childSearchCriteria = selfMatched ? undefined : searchCriteria;
   const inherited = value === undefined && schema.default !== undefined;
-  // A string here is shorthand for the object's primary field; an edit writes the full object.
   const shorthand = typeof value === "string" ? { primary: value } : undefined;
   const fallback = inherited ? schema.default : (shorthand ?? value);
   const objectSourceIdentity = fallback === undefined ? UNSET_MAP_SOURCE_IDENTITY : fallback;
@@ -146,12 +138,10 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       Boolean(entry[1]),
     );
   const requiredKeys = requiredPropertyKeys(schema);
-  // A SecretRef's redacted id is a reference, so its parts never become replaceable secrets.
   const secretRefOptions = isSecretRefObject(objectValue)
     ? { secretFields: undefined, replaceStoredSecrets: undefined }
     : {};
 
-  // Only a level with a surface for lifted help may dissolve its one group.
   const hasHelpSurface =
     params.sectionRoot === true ||
     params.inlineObject !== undefined ||
@@ -163,8 +153,16 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       : key === onlyGroup
         ? ("only-group" as const)
         : undefined;
-  // Prepare each field once; sorting otherwise repeats schema and translated-label work.
-  const sorted = entries
+  const hideForwardingTargets =
+    path.length === 2 &&
+    path[0] === "approvals" &&
+    (path[1] === "exec" || path[1] === "plugin") &&
+    objectValue.mode !== "targets" &&
+    objectValue.mode !== "both";
+  const visibleEntries = hideForwardingTargets
+    ? entries.filter(([key]) => key !== "targets")
+    : entries;
+  const sorted = visibleEntries
     .map(([key, node]) => {
       const inline = inlineMode([key, node]);
       return {
@@ -195,7 +193,6 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       if (hintOrder !== 0) {
         return hintOrder;
       }
-      // A group opened on its own leads with the switch that decides whether the rest applies.
       if (params.collapseObjects && (left.key === "enabled" || right.key === "enabled")) {
         return left.key === "enabled" ? -1 : 1;
       }
@@ -213,7 +210,6 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
       return false;
     }
     const relativePath = childPath.slice(path.length);
-    // An emptied field of a string-or-object setting is gone, not stored as an empty string.
     const nextValue = params.shorthandObject && childValue === "" ? undefined : childValue;
     const patched = copyWithPathPatch(objectValue, relativePath, nextValue);
     if (!patched.ok || !isRecord(patched.value)) {
@@ -234,7 +230,6 @@ export function resolveConfigObjectFields(params: ConfigNodeRenderParams) {
     return accepted !== false;
   };
 
-  // A row this object renders becomes the heading its fields sit under.
   const contextLabel =
     params.showLabel !== false && path.length !== 1 && !params.inlineObject
       ? resolveConfigFieldMeta(path, schema, hints).label

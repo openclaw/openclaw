@@ -1,4 +1,3 @@
-// Release-era repair for configs that imply official plugin installs before install records existed.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as normalizeId } from "@openclaw/normalization-core/string-coerce";
 import { collectConfiguredAgentHarnessRuntimes } from "../../../agents/harness-runtimes.js";
@@ -18,6 +17,7 @@ import {
   resolveOfficialExternalProviderContractPluginIds,
 } from "../../../plugins/official-external-plugin-catalog.js";
 import { VERSION } from "../../../version.js";
+import type { DoctorMaintenancePending } from "../../doctor-maintenance-pending.js";
 import { listDoctorConfiguredChannelIds } from "./configured-channel-ids.js";
 import {
   collectConfiguredWebFetchPluginIds,
@@ -26,7 +26,10 @@ import {
 import { collectConfiguredProviderPluginIds } from "./configured-provider-plugin-installs.js";
 import { acpxRuntimeIsConfigured } from "./configured-runtime-plugin-installs.js";
 import { collectBlockedPluginIds as collectBlockedPluginIdSet } from "./missing-configured-plugin-install.ids.js";
-import { repairMissingPluginInstallsForIds } from "./missing-configured-plugin-install.js";
+import {
+  isMissingPluginInstallRepairNoOpForIds,
+  repairMissingPluginInstallsForIds,
+} from "./missing-configured-plugin-install.js";
 import { shouldDeferConfiguredPluginInstallRepair } from "./update-phase.js";
 
 const CONFIGURED_PLUGIN_INSTALL_RELEASE_VERSION = "2026.5.2-beta.1";
@@ -136,7 +139,6 @@ function addEligiblePluginId(cfg: OpenClawConfig, pluginIds: Set<string>, plugin
   pluginIds.add(normalized);
 }
 
-/** Return true when this config has not yet crossed the configured-plugin install release gate. */
 function shouldRunConfiguredPluginInstallReleaseStep(params: {
   currentVersion?: string | null;
   touchedVersion?: string | null;
@@ -155,7 +157,6 @@ function shouldRunConfiguredPluginInstallReleaseStep(params: {
   return touchedComparedToRelease === null || touchedComparedToRelease < 0;
 }
 
-/** Collect plugin/channel ids implied by config for the release install backfill step. */
 function collectReleaseConfiguredPluginIds(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -201,7 +202,36 @@ function collectReleaseConfiguredPluginIds(params: {
   };
 }
 
-/** Run the configured-plugin install release backfill when the config still needs it. */
+export async function checkConfiguredPluginInstallReleaseStepPending(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  touchedVersion?: string | null;
+  currentVersion?: string | null;
+}): Promise<DoctorMaintenancePending> {
+  const env = params.env ?? process.env;
+  const configured = collectReleaseConfiguredPluginIds({ cfg: params.cfg, env });
+  if (configured.pluginIds.length === 0 && configured.channelIds.length === 0) {
+    return "none";
+  }
+  if (
+    shouldRunConfiguredPluginInstallReleaseStep({
+      currentVersion: params.currentVersion,
+      touchedVersion: params.touchedVersion,
+    })
+  ) {
+    return "work";
+  }
+  return (await isMissingPluginInstallRepairNoOpForIds({
+    cfg: params.cfg,
+    env,
+    pluginIds: configured.pluginIds,
+    channelIds: configured.channelIds,
+    blockedPluginIds: collectBlockedPluginIdSet(params.cfg),
+  }))
+    ? "none"
+    : "work";
+}
+
 export async function maybeRunConfiguredPluginInstallReleaseStep(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -223,9 +253,6 @@ export async function maybeRunConfiguredPluginInstallReleaseStep(params: {
     touchedVersion: params.touchedVersion,
   });
   if (configured.pluginIds.length === 0 && configured.channelIds.length === 0) {
-    // No configured plugins or channels means no backfill happened, so there is nothing to stamp.
-    // The Doctor state runner persists config whenever touchedConfig is true, which would rewrite
-    // an operator's authored file - or create one that never existed - for zero repair work.
     return { changes: [], warnings: [], completed: shouldRunReleaseStep, touchedConfig: false };
   }
   const repaired = await repairMissingPluginInstallsForIds({

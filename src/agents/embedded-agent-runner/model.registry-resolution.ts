@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import { createProviderModelNormalizationHooks } from "../../plugins/provider-model-normalization.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
@@ -9,7 +10,8 @@ import { loadAuthProfileStoreForRuntimeAsync } from "../auth-profiles/store-runt
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import { normalizeStaticProviderModelId } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
+import { effectiveModelServingContextWindow } from "../model-serving-context.js";
 import {
   buildSuppressedBuiltInModelError,
   shouldUnconditionallySuppress,
@@ -41,8 +43,30 @@ type ExplicitModelResolution =
 export function normalizeConfiguredProviderModel(
   params: Parameters<typeof applyConfiguredProviderOverrides>[0] & { agentDir?: string },
 ): Model | undefined {
-  const model = applyConfiguredProviderOverrides(params);
-  return model ? normalizeResolvedModel({ ...params, model }) : undefined;
+  const prepared =
+    !params.runtimeHooks || params.runtimeHooks === resolveRuntimeHooks()
+      ? {
+          ...params,
+          runtimeHooks: {
+            ...resolveRuntimeHooks(),
+            ...createProviderModelNormalizationHooks({
+              config: params.cfg,
+              workspaceDir: params.workspaceDir,
+            }),
+          },
+        }
+      : params;
+  const model = applyConfiguredProviderOverrides(prepared);
+  if (!model) {
+    return undefined;
+  }
+  const resolved = normalizeResolvedModel({ ...prepared, model });
+  const servingWindow = effectiveModelServingContextWindow(resolved);
+  return servingWindow !== undefined &&
+    resolved.maxTokens !== undefined &&
+    resolved.maxTokens > servingWindow
+    ? { ...resolved, maxTokens: servingWindow }
+    : resolved;
 }
 
 export function resolveExplicitModelWithRegistry(params: {
@@ -59,7 +83,6 @@ export function resolveExplicitModelWithRegistry(params: {
   getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
 }): ExplicitModelResolution | undefined {
   const { provider, modelId, modelRegistry, cfg, workspaceDir } = params;
-  // Competing activated owners cannot lend either model or transport authority.
   if (params.manifestAlias.ambiguous) {
     return { kind: "unavailable" };
   }
@@ -73,13 +96,13 @@ export function resolveExplicitModelWithRegistry(params: {
   const inlineMatch = findInlineModelMatch({
     providers: cfg?.models?.providers ?? {},
     preparedModels: params.preparedInlineProviderModels,
+    useListing: cfg?.models?.mode !== "replace",
     provider,
     modelId,
   });
   const inlineModel = inlineMatch?.api ? inlineMatch : undefined;
   const registryModel = params.preparedCatalogModel ?? modelRegistry.find(provider, modelId);
   const staticCatalogModel = inlineModel ? params.getStaticCatalogModel?.() : undefined;
-  // Live facts belong to their route; authored fields still override the catalog donor.
   const catalogModel =
     inlineModel && registryModel && modelTransportRoutesMatch(registryModel, inlineModel)
       ? registryModel
@@ -91,7 +114,6 @@ export function resolveExplicitModelWithRegistry(params: {
       }
     : registryModel;
   if (!discoveredModel) {
-    // An authored row without transport cannot borrow provider fallback authority.
     if (inlineMatch) {
       return undefined;
     }
@@ -109,7 +131,6 @@ export function resolveExplicitModelWithRegistry(params: {
   if (!model) {
     return undefined;
   }
-  // Suppression follows the normalized model-level route, including custom endpoint overrides.
   if (
     !inlineModel ||
     shouldSuppressConfiguredModel({ provider, modelId, cfg, workspaceDir, baseUrl: model.baseUrl })
@@ -149,7 +170,6 @@ export async function resolveDynamicModelAuthProfile(params: {
 }): Promise<DynamicModelAuthProfile> {
   params.abortSignal?.throwIfAborted();
   const explicitProfileId = params.authProfileId?.trim() || undefined;
-  // A prepared mode is authoritative; model discovery does not reselect its credentials.
   if (params.authProfileMode) {
     return {
       ...(explicitProfileId ? { authProfileId: explicitProfileId } : {}),
@@ -188,7 +208,6 @@ export async function resolveDynamicModelAuthProfile(params: {
   const credential = store.profiles[profileId];
   const configuredMode = params.cfg?.auth?.profiles?.[profileId]?.mode;
   if (explicitProfileId && !credential && configuredMode !== "aws-sdk") {
-    // Credential-scoped discovery cannot distinguish a missing model after its profile is removed.
     throw createSelectedAuthProfileUnavailableError({
       provider: params.provider,
       modelId: params.modelId,
@@ -214,7 +233,6 @@ async function resolvePluginDynamicModelWithRegistry(
     const authProfile =
       params.preparedAuthProfile ?? (await resolveDynamicModelAuthProfile(params));
     params.assertCurrent?.();
-    // Prepared models already consumed discovery inputs; only a sync hook needs them again.
     const agentHarnessPolicy = resolveAgentHarnessPolicy({ provider, modelId, config: cfg });
     const inferredAgentRuntimeId =
       agentHarnessPolicy.runtimeSource !== "implicit" ||
@@ -264,6 +282,12 @@ export async function resolveRuntimePreferredSuppressedModel(
     return undefined;
   }
   return resolvePluginDynamicModelWithRegistry({ ...params, runtimeHooks });
+}
+
+export function isCatalogDerivedRuntimeRow(
+  model: { catalogReasoningEfforts?: boolean } | undefined,
+): boolean {
+  return model?.catalogReasoningEfforts === true;
 }
 
 export function shouldCompareProviderRuntimeResolvedModel(params: {
@@ -336,7 +360,6 @@ type ResolveModelWithPreparedRegistryParams = {
   runtimeHooks?: ProviderRuntimeHooks;
   skipConfiguredFallback?: boolean;
   manifestAlias: ManifestModelCatalogProviderAliasMetadata;
-  // An empty result is prepared too; a dynamic-model miss must not read auth again.
   preparedAuthProfile?: DynamicModelAuthProfile;
   preparedDynamicModel?: ProviderRuntimeModel;
   getStaticCatalogModel?: () => ProviderRuntimeModel | undefined;
@@ -356,7 +379,8 @@ export async function resolveModelWithPreparedRegistry(
   }
   if (
     explicitModel?.kind === "resolved" &&
-    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks })
+    !shouldCompareProviderRuntimeResolvedModel({ ...params, runtimeHooks }) &&
+    !isCatalogDerivedRuntimeRow(explicitModel.model)
   ) {
     return explicitModel.model;
   }

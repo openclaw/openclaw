@@ -1,16 +1,3 @@
-// teamBoot includes a matching config backup so early environment selection exercises
-// config-health recovery reads. Seed with --case teamBoot --fixture-root <path> --seed-only;
-// measure a fresh copy per boot with --runs 1 --warmup 0 and --output <json>.
-// Compare >=5 boots per revision; --heap-prof-dir collects allocations in a separate pass.
-// slowAgentDatabase measures authenticated connect and sessions.list while one real
-// integrity scan is held by --agent-gate-delay-ms. Seed separate fixtures per arm;
-// use --agent-database-mib 8 for an inexpensive controlled startup-recovery probe.
-// Every agent starts unsealed; ready-agent scans wait at most 6s, exceeding the
-// 5s foreground admission budget, so their migrations overlap the slow inspection.
-// --publication-api-delay-ms 500 seeds four historical publications; a private gh/fetch
-// fixture delays read-only GitHub observations and never uses real credentials or GitHub.
-// --restart-sessions 9 adds interrupted sessions plus 155 stale runs, synthetic inference,
-// and real startup read RPCs. Restore pristine state before each comparison sample.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createCipheriv } from "node:crypto";
@@ -87,6 +74,9 @@ import {
 } from "./lib/gateway-startup-resume.ts";
 import { selectSlowStartupTraceDurations } from "./lib/gateway-startup-trace-ranking.js";
 import { createGatewayWsClient } from "./lib/gateway-ws-client.ts";
+import type { seedFleetHistory } from "./perf/fleet-startup-history.ts";
+
+type FleetReader = Awaited<ReturnType<typeof seedFleetHistory>>;
 
 type GatewayBenchCase = {
   agentDatabaseMib?: number;
@@ -121,6 +111,7 @@ type ExitListenerSnapshot = {
 };
 
 type GatewaySample = {
+  buildCommit?: string;
   restartRecovery?: {
     resumed: number;
     skipped: number;
@@ -136,7 +127,6 @@ type GatewaySample = {
     calls: { endpoint: string; startedAtMs: number; releasedAtMs: number }[];
     receipts: { request_id: string; status: string; pull_request_url: string | null }[];
   };
-  /** Successful ordinary per-agent chat.history completion, measured from spawn. */
   agentRecoveryMs?: Record<string, number>;
   integrityGateMs?: Record<string, number>;
   agentDatabaseAdmissionErrors?: number;
@@ -306,6 +296,12 @@ const GATEWAY_CASES: readonly GatewayBenchCase[] = [
       },
       cron: { enabled: false },
     },
+  },
+  {
+    id: "fleetHistory",
+    name: "gateway, first saved chat history across 570 agent stores",
+    runByDefault: false,
+    config: BASE_CONFIG,
   },
   {
     id: "slowAgentDatabase",
@@ -792,7 +788,7 @@ function collectResultFailures(
         missing.push("/readyz");
       }
       if (sample.firstSessionRpc.ms == null) {
-        missing.push("sessions.list");
+        missing.push(result.id === "fleetHistory" ? "chat.history" : "sessions.list");
       }
       if (sample.completionMs == null) {
         missing.push("completion");
@@ -1132,8 +1128,6 @@ function seedIncidentAuditRows(database: import("node:sqlite").DatabaseSync, cou
     database.exec("ROLLBACK;");
     throw error;
   }
-  // Retain half the rows after a large write so the fixture keeps the incident's
-  // high freelist pressure without storing any customer content.
   database.prepare("DELETE FROM audit_events WHERE source_sequence % 2 = 0").run();
 }
 
@@ -1392,9 +1386,7 @@ async function seedTeamBootPublication(
         ...(api ? {} : { profileId: "startup-fixture" }),
         account: { accountId: 1, login: "startup-fixture", avatarUrl: null },
       },
-      ...(api
-        ? { snapshot: { sourceHeadCommit, sourceIndexTree: workspaceTree, workspaceTree } }
-        : {}),
+      ...(api ? { snapshot: { sourceHeadCommit, workspaceTree } } : {}),
       assertCurrent() {},
     });
     if (api) {
@@ -1410,8 +1402,6 @@ async function seedTeamBootPublication(
         headCommit,
       });
     }
-    // Historical custody permits observation of recorded effects, never a new publication.
-    // The Git-only fixture has no effects and refuses before any GitHub operation.
     db.prepare(
       "UPDATE github_publication_session_lifecycles SET requester_authority_json = NULL WHERE publication_kind = 'shared' AND request_id IN ('startup-publication', 'startup-publication-0', 'startup-publication-1', 'startup-publication-2', 'startup-publication-3')",
     ).run();
@@ -1603,14 +1593,13 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
                 visibility: "shared",
                 ...(benchCase.restartSessions && agentId === STARTUP_RESUME_AGENT
                   ? index < benchCase.restartSessions
-                    ? { resumeAfterRestart: { queuedInputIds: [] } }
+                    ? { resumeAfterRestart: {} }
                     : index < benchCase.restartSessions + STARTUP_RESUME_SKIPPED
                       ? { lifecycleRunId: `synthetic-stale-${index}`, startedAt: now - 86_400_000 }
                       : {}
                   : {}),
               };
               writeSessionEntry(writable, `agent:${agentId}:bench-${index}`, entry);
-              // Creation retires private restart markers; shutdown marks the existing incarnation.
               if (entry.resumeAfterRestart) {
                 writeSessionEntry(writable, `agent:${agentId}:bench-${index}`, entry);
               }
@@ -1619,7 +1608,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
           { agentId, env },
         );
         database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        // Real incompressible transcript pages exercise state-size-dependent startup work.
         const targetBytes = ((benchCase.agentDatabaseMib ?? 0) * 1024 * 1024) / agents.length;
         let message = 0;
         while (statSync(database.path).size < targetBytes) {
@@ -1660,7 +1648,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
           database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         }
         if (benchCase.teamScale && databasePaths.length === 0) {
-          // Inert canonical cache pages model a large agent DB without inventing schema.
           const insert = database.db.prepare(
             "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('startup-benchmark', ?, ?, ?)",
           );
@@ -1678,7 +1665,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
       if (benchCase.pluginMigrationFixture) {
         const { recordDeferredPluginMigrationsInTransaction } =
           await import("../src/infra/deferred-plugin-migrations.js");
-        // Config-only obligations can complete from an explicit stateless contract.
         const obligation = {
           pluginId: "bench-plugin-01",
           reason: "Synthetic config-only completion fixture",
@@ -1718,8 +1704,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
         }
         writePublicationApiFixture(root, benchCase.publicationApiDelayMs, receipts);
       }
-      // An inert machine-state namespace adds real, incompressible pages without
-      // making startup parse 128 MiB of synthetic records or changing the schema.
       const sharedMib = benchCase.teamScale ? 12 * 1024 : 128;
       for (let index = 0; index < sharedMib; index++) {
         if (index % 8 === 0 && process.platform === "linux") {
@@ -1792,7 +1776,6 @@ async function seedTeamBootFixture(root: string, benchCase: GatewayBenchCase): P
       await stateDb.closeOpenClawStateDatabaseAsync();
     }
     if (heldAgentPath) {
-      // Exclusive offline fixture custody reproduces the schema-41 -> 42 update boundary.
       const { DatabaseSync } = await import("node:sqlite");
       const held = new DatabaseSync(heldAgentPath);
       try {
@@ -1864,7 +1847,6 @@ async function seedSlowAgentFixture(root: string, mib: number, gateDelayMs: numb
         );
         if (agentId === "bench-slow") {
           slowPath = database.path;
-          // An unused canonical cache scope adds real pages without loading payloads at boot.
           const payload = createCipheriv("aes-256-ctr", Buffer.alloc(32), Buffer.alloc(16)).update(
             Buffer.alloc(1024 * 1024),
           );
@@ -1884,7 +1866,6 @@ async function seedSlowAgentFixture(root: string, mib: number, gateDelayMs: numb
     } finally {
       await agentDb.closeOpenClawAgentDatabasesAsync();
     }
-    // Exclusive offline fixture custody: the next owner must perform its real full scan.
     for (const database of databases) {
       rmSync(`${database.path}.seal`, { force: true });
     }
@@ -1944,22 +1925,47 @@ async function waitForFirstSessionRpc(params: {
   readyAgentId?: string;
   agentId?: string;
   authToken?: string;
+  fleetReader?: FleetReader;
 }): Promise<GatewaySample["firstSessionRpc"]> {
   let attempts = 0;
   let lastError: string | null = null;
   let connectMs: number | null = null;
+  const fleet = params.fleetReader;
   const method = params.agentId ? "chat.history" : "sessions.list";
   const sessionKey = `agent:${params.agentId ?? "incident-agent-01"}:bench-0`;
   while (performance.now() < params.deadlineAt && !params.isDone()) {
     attempts++;
     const remaining = () => Math.max(1, params.deadlineAt - performance.now());
+    const challenge = fleet
+      ? Promise.withResolvers<{ nonce: string; ts: number } | null>()
+      : undefined;
     const client = createGatewayWsClient({
       url: `ws://127.0.0.1:${params.port}`,
+      onEvent({ event, payload }) {
+        if (
+          event === "connect.challenge" &&
+          isRecord(payload) &&
+          typeof payload.nonce === "string" &&
+          typeof payload.ts === "number"
+        ) {
+          challenge?.resolve({ nonce: payload.nonce, ts: payload.ts });
+        }
+      },
       openTimeoutMs: remaining(),
       handshakeTimeoutMs: remaining(),
     });
+    const challengeTimer = challenge
+      ? setTimeout(() => challenge.resolve(null), remaining())
+      : undefined;
+    if (challenge) {
+      client.ws.once("close", () => challenge.resolve(null));
+    }
     try {
       await client.waitOpen();
+      const received = await challenge?.promise;
+      if (fleet && !received) {
+        throw new Error("Gateway closed or timed out before device challenge");
+      }
       const connected = await client.request(
         "connect",
         {
@@ -1974,6 +1980,7 @@ async function waitForFirstSessionRpc(params: {
           },
           role: "operator",
           ...(params.authToken ? { auth: { token: params.authToken } } : {}),
+          ...(fleet && received ? fleet.sign(received.nonce, received.ts) : {}),
           scopes: ["operator.read"],
           caps: [],
         },
@@ -1981,6 +1988,14 @@ async function waitForFirstSessionRpc(params: {
       );
       if (!connected.ok) {
         throw new Error(`connect: ${JSON.stringify(connected.error)}`);
+      }
+      if (fleet) {
+        const grant = isRecord(connected.payload) ? connected.payload.auth : undefined;
+        assert(
+          isRecord(grant) && grant.method === "device-token",
+          "Fleet reader must use its device token",
+        );
+        assert.deepEqual(grant.scopes, ["operator.read"]);
       }
       connectMs ??= performance.now() - params.startAt;
       const response = await client.request(
@@ -1999,12 +2014,12 @@ async function waitForFirstSessionRpc(params: {
         throw new Error(`${method}: ${JSON.stringify(response.error)}`);
       }
       if (params.agentId) {
-        // Keyed history reads use the selected agent's DB worker, unlike the shared list projection.
         if (
           !isRecord(response.payload) ||
           response.payload.sessionKey !== sessionKey ||
-          response.payload.sessionId !== `slow-db-bench-${params.agentId}` ||
-          !Array.isArray(response.payload.messages)
+          response.payload.sessionId !== (fleet?.sessionId ?? `slow-db-bench-${params.agentId}`) ||
+          !Array.isArray(response.payload.messages) ||
+          (fleet && !response.payload.messages.some(fleet.matchesMessage))
         ) {
           throw new Error("chat.history has not returned the seeded session");
         }
@@ -2045,6 +2060,7 @@ async function waitForFirstSessionRpc(params: {
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     } finally {
+      clearTimeout(challengeTimer);
       if (client.ws.readyState !== client.ws.CLOSED) {
         const closed = new Promise<void>((resolve) => {
           client.ws.once("close", () => resolve());
@@ -2123,7 +2139,6 @@ async function captureStartupExitListeners(
       reject(error);
     };
     const onExit = () => onError(new Error("Gateway exited before exit-listener capture"));
-    // The benchmark preload owns this IPC response.
     const onMessage = (message: { type?: string; exitListeners?: ExitListenerSnapshot }) => {
       if (message?.type !== "openclaw-startup-exit-listeners:captured" || !message.exitListeners) {
         return;
@@ -2177,11 +2192,32 @@ async function runGatewaySample(
       );
     }
     let resumeProvider: Awaited<ReturnType<typeof startStartupResumeProvider>> | undefined;
-    const configPath = writeConfig(root, options.benchCase);
+    const fleet =
+      options.benchCase.id === "fleetHistory"
+        ? await import("./perf/fleet-startup-history.ts")
+        : undefined;
+    let buildCommit: string | undefined;
+    if (fleet) {
+      buildCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        encoding: "utf8",
+      }).trim();
+      const buildInfo: unknown = JSON.parse(
+        readFileSync(path.join(path.dirname(options.entry), "build-info.json"), "utf8"),
+      );
+      assert(
+        isRecord(buildInfo) && buildInfo.commit === buildCommit,
+        "Build the selected entry from this revision with the sourcePerformance build profile",
+      );
+    }
+    const configPath = fleet
+      ? fleet.writeFleetHistoryConfig(root)
+      : writeConfig(root, options.benchCase);
     if (options.benchCase.id === "teamBoot") {
       copyFileSync(configPath, `${configPath}.bak`);
     }
     const env = createGatewayBenchEnv(root, configPath, { caseEnv: options.benchCase.env });
+    const fleetReader = await fleet?.seedFleetHistory(root, env);
     const heapExitPath = options.heapProfDir
       ? path.resolve(
           options.heapProfDir,
@@ -2202,7 +2238,6 @@ async function runGatewaySample(
         );
       }
       env.PATH = `${path.join(root, "publication-bin")}${path.delimiter}${env.PATH ?? ""}`;
-      // Keep startup PATH hardening from moving the real Git ahead of the fixture wrapper.
       env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
     }
     if (options.benchCase.publicationApiDelayMs !== undefined) {
@@ -2304,7 +2339,7 @@ async function runGatewaySample(
         options.entry,
         port,
         nodeOptions,
-        options.benchCase.id === "teamBoot" || slowAgent ? "token" : "none",
+        options.benchCase.id === "teamBoot" || slowAgent || fleet ? "token" : "none",
       );
       const command = buildGatewayBenchCommand(childArgs, options);
       const hostLoadBefore = loadavg();
@@ -2328,7 +2363,6 @@ async function runGatewaySample(
         throw error;
       }
       const startedChild = child;
-      // Node's IPC spawn overload does not retain the three configured pipe types.
       assert(startedChild.stdout && startedChild.stderr, "Gateway output pipes are required");
       const cpuStartMs = readProcessTreeCpuMs(startedChild.pid);
       rssSampler = startGatewayRssSampling(startedChild);
@@ -2455,6 +2489,7 @@ async function runGatewaySample(
                 isDone: () => childExited,
                 requireSeededSession: options.benchCase.id === "teamBoot",
                 ...(slowAgent ? { readyAgentId: SLOW_DATABASE_AGENT_IDS[0] } : {}),
+                ...(fleetReader ? { agentId: fleetReader.agentId, fleetReader } : {}),
                 ...(options.benchCase.id === "teamBoot" || slowAgent
                   ? { authToken: TEAM_BOOT_AUTH_TOKEN }
                   : {}),
@@ -2496,8 +2531,6 @@ async function runGatewaySample(
           await delay(25);
         }
       }
-      // Keep the recovered request alive through its real subprocess boundary even
-      // when readyz and the first RPC complete before this optional work finishes.
       if (publicationMarker) {
         while (!existsSync(publicationMarker)) {
           if (childExited || performance.now() >= deadlineAt) {
@@ -2514,8 +2547,6 @@ async function runGatewaySample(
           startupTrace,
         });
       }
-      // Compare CPU/RSS after the same optional startup work, even when publication
-      // recovery overlaps that work on only one side of the comparison.
       const { gateway } = {
         ...options.benchCase.config,
         ...options.benchCase.bundledPluginFixture,
@@ -2554,7 +2585,6 @@ async function runGatewaySample(
             })
           : performance.now() - startAt;
       if (options.benchCase.id === "teamBoot" && completionMs !== null) {
-        // The trace stores a phase duration, not elapsed time from process spawn.
         completionMs = performance.now() - startAt;
       }
       const completedAt = performance.now();
@@ -2661,6 +2691,7 @@ async function runGatewaySample(
         exitMs,
         firstOutputMs,
         firstSessionRpc,
+        ...(buildCommit ? { buildCommit } : {}),
         gatewayReadyLogLine,
         gatewayReadyLogMs,
         healthz,

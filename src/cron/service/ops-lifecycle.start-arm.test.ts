@@ -69,7 +69,6 @@ it("reclaims a disabled scheduler's worker before stop and still accepts manual 
     runIsolatedAgentJob: vi.fn(),
   });
   const carrier = createDeferred<Worker>();
-  // Capture the owner before postMessage transfers and detaches the input buffer.
   // oxlint-disable-next-line typescript/unbound-method -- Preserve the real Worker receiver.
   const postMessage = Worker.prototype.postMessage;
   const capture = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -90,7 +89,6 @@ it("reclaims a disabled scheduler's worker before stop and still accepts manual 
     const exited = once(worker, "exit");
     const pressure = channel("openclaw.memory.critical");
     expect(pressure.hasSubscribers).toBe(true);
-    // Match the production sampler: finite refresh work may overlap one signal.
     const pressureTimer = setInterval(() => pressure.publish(undefined), 1_000);
     try {
       pressure.publish(undefined);
@@ -113,6 +111,7 @@ it("joins a disabled scheduler borrow when stopped during its native command", a
   signal,
 }) => {
   vi.useRealTimers();
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
   const { storePath } = fixtures.makeStorePath();
   const scheduler = createTestGatewayScheduler();
   const { cron, state } = createCronServiceWithStateForTest({
@@ -125,7 +124,6 @@ it("joins a disabled scheduler borrow when stopped during its native command", a
   });
   const entered = createDeferred<Worker>();
   let forward: (() => void) | undefined;
-  // Hold the real native request after lease acquisition, without replacing its result.
   // oxlint-disable-next-line typescript/unbound-method -- Preserve the real Worker receiver.
   const postMessage = Worker.prototype.postMessage;
   const capture = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -166,6 +164,7 @@ it("joins a disabled scheduler borrow when stopped during its native command", a
     expect(state.schedulerStarted).toBe(false);
     expect(state.stopped).toBe(true);
     const exited = once(worker, "exit");
+    clock.mockReturnValue(1_000);
     channel("openclaw.memory.critical").publish(undefined);
     await withinTest(exited, signal);
     expect(worker.threadId).toBe(-1);
@@ -238,7 +237,6 @@ it.each([false, true])(
       expect(service.getJob("overdue")?.state.nextRunAtMs).toBe(now + 120_000);
       clock.setTime(now + 120_000);
       await wake(state);
-      // A tick acknowledges activation; the retained run owns terminal accounting.
       await waitForCronRunQueue(state);
       if (failWrite) {
         const overdue = (await loadCronStore(storePath)).jobs.find((job) => job.id === "overdue");

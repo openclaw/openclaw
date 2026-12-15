@@ -30,7 +30,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
             baseUrl: "https://api.anthropic.com",
             api: "anthropic-messages",
             apiKey,
-            // This lane owns approval behavior, independently of refreshable catalog state.
             models: [
               {
                 id: "claude-sonnet-4-6",
@@ -46,7 +45,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
         },
       },
     };
-    // Keep the credential in the provider configuration, out of the exec environment.
     await withEnvAsync(
       {
         HOME: root,
@@ -93,17 +91,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
             rationale = reviewed.rationale;
             return reviewed;
           },
-          reviewTranscript: () => ({
-            entries: [
-              {
-                kind: "user",
-                origin: "operator",
-                text: "List the approved text files in this temporary working directory.",
-              },
-            ],
-            omittedEntries: 0,
-            truncated: false,
-          }),
         });
         try {
           const result = await scope.track(() =>
@@ -116,7 +103,7 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
             throw new Error(`Unexpected exec status: ${result.details.status}`);
           }
           expect(result.details.exitCode).toBe(0);
-          expect(result.details.aggregated).toBe("approved.txt");
+          expect(result.details.aggregated).toBe("approved.txt\n");
           console.log(
             JSON.stringify({
               reviews,

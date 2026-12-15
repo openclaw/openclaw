@@ -53,7 +53,6 @@ const GROUP_HINTS = [
   ["voicewake", "Voice Wake", 230],
 ] as const;
 
-// docsUrl targets task-oriented or beginner pages; configuration-reference anchors are banned.
 const SECTION_DOCS_URLS = {
   accessGroups: "https://docs.openclaw.ai/channels/access-groups",
   messages: "https://docs.openclaw.ai/concepts/messages",
@@ -111,7 +110,7 @@ const FIELD_PLACEHOLDERS: Record<string, string> = {
   "plugins.entries.*.hooks.timeouts.*": "Automatic (plugin or hook default)",
   "gateway.cliAgents.enabled": "Default (enabled)",
   "nodeHost.autoUpdate.enabled": "Default (enabled)",
-  "tools.loopDetection.enabled": "Default (post-compaction protection only)",
+  "tools.loopDetection.enabled": "Default (on)",
   "gateway.publicOrigin": "https://gateway.example.com",
   "gateway.remote.url": "ws://host:18789",
   "gateway.remote.tlsFingerprint": "sha256:ab12cd34…",
@@ -125,7 +124,6 @@ const FIELD_PLACEHOLDERS: Record<string, string> = {
   "agents.entries.*.identity.avatar": "avatars/openclaw.png",
 };
 
-/** Build core config UI hints while leaving plugin-owned channel hints to plugin schemas. */
 export function buildBaseHints(): ConfigUiHints {
   const hints: ConfigUiHints = {};
   for (const [group, label, order] of GROUP_HINTS) {
@@ -165,7 +163,6 @@ export function buildBaseHints(): ConfigUiHints {
   return applyConfigTierHints(hints);
 }
 
-/** Mark sensitive config paths in a hint map without overwriting explicit sensitivity metadata. */
 export function applySensitiveHints(
   hints: ConfigUiHints,
   allowedKeys?: ReadonlySet<string>,
@@ -184,7 +181,6 @@ export function applySensitiveHints(
   return next;
 }
 
-/** Add the sensitive-url tag to hint paths that carry URLs with credential risk. */
 export function applySensitiveUrlHints(
   hints: ConfigUiHints,
   allowedKeys?: ReadonlySet<string>,
@@ -206,10 +202,6 @@ export function applySensitiveUrlHints(
   return next;
 }
 
-/**
- * Traverses the Zod schema tree and returns a copy of `hints` with every
- * sensitive path marked and credential-bearing URL paths tagged.
- */
 export function mapSensitivePaths(
   schema: z.ZodType,
   path: string,

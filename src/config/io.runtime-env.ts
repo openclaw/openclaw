@@ -9,7 +9,6 @@ import { getRuntimeConfigSourceSnapshot } from "./runtime-snapshot.js";
 import type { OpenClawConfig } from "./types.js";
 
 export function maybeLoadDotEnvForConfig(env: NodeJS.ProcessEnv): void {
-  // Injected env objects are test/diagnostic sandboxes and must stay isolated.
   if (env === process.env) {
     loadDotEnv();
   }
@@ -19,8 +18,6 @@ export function resolveManagedRuntimeEnvBaseline(): {
   publication: ReturnType<typeof getPublishedConfigRuntimeEnvState>;
   sourceConfig: OpenClawConfig;
 } {
-  // Accepted restart candidates publish env before the runtime snapshot advances.
-  // Managed writes must stay on that publication to avoid mixed env refs.
   const published = getPublishedConfigRuntimeEnvState();
   return {
     publication: published,
@@ -42,7 +39,6 @@ export function createManagedRuntimeEnvBase(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   return createConfigRuntimeEnvBase(resolveManagedRuntimeEnvBaseline().sourceConfig, env, {
-    // Copied caller environments still carry the published layer's recorded ownership.
     ownedEnv: getPublishedConfigRuntimeEnvState().ownedEnv,
     preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
   });

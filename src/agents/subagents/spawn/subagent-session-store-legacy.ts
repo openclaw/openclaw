@@ -7,7 +7,6 @@ import {
   type SessionCapabilityRead,
 } from "./subagent-session-store.js";
 
-/** Explicit compatibility scope for deprecated synchronous plugin SDK factories. */
 export function withLegacySessionCapabilityRead<T>(read: () => T): T {
   return withLegacySessionCapabilityReader((query: SessionCapabilityRead) => {
     const scope = {
@@ -20,7 +19,6 @@ export function withLegacySessionCapabilityRead<T>(read: () => T): T {
         ? loadExactSessionEntryReadOnly({ ...scope, sessionKey: query.sessionKey })?.entry
         : loadSessionEntryByIdReadOnly({ ...scope, sessionId: query.sessionId })?.entry;
     } catch {
-      // Preserve the deprecated API's missing or unavailable store behavior.
       return undefined;
     }
   }, read);

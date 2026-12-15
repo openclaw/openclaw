@@ -48,20 +48,29 @@ async function openSidePanel(page: Page, dock: SidebarDock = "right") {
 
 async function lineStyle(locator: Locator) {
   return locator.evaluate((element) => {
-    const { height, width } = getComputedStyle(element, "::after");
-    return { height, width, outline: getComputedStyle(element).outlineStyle };
+    const { height, width, scale } = getComputedStyle(element, "::after");
+    const [x = 1, y = x] = scale === "none" ? [] : scale.split(" ").map(Number);
+    return {
+      height: Number.parseFloat(height) * y,
+      width: Number.parseFloat(width) * x,
+      layout: { height, width },
+      outline: getComputedStyle(element).outlineStyle,
+    };
   });
 }
 
 async function expectHoverLine(locator: Locator, axis: "width" | "height") {
-  expect((await lineStyle(locator))[axis]).toBe("1px");
+  const rest = await lineStyle(locator);
+  expect(rest[axis]).toBe(1);
   await locator.hover();
   await locator.evaluate(async (element) => {
     await Promise.all(
       element.getAnimations({ subtree: true }).map((animation) => animation.finished),
     );
   });
-  expect((await lineStyle(locator))[axis]).toBe("2px");
+  const active = await lineStyle(locator);
+  expect(active[axis]).toBe(2);
+  expect(active.layout).toEqual(rest.layout);
 }
 
 async function bounds(locator: Locator) {
@@ -137,13 +146,14 @@ suite.define(() => {
         expect(
           await shellNav.evaluate((element) => getComputedStyle(element).borderInlineEndWidth),
         ).toBe("1px");
-        expect((await lineStyle(navigation)).width).toBe("1px");
+        expect((await lineStyle(navigation)).width).toBe(1);
         await expectHoverLine(sidePanel, "width");
 
         const pointerBounds = await sidePanel.boundingBox();
         await page.mouse.move(pointerBounds!.x + pointerBounds!.width / 2, pointerBounds!.y + 80);
         await page.mouse.down();
         await expect.poll(() => sidePanel.getAttribute("class")).toContain("dragging");
+        expect((await lineStyle(sidePanel)).width).toBe(2);
         expect(await sidePanel.evaluate((element) => element.matches(":focus-visible"))).toBe(
           false,
         );
@@ -156,7 +166,9 @@ suite.define(() => {
         expect(await navigation.evaluate((element) => element.matches(":focus-visible"))).toBe(
           true,
         );
-        expect((await lineStyle(navigation)).outline).not.toBe("none");
+        const focused = await lineStyle(navigation);
+        expect(focused.outline).not.toBe("none");
+        expect(focused.width).toBe(2);
 
         await dockChatSidePanel(page, "bottom");
         await expect.poll(() => sidePanel.getAttribute("orientation")).toBe("horizontal");

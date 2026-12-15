@@ -77,7 +77,6 @@ it("keeps the runner event loop responsive while verifying a generation with mic
     synthetic: files,
   });
   let completed = false;
-  // Supplying the manifest means the artifact reads themselves must yield.
   let verification: Promise<void> | undefined;
   try {
     verification = Promise.resolve(verifyVitestWorkerArtifacts(directory, manifest)).then(() => {

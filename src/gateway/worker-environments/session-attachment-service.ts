@@ -30,7 +30,6 @@ export type WorkerEnvironmentSessionAttachmentOptions = {
   runSessionEnvironmentCommand?: NodeWorkerTunnelManager["runSessionCommand"];
 };
 
-/** Owns conversation attachment authority; provider lifecycle continues to own every lease. */
 export function createWorkerEnvironmentSessionAttachments(
   options: WorkerEnvironmentSessionAttachmentOptions & {
     store: WorkerEnvironmentStore;
@@ -79,7 +78,6 @@ export function createWorkerEnvironmentSessionAttachments(
     prepared.current.entry?.sessionId === identity.sessionId &&
     prepared.current.entry.incognito !== true &&
     prepared.current.entry.lifecycleRevision === identity.sessionLifecycleRevision;
-  // Retry counts are process-local; the automatic deadline follows the durable stop request.
   const cleanupRetries = new Map<
     string,
     {
@@ -200,7 +198,7 @@ export function createWorkerEnvironmentSessionAttachments(
     return Boolean(prepared && matchesSession(prepared, identity));
   };
   const project = (
-    record: WorkerEnvironmentAttachmentRecord | undefined,
+    record: Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined,
     prepared?: WorkerEnvironmentSessionIdentity,
   ): WorkerEnvironmentAttachment | undefined => {
     if (
@@ -241,7 +239,7 @@ export function createWorkerEnvironmentSessionAttachments(
     binding: WorkerEnvironmentAttachment,
     prepared?: WorkerEnvironmentSessionIdentity,
   ) => {
-    const current = project(store.getSessionAttachmentRecord(binding.sessionId), prepared);
+    const current = project(store.getSessionAttachmentBinding(binding.sessionId), prepared);
     if (
       !current ||
       current.environmentId !== binding.environmentId ||
@@ -260,10 +258,16 @@ export function createWorkerEnvironmentSessionAttachments(
   ) => {
     await store.ready();
     assertCurrent();
-    await store.touchSessionAttachment(
-      store.getSessionAttachmentRecord(binding.sessionId)!,
-      assertCurrent,
-    );
+    try {
+      await store.touchSessionAttachment(
+        store.getSessionAttachmentRecord(binding.sessionId)!,
+        assertCurrent,
+      );
+    } catch (error) {
+      options.warn(
+        `Conversation environment activity update failed (${binding.environmentId}); check Gateway storage if this continues: ${boundedWorkerError(error)}`,
+      );
+    }
     assertCurrent();
   };
   const close = async (
@@ -305,9 +309,7 @@ export function createWorkerEnvironmentSessionAttachments(
   };
   const attachments = {
     captureSessionAttachment(identity: WorkerEnvironmentSessionIdentity) {
-      // Admission already read the canonical session. Its identity plus synchronous
-      // retirement fences avoid repeating that SQLite read on each proxy connection.
-      const binding = project(store.getSessionAttachmentRecord(identity.sessionId), identity);
+      const binding = project(store.getSessionAttachmentBinding(identity.sessionId), identity);
       if (!binding) {
         throw new Error("No current environment is attached to this conversation");
       }
@@ -331,10 +333,10 @@ export function createWorkerEnvironmentSessionAttachments(
     getSessionAttachment: (sessionId: string) =>
       closingAttachments.has(sessionId)
         ? undefined
-        : project(store.getSessionAttachmentRecord(sessionId)),
+        : project(store.getSessionAttachmentBinding(sessionId)),
     findSessionAttachment: (
       identity: Pick<WorkerEnvironmentSessionIdentity, "agentId" | "sessionKey">,
-    ) => project(store.findSessionAttachmentRecord(identity)),
+    ) => project(store.findSessionAttachmentBinding(identity)),
     getSessionAttachmentStatus(sessionId: string) {
       const record = store.getSessionAttachmentRecord(sessionId);
       if (!record) {
@@ -419,7 +421,6 @@ export function createWorkerEnvironmentSessionAttachments(
               throw new Error("Conversation environment is stopping");
             }
             await store.touchSessionAttachment(attachment, assertCurrent);
-            // Recovery needs the stored environment identity, not a newly supplied retry key.
             const environmentId = environment.environmentId;
             await options.withLock(environmentId, async () => {
               assertCurrent();
@@ -493,8 +494,6 @@ export function createWorkerEnvironmentSessionAttachments(
                     reused: false,
                   });
                   assertProvisionCurrent();
-                  // Retain this lock through allocation so queued recovery cannot bypass the
-                  // requester's final-effect guard after reservation or presentation.
                   await providerLifecycle.reconcileRecord(
                     reservation.environment,
                     signal,
@@ -560,7 +559,6 @@ export function createWorkerEnvironmentSessionAttachments(
       request: { sessionId: string; environmentId?: string },
       authorize: () => void,
     ) {
-      // Close the durable relation before waiting for provisioning or transport cleanup.
       return options.trackOperation(
         close(request.sessionId, authorize, request.environmentId, undefined, true).then(
           (record) => (record ? options.environmentAccess.project(record) : undefined),

@@ -33,7 +33,6 @@ afterEach(async () => {
 function siblingSave(profileId: string, sidebarEntries: string[]) {
   const key = settingsKeyForGateway(scope);
   const stored = JSON.parse(localStorage.getItem(key)!);
-  // Exercise a sibling writer using the record shape actually produced by this build.
   const next = stored.navigationByProfile
     ? {
         ...stored,
@@ -237,7 +236,7 @@ it("keeps dirty local navigation through storage failures without replaying unch
   siblingSave("b", ["route:usage"]);
   patchSettings({ navWidth: 340 });
   expect(JSON.parse(localStorage.getItem(key)!).navigationByProfile).toEqual({
-    a: { railShortcuts: ["route:cron"], personalSessionGroups: [] },
+    a: { railShortcuts: ["route:cron"] },
     b: { railShortcuts: ["route:usage"] },
   });
 });

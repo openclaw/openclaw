@@ -121,8 +121,6 @@ it.each([false, true])(
     const persisted = readPluginInstallIndex({ configPath, stateDir });
 
     if (!initialized) {
-      // The frozen-driver probe can seed an unversioned plugin-only catalog, but it
-      // is not a native credential bootstrap that the current runtime may adopt.
       expect(() => openOpenClawStateDatabase({ env })).toThrow(
         "Unrecognized native bootstrap database",
       );

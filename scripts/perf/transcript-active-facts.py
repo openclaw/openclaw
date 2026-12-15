@@ -153,15 +153,12 @@ def fragment(db, total, filename, started):
 
 def append_rows(db, sizes, sessions, pool, filename, started, compact_pool=None, finalized_count=1):
     rows = 0
-    # Round robin long tails compete for the scattered free pages.
     for first in range(0, len(sizes), 64):
         cohort = range(first, min(first + 64, len(sizes)))
         for seq in range(max(sizes[index] for index in cohort)):
             for index in cohort:
                 if seq >= sizes[index]:
                     continue
-                # Historical markers exercise dependency scans, not artifact replay.
-                # Keep them outside the measured 512-event suffix, including tiny fixtures.
                 custom = index == 0 and 0 < seq < min(31200, sizes[0] - 512) and seq % 200 == 0
                 kind = "custom" if custom else "message"
                 quantile = ((seq // 200) * 37 + 17) % 100 if kind == "custom" else (seq * 37 + index * 17) % 100
@@ -299,11 +296,12 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--rows", required=True, type=int)
     parser.add_argument("--mode", choices=("compact", "full", "hybrid"), required=True)
-    parser.add_argument("--schema-version", type=int, choices=(40, 41), default=40)
+    parser.add_argument("--schema-version", type=int, choices=(40, 41, 42), default=40)
     parser.add_argument("--longest-session-rows", type=int, default=50000)
     parser.add_argument("--finalize-long-sessions", action="store_true")
     parser.add_argument("--activity-epoch-ms", type=int, default=0)
     parser.add_argument("--file-bytes", type=int, default=0)
+    parser.add_argument("--cover-message-facts", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name) or args.rows < 1 or args.file_bytes < 0:
         parser.error("name must be lowercase letters/digits/hyphens; rows must be positive; file-bytes nonnegative")
@@ -314,7 +312,6 @@ def main():
     schema = args.schema.read_text()
     args.output.mkdir(parents=True, exist_ok=True)
     filename = args.output / (args.name + ".sqlite")
-    # Exclusive creation also refuses an existing symlink or a failed prior run.
     filename.open("xb").close()
     started = time.monotonic()
     pool = payload_pool(args.mode)
@@ -326,7 +323,7 @@ def main():
         )
         db.executescript(schema)
         has_facts = db.execute("SELECT 1 FROM sqlite_schema WHERE name='session_transcript_active_event_facts'").fetchone() is not None
-        if has_facts != (args.schema_version == 41):
+        if has_facts != (args.schema_version >= 41):
             raise ValueError("schema-version must match the supplied active-facts table shape")
         db.execute("INSERT INTO schema_meta VALUES ('primary','agent',?,'main','synthetic',1,1)",
                    (args.schema_version,))
@@ -357,6 +354,11 @@ def main():
         finalization = finalize_measured_sessions(db, sizes, finalized_count,
                                                   replay_messages=args.finalize_long_sessions,
                                                   activity_epoch_ms=args.activity_epoch_ms)
+        if args.cover_message_facts:
+            db.execute("INSERT INTO session_transcript_active_event_facts "
+                       "SELECT session_id,seq,event_utf8_bytes+1,'{}' FROM transcript_events "
+                       "WHERE navigation_type='message'")
+            db.commit()
         report = {
             "name": args.name, "mode": args.mode, "schema_version": args.schema_version, "rows": rows,
             "sessions": len(sizes), "long_sessions": longs,

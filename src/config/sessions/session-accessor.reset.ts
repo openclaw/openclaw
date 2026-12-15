@@ -6,12 +6,14 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
 import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
 import { createReplySessionInitializationRevision } from "./session-accessor.entry-mutation.js";
 import { resolveSessionEntryFromStore } from "./session-accessor.entry.js";
 import type {
+  SessionEntryLifecycleMutationResult,
   SessionEntryLifecycleUpsert,
   SessionResetBoundaryWrite,
 } from "./session-accessor.lifecycle-types.js";
@@ -43,6 +45,7 @@ import {
   SessionEntryLifecycleUpsertConflictError,
   SqliteSessionMutationConflictError,
 } from "./session-mutation-conflict-error.js";
+import { clearSessionPublicShare } from "./session-public-share.js";
 import { resolveReplySessionInitializationUpserts } from "./session-reset-entry.js";
 import type { ReplySessionInitializationUpsertDescriptor } from "./session-reset.types.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
@@ -95,8 +98,6 @@ function loadReplySessionInitializationEntriesForMaintenance(
         const entries: Record<string, SessionEntry> = {};
         const currentKey = normalizeStoreSessionKey(params.sessionKey);
         const keys = new Set([currentKey, ...(params.relatedSessionKeys ?? [])]);
-        // Related rows must share the current row's snapshot, including its stored
-        // model parent. Lazy reads after preparation could inherit a different generation.
         for (const key of keys) {
           const sessionKey = normalizeStoreSessionKey(key);
           if (!sessionKey || entries[sessionKey]) {
@@ -197,7 +198,6 @@ function captureReplySessionInitializationSource(
   return { captured, database, source, assertSourceCurrent };
 }
 
-/** Prepares data for initialization; the commit owner still rereads and checks its revision. */
 export async function loadReplySessionInitializationSnapshot(
   params: ReplySessionInitializationSelection,
   options: {
@@ -284,9 +284,7 @@ function createStaleReplySessionInitializationResult(
   };
 }
 
-/** Persists one reply-session initialization result with its in-place reset boundary. */
 export async function commitReplySessionInitialization(params: {
-  /** Keep an authorized creation bound to the database read by its snapshot. */
   databaseSource?: DatabasePathIdentity;
   bindCreation?: (operation: SessionEntryCreationOperation) => () => void;
   onCreated?: (created: SessionEntryCreationCommit) => void;
@@ -302,7 +300,6 @@ export async function commitReplySessionInitialization(params: {
   prepareSessionEntry?: (
     context: ReplySessionInitializationCommitContext,
   ) => Promise<SessionEntry> | SessionEntry;
-  /** Authoritative contextual route facts observed by the admitted inbound turn. */
   routeContext?: ConversationRouteContext | null;
   resetBoundary?: SessionResetBoundaryWrite;
   previousEntry?: SessionEntry;
@@ -329,8 +326,6 @@ export async function commitReplySessionInitialization(params: {
   let currentEntry: SessionEntry | undefined;
   let sessionEntry = params.sessionEntry;
   if (needsPreparationSnapshot) {
-    // Parent-fork preparation can append transcripts; creation binds live authority.
-    // Both need their snapshot before lifecycle planning starts.
     store = await measureDiagnosticsTimelineSpan("reply.session.commit.fresh_read", () =>
       loadReplySessionInitializationEntriesAsync({ ...params, storePath }, database, source),
     );
@@ -351,7 +346,9 @@ export async function commitReplySessionInitialization(params: {
   }
   let staleCommit: SessionEntry | null | undefined;
   let usedMemoryBackend = false;
+  let writtenSource: AgentDatabaseExecutionFileIdentity | undefined;
   let committedSessionEntry = sessionEntry;
+  let lifecycleResult: SessionEntryLifecycleMutationResult | undefined;
   let beforeEntryMutationDone = false;
   const descriptor: ReplySessionInitializationUpsertDescriptor = {
     kind: "reply-initialization",
@@ -417,6 +414,9 @@ export async function commitReplySessionInitialization(params: {
       activeSessionKey: params.activeSessionKey,
       agentId: params.agentId,
       skipMaintenance: true,
+      onLifecycleCommitted: (committedSource?: AgentDatabaseExecutionFileIdentity) => {
+        writtenSource = committedSource;
+      },
       storePath,
       upserts,
       commitGuard: () => {
@@ -525,7 +525,7 @@ export async function commitReplySessionInitialization(params: {
           },
           async (operation) => {
             const assertCreationCurrent = bindCreation(operation);
-            await applySessionEntryLifecycleMutation(
+            lifecycleResult = await applySessionEntryLifecycleMutation(
               {
                 ...mutation,
                 commitGuard: () => {
@@ -554,7 +554,10 @@ export async function commitReplySessionInitialization(params: {
           },
         );
       } else {
-        await applySessionEntryLifecycleMutation(mutation, { ...captured, path: database.path });
+        lifecycleResult = await applySessionEntryLifecycleMutation(mutation, {
+          ...captured,
+          path: database.path,
+        });
       }
     };
     await measureDiagnosticsTimelineSpan("reply.session.commit.mutation", mutate);
@@ -583,9 +586,12 @@ export async function commitReplySessionInitialization(params: {
   if (staleCommit !== undefined) {
     return createStaleReplySessionInitializationResult(staleCommit ?? undefined);
   }
+  if (lifecycleResult?.publicShareRevokedKeys?.includes(sessionKey)) {
+    committedSessionEntry = clearSessionPublicShare(committedSessionEntry);
+  }
   if (!usedMemoryBackend) {
-    // Reply preparation shares ordinary writes' maintenance owner, never forced cleanup.
     kickSessionEntryMaintenanceAfterWrite({
+      source: writtenSource,
       activeSessionKey: params.activeSessionKey,
       archiveDirectory: resolveSqliteTranscriptArchiveDirectory(captured),
       maintenanceConfig: params.maintenanceConfig,

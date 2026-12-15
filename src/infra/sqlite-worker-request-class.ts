@@ -1,7 +1,5 @@
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
-// Keep this vocabulary below database contracts to avoid broker import cycles.
-// Keep caller-controlled SDK command names and suffixes out of metric labels.
 const operations = [
   "admit",
   "audit.events.list",
@@ -12,6 +10,19 @@ const operations = [
   "database.domain.publish",
   "database.prepareWrite",
   "database.walMaintenance",
+  "localWorkspace.prepare",
+  "localWorkspace.pruneLegacy",
+  "localWorkspace.beginSweep",
+  "localWorkspace.finishSweep",
+  "localWorkspace.sweepBatch",
+  "localWorkspace.mutate",
+  "localWorkspace.manifest",
+  "localWorkspace.readBacking",
+  "localWorkspace.sweepCandidates",
+  "localWorkspace.reviewBase",
+  "localWorkspace.byProjectionPath",
+  "localWorkspace.exists",
+  "localWorkspace.get",
   "stateLease.acquire",
   "stateLease.release",
   "stateLease.renew",
@@ -153,7 +164,6 @@ function classifySqliteWorkerExecute(commandType: string): string {
   return sqliteWorkerRequestClasses.has(family) ? family : "execute";
 }
 
-// Exact owner commands only: SDK callers may supply private suffixes.
 const coreCommands = new Set([
   "abortedPartial",
   "acceptIntent",
@@ -194,6 +204,7 @@ const coreCommands = new Set([
   "hasPending",
   "index.facts",
   "index.upgradeProviderKey",
+  "index.writeEmbeddingRefusal",
   "index.writeMetadata",
   "involvement",
   "list",
@@ -221,6 +232,7 @@ const coreCommands = new Set([
   "source.replace.group",
   "source.replace.inline",
   "source.state",
+  "set-access",
   "stage.append",
   "stage.discard",
   "stage.start",
@@ -274,6 +286,7 @@ const coreCommands = new Set([
   "session.maintenance.size",
   "session.messageCut.commit",
   "session.messageCut.fork",
+  "session.messageCut.preflight",
   "session.messageRewrite.commit",
   "session.messageRewrite.modelPrompt",
   "session.messageRewrite.prepare",
@@ -293,6 +306,8 @@ const coreCommands = new Set([
   "session.turn.commit",
   "session.turn.prepare",
   "trajectory.events.append",
+  "trajectory.archive.advance",
+  "trajectory.archive.ack",
   "trajectory.retention.begin",
   "trajectory.retention.delete",
   "transcript.commit",
@@ -304,6 +319,7 @@ const coreCommands = new Set([
 
 const projectionCommands = new Map([
   ["preflight", "transcript-projection.preflight"],
+  ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],
   ["deleteChunk", "transcript-projection.deleteChunk"],
@@ -339,7 +355,6 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
     const publication = isRecord(commandInput) ? commandInput : undefined;
     const inner = publication && isRecord(publication.command) ? publication.command : undefined;
     const moduleUrl = publication?.moduleUrl;
-    // Bare commands such as claim also belong to other owners. Never log their module paths.
     if (
       commandType === "database.domain.publish" &&
       typeof moduleUrl === "string" &&

@@ -5,7 +5,6 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
 import { resolveModelCatalogIdentityKey } from "../openai-model-routes.js";
 
-/** Shared preference precedence; readiness, rotation, persistence and authorization stay with their owners. */
 export function resolveSessionAuthProfilePreference(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -19,7 +18,6 @@ export function resolveSessionAuthProfilePreference(params: {
   | undefined {
   const pinnedSession =
     params.sessionProfileSource === "user" || params.sessionProfileSource === "user-link";
-  // Person-linked pins outrank the model's authored profile, including its matching default.
   const pinnedProfileId = pinnedSession ? params.sessionProfileId : undefined;
   const configuredProfile = splitTrailingAuthProfile(
     resolveNativeModelPrimary(params.cfg, params.agentId) ?? "",

@@ -1,4 +1,3 @@
-// Receiver-owner proof; run paired processes on the approved benchmark host.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -64,8 +63,7 @@ async function loadOwner(root, index) {
     hashes[file] = createHash("sha256").update(source).digest("hex");
     if (key === "errors") {
       const start = "export function createSqliteLifecycleAggregateError(";
-      const end =
-        "/** Settle a synchronous SQLite operation and preserve both operation and cleanup failures. */";
+      const end = "export function runWithSqliteCleanup";
       assert.equal(source.split(start).length, 2, "lifecycle error start anchor changed");
       assert.equal(source.split(end).length, 2, "lifecycle error end anchor changed");
       assert(source.indexOf(end) > source.indexOf(start), "lifecycle error anchors reordered");
@@ -81,7 +79,6 @@ async function loadOwner(root, index) {
       assert.equal(source.split(quoted).length, 2, `dependency changed: ${file}: ${specifier}`);
       source = source.replace(quoted, JSON.stringify(`./${index}-${dependency}.mjs`));
     }
-    // Keep the complete receiver and record helpers; extract only its two real cleanup functions.
     const code = stripTypeScriptTypes(source, { mode: "strip" });
     assert(!code.includes('from "@'), `unresolved package dependency in ${file}`);
     writeFileSync(path.join(generated, `${index}-${key}.mjs`), code);
@@ -200,7 +197,6 @@ async function measure(workload, ownsFrame) {
   const cpuUsed = process.cpuUsage(cpu);
   const ended = performance.now();
   loop.disable();
-  // Drain asynchronous GC entries, retaining only collections starting in the fixed-work window.
   await setImmediate();
   await setImmediate();
   gc.push(...observer.takeRecords());

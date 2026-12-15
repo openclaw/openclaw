@@ -74,4 +74,53 @@ describe("dispatchGatewayRequestInProcessRaw deadline clock", () => {
       await expect(dispatchPromise).rejects.toThrow("gateway request timeout for test.method");
     },
   );
+  it.each([false, true])(
+    "shares the accepted/final deadline and settles handler failure (%s)",
+    async (fails) => {
+      const entered = createDeferredCore();
+      const accepted = vi.fn();
+      const failure = new Error("handler failed after accepted");
+      handleGatewayRequest.mockImplementation(async (options: GatewayRequestOptions) => {
+        entered.resolve();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 7);
+        });
+        options.respond(true, { status: "accepted" });
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, fails ? 1 : 6);
+        });
+        if (fails) {
+          throw failure;
+        }
+        options.respond(true, { status: "ok" });
+      });
+      const request = dispatchGatewayRequestInProcessRaw(
+        "test.method",
+        {},
+        {
+          client: null,
+          context: { trackExecution: trackAsyncWork } as GatewayRequestContext,
+          expectFinal: true,
+          onAccepted: accepted,
+          timeoutMs: 10,
+        },
+      );
+      const result = request.catch((error: unknown) => error);
+      await entered.promise;
+      monotonicMs = 7;
+      await vi.advanceTimersByTimeAsync(7);
+      expect(accepted).toHaveBeenCalledOnce();
+      monotonicMs = 10;
+      await vi.advanceTimersByTimeAsync(3);
+      const atDeadline = await Promise.race([result, Promise.resolve("pending")]);
+      monotonicMs = 13;
+      await vi.advanceTimersByTimeAsync(3);
+      expect(vi.getTimerCount()).toBe(0);
+      if (fails) {
+        expect(atDeadline).toBe(failure);
+      } else {
+        expect(atDeadline).toMatchObject({ message: "gateway request timeout for test.method" });
+      }
+    },
+  );
 });

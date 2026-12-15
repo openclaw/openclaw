@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { extract as extractTar } from "tar";
+import { extract as extractTar } from "tar/raw";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveNpmJsonEntries, resolveNpmJsonString } from "./lib/npm-json-output.mts";
 import { compareReleaseVersions, parseReleaseVersion } from "./lib/release-version.mjs";
@@ -134,7 +134,6 @@ function checkRegistryCoverage(inventory: UpdateCompatibilityInventory, output: 
     throw new Error("npm returned invalid OpenClaw dist-tags; expected latest and beta versions");
   }
   const taggedVersions: string[] = [];
-  // Extended-stable installs follow their own selector once a monthly line has published.
   for (const tag of ["latest", "beta", "extended-stable"]) {
     const version: unknown = Reflect.get(tags, tag);
     if (tag === "extended-stable" && version === undefined) {

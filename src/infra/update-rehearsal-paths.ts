@@ -1,10 +1,9 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveIdentityPathViaExistingAncestorSync } from "./boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import { isPathInside } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 
-/** Declare the private filesystem namespace shared by every rehearsal child. */
 export function buildUpdateRehearsalPathEnv(root: string): NodeJS.ProcessEnv {
   return {
     HOME: root,
@@ -32,13 +31,6 @@ export function buildUpdateRehearsalPathEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
-/**
- * Rehearsal copies are private SQLite images, never live PostgreSQL anchors.
- * Current drivers already write this projection into the rehearsal config
- * (update-candidate-rehearsal.ts isolatedConfig); 2026.11.3 and older drivers
- * copy PostgreSQL selections unchanged, so the candidate's config read applies
- * it too. Removable once those drivers are no longer supported update sources.
- */
 export function projectUpdateRehearsalDatabaseConfig(
   raw: unknown,
   env: NodeJS.ProcessEnv,
@@ -54,7 +46,6 @@ export function projectUpdateRehearsalDatabaseConfig(
   return postgres ? { ...raw, database: { engine: "sqlite" } } : raw;
 }
 
-/** Recognize the complete 9.3+ driver contract; update-in-progress alone is also used by live Doctor. */
 export function resolveUpdateRehearsalRoot(env: NodeJS.ProcessEnv): string | undefined {
   const root = env.OPENCLAW_STATE_DIR;
   if (
@@ -72,7 +63,6 @@ export function resolveUpdateRehearsalRoot(env: NodeJS.ProcessEnv): string | und
   return path.resolve(root);
 }
 
-/** Uncopied absolute locators remain inventory; they cannot grant writes outside the private root. */
 export function isUpdateRehearsalReadOnlyPath(filePath: string, env: NodeJS.ProcessEnv): boolean {
   const root = resolveUpdateRehearsalRoot(env);
   if (!root) {
@@ -88,7 +78,6 @@ export function isUpdateRehearsalReadOnlyPath(filePath: string, env: NodeJS.Proc
   );
 }
 
-/** Reuse prepared images only when the entire SQLite family stays in the disposable namespace. */
 export function isUpdateRehearsalPrivateDatabase(
   filePath: string,
   env: NodeJS.ProcessEnv,

@@ -1,5 +1,4 @@
-// Run-main profile env tests cover profile environment handling in the CLI entrypoint.
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -16,6 +15,7 @@ import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 const startup = vi.hoisted(() => ({
   readConfig: vi.fn(async () => ({ proxy: { selected: "synthetic" } })),
+  loadDotEnv: vi.fn(() => process.env.OPENCLAW_PROFILE),
   prepareDatabase: vi.fn(async () => {}),
   startProxy: vi.fn(async () => null),
   ensurePath: vi.fn(),
@@ -57,38 +57,9 @@ vi.mock("../infra/net/undici-global-dispatcher.js", () => ({
   ensureGlobalUndiciEnvProxyDispatcher: startup.ensureDispatcher,
 }));
 
-const fileState = vi.hoisted(() => ({
-  hasCliDotEnv: false,
-}));
-
-const dotenvState = vi.hoisted(() => {
-  const state = {
-    profileAtDotenvLoad: undefined as string | undefined,
-  };
-  return {
-    state,
-    loadDotEnv: vi.fn(() => {
-      state.profileAtDotenvLoad = process.env.OPENCLAW_PROFILE;
-    }),
-  };
-});
-
-vi.mock("node:fs", async () => {
-  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-  type ExistsSyncPath = Parameters<typeof actual.existsSync>[0];
-  return {
-    ...actual,
-    existsSync: vi.fn((target: ExistsSyncPath) => {
-      if (typeof target === "string" && target.endsWith(".env")) {
-        return fileState.hasCliDotEnv;
-      }
-      return actual.existsSync(target);
-    }),
-  };
-});
-
-vi.mock("./dotenv.js", () => ({
-  loadCliDotEnv: dotenvState.loadDotEnv,
+vi.mock("./dotenv.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./dotenv.js")>()),
+  loadCliDotEnv: startup.loadDotEnv,
 }));
 
 vi.mock("../infra/env.js", async (importOriginal) => ({
@@ -142,9 +113,6 @@ describe("runCli environment and passive startup", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
     deleteTestEnvValue("OPENCLAW_GATEWAY_PASSWORD");
-    dotenvState.state.profileAtDotenvLoad = undefined;
-    dotenvState.loadDotEnv.mockClear();
-    fileState.hasCliDotEnv = false;
   });
 
   afterEach(() => {
@@ -233,7 +201,6 @@ describe("runCli environment and passive startup", () => {
       }
     }
 
-    // Omitted options and explicit undefined both select the full fleet.
     expect(
       startup.prepareDoctorDatabasePreflight.mock.calls.map(([options]) => options?.scope),
     ).toEqual([undefined]);
@@ -271,17 +238,20 @@ describe("runCli environment and passive startup", () => {
   });
 
   it("applies --profile before dotenv loading", async () => {
-    fileState.hasCliDotEnv = true;
+    const stateDir = tempDirs.make("cli-profile-env-");
+    const workDir = tempDirs.make("cli-profile-work-");
+    using _ = vi.spyOn(process, "cwd").mockReturnValue(workDir);
+    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
+    writeFileSync(path.join(stateDir, ".env"), "");
     await runCli(["node", "openclaw", "--profile", "rawdog", "status"]);
 
-    expect(dotenvState.loadDotEnv).toHaveBeenCalledOnce();
-    expect(dotenvState.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
-    expect(dotenvState.state.profileAtDotenvLoad).toBe("rawdog");
+    expect(startup.loadDotEnv).toHaveBeenCalledOnce();
+    expect(startup.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
+    expect(startup.loadDotEnv).toHaveReturnedWith("rawdog");
     expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
   });
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {
-    // Bypass stops before docker/podman; the host must not select the code's profile first.
     setTestEnvValue("OPENCLAW_CLI_CONTAINER_BYPASS", "1");
     await runCli(["node", "openclaw", "--container", "demo", "pair", "work:ABCD-EFGH"]);
     expect(process.env.OPENCLAW_PROFILE).toBeUndefined();

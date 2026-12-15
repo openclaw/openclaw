@@ -242,6 +242,11 @@ describe("buildMarkdown", () => {
     ["mock-hello/run-001/qa-suite-summary.json", {}, "invalid mock hello summary counts"],
     [
       "mock-hello/run-001/qa-suite-summary.json",
+      { ...mockHello, metrics: { ...mockHello.metrics, gatewayProcessRssDeltaBytes: null } },
+      "missing mock hello metric gatewayProcessRssDeltaBytes",
+    ],
+    [
+      "mock-hello/run-001/qa-suite-summary.json",
       { ...mockHello, scenarios: [{ id: "mock-hello", status: "fail" }] },
       "invalid mock hello scenario evidence",
     ],

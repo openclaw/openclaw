@@ -7,6 +7,7 @@ import {
 import { normalizePluginsConfig, resolveEnableState } from "../plugins/config-state.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
+import { hasPluginConfigValues } from "./runtime-secret-scan.js";
 import {
   collectCanonicalSecretInputAssignment as collectSecretInputAssignment,
   type ResolverContext,
@@ -14,28 +15,17 @@ import {
 } from "./runtime-shared.js";
 import { isRecord } from "./shared.js";
 
-/**
- * Walk manifest-declared plugin config SecretRef surfaces and collect
- * assignments for runtime materialization. Plugin-owned metadata controls which
- * config paths support SecretRefs and whether bundled plugins stay inactive on
- * that surface until explicitly enabled.
- *
- * When `loadablePluginOrigins` is provided, entries whose ID is not in the map
- * are treated as inactive (stale config entries for plugins that are no longer
- * installed). This prevents resolution failures for SecretRefs belonging to
- * non-loadable plugins from blocking startup or preflight validation.
- */
 export function collectPluginConfigAssignments(params: {
-  /** Mutable config snapshot whose plugin config values will receive resolved secrets. */
   config: OpenClawConfig;
-  /** Defaults from the source config, used while matching manifest-declared SecretInput paths. */
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
-  /** Optional installed plugin roots; missing IDs are treated as stale inactive config. */
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
 }): void {
   const entries = params.config.plugins?.entries;
-  if (!isRecord(entries) || Object.keys(entries).length === 0) {
+  const configuredEntries = isRecord(entries)
+    ? Object.entries(entries).filter(([, entry]) => hasPluginConfigValues(entry))
+    : [];
+  if (configuredEntries.length === 0) {
     return;
   }
 
@@ -56,23 +46,17 @@ export function collectPluginConfigAssignments(params: {
     env: params.context.env,
     fallbackToBundledMetadataForResolvedBundled: !params.context.manifestRegistry,
     fallbackBundledPluginIds: bundledLoadablePluginIds,
-    pluginIds: Object.keys(entries),
+    pluginIds: configuredEntries.map(([pluginId]) => pluginId),
     manifestRegistry,
   });
 
-  for (const [pluginId, entry] of Object.entries(entries)) {
+  for (const [pluginId, entry] of configuredEntries) {
     const metadata = pluginContracts.get(pluginId);
     if (!metadata?.configContracts.secretInputs?.paths.length) {
       continue;
     }
     const secretInputs = metadata.configContracts.secretInputs;
-    if (!isRecord(entry)) {
-      continue;
-    }
     const pluginConfig = entry.config;
-    if (!isRecord(pluginConfig)) {
-      continue;
-    }
 
     const pluginOrigin = params.loadablePluginOrigins?.get(pluginId);
     const resolvedOrigin = pluginOrigin ?? metadata.origin;
@@ -99,13 +83,8 @@ export function collectPluginConfigAssignments(params: {
           continue;
         }
         seenPaths.add(fullPath);
-        // Routes may retain an unchanged secret during a transient outage.
-        // Tool capabilities become unavailable so a stale API key cannot remain active.
         const ownerContract = secretPath.ownerKind === "route" ? pluginConfig : undefined;
 
-        // SecretInput allows both explicit objects and inline env-template refs
-        // like `${MCP_API_KEY}`. Non-ref strings remain untouched because
-        // collectSecretInputAssignment ignores them.
         collectSecretInputAssignment({
           value: match.value,
           path: fullPath,

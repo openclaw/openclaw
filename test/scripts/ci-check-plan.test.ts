@@ -113,7 +113,6 @@ function materializePlan(runnerProfile: string, rows: number, changedBaseRef?: s
     runnerProfile,
     checkMatrix: { include: Array.from({ length: rows }, () => checks("guards").include[0]!) },
     coreTypeMatrix: stripeMatrix(0),
-    // A null lint plan retains templates even when their runner profile disables them.
     lintCoreMatrix: stripeMatrix(rows ? 2 : 0),
     lintExtensionMatrix: stripeMatrix(rows ? 3 : 0),
   });
@@ -160,7 +159,34 @@ it.each([
     const hasExtensions = Boolean(
       payload.extensionStripes?.length || payload.fullExtensionStripes?.length,
     );
-    expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    if (runnerProfile === "github") {
+      expect(row.requires_sdk_declarations).toBe(hasExtensions);
+      const restores = readCiWorkflow().jobs["check-lint-hosted-core-shard"].steps.filter(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/sdk-declarations" &&
+          String(step.with?.mode).startsWith("restore"),
+      );
+      for (const sharing of ["true", "false"]) {
+        const selected = restores.filter((step: WorkflowStep) =>
+          evaluateWorkflowExpression(
+            `\${{ ${step.if} }}`,
+            prContext({
+              matrix: row,
+              preflightOutputs: {
+                shared_sdk_declarations: sharing,
+                runner_profile: runnerProfile,
+                cache_mode: "read",
+              },
+            }),
+          ),
+        );
+        expect(selected.map((step: WorkflowStep) => step.with?.mode)).toEqual(
+          hasExtensions ? [sharing === "true" ? "restore-run" : "restore-main"] : [],
+        );
+      }
+    } else {
+      expect(row.requires_sdk_declarations === true).toBe(hasExtensions);
+    }
   }
   const central = JSON.parse(plan.central_lint_selection_json);
   const centralRow = plan.check_matrix.include.find((row) => row.task === "lint");
@@ -169,6 +195,8 @@ it.each([
   }
   if (runnerProfile === "github" && mode === "full") {
     expect(plan.lint_core_matrix.include).toHaveLength(5);
+    const lastCore = plan.lint_core_matrix.include.find((row) => row.stripe === 5)!;
+    expect(JSON.parse(lastCore.lint_selection_json!).fullExtensionStripes).toEqual([5]);
     expect(central.fullExtensionStripes).toBeUndefined();
     expect(
       payloads.flatMap((payload) => payload.fullExtensionStripes ?? []).toSorted((a, b) => a - b),
@@ -336,17 +364,18 @@ it.each(["hybrid", "github"])(
   },
 );
 
-it("retains the complete full-check stripe inventory", async () => {
-  const plan = await createPlan({ preserveFullChecks: true });
-  expect(plan.core_type_matrix).toEqual(stripeMatrix(5));
-});
-
-it.each(["hybrid", "github"])(
-  "sizes serial extension and script type checks independently on %s",
-  async (runnerProfile) => {
+it.each([
+  ["hybrid", false],
+  ["github", false],
+  ["hybrid", true],
+  ["github", true],
+] as const)(
+  "sizes serial extension and script type checks on %s with full checks %s",
+  async (runnerProfile, preserveFullChecks) => {
     typeSelection.graphs = resolveCiTsgoGraphs(["extensions-test", "scripts"]);
     const plan = await createPlan({
       runnerProfile,
+      preserveFullChecks,
       extensionLintMode: "affected",
       checkMatrix: {
         include: [
@@ -357,16 +386,25 @@ it.each(["hybrid", "github"])(
     expect(plan.check_matrix.include[0]).toMatchObject({
       runner: "unused",
       runner_label: "blacksmith-2vcpu-ubuntu-2404",
-      core_type_graph_names_json: "[]",
-      core_type_concurrency: 1,
-      type_graph_names_json: JSON.stringify(["extensions-test", "scripts"]),
+      ...(preserveFullChecks
+        ? {}
+        : {
+            core_type_graph_names_json: "[]",
+            core_type_concurrency: 1,
+            type_graph_names_json: JSON.stringify(["extensions-test", "scripts"]),
+          }),
     });
+    if (preserveFullChecks) {
+      expect(plan.core_type_matrix).toEqual(stripeMatrix(5));
+      expect(plan.check_matrix.include[0]).not.toHaveProperty("type_graph_names_json");
+    }
   },
 );
 
 it.each([
   { extensionLintMode: undefined },
-  { preserveFullChecks: true },
+  { preserveFullChecks: true, extensionLintMode: undefined },
+  { preserveFullChecks: true, coreTypeMatrix: stripeMatrix(4) },
   { runnerProfile: "blacksmith" },
   { runnerProfile: "boat" },
   { graphs: ["scripts", "test-root-tooling"] },
@@ -417,8 +455,11 @@ it.each([
           rootTestFiles: [],
         });
       } else {
-        expect(plan.lint_core_matrix.include.map(({ stripe }) => stripe)).toEqual([1, 2]);
-        expect(JSON.parse(plan.central_lint_selection_json).fullGroups).toEqual(["scripts"]);
+        expect(plan.lint_core_matrix.include).toEqual([]);
+        expect(JSON.parse(plan.central_lint_selection_json)).toMatchObject({
+          rootTestFiles: [changedPath],
+          fullGroups: [],
+        });
       }
     } else {
       expect(plan.lint_core_matrix.include.map(({ stripe }) => stripe)).toEqual([1, 2]);

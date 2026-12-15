@@ -203,7 +203,6 @@ describe("resident Codex catalog", () => {
       root,
       idleThread({ id: "new-thread", preview: "New request" }),
     );
-    // Filesystem completion does not acknowledge the scanner's watcher delivery.
     notifyRename(added);
     const open = vi.spyOn(fs, "open");
     await vi.advanceTimersByTimeAsync(14 * 60_000 + 30_000);

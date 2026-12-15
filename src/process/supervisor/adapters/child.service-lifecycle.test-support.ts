@@ -7,7 +7,6 @@ import { writeSealedRuntimeProcessFixture } from "../../../test-utils/sealed-run
 import { getSpawnBroker, runWithSpawnBroker } from "../../spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../../spawn-broker/host.js";
 
-/** Run the existing process-owner contracts through each supported POSIX transport. */
 export function describeSpawnTransports(
   name: string,
   register: (transport: string) => void,
@@ -32,11 +31,9 @@ export function describeSpawnTransports(
   );
 }
 
-/** Separate host fixtures must establish their own process-local broker context. */
 export async function serviceChildHostTransportPrelude(directory: string): Promise<string> {
-  // A source-loaded host must still launch the canonical built native owner.
-  // Loader compiler children cannot share its exclusive kernel wait ownership.
   const bootstrap = await writeSealedRuntimeProcessFixture(directory, "serviceChildRelay", {
+    serviceChildRelay: resolveRuntimeProcessEntrypointUrl("serviceChildRelay"),
     serviceChildGroupAnchor: resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
   });
   const nativeOwner = `
@@ -69,7 +66,6 @@ export function isAlive(pid: number): boolean {
   }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // kill(pid, 0) also succeeds for a terminated process awaiting reaping.
     return stat.charAt(stat.lastIndexOf(")") + 2) !== "Z";
   } catch {
     return false;

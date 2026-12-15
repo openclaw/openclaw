@@ -8,6 +8,7 @@ import {
   responsesInputFingerprint,
   recordResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
+import { recordOpenAIResponsesItemRecovery } from "./openai-responses-item-recovery.js";
 import { createAssistant, createModel } from "./openai-responses-prompt-observer.test-support.js";
 import {
   convertProviderResponsesMessages,
@@ -152,10 +153,83 @@ it.each([
   },
 );
 
+const toolRound = (id: string) => [
+  createAssistant(
+    model,
+    [{ type: "toolCall", id: `call_${id}|fc_${id}`, name: "lookup", arguments: {} }],
+    { stopReason: "toolUse" },
+  ),
+  makeTextToolResult(`call_${id}|fc_${id}`, "lookup", "found", false, 0),
+];
+const carrierMessage = (text: string) => ({
+  role: "user" as const,
+  content: `OpenClaw runtime context:\n${text}`,
+  timestamp: 0,
+  runtimeContext: {},
+});
+
+it.each(
+  [
+    ["provider", convertProviderResponsesMessages] as const,
+    ["transport", convertResponsesMessages] as const,
+  ].flatMap(([name, convert]) =>
+    [false, true].map((promptUpdate) => ({ name, convert, promptUpdate })),
+  ),
+)(
+  "$name keeps a retained steering carrier after the tool round it followed (prompt update: $promptUpdate)",
+  ({ convert, promptUpdate }) => {
+    const sent = [
+      user("look up"),
+      { ...carrierMessage("turn facts"), runtimeContext: { retained: true } },
+      ...(promptUpdate ? [user("Tools changed")] : []),
+      ...toolRound("a"),
+    ];
+    const first = convert(model, { messages: sent }, new Set(["openai"]));
+    const next = convert(
+      model,
+      {
+        messages: [
+          ...sent,
+          { ...carrierMessage("steering facts"), runtimeContext: { retained: true } },
+          user("steering"),
+          ...toolRound("b"),
+        ],
+      },
+      new Set(["openai"]),
+    );
+    expect(next.slice(0, first.length)).toEqual(first);
+    expectTypes(next, [
+      "message",
+      "message",
+      ...(promptUpdate ? ["message"] : []),
+      "function_call",
+      "function_call_output",
+      "message",
+      "message",
+      "function_call",
+      "function_call_output",
+    ]);
+  },
+);
+
 it.each([
   ["provider", convertProviderResponsesMessages],
   ["transport", convertResponsesMessages],
-] as const)("%s anchors mixed-media shipped carriers before async replay", (_name, convert) => {
+] as const)(
+  "%s keeps a tail carrier at its stored position when steering follows",
+  (_name, convert) => {
+    const turn = [user("look up"), ...toolRound("a"), carrierMessage("turn facts")];
+    const first = convert(model, { messages: turn }, new Set(["openai"]));
+    const next = convert(model, { messages: [...turn, user("steering")] }, new Set(["openai"]));
+    expect(next.slice(0, first.length)).toEqual(first);
+    expectTypes(first, ["message", "function_call", "function_call_output", "message"]);
+  },
+);
+
+it.each([
+  ["provider", convertProviderResponsesMessages],
+  ["transport", convertResponsesMessages],
+] as const)("%s preserves mixed-media shipped carriers during async replay", (_name, convert) => {
   const prefix = asyncPrefix("resp_async");
   const tail = answer("answer", "resp_async", "msg_tail");
   const carrier = {
@@ -176,13 +250,13 @@ it.each([
 
   expectTypes(replay, [
     "message",
-    "message",
     "function_call",
+    "message",
     "message",
     "function_call_output",
     "message",
   ]);
-  expect(replay[1]).toMatchObject({
+  expect(replay[2]).toMatchObject({
     role: "user",
     content: [
       { type: "input_text", text: "runtime facts" },
@@ -310,3 +384,72 @@ it.each(["before", "after"] as const)(
     }
   },
 );
+
+it.each([
+  ["provider early", convertProviderResponsesMessages, false],
+  ["provider late", convertProviderResponsesMessages, true],
+  ["transport early", convertResponsesMessages, false],
+  ["transport late", convertResponsesMessages, true],
+] as const)("%s stops recovery at the first cloned async fragment", (_name, convert, late) => {
+  const old = asyncPrefix("resp_old", undefined, "old");
+  const prefix = asyncPrefix("resp_repaired", "repaired_turn", "fresh");
+  recordOpenAIResponsesItemRecovery(prefix, model, undefined, "repair-anchor");
+  const tail = answer("repaired answer", "resp_repaired", "msg_repaired", "repaired_turn");
+  tail.providerReplay = structuredClone(prefix.providerReplay);
+  const oldResult = makeTextToolResult("call_old|fc_old", "lookup", "old result", false, 1);
+  const context: Context = {
+    messages: [
+      user("old task"),
+      old,
+      ...(late ? [] : [oldResult]),
+      user("new task"),
+      structuredClone(prefix),
+      makeTextToolResult("call_fresh|fc_fresh", "lookup", "fresh result", false, 2),
+      tail,
+      ...(late ? [oldResult] : []),
+    ],
+  };
+  const input = convert(model, context, new Set(["openai"]));
+  const calls = input.filter((item) => item.type === "function_call");
+  const results = input.filter((item) => item.type === "function_call_output");
+  expect(results.find((item) => item.output === "old result")?.call_id).toBe(calls[0]?.call_id);
+  expect(results.find((item) => item.output === "fresh result")?.call_id).toBe(calls[1]?.call_id);
+  expect(calls[0]?.call_id).not.toBe("call_old");
+  expect(calls[1]?.call_id).toBe("call_fresh");
+});
+
+it.each([
+  ["provider", convertProviderResponsesMessages],
+  ["transport", convertResponsesMessages],
+] as const)("%s retains the recovery cutoff through filtered failed receipts", (_name, convert) => {
+  const contents: AssistantMessage["content"][] = [
+    [],
+    [{ type: "thinking", thinking: "Partial reasoning", thinkingSignature: "unfinished" }],
+    [{ type: "text", text: " " }],
+    [{ type: "text", text: "[assistant turn failed before producing content]" }],
+    [{ type: "toolCall", id: "call_unfinished|fc_unfinished", name: "lookup", arguments: {} }],
+  ];
+  for (const content of contents) {
+    const failed = createAssistant(model, content, { stopReason: "error" });
+    recordOpenAIResponsesItemRecovery(failed, model, undefined, "repair-anchor");
+    const old = asyncPrefix("resp_old", undefined, "old");
+    const fresh = asyncPrefix("resp_fresh", undefined, "fresh");
+    const context: Context = {
+      messages: [
+        user("old task"),
+        old,
+        makeTextToolResult("call_old|fc_old", "lookup", "old result", false, 1),
+        failed,
+        user("try again"),
+        fresh,
+        makeTextToolResult("call_fresh|fc_fresh", "lookup", "fresh result", false, 2),
+      ],
+    };
+    const input = convert(model, context, new Set(["openai"]));
+    const calls = input.filter((item) => item.type === "function_call");
+    expect(calls[0]?.call_id).not.toBe("call_old");
+    expect(calls[1]?.call_id).toBe("call_fresh");
+    expect(input.filter((item) => item.type === "message")).toHaveLength(2);
+    expect(failed.stopReason).toBe("error");
+  }
+});

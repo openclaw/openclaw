@@ -7,7 +7,6 @@ import {
 } from "./media-generation-activity.js";
 import type { MediaGenerationTaskHandle } from "./tools/media-generate-background-completion.js";
 
-/** Literal completion handles in transport tests still need real native admission. */
 export function admitMediaHandle<
   T extends Omit<MediaGenerationTaskHandle, "detach" | "acceptedOperation"> & { detach?: boolean },
 >(
@@ -46,22 +45,14 @@ export function admitMediaHandle<
   };
 }
 
-/** Reset the existing owner's maps without replacing the shared singleton. */
 export function resetGeneratedMediaTaskActivityForTests(): void {
   const state: unknown = Reflect.get(globalThis, Symbol.for("openclaw.mediaGenerationOperations"));
   if (!state || typeof state !== "object") {
     throw new Error("Media generation activity owner is not initialized");
   }
-  for (const key of [
-    "operations",
-    "active",
-    "admissions",
-    "owners",
-    "drafts",
-    "listeners",
-  ] as const) {
+  for (const key of ["operations", "active", "admissions", "owners", "drafts"] as const) {
     const value: unknown = Reflect.get(state, key);
-    if (!(value instanceof Map || value instanceof Set)) {
+    if (!(value instanceof Map)) {
       throw new Error(`Unexpected media generation activity fixture state: ${key}`);
     }
     value.clear();

@@ -163,6 +163,7 @@ describe("discoverSkillCandidates", () => {
 
   it.each([
     ["direct root hides nested fixtures", ["", "skills/examples/fixture"], ["direct-root"], 300],
+    ["direct root wins over skills/SKILL.md", ["", "skills"], ["direct-root"], 300],
     [
       "nested roots survive a full cap",
       ["00-valid", "skills/examples/fixture"],
@@ -236,7 +237,6 @@ describe.runIf(process.platform !== "win32")("symlink containment", () => {
     const pluginRoot = await newDir();
     await skill(path.join(pluginRoot, "canvas"), "canvas", "Canvas");
     await link(path.join(pluginRoot, "canvas"), path.join(stateDir, "plugin-skills", "canvas"));
-    // Like macOS /tmp -> /private/tmp: an alias above the generated links, unrelated to the plugin.
     const alias = await link(stateDir, path.join(await newDir(), "state-alias"));
     const warn = captureWarningLogger();
 

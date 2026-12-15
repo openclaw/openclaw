@@ -113,7 +113,7 @@ suite.define(() => {
         kind: "oauth",
       },
     ]);
-    const savedProfile = { type: "api_key", profileId: `${loginProvider}:default` };
+    const savedProfile = { type: "oauth", profileId: `${loginProvider}:default` };
     const approve = async (page: Page) => {
       const callback = page.waitForResponse(
         (response) => new URL(response.url()).pathname === "/oauth/provider/callback",
@@ -145,7 +145,6 @@ suite.define(() => {
           }),
         );
         await page.goto(`${loginOrigin}/settings/model-providers`);
-        // Read the login document only after its UI is ready, not during document replacement.
         const secret = page.getByLabel("Gateway secret", { exact: true });
         await secret.waitFor();
         expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
@@ -166,9 +165,8 @@ suite.define(() => {
           await expect.poll(() => modal.count()).toBe(0);
         };
         const begin = async () => {
-          await page.locator("[data-models-connect]").click();
-          await page.locator(`[data-models-login-provider="${loginProvider}"]`).click();
-          await modalButton(loginLabel).click();
+          await page.locator("[data-models-catalog-search]").fill(loginProvider);
+          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");
@@ -194,7 +192,9 @@ suite.define(() => {
         await freshPage.waitForURL(freshResponse.url());
         expect(new URL(freshResponse.url()).origin).toBe(loginOrigin);
         await expect.poll(profile).toMatchObject(savedProfile);
-        await modal.getByRole("heading", { name: `${loginLabel} is ready`, exact: true }).waitFor();
+        await modal
+          .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
+          .waitFor();
         await page
           .getByText(`${loginLabel}: Provider credentials saved.`, { exact: true })
           .waitFor();
@@ -203,7 +203,6 @@ suite.define(() => {
         await fixture.instance.stopGateway();
         await fixture.instance.startGateway();
         readback = await connectReadbackClient();
-        // The browser may still be in its 15-second reconnect backoff.
         await waitForControlUiGatewayReady(page, 30_000);
         expect(await profile()).toMatchObject(savedProfile);
         expect(await history()).toContain(loginHistoryMarker);
@@ -211,7 +210,6 @@ suite.define(() => {
           const signal = AbortSignal.timeout(10_000);
           for (;;) {
             signal.throwIfAborted();
-            // Subscribe before reading so publication during the RPC is not missed.
             const publication = readback.nextPublication();
             const result = await racePromiseWithAbortSignal(
               call<ModelCatalogResult>("models.list", {

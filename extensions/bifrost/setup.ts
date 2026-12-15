@@ -96,10 +96,10 @@ export async function configureBifrostInteractive(ctx: ProviderAuthContext) {
           signal: ctx.signal,
           beforeRequest: ctx.assertCurrent,
         })
-      ).models.filter((entry) => entry.inference?.chat !== false);
-    } catch {
-      // Discovery is advisory; authority and cancellation remain terminal below.
-    }
+      ).models.filter(
+        (entry) => entry.inference?.chat !== false && entry.inference?.chatEvidence !== "unlikely",
+      );
+    } catch {}
     ctx.signal?.throwIfAborted();
     ctx.assertCurrent?.();
     const selected = models.length
@@ -191,11 +191,9 @@ export async function configureBifrostNonInteractive(ctx: ProviderAuthMethodNonI
   if (!model) {
     try {
       model = (await listBifrostModels({ config, apiKey: resolved?.key })).models.find(
-        (entry) => entry.inference?.chat !== false,
+        (entry) => entry.inference?.chat !== false && entry.inference?.chatEvidence !== "unlikely",
       );
-    } catch {
-      // The failure below gives non-interactive callers an actionable next step.
-    }
+    } catch {}
   }
   if (!model) {
     ctx.runtime.error(

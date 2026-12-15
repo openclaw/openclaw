@@ -75,10 +75,7 @@ async function loadDoctorPairingSnapshot(params: {
         pending: payload.pending,
         paired: payload.paired.map(normalizeGatewayPairedDevice),
       };
-    } catch {
-      // Gateway health already reported separately. Fall back to local pairing
-      // state when doctor is running against a local gateway.
-    }
+    } catch {}
   }
   if (params.cfg.gateway?.mode === "remote") {
     return null;
@@ -260,7 +257,6 @@ function collectPairedRecordFindings(snapshot: DoctorPairingSnapshot): HealthFin
   return findings;
 }
 
-/** An unreadable local store is a skipped check, not a clean device. */
 function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): HealthFinding {
   const inspectCommand = formatCliArgs(["openclaw", "devices", "list"]);
   return {
@@ -331,7 +327,6 @@ async function collectLocalDeviceAuthFindings(
     }
     const rotateCommand = formatRotateCommand(paired.deviceId, role);
     const gatewayIssuedAtMs = pairedToken.rotatedAtMs ?? pairedToken.createdAtMs;
-    // Local device auth survives gateway restarts; compare timestamps to catch stale cached tokens.
     if (entry.updatedAtMs < gatewayIssuedAtMs) {
       findings.push({
         ...finding,
@@ -380,12 +375,9 @@ export async function collectDevicePairingHealthFindings(params: {
 }): Promise<HealthFinding[]> {
   const legacyStoreFindings = await collectLegacyPairingStoreFindings(params.cfg);
   const { detectLegacyDeviceAuth } = await import("../infra/state-migrations.device-auth.js");
-  // Retired device auth uses the source env; pairing/token reads keep lint's active state view.
-  // Report this debt even without a reachable remote Gateway or local identity.
   const deviceAuth = detectLegacyDeviceAuth({ stateDir: resolveStateDir(params.env) });
   if (deviceAuth.sourcePresent) {
     try {
-      // A consumed import remains on disk; local owner admission proves its durable claim.
       await loadDeviceIdentityIfPresentAsync({ env: params.env ?? process.env });
     } catch {
       const fixCommand = formatCliCommand("openclaw doctor --fix", params.env);

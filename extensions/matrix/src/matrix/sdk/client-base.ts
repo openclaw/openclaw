@@ -106,7 +106,6 @@ export abstract class MatrixClientBase {
   protected cryptoInitialized = false;
   protected decryptBridge?: MatrixDecryptBridge<MatrixRawEvent>;
   protected verificationManager?: import("./verification-manager.js").MatrixVerificationManager;
-  // All room-event paths share ordering, including messages, reactions, and polls.
   protected readonly sendQueue = new KeyedAsyncQueue();
   protected readonly recoveryKeyStore: MatrixRecoveryKeyStore;
   protected cryptoBootstrapper?:
@@ -146,7 +145,6 @@ export abstract class MatrixClientBase {
   private readonly captureRequestAuthority = (): (() => void) | undefined => {
     const readAuthority = captureChannelReadAuthority();
     const cryptoOwner = this.cryptoRequestOwner.getStore();
-    // A new read inside an SDK callback owns its own host scope.
     return cryptoOwner && cryptoOwner.callerAuthority === readAuthority
       ? this.assertClientActive
       : readAuthority;
@@ -232,7 +230,6 @@ export abstract class MatrixClientBase {
         ),
       signal: this.requestAbortController.signal,
       beforeRequest: async (resource, init) => {
-        // Complete admitted key persistence before checking live wire authority.
         await this.recoveryKeyStore.drainPendingPersistence();
         await this.messageWireDispatchGuards.beforeRequest(resource, init);
       },
@@ -257,8 +254,6 @@ export abstract class MatrixClientBase {
         VerificationMethod.Reciprocate,
       ],
     });
-    // SDK mappers and relations also call this method. Crypto retries belong to
-    // the client generation, while their callers retain their own read authority.
     const decryptEventIfNeeded = this.client.decryptEventIfNeeded.bind(this.client);
     this.client.decryptEventIfNeeded = (event, options) => {
       this.captureRequestAuthority()?.();
@@ -355,7 +350,6 @@ export abstract class MatrixClientBase {
       return undefined;
     }
     const keyInfo = keyTuple[1];
-    // The SDK accepts metadata without a MAC; only authenticated metadata proves this key.
     if (!keyInfo.iv?.trim() || !keyInfo.mac?.trim()) {
       return undefined;
     }
@@ -453,8 +447,6 @@ export abstract class MatrixClientBase {
       await this.refreshDmCache().catch(noop);
     })();
     this.startupPromise = startup;
-    // Caller cancellation is prompt, but shutdown still owns and joins the real
-    // work: Rust initialization/replay can settle after the caller has left.
     void startup
       .finally(() => {
         clearTimeout(timeout);
@@ -477,8 +469,6 @@ export abstract class MatrixClientBase {
     assertCurrent?.();
     await this.withClientCryptoWork(() => this.initializeCryptoIfNeeded());
     assertCurrent?.();
-    // One-off verification initializes crypto only. Room hydration belongs to
-    // startSyncSession, after sync has created real Room objects.
   }
 
   abortPendingRequests(): void {
@@ -520,8 +510,6 @@ export abstract class MatrixClientBase {
   }
 
   async quiesceSync(): Promise<void> {
-    // Quiescence is terminal for a client generation. Memoize both success and
-    // failure so an untrusted cursor can never be persisted by a later retry.
     this.syncQuiescePromise ??= quiesceMatrixClientSync({
       client: this.client,
       emitter: this.emitter,
@@ -557,8 +545,6 @@ export abstract class MatrixClientBase {
       discardSync: () => this.syncStore?.discardPendingSyncCursorPersistence(),
       stop: async (publishFinalState) => {
         this.abortPendingRequests();
-        // A one-off read can still be preparing crypto when its owner closes.
-        // Join that initialization before stopping the backend it may publish.
         await this.startupPromise?.catch(noop);
         await this.cryptoInitializationGate.pending?.catch(noop);
         await Promise.allSettled(this.liveRoomReadinessOperations);
@@ -577,13 +563,9 @@ export abstract class MatrixClientBase {
           this.decryptBridge?.stop();
           this.cryptoRequestOwner.disable();
         }
-        // SDK stop drops its machine wrapper, but native futures retain store
-        // connections. Close their transaction admission before final export.
         await this.sdkIndexedDbSession?.retire();
         await Promise.all([this.recoveryKeyStore.close(), activePeriodicPersist]);
         if (this.cryptoInitializationGate.failure) {
-          // The SDK installs its backend only after initialization resolves. A
-          // rejected initializer can leave an unreachable native store open.
           throw new Error(
             "Matrix crypto initialization failed; restart this process before recovery",
             {
@@ -625,7 +607,6 @@ export abstract class MatrixClientBase {
   }
 
   stopWithoutPersist(): Promise<void> {
-    // Retry only incomplete teardown; failed publication already closed the backend.
     if (!this.stopPersistPromise) {
       this.stopPersistPromise = this.stopDiscardPromise = this.stopClientGeneration(false);
     }
@@ -684,7 +665,6 @@ export abstract class MatrixClientBase {
 
     let rustCryptoInitializationStarted = false;
     try {
-      // Restore persisted IndexedDB crypto store before initializing WASM crypto.
       await restoreIdbFromDisk(this.idbSnapshotPath, this.stateRuntime, this.cryptoDatabasePrefix);
       throwIfMatrixStartupAborted(abortSignal);
       await this.cryptoStoreOwnership?.armUnsafeState();
@@ -699,7 +679,6 @@ export abstract class MatrixClientBase {
         this.cryptoInitialized = true;
         throwIfMatrixStartupAborted(abortSignal);
 
-        // Persist the crypto store after successful init (captures fresh keys on first run).
         await persistIdbToDisk({
           snapshotPath: this.idbSnapshotPath,
           databasePrefix: this.cryptoDatabasePrefix,
@@ -708,7 +687,6 @@ export abstract class MatrixClientBase {
         });
         throwIfMatrixStartupAborted(abortSignal);
 
-        // Periodically persist to capture new Olm sessions and room keys.
         this.idbPersistTimer = setInterval(() => {
           if (this.idbPersistPromise) {
             return;
@@ -721,7 +699,6 @@ export abstract class MatrixClientBase {
             abortSignal: abortController.signal,
             stateRuntime: this.stateRuntime,
           })
-            // Persistence already reports failures; later intervals remain free to retry.
             .catch(noop)
             .finally(() => {
               this.idbPersistPromise = null;

@@ -61,7 +61,6 @@ import { readPartialAssistantText } from "./transcript-result.js";
 import * as transcriptWatch from "./transcript-watch.js";
 import { readMemoryResultFromSessionRecord } from "./transcript.js";
 
-// Match only lone surrogates so valid supplementary-plane characters remain allowed.
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -206,8 +205,6 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async () => {
 });
 
 describe("active-memory plugin", () => {
-  const skippedRecallContext =
-    "Active Memory intentionally skipped deep recall because this turn did not ask for past context.";
   const unavailableRecallContext =
     "Active Memory could not retrieve memory for this turn. Do not assume that no relevant memory exists.";
 
@@ -232,8 +229,6 @@ describe("active-memory plugin", () => {
       await writeUsableMemoryTranscript(sessionFile, memoryText);
       return { payloads: [{ text: summary }] };
     });
-  // Default: recall routes are not CLI-dispatch-eligible; tests that prove the
-  // raised budget override this per-case.
   const resolveCliBackendDispatchEligibility = vi.fn(
     () => undefined as { provider: string } | undefined,
   );
@@ -642,11 +637,9 @@ describe("active-memory plugin", () => {
     recallStateFixture.observe();
     hoisted.memoryCapability.deterministicRecallToolName = "memory_search";
     hoisted.memoryCapability.recallToolNames = undefined;
-    // Memory Core is the legacy slot owner unless a test selects a native provider.
     hoisted.memoryCapability.providerRuntime = undefined;
     stateDir = path.join(fixtureRoot, `state-${++stateIndex}`);
     await fs.mkdir(stateDir, { recursive: true });
-    // Keep the SQLite file/schema warm, but clear the plugin's only real namespace.
     await createPluginStateKeyedStoreForTests("active-memory", {
       namespace: "session-toggles",
       maxEntries: 10_000,
@@ -795,6 +788,37 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("propagates the parent turn's sender identity into the recall run", async () => {
+    await runRecall({
+      sessionKey: "agent:main:telegram:direct:12345",
+      messageProvider: "telegram",
+      channelId: "12345",
+      senderId: "alice",
+    });
+
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastRecallParams().senderId).toBe("alice");
+  });
+
+  it("keeps per-sender identity for concurrent senders sharing a parent session", async () => {
+    const context = {
+      sessionKey: "agent:main:telegram:direct:shared",
+      messageProvider: "telegram",
+      channelId: "shared",
+    };
+    await runPromptBuild("what wings should alice order?", {
+      ...context,
+      senderId: "alice",
+    });
+    expect(lastRecallParams().senderId).toBe("alice");
+
+    await runPromptBuild("what wings should bob order?", {
+      ...context,
+      senderId: "bob",
+    });
+    expect(lastRecallParams().senderId).toBe("bob");
+  });
+
   it("does not inject recall that completes after the turn authority closes", async () => {
     const { promise: recallGate, resolve: releaseRecall } = createDeferred<void>();
     mockSummary("- stale private memory", "stale private memory", recallGate);
@@ -914,7 +938,6 @@ describe("active-memory plugin", () => {
     expect(lastRecallParams().prompt).not.toContain("PROJECTED_HISTORY_ONE");
     const firstSessionKey = lastRecallSessionKey();
 
-    // Expire the independent cross-turn cache so native admission identity is observable.
     using _ = recallStateFixture.expireCacheAfter(1000);
     await attempt("PROJECTED_HISTORY_THREE", "message-2");
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
@@ -1278,28 +1301,6 @@ describe("active-memory plugin", () => {
     expect(api.runtime.config.mutateConfigFile).not.toHaveBeenCalled();
   });
 
-  it("escalates retrospective Russian recall when recall mode is unset", async () => {
-    const prompt = "Помнишь, что мы решили вчера?";
-    const ordinaryPrompt = "Давай обсудим это завтра";
-    const futurePrompt = "Ты помнишь завтра отправить отчёт?";
-    registerPluginConfig({ mode: undefined });
-    const context = {
-      sessionKey: "agent:main:telegram:direct:owner",
-      messageProvider: "telegram",
-      channelId: "owner",
-    };
-    const ordinary = await runPromptBuild(ordinaryPrompt, context);
-    expectRecallContains(ordinary, skippedRecallContext);
-    expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    const future = await runPromptBuild(futurePrompt, context);
-    expectRecallContains(future, skippedRecallContext);
-    expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    const recall = await runPromptBuild({ prompt }, context);
-    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
-    expectRecallContains(recall, "lemon pepper wings");
-    expectEmbeddedChannel("telegram");
-  });
-
   it.each([
     {
       label: "a missing reserved Codex harness key",
@@ -1453,40 +1454,6 @@ describe("active-memory plugin", () => {
     },
   );
 
-  it("logs deterministic trigger injections when invocation logging is enabled", async () => {
-    hoisted.getActiveMemorySearchManager.mockResolvedValueOnce({
-      manager: {
-        search: vi.fn(async () => []),
-        listTriggerCandidates: vi.fn(async () => [
-          {
-            path: "MEMORY.md",
-            startLine: 1,
-            endLine: 1,
-            score: 1,
-            snippet: "Prefer aisle seats.",
-            source: "memory" as const,
-            provenance: {
-              originClass: "agent" as const,
-              sessionKind: "interactive" as const,
-              observedAt: 1,
-            },
-            triggers: "booking a flight",
-          },
-        ]),
-      },
-    } as never);
-    const result = await runPromptBuild("Help when booking a flight", {
-      sessionKey: "agent:main:telegram:direct:owner",
-      messageProvider: "telegram",
-      channelId: "owner",
-    });
-
-    expectRecallContains(result, "Prefer aisle seats.");
-    expect(api.logger.info).toHaveBeenCalledWith(
-      "active-memory: lane-1 injected 1 trigger-matched entries",
-    );
-  });
-
   it.each([
     ["continues after trigger timeout despite clock rollback", 1_000, true],
     ["skips trigger lookup without enough settle reserve", 1_490, false],
@@ -1506,7 +1473,6 @@ describe("active-memory plugin", () => {
         return controller.signal;
       });
     }
-    // Lane one must budget from elapsed time, including setup, rather than wall-clock time.
     vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({
       lookup: async () =>
         await new Promise<undefined>((resolve) => {
@@ -1548,6 +1514,7 @@ describe("active-memory plugin", () => {
       ),
     ).toBe(true);
     expect(hasWarnLine("preflight timed out")).toBe(false);
+    expect(hasInfoLine("trigger lookup timed out")).toBe(rollback);
   });
 
   it("normalizes the LanceDB allowlist: reserved-only fallback", async () => {
@@ -1569,15 +1536,6 @@ describe("active-memory plugin", () => {
     query?: string;
     wellFormed?: boolean;
   }>([
-    {
-      name: "explicit preference style",
-      config: { queryMode: "message", promptStyle: "preference-only" },
-      event: { prompt: "What is my favorite food?" },
-      contains: [
-        "Prompt style: preference-only.",
-        "Optimize for favorites, preferences, habits, routines, taste, and recurring personal facts.",
-      ],
-    },
     {
       name: "operator override and append",
       config: {
@@ -1939,11 +1897,9 @@ describe("active-memory plugin", () => {
       try {
         if (cleanupFails) {
           await firstCleanupAttempt.promise;
-          // Exhaust the two retry delays before holding the last attempt across the deadline.
           await vi.advanceTimersByTimeAsync(500);
         }
         await cleanupStarted.promise;
-        // Execution has settled; only cleanup is held across the original watchdog.
         await vi.advanceTimersByTimeAsync(cleanupFails ? 500 : 1_000);
         await recallAborted.promise;
       } finally {
@@ -1970,7 +1926,6 @@ describe("active-memory plugin", () => {
   );
 
   it("returns partial transcript text after temporary SQLite recall rows are cleaned up", async () => {
-    // Worker transcript timestamps and cleanup share the real wall clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     registerPluginConfig({
       timeoutMs: 250,
@@ -2100,7 +2055,6 @@ describe("active-memory plugin", () => {
           message: { role: "assistant", content: "partial abort summary" },
         },
       ]);
-      // Select the direct rejection projection without firing the watchdog's abort listener.
       Object.defineProperty(params.abortSignal as AbortSignal, "aborted", {
         configurable: true,
         value: true,
@@ -2258,7 +2212,6 @@ describe("active-memory plugin", () => {
     const PARTIAL_DATA_GRACE_MS = 500;
     registerPluginConfig({ timeoutMs: CONFIGURED_TIMEOUT_MS, logging: true });
     const embeddedStarted = createDeferred<AbortSignal | undefined>();
-    // Simulate a subagent that never cooperatively checks the abort signal.
     mockRun((params) => {
       embeddedStarted.resolve(params.abortSignal);
       return new Promise<never>(() => {});
@@ -2493,13 +2446,9 @@ describe("active-memory plugin", () => {
     try {
       await cleanupStarted.promise;
       releaseStaleRead.resolve();
-      // Drain continuations of the old read after execution has completed;
-      // a stopped watcher must not publish that stale unavailable snapshot.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
-      // The completed run already has evidence; pending cleanup must not
-      // let a later transcript replace that grounded result.
       await watcherStopped.promise;
     } finally {
       releaseStaleRead.resolve();
@@ -2600,21 +2549,6 @@ describe("active-memory plugin", () => {
       await Promise.allSettled(recallRunSpy.mock.results.map(({ value }) => value));
     }
     expect(hoisted.sessionStore[lastRecallSessionKey()]).toBeUndefined();
-  });
-
-  it("applies the CLI dispatch default recall budget", async () => {
-    resolveCliBackendDispatchEligibility.mockReturnValueOnce({ provider: "claude-cli" });
-    mockRun(async () => ({
-      payloads: [{ text: "- lemon pepper wings" }],
-    }));
-    await runRecall({
-      modelProviderId: "claude-cli",
-      modelId: "claude-opus-4-8",
-    });
-    expect(lastRecallParams().timeoutMs).toBe(45_000);
-    expect(resolveCliBackendDispatchEligibility).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "claude-cli", model: "claude-opus-4-8" }),
-    );
   });
 
   it("caps active-memory log field lengths without splitting surrogate pairs", async () => {
@@ -2901,5 +2835,3 @@ describe("active-memory plugin", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

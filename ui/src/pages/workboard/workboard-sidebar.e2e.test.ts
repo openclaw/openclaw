@@ -63,7 +63,7 @@ suite.define(() => {
         const rail = sidebar.locator(".sidebar-rail__pins");
         const workboard = rail.getByRole("link", { name: "Workboard", exact: true });
         await workboard.waitFor();
-        await button(sidebar, "Sessions").click();
+        await sidebar.locator('[data-navigation-view="sessions"]').click();
         expect(await page.locator(".sidebar-session-group-status:empty").count()).toBe(0);
         await workboard.hover();
         await workboard.click();
@@ -71,7 +71,7 @@ suite.define(() => {
         await button(page.locator(".workboard-filter-display"), "Compact").click();
         await page.keyboard.press("Escape");
         await button(sidebar, "Talk to your Home agent").click();
-        await button(page, "Open Home full page").click();
+        await page.getByRole("link", { name: /^Open .+ chat$/ }).click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/chat(?:\/|$)/u);
         await workboard.hover();
         const newConversation = sidebar.getByRole("link", {
@@ -79,7 +79,7 @@ suite.define(() => {
           exact: true,
         });
         if (!(await sidebar.locator(".sidebar-session-toolbar").isVisible())) {
-          await button(sidebar, "Sessions").click();
+          await sidebar.locator('[data-navigation-view="sessions"]').click();
         }
         await newConversation.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe("/new");

@@ -13,8 +13,9 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { resolveAgentConfig } from "./agent-scope.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import { canInterruptExec } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   createExecCompletionSchema,
   createExecSchema,
@@ -36,28 +37,32 @@ type LazyExecToolPresentation = Partial<
   Pick<AnyAgentTool, "description" | "displaySummary" | "parameters">
 >;
 
-/** Build the exec tool lazily so non-shell agent surfaces avoid loading bash runtime code. */
 export function createLazyExecTool(
-  defaults?: ExecToolDefaults,
+  defaults?: RunnerExecToolDefaults,
   presentation?: LazyExecToolPresentation,
 ): AnyAgentTool {
-  // Native tool callbacks can arrive outside the scope that constructed this lazy tool.
   const installationTarget = getInstallationTarget();
   const requestOwners = captureExecRequestOwners({
     runId: defaults?.runId,
     sessionId: defaults?.sessionId,
   });
   const processToolAvailabilityRef = defaults?.processToolAvailabilityRef ?? {};
+  const sessionsYieldAvailabilityRef = defaults?.sessionsYieldAvailabilityRef ?? {};
   let processToolOffered = processToolAvailabilityRef.value;
   const execSchema = createExecSchema(defaults);
   const execCompletionSchema = createExecCompletionSchema(defaults);
+  const parameters = () =>
+    presentation?.parameters ?? (processToolOffered === false ? execCompletionSchema : execSchema);
   let loadedTool: LoadedExecTool | undefined;
   let loadingTool: Promise<LoadedExecTool> | undefined;
   const loadTool = () => {
     loadingTool ??= bashToolsModuleLoader.load().then(({ createExecTool }) => {
       loadedTool = withInstallationTarget(installationTarget, () =>
         createExecTool(
-          withExecRequestOwners({ ...defaults, processToolAvailabilityRef }, requestOwners),
+          withExecRequestOwners(
+            { ...defaults, processToolAvailabilityRef, sessionsYieldAvailabilityRef },
+            requestOwners,
+          ),
         ),
       );
       return loadedTool;
@@ -69,7 +74,7 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
-      interruptible: (args) => canInterruptExec(args, defaults),
+      interruptible: (args) => canInterruptExec(args, { ...defaults, processToolAvailabilityRef }),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),
       get description() {
@@ -82,11 +87,9 @@ export function createLazyExecTool(
           })
         );
       },
+      ...shellExecRepeatIdentity(parameters),
       get parameters() {
-        return (
-          presentation?.parameters ??
-          (processToolOffered === false ? execCompletionSchema : execSchema)
-        );
+        return parameters();
       },
       prepareBeforeToolCallParams: async (...args) =>
         (await loadTool()).prepareBeforeToolCallParams?.(...args) ?? args[0],
@@ -103,17 +106,15 @@ export function createLazyExecTool(
     {
       prepareBeforeNormalization: true,
       prepare: (_tool, callableTools, offeredTools) => {
-        // Declarations follow the session catalog; execution retains this turn's authority.
         processToolOffered = offeredTools.has("process");
         processToolAvailabilityRef.value = callableTools.has("process");
+        sessionsYieldAvailabilityRef.value = callableTools.has("sessions_yield");
       },
       executionSchema: presentation?.parameters ? undefined : () => execExecutionSchema,
     },
   );
 }
 
-/** Resolve global and per-agent exec defaults before runtime-only overrides. */
-/** `tools.byProvider[...].exec.mode` ceilings for one model; global and agent entries both bind. */
 export function resolveModelExecCeilings(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
@@ -142,7 +143,6 @@ export function resolveExecToolConfig(params: { cfg?: OpenClawConfig; agentId?: 
     security: layeredPolicy.security,
     ask: layeredPolicy.ask,
     node: agentExec?.node ?? globalExec?.node,
-    // Native harnesses distinguish operator PATH policy from the automatic CLI shim.
     configuredPathPrepend,
     pathPrepend: mergeGatewayAgentCliPath(configuredPathPrepend),
     safeBins: agentExec?.safeBins ?? globalExec?.safeBins,

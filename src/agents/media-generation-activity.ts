@@ -3,15 +3,12 @@ import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { notifyListeners, registerListener } from "../shared/listeners.js";
 
-/** Process-owned provider work. Completion delivery belongs to the durable session queue. */
 export type MediaGenerationOperation = {
   taskId: string;
   runId?: string;
   taskKind: string;
   sourceId?: string;
-  /** Successful generation result; sourceId retains the submission identity. */
   provider?: string;
   model?: string;
   requestKey?: string;
@@ -24,16 +21,13 @@ export type MediaGenerationOperation = {
   status: "queued" | "running" | "succeeded" | "failed";
   endedAt?: number;
   progressSummary?: string;
-  /** The durable queue owns delivery; the requester must release its turn. */
   completionDelivery?: "queued";
   terminalOutcome?: "blocked";
-  /** Explicit correction of this task only; paid generation continues to settlement. */
   superseded?: true;
 };
 
 type MediaProgressDraft = {
   draft: ProgressContinuationDraft;
-  /** Owed runs and their card titles. */
   runs: Map<string, string>;
   undelivered: boolean;
 };
@@ -44,9 +38,7 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.mediaGenerationOperati
   active: new Map<string, { sessionKey: string; agentId?: string; generation: string }>(),
   owners: new Map<string, string>(),
   admissions: new Map<string, string>(),
-  // Process-local like the channel transport that renders the retained card.
   drafts: new Map<string, MediaProgressDraft>(),
-  listeners: new Set<(operation: MediaGenerationOperation) => void>(),
 }));
 const RECENT_COMPLETION_MS = 2 * 60_000;
 
@@ -95,11 +87,6 @@ export function registerGeneratedMediaTaskActivity(
     generation,
   });
 }
-/**
- * Every ending path clears activity after its completion wake. A retained card
- * leaves once every run delivered its result; otherwise it keeps the failed run
- * as the chat's visible outcome.
- */
 export function clearGeneratedMediaTaskActivity(runId: string): void {
   state.active.delete(runId);
   const live = state.drafts.get(runId);
@@ -125,11 +112,6 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
   });
 }
 
-/**
- * Keep a waiting turn's confirmed progress card while the media runs it delegated
- * to are still owed. The completion wake stays the only result owner; each run
- * shows as delegated work, whose terminal state the quiet card keeps.
- */
 export function adoptMediaGenerationProgressDraft(
   sessionKey: string,
   requesterAgentId: string | undefined,
@@ -170,7 +152,6 @@ export function createMediaGenerationOperation(
     operation.requesterSessionKey,
     operation.requesterAgentId,
   );
-  notifyListeners(state.listeners, operation);
   return operation;
 }
 export function updateMediaGenerationOperation(
@@ -194,20 +175,14 @@ export function updateMediaGenerationOperation(
     return;
   }
   Object.assign(operation, update);
-  if (update.status !== undefined || update.completionDelivery !== undefined) {
-    notifyListeners(state.listeners, operation);
-  }
 }
-/** A targeted correction also retires recent successful-request reuse. */
 export function supersedeMediaGenerationOperation(runId: string): void {
   const operation = findMediaGenerationOperation(runId);
   if (operation && !operation.superseded) {
     operation.superseded = true;
-    notifyListeners(state.listeners, operation);
   }
 }
 
-/** One live completion owns the produced-file handoff for this operation. */
 export function registerMediaGenerationOutputRetainer(
   runId: string,
   acceptedOperation: Pick<MediaGenerationOperation, "superseded">,
@@ -231,11 +206,6 @@ export function retainMediaGenerationProducedOutput(operation: MediaGenerationOp
     : undefined;
 }
 
-export function onMediaGenerationOperationChanged(
-  listener: (operation: MediaGenerationOperation) => void,
-): () => void {
-  return registerListener(state.listeners, listener);
-}
 export function findMediaGenerationOperation(runId: string): MediaGenerationOperation | undefined {
   return isMediaGenerationOperationCurrent(runId) ? state.operations.get(runId) : undefined;
 }

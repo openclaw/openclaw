@@ -1,4 +1,3 @@
-// Control UI tests cover GitHub link hover card behavior.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
@@ -77,7 +76,6 @@ function referencePreview(url: string, subtitle: string, title: string) {
   };
 }
 
-// Shared page setup for lifecycle cases and cached permalink navigation.
 async function openPullPreviewPage(
   deferPreview = false,
   previewResponse: ControlUiLinkReaderPreview = pullPreviewResponse,
@@ -133,7 +131,6 @@ async function openPullPreviewPage(
   const commentLink = page.getByRole("link", { name: "the review comment", exact: true });
   const card = page.locator(".link-reader-hovercard");
   await pullLink.waitFor({ state: "visible" });
-  // Count transient portals as well as empty mounts; settled DOM checks miss flashes.
   await page.evaluate((pullHref) => {
     const counts = { previewMounts: 0, previewEmptyMounts: 0, titleTooltipMounts: 0 };
     for (const key of Object.keys(counts)) {
@@ -148,7 +145,6 @@ async function openPullPreviewPage(
           if (node instanceof Element && node.matches("openclaw-tooltip")) {
             const tip = node as HTMLElement & { anchor?: Element | null; content?: string };
             const hintedLink = tip.anchor?.closest("a");
-            // The mobile sidebar can legitimately show its own unrelated hint.
             if (
               (hintedLink instanceof HTMLAnchorElement && hintedLink.href.startsWith(pullHref)) ||
               tip.content?.startsWith(pullHref)
@@ -170,6 +166,33 @@ async function openPullPreviewPage(
 }
 
 suite.define(() => {
+  it.each(["Control", "Meta"] as const)(
+    "cancels lazy preview intent after %s is pressed and released",
+    async (modifier) => {
+      const { card, page, pullLink, hovercardModule } = await openPullPreviewPage(
+        false,
+        pullPreviewResponse,
+        undefined,
+        true,
+      );
+      await pullLink.hover();
+      await hovercardModule!.request;
+      await page.keyboard.down(modifier);
+      await page.keyboard.up(modifier);
+      hovercardModule!.release();
+      await page.waitForFunction(() =>
+        Boolean(customElements.get("openclaw-link-reader-hovercard-provider")),
+      );
+      await page.clock.runFor(300);
+      expect(await card.count()).toBe(0);
+      expect(await page.locator("body").getAttribute("data-preview-mounts")).toBe("0");
+      await page.mouse.move(1, 1);
+      await pullLink.hover();
+      await page.clock.runFor(300);
+      await expect.poll(() => card.count()).toBe(1);
+    },
+  );
+
   it.each([false, true])(
     "reconciles status and compact metrics (reader first: %s)",
     async (readerFirst) => {
@@ -597,7 +620,6 @@ suite.define(() => {
     await pullLink.hover();
     await page.clock.runFor(300);
     expect(await card.count()).toBe(0);
-    // The transcript still owns this request after the popup activation ends.
     await gateway.resolveDeferred("forge.preview");
     await expectText(card, pullPreviewResponse.title);
     expect(await page.locator("body").getAttribute("data-preview-empty-mounts")).toBe("0");
@@ -775,7 +797,6 @@ suite.define(() => {
 
     await pullLink.hover();
     await expectText(card, "openclaw/openclaw #99816");
-    // Let preview response timers finish before freezing the pointer's grace.
     await pauseVirtualClock(page);
     const linkBox = await pullLink.boundingBox();
     expect(linkBox).not.toBeNull();
@@ -786,7 +807,6 @@ suite.define(() => {
     const cardEdgeY = below ? cardBox!.y : cardBox!.y + cardBox!.height;
     const gap = { x: linkBox!.x + linkBox!.width / 2, y: (linkEdgeY + cardEdgeY) / 2 };
 
-    // Enter the card through the real gap just before the 120 ms dismissal deadline.
     await page.mouse.move(gap.x, gap.y);
     expect(
       await page.evaluate(({ x, y }) => {
@@ -799,12 +819,10 @@ suite.define(() => {
     await page.mouse.move(cardBox!.x + cardBox!.width / 2, cardBox!.y + cardBox!.height / 2);
     expect(await card.count()).toBe(1);
 
-    // Remaining on the card must survive ten dismissal windows.
     await page.clock.runFor(1_200);
     expect(await card.count()).toBe(1);
     await expectText(card, "openclaw/openclaw #99816");
 
-    // Leaving both surfaces still dismisses after the traversal grace period.
     await page.mouse.move(1, 1);
     await page.clock.runFor(119);
     expect(await card.count()).toBe(1);
@@ -817,13 +835,11 @@ suite.define(() => {
 
     await pullLink.focus();
     await expectText(card, "openclaw/openclaw #99816");
-    // Interactive card links require dialog, not tooltip, semantics.
     await expect.poll(() => page.getByRole("dialog").count()).toBe(1);
     await expect.poll(() => tooltip(page).count()).toBe(0);
     await expectPolledAttr(pullLink, "aria-expanded", "true");
     await expectPolledAttr(pullLink, "aria-controls", await card.getAttribute("id"));
 
-    // Tab enters the card at its first link and then walks the rest natively.
     const focused = () => page.evaluate(() => document.activeElement?.className ?? "");
     await page.keyboard.press("Tab");
     await expect.poll(focused).toBe("link-reader-hovercard__subtitle");
@@ -835,7 +851,6 @@ suite.define(() => {
     await page.keyboard.press("Escape");
     await expect.poll(() => card.count()).toBe(0);
     await expect.poll(() => isFocused(pullLink)).toBe(true);
-    // Returning focus to the trigger must not reopen what Escape just dismissed.
     await page.clock.runFor(300);
     expect(await card.count()).toBe(0);
   });
@@ -848,7 +863,6 @@ suite.define(() => {
     const titleLink = part(card, "title");
     await expectText(titleLink, pullPreviewResponse.title);
 
-    // Only the title is underlined, including on hover.
     for (const quiet of ["subtitle", "author"]) {
       const link = part(card, quiet);
       await link.hover();
@@ -878,11 +892,9 @@ suite.define(() => {
         await popup.waitForLoadState("domcontentloaded");
         destinations.push({ ...actual, popupHref: popup.url() });
 
-        // A pointer-opened card still dismisses after its clicked link gains focus.
         await popup.close();
         await moveOff(page, card);
       }
-      // Retain both actual destinations before failing on a lost comment hash.
       const expected = { titleHref: href, repoHref: href, requestCount: 1, popupHref: href };
       expect(destinations, `${state} title and subtitle navigation`).toEqual([expected, expected]);
     }

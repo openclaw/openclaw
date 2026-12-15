@@ -76,7 +76,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     repo = await initializeRepository(root);
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
-      // Inject failures into the requested checkout rather than a source template.
       getConfig: () => ({ worktreeAcceleration: false }),
     });
   });
@@ -109,8 +108,6 @@ describe("ManagedWorktreeService diagnostics", () => {
         cleanupPath = args.at(-1);
         const removed = await realRunCommand(argv, options);
         expect(removed.code).toBe(0);
-        // A child can fail after applying its filesystem effects. Later branch
-        // deletion output must not mask this removal failure.
         return removeFails ? emptyFailure : { ...removed, stdout: "worktree removal complete" };
       }
       if (args[0] === "branch" && args[1] === "-D") {
@@ -159,7 +156,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const args = gitCommandArgs(argv);
       if (args[0] === "worktree" && args[1] === "remove") {
-        // Hold Git unregistration after the checkout's files have been renamed away.
         const partial = await realRunCommand(
           [
             process.execPath,
@@ -191,7 +187,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     );
     let pid: number | undefined;
     try {
-      // Snapshot preparation and child startup share no fixed readiness deadline.
       pid = await Promise.race([
         childReady.promise,
         pending.then((message) => {
@@ -237,7 +232,6 @@ describe("ManagedWorktreeService diagnostics", () => {
     vi.spyOn(commandExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const result = await realRunCommand(argv, options);
       const args = gitCommandArgs(argv);
-      // Target the requested branch after any acceleration-template setup.
       if (!checkoutFailed && args[0] === "worktree" && args[1] === "add" && args.includes(branch)) {
         checkoutFailed = true;
         allocatedPath = args.at(-2);
@@ -296,7 +290,6 @@ describe("ManagedWorktreeService diagnostics", () => {
         callbackEntered: true,
         omittedObservations: expect.any(Number),
         id: worktree.id,
-        path: worktree.path,
         deferred: false,
         ...attributes,
       });
@@ -306,6 +299,7 @@ describe("ManagedWorktreeService diagnostics", () => {
     beforeEach(() => {
       service = new ManagedWorktreeService({
         env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "private-state") },
+        getConfig: () => ({ worktreeAcceleration: false }),
       });
       diagnosticsWereEnabled = areDiagnosticsEnabledForProcess();
       setDiagnosticsEnabledForProcess(true);
@@ -336,7 +330,6 @@ describe("ManagedWorktreeService diagnostics", () => {
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {
-        // Nested reconciliation settles inside the removal body.
         if (args[0].scope !== WORKTREE_MUTATION_LEASE_SCOPE) {
           return await acquire(...args);
         }
@@ -391,6 +384,7 @@ describe("ManagedWorktreeService diagnostics", () => {
           finalizeMs: 300,
           preparationMs: 200,
           snapshotMs: 400,
+          recovery: "head",
           checkoutRemovalMs: 500,
           bodyFinalizeMs: 600,
           outcome: "returned",
@@ -438,11 +432,55 @@ describe("ManagedWorktreeService diagnostics", () => {
         snapshotMs: 1_300,
         bodyFinalizeMs: 200,
         outcome: "threw",
+        errorType: "WorktreeSnapshotError",
+        error:
+          "worktree snapshot failed; removal aborted: private snapshot input could not be read",
       });
       expect(fields).toMatchObject({ tracked: null, untracked: null });
       await expect(service.remove({ id: worktree.id, reason: "retry" })).resolves.toMatchObject({
         removed: true,
       });
+    });
+
+    it("reports a bounded post-snapshot failure and reuses its recovery ref on retry", async () => {
+      const worktree = await materialize("post-snapshot-failure");
+      await fs.writeFile(readme(worktree.path), "recover this edit\n");
+      let failed = false;
+      const fault = vi
+        .spyOn(commandExec, "runCommandWithTimeout")
+        .mockImplementation(async (...args) => {
+          const command = gitCommandArgs(args[0]);
+          if (!failed && command[0] === "config" && command[1] === "--get-all") {
+            failed = true;
+            clock += 1_300;
+            throw new TypeError(
+              `cannot read 'customer records/HEAD': Permission denied\n${worktree.path}/private file: No space left on device ${"x".repeat(1_000)}`,
+            );
+          }
+          return await realRunCommand(...args);
+        });
+      await expect(service.remove({ id: worktree.id, reason: "test" })).rejects.toThrow(
+        "cannot read",
+      );
+      await waitForDiagnosticEventsDrained();
+      expect(records()[0]?.attributes).toMatchObject({
+        outcome: "threw",
+        errorType: "TypeError",
+        error: "Permission denied; No space left on device; [redacted-path]",
+      });
+      expect(records()[0]?.message).not.toContain(worktree.path);
+      expect(records()[0]?.message).not.toContain("customer");
+      const snapshotRef = `refs/openclaw/snapshots/${worktree.id}`;
+      expect((await findRecord(worktree.id))?.snapshotRef).toBe(snapshotRef);
+      expect(await git(repo, "show", `${snapshotRef}:README.md`)).toBe("recover this edit");
+      fault.mockRestore();
+      await fs.writeFile(readme(worktree.path), "latest edit\n");
+      await service.remove({ id: worktree.id, reason: "retry" });
+      expect(
+        await git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/snapshots/"),
+      ).toBe(snapshotRef);
+      const restored = await service.restore({ id: worktree.id });
+      expect(await fs.readFile(readme(restored.path), "utf8")).toBe("latest edit\n");
     });
   });
 });

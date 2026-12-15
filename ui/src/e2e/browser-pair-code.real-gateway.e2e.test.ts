@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
@@ -12,12 +12,15 @@ import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const artifacts = createControlUiE2eArtifactDir("browser-pair-code-real-gateway");
-const uiRoot = path.join(artifacts, "control-ui");
 let gatewayInstance: Awaited<ReturnType<typeof createOpenClawTestInstance>> | undefined;
 const suite = createControlUiE2eSuite({
   name: "browser code pairing against a real Gateway",
   startServer: async () => {
-    await buildProductionControlUiE2e(uiRoot, "browser-pair-code-proof");
+    const prebuiltAssets = inject("controlUiE2ePrebuiltAssets");
+    const uiRoot = prebuiltAssets?.root ?? path.join(artifacts, "control-ui");
+    if (!prebuiltAssets) {
+      await buildProductionControlUiE2e(uiRoot, "browser-pair-code-proof");
+    }
     const instance = await createOpenClawTestInstance({
       name: "browser-pair-code",
       config: { gateway: { controlUi: { enabled: true, root: uiRoot } }, cron: { enabled: false } },
@@ -67,8 +70,6 @@ async function requestCode(page: Page) {
   return code;
 }
 
-// This composition is deliberately a real HTTP + WebSocket boundary: a mock Gateway
-// cannot prove withdrawal of the server request or consumption of the browser token.
 suite.define(() => {
   it("withdraws codes, retains offline requests, and connects after administrator approval", async ({
     signal,
@@ -98,13 +99,13 @@ suite.define(() => {
           await context.setOffline(true);
           await expect
             .poll(() => page.locator(".login-gate__body").textContent(), { timeout: 20_000 })
-            .toContain("Connection interrupted. Retrying with the same code");
+            .toContain("Couldn’t check for approval. Retrying with the same code.");
           expect(await page.locator(".login-gate__command").textContent()).toContain(withdrawnCode);
           await capture(page, "after-mobile-reconnecting");
           await page.getByRole("button", { name: "Cancel", exact: true }).click();
           await expect
             .poll(() => page.locator(".login-gate__body").textContent())
-            .toContain("Could not confirm cancellation");
+            .toContain("Your pairing request might still be open or already approved.");
           expect(await page.locator(".login-gate__command").textContent()).toContain(withdrawnCode);
           await capture(page, "after-mobile-cancel-offline");
           await context.setOffline(false);
@@ -133,8 +134,6 @@ suite.define(() => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         await openPairing(page, instance.url.replace("ws:", "http:"));
         const code = await requestCode(page);
-        // Hold only the polling transport: the real owner approves before the real
-        // signed Cancel reaches it, making the approval-wins outcome deterministic.
         await page.route("**/browser-pair/collect", (route) => route.abort());
         const approval = await instance.cli(["pair", code, "--yes"]);
         expect(approval.code, approval.stderr).toBe(0);
@@ -142,7 +141,7 @@ suite.define(() => {
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
         await expect
           .poll(() => page.locator(".login-gate__body").textContent())
-          .toContain("This browser was already approved. Cancel did not revoke its access.");
+          .toContain("The pairing request was already approved, so Cancel didn’t remove access.");
         await capture(page, "after-desktop-approval-wins-cancel");
         await page.unroute("**/browser-pair/collect");
         await page.getByRole("button", { name: "Continue", exact: true }).click();

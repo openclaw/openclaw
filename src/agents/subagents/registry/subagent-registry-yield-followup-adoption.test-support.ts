@@ -205,11 +205,7 @@ export function registerYieldFollowupAdoptionTests({
         );
       }
       const event = endedEvent(runId, 333);
-      if (killed) {
-        lifecycleHandler(event);
-      } else {
-        await settleLifecycle(event);
-      }
+      await settleLifecycle(event);
       const run = findRequesterRun(runId);
       if (killed) {
         expectUnpausedKill(run, { cleanupCompletedAt: killedCleanupAt });
@@ -319,7 +315,6 @@ export function registerYieldFollowupAdoptionTests({
 
     expect(findRequesterRun(pausedId)).toBeUndefined();
     const adopted = requireRun(followupId);
-    // The original audience and frozen batch must survive adoption.
     expect(adopted).toMatchObject({
       requesterSessionKey: "agent:main:main",
       task: "the remote job finished",

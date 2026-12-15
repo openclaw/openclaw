@@ -1,11 +1,10 @@
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
+import type { SessionHistoryWorkerRequestRunner } from "./session-transcript-worker-readers.js";
 import type {
-  SessionHistoryWorkerRequestRunner,
   SessionHistoryWorkerPreparedInput,
   SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** Test transport: each fixture answers the request it receives without starting a worker. */
 export function createSessionHistoryWorkerRequestStub(
   run: (
     prepare: () => SessionHistoryWorkerPreparedInput,

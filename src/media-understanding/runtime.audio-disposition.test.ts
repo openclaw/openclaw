@@ -23,7 +23,6 @@ describe("audio processing disposition", () => {
   ])("records completed processing for $name", async ({ name, entries, text, handled }) => {
     cli.mockReset().mockResolvedValue({ stdout: text, stderr: "" });
     const api = vi.fn(async () => ({ text }));
-    // File APIs enumerate metadata before dispatch, so the fixture must own both views.
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
         {

@@ -16,7 +16,6 @@ import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
-// Trailing spaces trigger the JetBrains Mono corruption from #137473.
 const COMPOSER_LIGATURE_SEQUENCE = ">= ... -> => != <= :: ";
 
 const suite = createControlUiE2eSuite({
@@ -65,6 +64,12 @@ suite.define(() => {
           code: font("code"),
         };
       });
+    const pickerWidths = () =>
+      page
+        .locator("#settings-appearance-typography .picker-select__trigger")
+        .evaluateAll((pickers) => pickers.map((picker) => picker.getBoundingClientRect().width));
+    const widths = await pickerWidths();
+    expect(widths).toEqual([widths[0], widths[0], widths[0]]);
     const initial = await families();
     expect(initial).toEqual({
       ui: expect.stringContaining("DM Sans"),
@@ -80,6 +85,7 @@ suite.define(() => {
     await expect.poll(async () => (await families()).chat).toContain("Geist");
     await selectPickerValue(chat, "lora");
     await expect.poll(async () => (await families()).chat).toContain("Lora");
+    expect(await pickerWidths()).toEqual(widths);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -99,8 +105,6 @@ suite.define(() => {
     await expect.poll(families).toEqual(initial);
   });
 
-  // macOS stem darkening keeps light sans chat faces from rendering thin; app
-  // chrome keeps the body's antialiased smoothing.
   it.each(["claw", "absolutely"])("keeps auto smoothing on %s chat prose only", async (theme) => {
     const { page } = await openThemedChat(theme, "dark", {
       historyMessages: [historyMessage("assistant", "Readable chat prose", Date.now())],
@@ -116,7 +120,6 @@ suite.define(() => {
     expect(await smoothing(page.locator("body"))).toBe("antialiased");
   });
 
-  // #137473: compare incremental input pixels with a whole-value assignment.
   it.each(["crt", "phosphor"])(
     "paints typed operator sequences like their own value in the %s composer",
     async (theme) => {
@@ -132,9 +135,7 @@ suite.define(() => {
       await textarea.click();
       await textarea.pressSequentially(COMPOSER_LIGATURE_SEQUENCE);
       expect(await textarea.inputValue()).toBe(COMPOSER_LIGATURE_SEQUENCE);
-      // Blur removes the caret without hiding the corruption.
       await textarea.evaluate((element) => (element as HTMLTextAreaElement).blur());
-      // Blur animates the ancestor border visible through this transparent field.
       await waitForControlUiProofSurface(textarea, []);
       const typedPixels = await textarea.screenshot();
 
@@ -188,7 +189,6 @@ suite.define(() => {
     const composer = page.locator(composerSelector);
     await composer.waitFor({ state: "visible" });
 
-    // Capture CodeMirror while online; disconnecting replaces its editable node.
     await page.locator('a.markdown-file-link[data-file-path="notes.txt"]').click();
     await page.locator(".cm-content").waitFor({ state: "visible" });
     await selectFileAction(
@@ -201,7 +201,6 @@ suite.define(() => {
     const fileEditorLigatures = await ligaturesOf(editableContent);
     const fileLineLigatures = await ligaturesOf(page.locator(".cm-line").first());
 
-    // The queued draft is a bare textarea outside the composer wrapper.
     await gateway.setOnline(false);
     await gateway.closeLatest();
     await composer.fill(COMPOSER_LIGATURE_SEQUENCE.trim());
@@ -223,7 +222,6 @@ suite.define(() => {
   it.each([["knot", "openknot", "#0c0c0c", "#f0f0f3"]])(
     "loads %s before paint in both modes without the app bundle",
     async (theme, resolved, dark, light) => {
-      // Resource timing proves the palette blocks paint before app upgrade.
       for (const mode of ["dark", "light"] as const) {
         const { page } = await openThemedChat(theme, mode, {
           awaitInitialRoster: false,
@@ -273,7 +271,6 @@ suite.define(() => {
     const readChrome = async () => {
       const chrome = await page.evaluate(() => ({
         color: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content,
-        // Safari shows the document canvas in the safe areas around its bars.
         html: getComputedStyle(document.documentElement).backgroundColor,
         body: getComputedStyle(document.body).backgroundColor,
         metas: Array.from(
@@ -317,10 +314,8 @@ suite.define(() => {
     });
     const pageColor = palette.page!;
     const canvasColor = palette.canvas!;
-    // The session workbench paints the page surface over the shell canvas.
     await expectChrome(pageColor);
 
-    // Use the shell's actual shortcut and browser history without rebuilding the runtime.
     await page.locator('.shell-skip-link[href="#control-ui-main"]').focus();
     await page.keyboard.press("ControlOrMeta+Shift+,");
     await waitForControlUiRoute(page, { pathname: "/settings/appearance", routeId: "appearance" });
@@ -328,7 +323,6 @@ suite.define(() => {
     await page.goBack();
     await page.locator(".agent-chat__composer-combobox textarea").waitFor();
     await expectChrome(pageColor);
-    // The drawer's 44% black backdrop dims the page; the system chrome dims with it.
     const dimmed = { ...pageColor };
     for (const channel of ["red", "green", "blue"] as const) {
       dimmed[channel] = Math.round(pageColor[channel] * 0.56);
@@ -339,7 +333,9 @@ suite.define(() => {
     await expectChrome(pageColor);
     await navigationDrawerToggle(page).click();
     await expectChrome(dimmed);
-    await page.locator("openclaw-app-sidebar .sidebar-rail .sidebar-new-session").click();
+    await page
+      .locator("openclaw-app-sidebar .sidebar-session-toolbar .sidebar-new-session")
+      .click();
     await page.locator(".new-session-page__message").waitFor();
     await expectChrome(canvasColor);
 
@@ -353,7 +349,6 @@ suite.define(() => {
       await expectChrome(color);
     }
 
-    // Reparenting a plain Solid host keeps its mounted root and route alive.
     const reconnect = await page.locator("openclaw-app-shell").evaluate((element) => {
       const shell = element;
       const parent = shell.parentNode!;
@@ -464,7 +459,6 @@ suite.define(() => {
     const basePath = "/openclaw";
     const { page } = await openThemedChat("absolutely", "dark", { basePath });
     const fontRequests: URL[] = [];
-    // Stamp Gateway's mount contract onto preview-server HTML.
     await page.route("**/*", async (route) => {
       if (
         route.request().resourceType() !== "document" ||

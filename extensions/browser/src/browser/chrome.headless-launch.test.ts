@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../test-support.js";
 const fixture = vi.hoisted(() => ({
   root: "",
   spawn: vi.fn(),
+  readChromeVersion: vi.fn(),
   processListingBytes: undefined as number | undefined,
 }));
 vi.mock("openclaw/plugin-sdk/text-utility-runtime", async (importOriginal) => ({
@@ -28,6 +30,7 @@ vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => ({
 vi.mock("./chrome.diagnostics.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chrome.diagnostics.js")>()),
   diagnoseChromeCdp: async () => ({ ok: true }),
+  readChromeVersionWithCredentialFallback: fixture.readChromeVersion,
 }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -41,7 +44,6 @@ vi.mock("node:child_process", async (importOriginal) => {
         Array.isArray(args[1]) &&
         args[1].includes("pid=,command=")
       ) {
-        // Keep the real subprocess capture limit; only the process listing is synthetic.
         return actual.execFileSync(
           process.execPath,
           [
@@ -63,17 +65,98 @@ import { resolveBrowserConfig, resolveProfile } from "./config.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   fixture.root = tempDirs.make("openclaw-headless-launch-");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(JSON.stringify({ Browser: "Chrome/Test" }))),
-  );
+  fixture.readChromeVersion.mockResolvedValue({ Browser: "Chrome/Test" });
 });
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   fixture.spawn.mockReset();
+  fixture.readChromeVersion.mockReset();
   fixture.processListingBytes = undefined;
+});
+
+it("prepares a managed launch without filesystem mutations on the calling thread", async () => {
+  const executablePath = path.join(fixture.root, "chrome");
+  fs.writeFileSync(executablePath, "");
+  const resolved = resolveBrowserConfig({ executablePath });
+  const profile = resolveProfile(resolved, "openclaw")!;
+  const proc = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  fixture.spawn.mockReturnValue(proc);
+  const mutations: string[] = [];
+  for (const method of ["mkdirSync", "rmSync", "renameSync"] as const) {
+    const original = fs[method].bind(fs);
+    vi.spyOn(fs, method).mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).startsWith(fixture.root)) {
+        mutations.push(method);
+      }
+      return Reflect.apply(original, fs, args);
+    });
+  }
+  for (const method of ["fchmodSync", "writeSync", "fsyncSync"] as const) {
+    const original = fs[method].bind(fs);
+    vi.spyOn(fs, method).mockImplementation((...args: unknown[]) => {
+      mutations.push(method);
+      return Reflect.apply(original, fs, args);
+    });
+  }
+  const running = await launchOpenClawChrome(resolved, profile);
+  expect(running.proc).toBe(proc);
+  expect(fixture.spawn).toHaveBeenCalledTimes(1);
+  expect(mutations).toEqual([]);
+  const userDataDir = resolveOpenClawUserDataDir(profile.name);
+  expect(
+    JSON.parse(fs.readFileSync(path.join(userDataDir, "Default", "Preferences"), "utf8")),
+  ).toMatchObject({ net: { network_prediction_options: 2 }, profile: { name: "openclaw" } });
+  expect(JSON.parse(fs.readFileSync(path.join(userDataDir, "Local State"), "utf8"))).toMatchObject({
+    profile: { info_cache: { Default: { name: "openclaw" } } },
+  });
+});
+
+it("starts managed Chrome without giving it the launching turn's async store", async () => {
+  const executablePath = path.join(fixture.root, "chrome");
+  fs.writeFileSync(executablePath, "");
+  const resolved = resolveBrowserConfig({ executablePath, headless: true });
+  const profile = resolveProfile(resolved, "openclaw")!;
+  const turnContext = new AsyncLocalStorage<object>();
+  const spawnContext = vi.fn();
+  const readinessContext = vi.fn();
+  const proc = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    exitCode: null,
+    signalCode: null,
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  fixture.spawn.mockImplementation(() => {
+    spawnContext(turnContext.getStore());
+    return proc;
+  });
+  fixture.readChromeVersion.mockImplementation(async () => {
+    readinessContext(turnContext.getStore());
+    return { Browser: "Chrome/Test" };
+  });
+
+  const running = await turnContext.run({}, () => launchOpenClawChrome(resolved, profile));
+
+  expect(running.proc).toBe(proc);
+  expect(spawnContext).toHaveBeenCalledExactlyOnceWith(undefined);
+  expect(readinessContext).toHaveBeenCalledWith(undefined);
+});
+
+it("preserves filesystem error codes when the lifecycle lock cannot be created", async () => {
+  fs.writeFileSync(path.join(fixture.root, "browser"), "not a directory");
+  const resolved = resolveBrowserConfig({});
+  await expect(
+    launchOpenClawChrome(resolved, resolveProfile(resolved, "openclaw")!),
+  ).rejects.toMatchObject({ code: expect.stringMatching(/^(ENOTDIR|EEXIST)$/) });
+  expect(fixture.spawn).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -177,6 +260,59 @@ it("rejects an actual headed launch of an explicit headless-only executable", as
   ).rejects.toThrow("cannot open a headed window");
   expect(fixture.spawn).not.toHaveBeenCalled();
 });
+
+it.each([
+  { established: false, expected: true },
+  { established: true, expected: false },
+])(
+  "opts a headed macOS profile into the mock keychain only when new (established: $established)",
+  async ({ established, expected }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const executablePath = path.join(fixture.root, "chrome");
+    fs.writeFileSync(executablePath, "");
+    const resolved = resolveBrowserConfig({ executablePath, headless: false });
+    const profile = resolveProfile(resolved, "openclaw")!;
+    const userDataDir = resolveOpenClawUserDataDir(profile.name);
+    const localStatePath = path.join(userDataDir, "Local State");
+    const writeChromeProfile = () => {
+      if (fs.existsSync(localStatePath)) {
+        return;
+      }
+      fs.mkdirSync(path.join(userDataDir, "Default"), { recursive: true });
+      fs.writeFileSync(localStatePath, "{}");
+      fs.writeFileSync(path.join(userDataDir, "Default", "Preferences"), "{}");
+    };
+    if (established) {
+      writeChromeProfile();
+    }
+    const launches: string[][] = [];
+    fixture.spawn.mockImplementation((_command, args: string[]) => {
+      launches.push(args);
+      writeChromeProfile();
+      const proc = Object.assign(new EventEmitter(), {
+        pid: 4242 + launches.length,
+        exitCode: null,
+        signalCode: null as NodeJS.Signals | null,
+        stderr: new EventEmitter(),
+        kill: vi.fn((signal: NodeJS.Signals) => {
+          proc.signalCode = signal;
+          proc.emit("exit", null, signal);
+          return true;
+        }),
+      });
+      return proc;
+    });
+
+    await launchOpenClawChrome(resolved, profile, { platform: "darwin" });
+    expect(launches).toHaveLength(established ? 1 : 2);
+    for (const args of launches) {
+      expect(args).not.toContain("--headless=new");
+      expect(args.includes("--use-mock-keychain")).toBe(expected);
+    }
+    const localState = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
+    expect(localState.profile.info_cache.Default.openclaw_mock_keychain === true).toBe(expected);
+  },
+);
 
 it("refuses launch when the process listing exceeds the bounded capture", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");

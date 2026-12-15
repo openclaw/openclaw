@@ -1,4 +1,3 @@
-// Codex tests cover context engine projection plugin behavior.
 import {
   buildSessionContext,
   IMAGE_BLOCK_TOKENS,
@@ -438,7 +437,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     ).toBe("[truncated 369 chars from older context]");
   });
 
-  it.each(["unchanged", "hook", "preserved"] as const)(
+  it.each(["unchanged", "hook"] as const)(
     "keeps images with complete historical source spans after fitting %s context",
     (mode) => {
       const before = "history\n";
@@ -462,9 +461,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       const fitted = fitCodexProjectedContextForTurnStart({
         promptText,
         imageGroups,
-        ...(mode === "preserved"
-          ? { preservedRange: { start: before.length, end: promptText.length } }
-          : { contextRange: { start: before.length, end: before.length + context.length } }),
+        contextRange: { start: before.length, end: before.length + context.length },
         ...(mode === "hook"
           ? {
               requestRange: {
@@ -516,7 +513,8 @@ describe("projectContextEngineAssemblyForCodex", () => {
     });
 
     expect(fitted.promptText).not.toContain("historical screenshot");
-    expect(fitted.promptText.endsWith("x".repeat(100))).toBe(true);
+    expect(fitted.promptText).toContain("Current user request:");
+    expect(fitted.promptText.endsWith("x".repeat(50))).toBe(true);
     expect(fitted.imageGroups).toBeUndefined();
   });
 
@@ -571,6 +569,49 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect(fitted).toContain("tail");
   });
 
+  it.each(["preserved", "request", "after-context"] as const)(
+    "keeps the instruction and both content boundaries of an oversized current request (%s)",
+    (mode) => {
+      const instruction = "Reply with ONLY the final codeword.";
+      const request =
+        `${instruction}\n<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\n${"b".repeat(5_000)}` +
+        `\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\nCollect results in this turn.`;
+      const context = `older ${"c".repeat(300)}`;
+      const maxChars = 400;
+      const fit = () => {
+        if (mode === "preserved") {
+          return fitCodexProjectedContextForTurnStart({
+            promptText: request,
+            preservedRange: { start: 0, end: request.length },
+            maxChars,
+          });
+        }
+        const header = "\n</conversation_context>\n\nCurrent user request:\n";
+        return fitCodexProjectedContextForTurnStart({
+          promptText: `${context}${header}${request}${mode === "request" ? "\nhook" : ""}`,
+          contextRange: { start: 0, end: context.length },
+          ...(mode === "request"
+            ? {
+                requestRange: {
+                  start: context.length,
+                  end: context.length + header.length + request.length,
+                },
+              }
+            : {}),
+          maxChars,
+        });
+      };
+      const { promptText: fitted } = fit();
+
+      expect(fitted.length).toBeLessThanOrEqual(maxChars);
+      expect(fitted).toContain(instruction);
+      expect(fitted).toContain('<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>');
+      expect(fitted).toMatch(/\[truncated \d+ chars from the middle of the current request\]/);
+      expect(fitted).toContain("Collect results in this turn.");
+      expect(fitted).not.toContain("older");
+    },
+  );
+
   it("keeps the original input when a hook appends context without a projection", async () => {
     const prompt = "current prompt survives";
     const hookAppend = `\n\nhook context ${"h".repeat(800)}`;
@@ -601,8 +642,6 @@ describe("projectContextEngineAssemblyForCodex", () => {
 
   it("bounds output for a large request under the default Codex turn limit", async () => {
     const maxChars = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
-    // A large assembled header prefix already over the cap forces the
-    // non-positive context budget on the real default limit (1 << 20).
     const before = `header\n${"older history ".repeat(90_000)}`;
     const context = "x".repeat(2_000);
     const prompt = `urgent request ${"u".repeat(2_000)}`;
@@ -613,30 +652,21 @@ describe("projectContextEngineAssemblyForCodex", () => {
     const { promptText: fitted } = fitCodexProjectedContextForTurnStart({
       promptText,
       contextRange: { start: before.length, end: before.length + context.length },
-      // maxChars omitted -> defaults to CODEX_TURN_START_TEXT_INPUT_MAX_CHARS.
     });
 
     expect(fitted.length).toBeLessThanOrEqual(maxChars);
-    // The user request is the priority tail and survives even though the older
-    // header text is truncated to satisfy the limit.
     expect(fitted).toContain("Current user request:");
     expect(fitted.endsWith("u".repeat(1_000))).toBe(true);
   });
 
   it("never splits a UTF-16 surrogate pair at the truncation boundary", async () => {
-    // Drive the non-positive-budget path with an emoji (surrogate pair) sitting
-    // across the kept-tail cut. A naive code-unit slice would orphan the low
-    // surrogate into U+FFFD; the boundary must stay on a whole code point.
     const before = `OpenClaw assembled context for this turn:\n${"H".repeat(300)}`;
     const context = "older context ".repeat(20);
-    // Emoji immediately before the user text so the cut can fall mid-pair.
     const prompt = `\u{1F600}${"U".repeat(60)}`;
     const after = `\n</conversation_context>\n\nCurrent user request:\n${prompt}`;
     const promptText = `${before}${context}${after}`;
     const contextRange = { start: before.length, end: before.length + context.length };
 
-    // Sweep cap sizes around the cut so the test is not brittle to marker length;
-    // at least one value lands the boundary inside the surrogate pair.
     for (let maxChars = 90; maxChars <= 140; maxChars += 1) {
       const { promptText: fitted } = fitCodexProjectedContextForTurnStart({
         promptText,
@@ -644,9 +674,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
         maxChars,
       });
       expect(fitted.length).toBeLessThanOrEqual(maxChars);
-      // U+FFFD only appears when a lone surrogate is rendered, i.e. a split pair.
       expect(fitted).not.toContain("�");
-      // Any surviving emoji must be the complete pair, not a lone low surrogate.
       for (let i = 0; i < fitted.length; i += 1) {
         const code = fitted.charCodeAt(i);
         const isLowSurrogate = code >= 0xdc00 && code <= 0xdfff;
@@ -689,8 +717,6 @@ describe("resolveCodexContinuityProjectionMaxChars", () => {
         resolveCodexContextEngineProjectionMaxChars({ contextTokenBudget }),
       );
     }
-    // Both resolvers share MAX_RENDERED_CONTEXT_CHARS, so on windows large enough to
-    // exceed it the two caps converge on the clamp rather than staying separated.
     expect(resolveCodexContinuityProjectionMaxChars({ contextTokenBudget: 1_000_000 })).toBe(
       resolveCodexContextEngineProjectionMaxChars({ contextTokenBudget: 1_000_000 }),
     );

@@ -19,6 +19,11 @@ const runtimeDeps = {
 const inputImages = [1, 2].map((n) => ({ url: `https://example.com/${n}.png` }));
 const inputVideos = [{ url: "https://example.com/reference.mp4" }];
 const inputAudios = [{ url: "https://example.com/reference.mp3", role: "reference_audio" }];
+const inputVideoPair = [...inputVideos, { url: "https://example.com/second.mp4" }];
+const inputAudioPair = [
+  ...inputAudios,
+  { url: "https://example.com/second.mp3", role: "reference_audio" },
+];
 
 function runGenerateVideo(params: Partial<GenerateVideoParams> = {}) {
   return generateVideo(
@@ -189,7 +194,7 @@ it.each<Rejection>([
   [
     { inputVideos },
     { videoToVideo: { enabled: true, maxInputVideos: 1 } },
-    /does not support reference video inputs/,
+    /does not support reference videos/,
     { videoToVideo: { enabled: false } },
   ],
   [
@@ -246,6 +251,100 @@ it("forwards mixed image, video, and audio references when explicitly supported"
   };
   await runGenerateVideo(references);
   expect(requests[0]).toMatchObject(references);
+});
+
+it.each([
+  { images: 2, videos: 2, audios: 2, firstOverflow: "image" },
+  { images: 1, videos: 2, audios: 2, firstOverflow: "video" },
+  { images: 1, videos: 1, audios: 2, firstOverflow: "audio" },
+  { images: 1, videos: 1, audios: 1, firstOverflow: undefined },
+])(
+  "checks limits for $images image, $videos video, and $audios audio references",
+  async ({ images, videos, audios, firstOverflow }) => {
+    const requests = useCapturingProvider({
+      capabilities: {
+        videoToVideo: { enabled: true, maxInputImages: 1, maxInputVideos: 1, maxInputAudios: 1 },
+      },
+    });
+    const references = {
+      inputImages: inputImages.slice(0, images),
+      inputVideos: inputVideoPair.slice(0, videos),
+      inputAudios: inputAudioPair.slice(0, audios),
+    };
+
+    const result = runGenerateVideo(references);
+    if (firstOverflow) {
+      await expect(result).rejects.toThrow(
+        `supports at most 1 reference ${firstOverflow}(s), 2 requested; skipping`,
+      );
+      expect(requests).toHaveLength(0);
+      return;
+    }
+
+    await result;
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject(references);
+  },
+);
+
+const referenceInputs = {
+  image: {
+    single: { inputImages: inputImages.slice(0, 1) },
+    pair: { inputImages },
+  },
+  video: { single: { inputVideos }, pair: { inputVideos: inputVideoPair } },
+  audio: { single: { inputAudios }, pair: { inputAudios: inputAudioPair } },
+};
+type ReferenceLimitCase = [kind: keyof typeof referenceInputs, policy: string, caps: Capabilities];
+
+it.each<ReferenceLimitCase>([
+  ["image", "provider fallback", { maxInputImages: 1, imageToVideo: { enabled: true } }],
+  ["video", "provider fallback", { maxInputVideos: 1, videoToVideo: { enabled: true } }],
+  ["audio", "provider fallback", { maxInputAudios: 1 }],
+  [
+    "image",
+    "mode override",
+    { maxInputImages: 2, imageToVideo: { enabled: true, maxInputImages: 1 } },
+  ],
+  [
+    "video",
+    "mode override",
+    { maxInputVideos: 2, videoToVideo: { enabled: true, maxInputVideos: 1 } },
+  ],
+  ["audio", "mode override", { maxInputAudios: 2, generate: { maxInputAudios: 1 } }],
+])("enforces the %s reference limit from %s", async (kind, _policy, capabilities) => {
+  const requests = useCapturingProvider({ capabilities });
+  const { single, pair } = referenceInputs[kind];
+
+  await expect(runGenerateVideo(pair)).rejects.toThrow(
+    `supports at most 1 reference ${kind}(s), 2 requested; skipping`,
+  );
+  expect(requests).toHaveLength(0);
+
+  await runGenerateVideo(single);
+  expect(requests).toEqual([expect.objectContaining(single)]);
+});
+
+it.each<ReferenceLimitCase>([
+  [
+    "image",
+    "explicit mode zero",
+    { maxInputImages: 1, imageToVideo: { enabled: true, maxInputImages: 0 } },
+  ],
+  [
+    "video",
+    "explicit mode zero",
+    { maxInputVideos: 1, videoToVideo: { enabled: true, maxInputVideos: 0 } },
+  ],
+  ["audio", "explicit mode zero", { maxInputAudios: 1, generate: { maxInputAudios: 0 } }],
+  ["image", "missing limit", { imageToVideo: { enabled: true } }],
+  ["video", "missing limit", { videoToVideo: { enabled: true } }],
+])("rejects %s references with %s before dispatch", async (kind, _policy, capabilities) => {
+  const requests = useCapturingProvider({ capabilities });
+  await expect(runGenerateVideo(referenceInputs[kind].single)).rejects.toThrow(
+    `does not support reference ${kind} inputs; skipping to avoid silent ${kind} drop`,
+  );
+  expect(requests).toHaveLength(0);
 });
 
 it("rejects provider results that contain undeliverable assets", async () => {

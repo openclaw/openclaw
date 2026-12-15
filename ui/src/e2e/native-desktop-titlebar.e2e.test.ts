@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  waitForControlUiRoute,
+} from "../test-helpers/control-ui-e2e.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
 import {
   dockChatSidePanel,
   focusChatSidePanel,
@@ -129,12 +135,10 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   const toolbar = page.locator(".macos-titlebar-controls");
   await toolbar.waitFor();
   const assertChromeClear = async () => {
-    // Closing native popovers retain light-DOM buttons outside the toolbar's hit targets.
     const controls = page.locator(
       ":is(.chat-pane__header, [data-region-header='side'], .sidebar-rail, .sidebar-session-toolbar, .settings-sidebar__header, .content-header, .new-session-page__incognito-rail) button:visible:not([role='menu'] button):not([popover] button)",
     );
     expect(await controls.count()).toBeGreaterThan(0);
-    // Wait for sidebar transitions before testing hit targets.
     await expect
       .poll(() =>
         controls.evaluateAll((buttons, viewportWidth) => {
@@ -160,6 +164,7 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
       .toEqual([]);
     for (const control of await controls.all()) {
       if (await control.isEnabled()) {
+        await page.mouse.move(width - 1, 899);
         await control.click({ trial: true });
       }
     }
@@ -177,7 +182,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
     .getByText("Titlebar selection regression.", { exact: true });
   await transcript.waitFor();
   const beforeTextPress = await actions();
-  // Scrolled transcript hits can have titlebar coordinates: exercise real bubbling.
   expect(
     await transcript.evaluate((element) =>
       element.dispatchEvent(
@@ -229,7 +233,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   await assertChromeClear();
   await openChatSidePanelType(page, "Side chat");
   await assertChromeClear();
-  // Narrow panes intentionally omit the dock selector.
   if (width > 900) {
     for (const dock of ["left", "bottom", "right"] as const) {
       await dockChatSidePanel(page, dock);
@@ -238,7 +241,11 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   }
   await focusChatSidePanel(page);
   await assertChromeClear();
-  await page.locator(".sidebar-rail__create a, .sidebar-rail__create button").click();
+  const create = page.locator(".sidebar-session-toolbar .sidebar-new-session");
+  if (!(await create.isVisible())) {
+    await page.locator('[data-navigation-view="sessions"]').click();
+  }
+  await create.click();
   await page.locator(".new-session-page__message").waitFor();
   await assertChromeClear();
   await page.evaluate(() =>
@@ -279,6 +286,44 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   await namedButton(caption, "Minimize window").click({ trial: true });
 }
 
+async function keepsHomeActionsClearOfCaption(page: Page) {
+  await installWindowChrome(page, "linux");
+  const sessionKey = "agent:main:work";
+  await installMockGateway(page, {
+    sessionKey,
+    sessions: [{ key: sessionKey, label: "Main", kind: "direct", updatedAt: Date.now() }],
+    featureMethods: [
+      "chat.metadata",
+      "chat.startup",
+      "chat.history",
+      "chat.send",
+      "sessions.companion.state",
+      "sessions.create",
+    ],
+    historyMessages: [{ role: "assistant", content: "Home panel caption regression." }],
+  });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+  await page.locator(".chat-pane__header").waitFor();
+  await page.locator(".sidebar-footer-bar__home").click();
+  const actions = page.locator(".assistant-panel--right .assistant-panel-actions button");
+  const caption = page.locator(".openclaw-window-controls");
+  await Promise.all([actions.first().waitFor(), caption.waitFor()]);
+  const captionBox = (await caption.boundingBox())!;
+  const titleRight = await page
+    .locator(".assistant-panel--right .assistant-panel-title > *")
+    .evaluateAll((items) => Math.max(...items.map((item) => item.getBoundingClientRect().right)));
+  expect(titleRight).toBeLessThanOrEqual((await actions.first().boundingBox())!.x);
+  for (const action of await actions.all()) {
+    const box = (await action.boundingBox())!;
+    const label = `${await action.getAttribute("aria-label")}`;
+    expect(
+      box.y >= captionBox.y + captionBox.height || box.x + box.width <= captionBox.x,
+      label,
+    ).toBe(true);
+    await action.click({ trial: true });
+  }
+}
+
 async function alignsNativeHeaders(
   page: Page,
   host: "web" | "macos" | "tauri-linux" | "tauri-macos",
@@ -300,8 +345,8 @@ async function alignsNativeHeaders(
     : row.getByRole("button", { name: "Collapse sidebar" });
   await collapse.waitFor();
   expect(await collapse.getAttribute("aria-expanded")).toBe("true");
-  expect(await row.locator("a").count()).toBe(0);
-  expect(await row.getByRole("button", { name: /New (session|conversation)/ }).count()).toBe(0);
+  expect(await row.locator("a").count()).toBe(1);
+  expect(await row.getByRole("link", { name: "New session", exact: true }).count()).toBe(1);
   const geometry = await row.evaluate((element) => {
     const box = (selector: string) =>
       document.querySelector(selector)!.getBoundingClientRect().toJSON();
@@ -329,68 +374,64 @@ async function alignsNativeHeaders(
     expect(bar!.x).toBe(content!.x + 12);
     expect(title!.x).toBeGreaterThanOrEqual(bar!.x + bar!.width + 8);
   }
-  for (const panel of ["pages", "online"] as const) {
-    await page.locator(`[data-navigation-view="${panel}"]`).click();
-    const header = page.locator(".sidebar-panel-header");
-    const toggle = macNavigation
-      ? page.locator(".macos-titlebar-controls__sidebar")
-      : header.getByRole("button", { name: "Collapse sidebar" });
-    await toggle.waitFor();
-    const panelGeometry = await header.evaluate((element) => {
-      const title = element.firstElementChild!.getBoundingClientRect();
-      const collapseBounds = element
-        .querySelector(".sidebar-session-toolbar__collapse")!
-        .getBoundingClientRect();
-      const headerBounds = element.getBoundingClientRect();
-      return {
-        x: title.x,
-        y: headerBounds.y,
-        height: headerBounds.height,
-        center: title.y + title.height / 2,
-        collapseCenter: collapseBounds.y + collapseBounds.height / 2,
-        collapseRight: collapseBounds.right,
-        right: headerBounds.right,
-      };
-    });
-    expect(panelGeometry).toMatchObject({ y: geometry.row.y, height: geometry.row.height });
-    expect(panelGeometry.center).toBeCloseTo(geometry.row.y + geometry.row.height / 2, 1);
-    if (!macNavigation) {
-      expect(panelGeometry.collapseCenter).toBeCloseTo(panelGeometry.center, 1);
-      expect(panelGeometry.collapseRight).toBe(panelGeometry.right - 8);
-    }
-    // Empty header space must stay non-interactive so it can drag the window.
-    const dragGap = await header.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const controls = [...element.querySelectorAll("button")]
-        .map((button) => button.getBoundingClientRect())
-        .toSorted((a, b) => a.left - b.left);
-      let start = bounds.left;
-      let widest = { left: start, width: 0 };
-      for (const control of [...controls, { left: bounds.right, right: bounds.right }]) {
-        if (control.left - start > widest.width) {
-          widest = { left: start, width: control.left - start };
-        }
-        start = Math.max(start, control.right);
+  await page.locator('[data-navigation-view="online"]').click();
+  await waitForControlUiRoute(page, { routeId: "activity" });
+  const header = page.locator(".sidebar-panel-header");
+  const toggle = macNavigation
+    ? page.locator(".macos-titlebar-controls__sidebar")
+    : header.getByRole("button", { name: "Collapse sidebar" });
+  await toggle.waitFor();
+  const panelGeometry = await header.evaluate((element) => {
+    const title = element.firstElementChild!.getBoundingClientRect();
+    const collapseBounds = element
+      .querySelector(".sidebar-session-toolbar__collapse")!
+      .getBoundingClientRect();
+    const headerBounds = element.getBoundingClientRect();
+    return {
+      x: title.x,
+      y: headerBounds.y,
+      height: headerBounds.height,
+      center: title.y + title.height / 2,
+      collapseCenter: collapseBounds.y + collapseBounds.height / 2,
+      collapseRight: collapseBounds.right,
+      right: headerBounds.right,
+    };
+  });
+  expect(panelGeometry).toMatchObject({ y: geometry.row.y, height: geometry.row.height });
+  expect(panelGeometry.center).toBeCloseTo(geometry.row.y + geometry.row.height / 2, 1);
+  if (!macNavigation) {
+    expect(panelGeometry.collapseCenter).toBeCloseTo(panelGeometry.center, 1);
+    expect(panelGeometry.collapseRight).toBe(panelGeometry.right - 8);
+  }
+  const dragGap = await header.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const controls = [...element.querySelectorAll("button")]
+      .map((button) => button.getBoundingClientRect())
+      .toSorted((a, b) => a.left - b.left);
+    let start = bounds.left;
+    let widest = { left: start, width: 0 };
+    for (const control of [...controls, { left: bounds.right, right: bounds.right }]) {
+      if (control.left - start > widest.width) {
+        widest = { left: start, width: control.left - start };
       }
-      const hit = document.elementFromPoint(
-        widest.left + widest.width / 2,
-        bounds.top + bounds.height / 2,
-      );
-      return { width: widest.width, button: Boolean(hit?.closest("button")) };
-    });
-    expect(dragGap.width).toBeGreaterThanOrEqual(24);
-    expect(dragGap.button).toBe(false);
-    if (native && !macNavigation) {
-      expect(panelGeometry.x).toBe(macos ? 92 : 68);
+      start = Math.max(start, control.right);
     }
-    await toggle.click();
+    const hit = document.elementFromPoint(
+      widest.left + widest.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    return { width: widest.width, button: Boolean(hit?.closest("button")) };
+  });
+  expect(dragGap.width).toBeGreaterThanOrEqual(24);
+  expect(dragGap.button).toBe(false);
+  if (native && !macNavigation) {
+    expect(panelGeometry.x).toBe(macos ? 92 : 68);
+  }
+  await toggle.click();
+  if (native) {
     await page
       .locator(
-        macNavigation
-          ? ".macos-titlebar-controls__sidebar"
-          : native
-            ? ".shell-chrome-controls__nav-toggle"
-            : `[data-navigation-view="${panel}"]`,
+        macNavigation ? ".macos-titlebar-controls__sidebar" : ".shell-chrome-controls__nav-toggle",
       )
       .click();
   }
@@ -442,6 +483,38 @@ async function alignsNativeHeaders(
 }
 
 suite.define(() => {
+  it("keeps double-clicks on Task progress out of the native titlebar", () =>
+    suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      await installNativeWebChrome(page);
+      const sessionKey = "agent:main:main";
+      const step = "Verify the progress card";
+      await installMockGateway(page, {
+        sessionKey,
+        featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
+        methodResponses: {
+          "progressCard.get": {
+            card: {
+              sessionKey,
+              revision: 1,
+              updatedAt: Date.now(),
+              steps: [{ step, status: "in_progress" }],
+            },
+          },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const dragRequests = await page.evaluateHandle(() => {
+        const calls: unknown[] = [];
+        const openclawWindowDrag = { postMessage: (message: unknown) => calls.push(message) };
+        Object.assign(window, { webkit: { messageHandlers: { openclawWindowDrag } } });
+        return calls;
+      });
+      const details = await openChatDetails(page);
+      const toggle = page.locator(".chat-details-toggle:visible");
+      await toggle.dblclick();
+      await details.getByRole("listitem").getByText(step, { exact: true }).dblclick();
+      expect(await dragRequests.jsonValue()).toEqual([]);
+    }));
   it.each(["linux", "windows", "macos"] as const)(
     "keeps the native %s frame when a dashboard does not advertise shared chrome",
     (platform) =>
@@ -458,6 +531,54 @@ suite.define(() => {
       ({ page }) => keepsWindowControlsClear(page, platform, width),
     ),
   );
+  it("keeps the right-docked Home actions clear of the window controls", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+      ({ page }) => keepsHomeActionsClearOfCaption(page),
+    ));
+  it("keeps the right-docked Browser actions clear of the window controls", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+      async ({ page }) => {
+        const windowActions = await installWindowChrome(page, "linux");
+        await page.addInitScript(() => {
+          localStorage.setItem(
+            "openclaw.browser.panel.v1",
+            JSON.stringify({ open: true, dock: "right", width: 380 }),
+          );
+        });
+        await installMockGateway(page, {
+          featureMethods: ["browser.request"],
+          methodResponses: { "browser.request": { running: true, tabs: [] } },
+        });
+        await page.goto(`${suite.server.baseUrl}new`);
+        const browser = page.locator("openclaw-browser-panel");
+        const rightDock = browser.locator(".bp--right");
+        const caption = page.locator(".openclaw-window-controls");
+        await Promise.all([rightDock.waitFor(), caption.waitFor()]);
+        await page.screenshot({
+          path: path.join(suite.artifactDir, "browser-right-dock.png"),
+          animations: "disabled",
+        });
+
+        const moveBottom = namedButton(rightDock, "Dock to bottom");
+        const close = namedButton(rightDock, "Close browser panel");
+        const captionBox = (await caption.boundingBox())!;
+        expect((await rightDock.boundingBox())!.y).toBeGreaterThanOrEqual(
+          captionBox.y + captionBox.height,
+        );
+
+        const maximize = namedButton(caption, "Maximize window");
+        await maximize.click();
+        await expect.poll(windowActions).toContain("toggle-maximize");
+        const beforePanelActions = await windowActions();
+        await moveBottom.click();
+        await namedButton(browser.locator(".bp--bottom"), "Dock to right").click();
+        await close.click();
+        await rightDock.waitFor({ state: "hidden" });
+        expect(await windowActions()).toEqual(beforePanelActions);
+      },
+    ));
   it.each(["web", "macos", "tauri-linux", "tauri-macos"] as const)(
     "aligns the %s rail, panel header, and content history row",
     (host) =>

@@ -10,6 +10,11 @@ const configIO = paths("src/config/", "io io.runtime");
 const aiTransports = "packages/ai/src/transports.ts";
 
 it.each([
+  [
+    "canonical entry parsing",
+    sessions("entry-json"),
+    ["src/channels/bundled-channel-catalog-read.ts"],
+  ],
   ["transport", sessions("transcript-worker-runtime"), configIO],
   [
     "title and topology",
@@ -42,7 +47,10 @@ it.each([
     "lazy runtime",
     gateway("session-history-worker-reader"),
     [
-      ...gateway("session-utils-store-sources"),
+      ...gateway(
+        "session-utils-store-sources session-utils-store-candidates chat-history-reply-messages current-user-profile-display",
+      ),
+      ...paths("src/cron/store/", "job-name.kernel paths"),
       ...sessions("store-target-inventory"),
       "src/config/runtime-source-projection.ts",
       "src/agents/bash-tools.process-schema.ts",
@@ -68,7 +76,7 @@ it.each([
   [
     "usage",
     ["src/infra/session-cost-usage-worker.ts"],
-    [...configIO, ...sessions("accessor"), aiTransports],
+    [...configIO, ...sessions("accessor accessor.sqlite-archive-read"), aiTransports],
   ],
   [
     "exact entry mutation",
@@ -108,6 +116,7 @@ vi.mock("./session-transcript-worker-scopes.js", () => ({
     value: await read(),
   }),
   pruneClosedHistoryDatabaseScopes: () => {},
+  closeIdleHistoryDatabaseScopes: () => {},
 }));
 // mock-isolation: Missing-store admission isolates startup imports from actual database handles.
 vi.mock("../../state/openclaw-agent-db-readonly.js", () => ({
@@ -160,7 +169,6 @@ it("prepares presentation only for an explicit prewarm request", async () => {
   vi.doMock("../../gateway/session-history-snapshot.js", () => prewarm.modules[3]!());
   await import("./session-transcript.worker.js");
   expect(prewarm.loadsAtRegistration).toEqual([0, 0, 0, 0]);
-  // Missing stores are allowed; database admission still runs independently of code preparation.
   await expect(
     prewarm.read({
       kind: "prewarm",

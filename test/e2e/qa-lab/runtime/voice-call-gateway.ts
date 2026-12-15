@@ -1,4 +1,3 @@
-// QA Lab producer exercises Voice Call CLI, Gateway RPC/tool, webhook, and realtime consult.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -158,8 +157,6 @@ async function waitForFinalToolResult(params: {
       }
       ended = true;
     }
-    // The fixture appends before reporting. Socket closure can overtake receipt delivery,
-    // so the durable record still decides whether the consult completed.
     const raw = await fs.readFile(params.filePath, "utf8").catch(() => "");
     const entries = raw
       .split("\n")
@@ -275,7 +272,6 @@ async function runVoiceCallProof(options: QaProducerOptions): Promise<string> {
     const fixture = await createFixturePlugin(options.repoRoot, fixtureRoot, receipts.endpoint);
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      initializeCurrentRuntimeState: true,
       useRepoCli: true,
       providerBaseUrl: `${mock.baseUrl}/v1`,
       providerMode: "mock-openai",

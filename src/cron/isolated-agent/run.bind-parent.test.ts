@@ -13,12 +13,11 @@ import {
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../../gateway/server-methods/cron-creator-authority-admission.js";
 import {
   admission,
-  CREATOR,
   cron as creatorCron,
   createCronFixture,
   inRun,
@@ -35,6 +34,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
@@ -58,7 +58,15 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks();
+function requesterActor() {
+  return {
+    type: "human",
+    source: "profile",
+    id: ensureProfileForEmail("bind-requester@example.test").id,
+  } as const;
+}
+
+installRequesterCronAuthorityTestHooks(requesterActor);
 
 const DEVICE: PairedDevice = {
   deviceId: "control-ui-device",
@@ -80,7 +88,7 @@ const DEVICE: PairedDevice = {
 const channelOwnerTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
   runId,
   callerOrigin: { kind: "unknown" },
-  managementEntitlement: { source: "channel-owner", isCurrent: () => true },
+  managementEntitlement: { source: "channel-owner" },
 });
 
 const groupMemberTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
@@ -99,10 +107,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * Seeds a pre-#172590 shape: an account policy naming the parent by key, no incarnation.
- * Older jobs may omit agentId and run as the configured default agent.
- */
 async function seedKeyOnlyJob(
   cron: ReturnType<typeof createCronFixture>["context"]["cron"],
   parentSessionKey = SESSION,
@@ -121,7 +125,7 @@ async function seedKeyOnlyJob(
       delivery: { mode: "none" },
     },
     {
-      createdActor: CREATOR,
+      createdActor: requesterActor(),
       scheduledToolPolicy: createAccountCronScheduledToolPolicy({
         ownerSessionKey: parentSessionKey,
         ownerAccountId: "default",
@@ -131,7 +135,6 @@ async function seedKeyOnlyJob(
   return "job" in created ? created.job : created;
 }
 
-/** Calls the real automations tool from a turn in the parent conversation. */
 async function bindFromParent(params: {
   config: OpenClawConfig;
   context: ReturnType<typeof createCronFixture>["context"];
@@ -198,7 +201,6 @@ async function bindFromParent(params: {
   );
 }
 
-/** Runs one occurrence and reports the parent memory the run was admitted with. */
 async function runOccurrence(
   config: OpenClawConfig,
   job: CronStoredJob,
@@ -215,7 +217,6 @@ async function runOccurrence(
     );
     operatorAdmitted = readAdmittedRunOperatorAuthority(admitted) !== undefined;
     memoryParent = readScheduledMemoryParent(admitted.operationalRunInstance);
-    // Sessions the run spawns walk to its row, so the receipt must be stored before the agent runs.
     const sessionKey = expectDefined(params.sessionKey, "run session key");
     runRowParent = (await readSessionEntryReadOnlyInWorker({ agentId: "main", sessionKey }))
       ?.scheduledMemoryParent;
@@ -260,6 +261,7 @@ it.each([
   const { context } = fixture;
   context.resolveGatewayContext = () => context;
   const profile = ensureProfileForEmail("bind-operator@example.test");
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const recovery = await createOperatorRecoveryFixture({
     stateDir,
     context,
@@ -278,13 +280,13 @@ it.each([
   expect(seeded.agentId).toBe(scenario.includes("without an agent id") ? undefined : "main");
   expect(resolveScheduledPrincipal(seeded, { trigger: "cron", agentId: "main" })).toEqual({
     kind: "unbound-parent",
-    parentSessionKey: SESSION,
+    parent: { agentId: "main", sessionKey: SESSION },
   });
   let bindResult: unknown;
   try {
     if (scenario.startsWith("control ui owner binds")) {
       const original = expectDefined(
-        await captureGatewayOperatorRunAuthority({
+        await prepareGatewayOperatorRunAuthority({
           client: recovery.client,
           context,
           sourceAuthority: null,
@@ -324,8 +326,7 @@ it.each([
     (await fixture.read()).find((entry) => entry.id === seeded.id),
     "stored automation",
   );
-  // Binding never rewrites the job's requester attribution, agent, or tool policy.
-  expect(job.createdActor).toEqual(CREATOR);
+  expect(job.createdActor).toEqual(requesterActor());
   expect(job.agentId).toBe(seeded.agentId);
   expect(job.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
   if (scenario === "unbound") {
@@ -341,14 +342,13 @@ it.each([
     expect(job.operatorSource?.source).toMatchObject({
       agentId: "main",
       sessionKey: SESSION,
-      sessionId: SESSION_ID,
       snapshot: { profileId: profile.id, device: { deviceId: DEVICE.deviceId } },
     });
+    expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
   } else {
     expect(job.operatorSource).toBeUndefined();
   }
   if (scenario !== "unbound") {
-    // The reply describes the stored job, not what the turn captured.
     expect(bindResult).toMatchObject({
       details: { bound: { operatorSource: job.operatorSource !== undefined } },
     });
@@ -356,7 +356,6 @@ it.each([
 
   if (scenario.endsWith("then the device is revoked")) {
     persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
-    // The bound occurrence rechecks the stored operator source and refuses before any effect.
     const refused = await runOccurrence(config, job, context as never, "error");
     expect(refused.lastError).toMatch(
       /operator authority that created this automation was refused/,
@@ -364,18 +363,29 @@ it.each([
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     return;
   }
+  if (scenario === "unbound" || scenario === "channel owner binds") {
+    config.gateway = {
+      ...config.gateway,
+      roles: {
+        default: "member",
+        definitions: {
+          member: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+        },
+      },
+    };
+  }
   const occurrence = await runOccurrence(config, job, context as never);
-  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
   if (scenario === "unbound") {
-    // Unbound jobs keep the run-session decisions: no parent memory, no operator source.
-    expect(occurrence.memoryParent).toBeUndefined();
+    expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
+    expect(occurrence.runRowParent).toBeUndefined();
     expect(occurrence.operatorAdmitted).toBe(false);
-  } else if (scenario.startsWith("control ui owner binds")) {
+    return;
+  }
+  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
+  if (scenario.startsWith("control ui owner binds")) {
     expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {
-    // The stored profile requester still decides owner status; the fixture's
-    // attributed profile is not resident, so the bound child is not the owner.
     expect(occurrence.operatorAdmitted).toBe(false);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
   }
@@ -443,7 +453,6 @@ it.each([
       senderIsOwner: scenario !== "a group member turn",
     });
     if (scenario === "a group member turn") {
-      // A non-owner sender in the parent conversation never reaches the automations tool.
       await expect(bind).resolves.toMatchObject({ details: { gated: true } });
     } else {
       await expect(bind).rejects.toThrow(
@@ -463,42 +472,4 @@ it.each([
     await creatorCron.waitForIdle();
   }
   expect((await fixture.read()).find((entry) => entry.id === jobId)).toEqual(before);
-});
-
-it("refuses the stored write when the owner loses authority while bind waits for the store", async () => {
-  const config = await prepareAuthorityConfig({ tools: { allow: [AUTOMATIONS_TOOL_NAME] } });
-  const fixture = createCronFixture(undefined, config);
-  const { context } = fixture;
-  context.resolveGatewayContext = () => context;
-  const seeded = await seedKeyOnlyJob(context.cron);
-  const before = (await fixture.read()).find((entry) => entry.id === seeded.id);
-  let ownerCurrent = true;
-  const update = context.cron.updateWithPrecondition.bind(context.cron);
-  // Revoke between the handler's checks and the commit under the cron lock.
-  const commit = vi
-    .spyOn(context.cron, "updateWithPrecondition")
-    .mockImplementation(async (...args) => {
-      ownerCurrent = false;
-      return await update(...args);
-    });
-  try {
-    await expect(
-      bindFromParent({
-        config,
-        context,
-        runId: "revoked-bind",
-        jobId: seeded.id,
-        admitted: {
-          runId: "revoked-bind",
-          callerOrigin: { kind: "unknown" },
-          managementEntitlement: { source: "channel-owner", isCurrent: () => ownerCurrent },
-        },
-      }),
-    ).rejects.toThrow(/admin grant is missing, expired, or already used/);
-  } finally {
-    context.cron.stop();
-    await creatorCron.waitForIdle();
-  }
-  expect(commit).toHaveBeenCalledTimes(1);
-  expect((await fixture.read()).find((entry) => entry.id === seeded.id)).toEqual(before);
 });

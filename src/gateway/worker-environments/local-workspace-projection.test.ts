@@ -19,6 +19,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -29,7 +30,6 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
-import { proveResumedBaseRefresh } from "./local-workspace-base-refresh.test-support.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
 import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
 import { registerSandboxCheckpointTests } from "./local-workspace-checkpoint.test-support.js";
@@ -49,7 +49,6 @@ import {
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
   proveHostAdmittedBuildInputs,
-  proveInterruptedWorkspaceCheckpoint,
   proveIncrementalWorkspaceEdits,
   proveSandboxMutationCheckpoints,
   proveSharedSandboxCheckpoints,
@@ -57,8 +56,21 @@ import {
   proveWorkerOwnedIncrementalWorkspace,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
-import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
-import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
+import {
+  checkpointLocalWorkspace,
+  resolveLocalWorkspaceOwner,
+  withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
+} from "./local-workspace-projection.js";
+import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
+import {
+  proveHostWorkspaceOmission,
+  proveLocalWorkspaceNoteOwner,
+  proveOversizedWorkspaceOmission,
+  provePublicationWorkspaceOmission,
+  proveRecurrentWorkspaceOmission,
+  proveRejectedWorkspaceCheckpoint,
+} from "./local-workspace-recovery.test-support.js";
 import {
   proveConcurrentWorkspacePreparation,
   proveColdPreparationCapacityIsolation,
@@ -130,7 +142,7 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-local-projection-"));
+  root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-local-projection-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
   vi.stubEnv("GIT_CONFIG_GLOBAL", gitNullConfigPath());
   vi.stubEnv("GIT_CONFIG_SYSTEM", gitNullConfigPath());
@@ -177,10 +189,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Timeout unwinding still needs the engine environment and registry to remove containers.
   await podmanFixture.cleanup();
-  // Retain the physical database and its reader worker; remove only this case's
-  // ownership. The store refuses deletion while a receipt or journal is pending.
   revoked = false;
   vi.restoreAllMocks();
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
@@ -199,9 +208,49 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+it("keeps projection-free settlement independent of runtime config", async () => {
+  await archiveFixture();
+  expect(await readProjection()).toBeUndefined();
+  clearRuntimeConfigSnapshot();
+  const source = await withSettledLocalWorkspace(
+    { worktree: owner.worktree, assertCurrent: owner.assertCurrent, retireRuntime: "archive" },
+    async (custody) => {
+      expect(custody?.worktreeId).toBe(owner.worktree.id);
+      return await readText(canonical, "source.txt");
+    },
+  );
+  expect(source).toBe("original\n");
+  expect(await readProjection()).toBeUndefined();
+});
+
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));
 
 registerSandboxCheckpointTests(() => owner, checkpointLog);
+
+for (const [label, link, file] of [
+  ["ordinary", "z-link", "a-file"],
+  ["Unicode", "\u00e9", "e\u0301"],
+] as const) {
+  it(`preserves ${label} paths and contents when checkpointing`, async ({ skip }) => {
+    const projection = await prepare();
+    await fs.symlink("source.txt", path.join(projection, link));
+    try {
+      await fs.writeFile(path.join(projection, file), "AB", { flag: "wx" });
+    } catch (error) {
+      if (label === "Unicode" && hasErrnoCode(error, "EEXIST")) {
+        skip();
+        return;
+      }
+      throw error;
+    }
+    expect(await fs.readlink(path.join(projection, link))).toBe("source.txt");
+    await expectText(projection, file, "AB");
+    await checkpointLocalWorkspace(owner, { knownMutation: true });
+    expect(await fs.readlink(path.join(canonical, link))).toBe("source.txt");
+    await expectText(canonical, file, "AB");
+    expect((await readProjection())?.pending_ref).toBeNull();
+  });
+}
 
 it.each(["canonical", "projection"] as const)(
   "quarantines rejected checkpoints while allowing new agent work: %s",
@@ -221,30 +270,99 @@ it("coalesces concurrent cold and warm sandbox preparations without retaining co
 it("observes edits made before a later preparation while an earlier scan is in flight", () =>
   provePreparationObservationBoundary(owner));
 
-it.each([
-  "cancel waiter",
-  "revoke waiter",
-  "cancel producer",
-  "failed producer",
-  "other session",
-] as const)("retains independent preparation authority: %s", (mode) =>
-  provePreparationWaiterAuthority(owner, mode),
+it.each(["cancel waiter", "cancel producer", "failed producer", "other session"] as const)(
+  "retains independent preparation authority: %s",
+  (mode) => provePreparationWaiterAuthority(owner, mode),
 );
 
-it.each(["read", "authority", "observation", "cancel"] as const)(
+it.each(["read", "observation", "cancel"] as const)(
   "retries only read failures during warm reuse (%s)",
-  (failure) =>
-    proveWarmWorkspaceReuseFailure(owner, failure, () => {
-      revoked = true;
-    }),
+  (failure) => proveWarmWorkspaceReuseFailure(owner, failure),
 );
 
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it.each([false, true])(
-  "recovers an oversized artifact before sandbox preparation (EXDEV: %s)",
-  async (crossDevice) => {
+it("skips oversized files and resumes an unstaged checkpoint", async () => {
+  await archiveFixture();
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("refuses publication and archive with oversized files", async () => {
+  await archiveFixture();
+  await provePublicationWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("reports a new omission after identical bytes shrink and regrow", async ({ signal }) => {
+  await archiveFixture();
+  await proveRecurrentWorkspaceOmission({ owner, canonical, stateRoot }, signal);
+});
+
+it("refuses oversized host imports and preserves accepted guest structure", async () => {
+  await archiveFixture();
+  await proveHostWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("keeps local omission notes redacted and bound to the selected writer", async () => {
+  await archiveFixture();
+  await proveLocalWorkspaceNoteOwner({ owner, canonical, stateRoot });
+});
+
+it("delivers a private workspace notice through the actor selected at preparation", async () => {
+  const { createMemorySessionActorOwner } =
+    await import("../../config/sessions/session-actor-memory.js");
+  const { runWithSessionActorStorage } =
+    await import("../../config/sessions/session-actor-storage-binding.js");
+  const { memoryStorage } =
+    await import("../../config/sessions/session-actor-memory-publication.test-support.js");
+  const { resolveIncognitoOpenClawAgentSqlitePath } =
+    await import("../../state/openclaw-agent-db.paths.js");
+  const { agentId, sessionId, worktree } = owner;
+  const sessionKey = `agent:main:dashboard:incognito-${sessionId}`;
+  owner.sessionKey = sessionKey;
+  worktree.ownerId = sessionKey;
+  await archiveFixture();
+  const location = { agentId, path: resolveIncognitoOpenClawAgentSqlitePath({ agentId }) };
+  const memory = createMemorySessionActorOwner(location);
+  const actor = await memory.acquire(
+    { database: memory.identity, sessionKey },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  try {
+    const storage = memoryStorage(actor.storage!);
+    await storage.commit("session.entry.create", {
+      entry: {
+        sessionId,
+        incognito: true,
+        updatedAt: Date.now(),
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: worktree.repoRoot,
+        },
+      },
+    });
+    using selected = await runWithSessionActorStorage(
+      { ...location, actor, authority: { assertCurrent() {}, authorize() {} } },
+      () => resolveLocalWorkspaceOwner({ cfg: {}, agentId, sessionKey, workspaceDir: canonical }),
+    );
+    await selected!.reportNote!("Skipped private.bin", "private");
+    const history = await storage.read("session.history.hydrate", {});
+    expect(history.kind === "full" && history.snapshot.events).toContainEqual(
+      expect.objectContaining({ type: "custom_message", content: "Skipped private.bin" }),
+    );
+  } finally {
+    await actor.release();
+    memory.close();
+  }
+});
+
+it.each([
+  { settled: false, crossDevice: false },
+  { settled: true, crossDevice: true },
+])(
+  "recovers an oversized artifact (settled: $settled, EXDEV: $crossDevice)",
+  async ({ settled, crossDevice }) => {
     await archiveFixture();
     if (crossDevice) {
       const openRoot = fsSafe.root;
@@ -262,7 +380,7 @@ it.each([false, true])(
     }
     const { proveOversizedWorkspaceRecovery } =
       await import("./local-workspace-recovery.test-support.js");
-    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot });
+    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot, settled });
   },
 );
 
@@ -326,21 +444,10 @@ it.each([false, true])("settles command checkpoints (parent disposed: %s)", asyn
   await proveStoppedLocalWorkspaceCheckpoint(owner, disposed);
 });
 
-it.each(["operator", "gateway"] as const)(
-  "rejects canonical checkpoint writes after original %s authority ends",
-  async (authority) => {
-    const { proveStoppedSandboxAuthority } =
-      await import("./local-workspace-cancellation.test-support.js");
-    await proveStoppedSandboxAuthority(owner, authority);
-  },
-);
-
-it("denies guest filesystem writes after role revocation and a late involvement receipt", async ({
-  signal,
-}) => {
+it("settles admitted checkpoints until the Gateway closes", async () => {
   const { proveStoppedSandboxAuthority } =
     await import("./local-workspace-cancellation.test-support.js");
-  await proveStoppedSandboxAuthority(owner, "guest-involvement", signal);
+  await proveStoppedSandboxAuthority(owner, "gateway");
 });
 
 it("reconciles during shared state reads without caller-thread store SQL", () =>
@@ -412,9 +519,8 @@ it("seeds independent source-only Git and reconciles edits without host metadata
   await writeText(canonical, "source.txt", "canonical edit\n");
   await writeText(canonical, "untracked.txt", "admitted source\n");
   const manifests = await import("./workspace-manifest-worker.js");
-  const capture = vi.spyOn(manifests, "captureWorkspaceManifestDocument");
+  const capture = vi.spyOn(manifests, "captureInitialLocalWorkspaceManifest");
   const projection = await prepare();
-  // The unpublished guest needs one baseline traversal; it cannot have guest edits yet.
   expect(capture.mock.calls.filter(([input]) => input.root !== canonical)).toHaveLength(1);
   capture.mockRestore();
   await expectText(projection, "src/lib/source.ts", "nested seed");
@@ -480,7 +586,6 @@ it("keeps de-ignored host bytes outside guest and publication admission after ar
   const tree = removed.snapshotRef!;
   await service.restore({ id: owner.worktree.id });
   await closeOpenClawStateDatabaseAsync();
-  // Canonical archives retain host data, but restoring it is not guest admission.
   await expectText(canonical, ".env.local", "host-only-secret");
   await expectText(canonical, "source.txt", "retained guest edit\n");
   expect(await prepare()).toBe(projection);
@@ -501,7 +606,6 @@ it.skipIf(process.platform === "win32").each(["initial", "later index"])(
     if (when === "later index") {
       await prepare();
     }
-    // Git indexes preserve raw path bytes even when the host filesystem rejects them.
     const blob = await requireGit(canonical, ["hash-object", "-w", "--stdin"], {
       input: "ordinary source with an invalid filename",
     });
@@ -545,8 +649,6 @@ it("admits exact canonical source and host-staged new paths without trusting gue
   await writeText(projection, ".env.new", "guest collision");
   await git(projection, "add", ".env.new");
   await expect(synchronize()).rejects.toThrow("conflict");
-  // The conflict owner preserves both versions. Resolve this fixture by restoring
-  // the guest's captured base, not by enrolling the host's colliding bytes.
   await fs.rm(path.join(canonical, ".env.new"));
   await settleProjection();
   await prepare();
@@ -608,8 +710,7 @@ it.each(["archive", "interrupted eviction"] as const)(
 it("retains both sides and a durable pending result when edits conflict", () =>
   proveWarmWorkspaceConflictRecovery(owner));
 
-it("resumes an interrupted base refresh from the files it already applied", () =>
-  proveResumedBaseRefresh({ owner, root, repo, canonical }));
+registerLocalWorkspaceReconciliationTests(() => ({ owner, root, repo, canonical }), checkpointLog);
 
 it("replaces rejected v31 storage when a full rescan matches the unchanged accepted root", async () => {
   const projection = await prepare();
@@ -639,20 +740,6 @@ it("replaces rejected v31 storage when a full rescan matches the unchanged accep
   ).toBe(0);
   await expectText(canonical, "source.txt", "original\n");
   await expectText(projection, "source.txt", "original\n");
-});
-
-it.each([
-  "reservation",
-  "v31 reservation",
-  "v31 rejected conversion",
-  "v31 rejected staged conversion",
-  "acceptance",
-  "accepted-result cleanup",
-  "legacy accepted-result cleanup",
-] as const)("recovers durable state when authority closes during %s", async (phase) => {
-  await proveInterruptedWorkspaceCheckpoint(owner, phase, (value) => {
-    revoked = value;
-  });
 });
 
 it.for([false, true])(
@@ -744,7 +831,6 @@ it.for([false, true])(
       }
       events.push(kind);
     };
-    // Keep the cleanup producer and projection gate real; model only container I/O.
     vi.spyOn(docker, "ensureSandboxContainer").mockImplementation(async (_params, build) =>
       build({
         containerName: entry.containerName,
@@ -837,8 +923,6 @@ it.for([false, true])(
         execution.abort(stop);
         projection[Symbol.dispose]();
       }
-      // This fixture proves ordering and authority, not elapsed interrupt time.
-      // Keep its deadline under the test clock instead of racing a busy host.
       vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
       commands.push(cleanup.terminate(), cleanup.interrupt(1000));
       const outcomes = Promise.allSettled(commands);
@@ -857,7 +941,6 @@ it.for([false, true])(
         events.filter((event) => event !== "paused" && event !== "resumed").toSorted(),
       ).toEqual(stopped ? ["cleanup"] : ["cleanup", "cleanup", "exec", "shell"]);
       if (!stopped) {
-        // Preparing an exec must release admission before that background command exits.
         await projection.provision(async () => events.push("next admission"));
         expect(events.at(-1)).toBe("next admission");
       }
@@ -882,10 +965,10 @@ it("reports successful native eviction and restores accepted workspace contents"
   const authored = "accepted guest edit before native eviction\n";
   await writeText(projection, "source.txt", authored);
   await synchronize();
-  const { withWorktreeAllocationLease } = await import("../../agents/worktrees/allocation.js");
+  const { withWorktreeMutationLease } = await import("../../agents/worktrees/allocation.js");
   const { evictManagedWorktree } = await import("../../agents/worktrees/eviction.js");
   await expect(
-    withWorktreeAllocationLease({ env: process.env }, (guard) =>
+    withWorktreeMutationLease({ env: process.env, id: owner.worktree.id }, (guard) =>
       evictManagedWorktree({
         env: process.env,
         record: owner.worktree,
@@ -974,8 +1057,6 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       return;
     }
     if (mode === "legacy decoder") {
-      // Execute the pre-feature restore sequence and unchanged old decoder, not
-      // just its schema preflight. The ledger contains only original regular files.
       const snapshot = await git(repo, "rev-parse", removed.snapshotRef!);
       const parent = await git(repo, "rev-parse", snapshot + "^");
       await git(

@@ -70,8 +70,6 @@ it("resets passive observers without acknowledging encrypted-device messages", a
   expect(input.waitForConfigRestartSettle).not.toHaveBeenCalled();
   expect(runMatrixQaCanary).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 60_000 }));
 
-  // Matrix acknowledges device messages when the next /sync uses next_batch.
-  // Room observation must not consume the encrypted client's verification event.
   const done = { type: "m.key.verification.done", content: { transaction_id: "qr-fixture" } };
   const pending = new Map([
     ["driver-primary", [done]],

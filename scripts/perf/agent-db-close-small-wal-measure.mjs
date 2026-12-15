@@ -1,20 +1,3 @@
-/**
- * Native agent retirement with a large synthetic database and a small, freshly written WAL.
- * Seed: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/derived-index-admission-measure.ts
- *   --mode seed --state-dir .local/close-fixture --rows 1000000 --payload-bytes 36864
- * Measure: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-db-close-small-wal-measure.mjs
- *   --root .local/close-fixture --worker --scatter --shared-reader --samples 5
- * Add --shutdown --history-readers to fence admission with worker leases/readers held.
- * --database selects the agent file inside a synthetic team-shape fixture root.
- * A cloned fixture without verification receives a real FULL check before sampling.
- * Run unchanged baseline/candidate sources serially in AB/BA order, plus A/A controls.
- * --allocation samples main-isolate JS only; process CPU includes workers, not child processes.
- * Native pragma tracing includes worker retirement. --profile records main-isolate CPU.
- * A fix must reproduce its baseline wait, preserve rows/seals, and avoid CPU/allocation regressions.
- * --arm planner measures already-bounded planner work separately; it is not part of normal close.
- * Warm filesystem caches; this is the shutdown storage owner, not a full Gateway.
- * A btrfs fixture covers btrfs only on the measured host; production attribution needs its trace.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -155,10 +138,10 @@ try {
       const { retainSessionHistoryWorkerDatabase } = await import(
         sourceUrl("src/config/sessions/session-transcript-worker-runtime.ts")
       );
-      const { historyLane, projectionLane, maintenanceLane } = await import(
+      const { historyLane, sessionStoreLane } = await import(
         sourceUrl("src/config/sessions/session-transcript-worker-resources.ts")
       );
-      for (const lane of [historyLane, projectionLane, maintenanceLane]) {
+      for (const lane of [historyLane, sessionStoreLane]) {
         const held = retainSessionHistoryWorkerDatabase(opts, lane);
         historyReaders.push(held);
         assert(
@@ -247,7 +230,6 @@ try {
     const cpu = process.cpuUsage();
     const start = performance.now();
     if (values.shutdown) {
-      // SIGTERM's owner fences new work before draining retained readers and writers.
       shutdown.markGatewayRestartDraining();
       shutdown.beginGatewayShutdownCleanup();
     }

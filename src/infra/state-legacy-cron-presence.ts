@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 
-/** Runtime admission needs table presence, without loading the migration's history codecs. */
 export function hasLegacyCronRunLogs(db: DatabaseSync): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (schema) {

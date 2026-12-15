@@ -3,14 +3,7 @@ import Foundation
 import OpenClawKit
 import os
 
-actor CameraController {
-    struct CameraDeviceInfo: Codable {
-        var id: String
-        var name: String
-        var position: String
-        var deviceType: String
-    }
-
+actor CameraController: CameraServicing {
     enum CameraError: LocalizedError {
         case cameraUnavailable
         case microphoneUnavailable
@@ -88,7 +81,7 @@ actor CameraController {
         let base64 = res.data.base64EncodedString()
         try Task.checkCancellation()
 
-        return (
+        return .init(
             format: format.rawValue,
             base64: base64,
             width: res.widthPx,
@@ -144,16 +137,16 @@ actor CameraController {
         try Task.checkCancellation()
         let base64 = data.base64EncodedString()
         try Task.checkCancellation()
-        return (
+        return .init(
             format: format.rawValue,
             base64: base64,
             durationMs: durationMs,
             hasAudio: includeAudio)
     }
 
-    func listDevices() -> [CameraDeviceInfo] {
+    func listDevices() -> [OpenClawCameraDeviceInfo] {
         Self.discoverVideoDevices().map { device in
-            CameraDeviceInfo(
+            OpenClawCameraDeviceInfo(
                 id: device.uniqueID,
                 name: device.localizedName,
                 position: CameraCapturePipelineSupport.positionLabel(device.position),

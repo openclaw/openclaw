@@ -1,12 +1,13 @@
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
   hasUpdateDoctorMigrationCapture,
   runUpdateSqliteMigrationAsync,
-} from "../infra/update-doctor-migration-attribution.js";
+} from "../infra/update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../infra/update-doctor-result.js";
 import { agentEngineInput, openAgentEngineStore } from "../state/openclaw-agent-db-engine.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
@@ -14,8 +15,8 @@ import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
 } from "../state/openclaw-agent-db-schema.js";
+import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-doctor-repair.js";
 import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
-import { repairDoctorStateSchemaAsync } from "../state/openclaw-state-db-repair.js";
 import {
   openOpenClawStateDatabaseForDoctor,
   prepareOpenClawStateDatabaseSchema,
@@ -24,7 +25,6 @@ import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-mai
 import { completeDoctorMigrationBackups } from "./doctor-migration-backup-artifacts.js";
 import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 
-/** Backups precede both callers; agent lease acquisition must not do shared repair. */
 async function prepareSharedStateForAgentMaintenance(
   params: Parameters<typeof prepareDoctorDatabaseMigrations>[0],
   changes: string[],
@@ -71,7 +71,6 @@ async function prepareUpdateAgentAdditiveSchemas(
   );
 }
 
-/** Commit the declared version phase before ordinary Doctor maintenance begins. */
 export async function prepareDoctorDatabaseMigrations(
   params: Omit<Parameters<typeof backupDoctorMigrationDatabases>[0], "versionMigrationsOnly">,
 ) {
@@ -97,8 +96,6 @@ export async function prepareDoctorDatabaseMigrations(
     : undefined;
   const runMigration = <T>(operation: () => T): T =>
     capture ? capture.run(operation) : operation();
-  // Acquiring an agent lease opens shared state and writes lease/registry rows.
-  // Finish state-only scoped migrations before that broader maintenance begins.
   for (const migration of migrations.filter((entry) => entry.kind === "state")) {
     if (isStatePostgres()) {
       await runMigration(() =>
@@ -128,7 +125,6 @@ export async function prepareDoctorDatabaseMigrations(
   }
   const agentMigrations = migrations.filter((entry) => entry.kind === "agent");
   if (agentMigrations.length > 0) {
-    // Version publication can leave earlier additive repairs pending.
     await prepareSharedStateForAgentMaintenance(params, result.changes);
     await withAgentDatabaseMaintenanceLease(
       {
@@ -155,19 +151,23 @@ export async function prepareDoctorDatabaseMigrations(
                 }),
               );
             } else {
-              // Version-only preparation has no asynchronous integrity steps.
               await runUpdateSqliteMigrationAsync(database, target.path, () => {
                 lease.assertOwned();
-                return runSqliteIntegrityOperationSync(
-                  ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                    agentId: target.agentId,
-                    path: target.path,
-                    env: params.env,
-                    versionMigrationOnly: true,
-                    integrityCheck: params.check ?? "quick",
-                    onMigrationWarning: (warning) => result.warnings.push(warning),
-                  }),
-                );
+                try {
+                  return runSqliteIntegrityOperationSync(
+                    ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                      agentId: target.agentId,
+                      path: target.path,
+                      env: params.env,
+                      versionMigrationOnly: true,
+                      integrityCheck: params.check ?? "quick",
+                      onMigrationWarning: (warning) => result.warnings.push(warning),
+                    }),
+                  );
+                } catch (error) {
+                  revokeSqliteDatabaseAdmissions(database);
+                  throw error;
+                }
               });
             }
           } finally {
@@ -180,8 +180,6 @@ export async function prepareDoctorDatabaseMigrations(
       },
     );
   }
-  // Recovery of these images ends here. Later repairs retain their own owner
-  // transactions and preserving backups, just as on a same-version Doctor run.
   try {
     completeDoctorMigrationBackups(params.env, params.databasePaths, true);
   } catch (error) {
@@ -189,8 +187,6 @@ export async function prepareDoctorDatabaseMigrations(
       `Could not mark committed schema migration backups complete: ${formatErrorMessage(error)}`,
     );
   }
-  // Scoped version backups settle before ordinary schema repair changes siblings.
-  // Finish these writes before session readers enter; admission needs no exclusion.
   await prepareUpdateAgentAdditiveSchemas(params, result.changes);
   return result;
 }

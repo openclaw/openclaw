@@ -30,7 +30,10 @@ describe("DraftSessionStartup", () => {
   it("retains background disposition outside the RPC parameters", () => {
     const gateway = { connected: true, sessionCreateScope: "gateway:principal:boot-a" };
     const startup = new DraftSessionStartup(gateway);
-    const params = startup.start({ agentId: "main", message: "background intent" }, true);
+    const params = startup.start(
+      { agentId: "main", message: "background intent" },
+      { background: true },
+    );
     expect(params).not.toHaveProperty("background");
     startup.interrupt();
     expect(startup.resume()).toMatchObject({ kind: "resume", params, background: true });

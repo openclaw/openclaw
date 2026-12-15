@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
+import { WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
+  buildWorkerProcessTurn,
   parseWorkerProcessMessage,
   parseWorkerProcessRequest,
   parseWorkerRuntimeResult,
 } from "./worker-process-protocol.js";
+import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 
 type Fields = Record<string, unknown>;
 function inheritedRecord(prototype: Fields, ownFields: Fields): Fields {
@@ -88,4 +91,81 @@ it("accepts bounded process observation frames and rejects mixed owner operation
     { ...response, error: "mixed result" },
     { type: "process-result", requestId: "read-1", error: "x".repeat(513) },
   );
+});
+
+it("requests terminal evidence only from a bundle that advertises it", () => {
+  const descriptor = createWorkerLaunchDescriptorForTest();
+  const current = buildWorkerProcessTurn(descriptor, false, false, false, true);
+  expect(current).toMatchObject({ terminalEvidence: true });
+  expect(parseWorkerProcessRequest(structuredClone(current))).toEqual(current);
+  const legacyBundle = {
+    ...descriptor,
+    admission: {
+      ...descriptor.admission,
+      handshake: {
+        ...descriptor.admission.handshake,
+        protocolFeatures: descriptor.admission.handshake.protocolFeatures.filter(
+          (feature) => feature !== WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+        ),
+      },
+    },
+  };
+  const legacy = buildWorkerProcessTurn(legacyBundle, false, false, false, true);
+  expect(legacy).not.toHaveProperty("terminalEvidence");
+  expect(parseWorkerProcessRequest(structuredClone(legacy))).toEqual(legacy);
+  expect(() => parseWorkerProcessRequest({ ...current, terminalEvidence: false })).toThrow(
+    "invalid managed worker request",
+  );
+});
+
+it("accepts terminal evidence only on the result that presents it", () => {
+  const transcript = { transcriptLeafId: "leaf", transcriptNextSeq: 2 };
+  const toolFailure = {
+    toolName: "exec",
+    executionStarted: false,
+    validationErrorSummary: "command: must be string",
+    terminalDiagnostic: {
+      kind: "process",
+      sessionId: "proc-1",
+      reason: { kind: "exit", exitCode: 3 },
+    },
+  };
+  for (const result of [
+    { status: "completed", ...transcript, cutoffOutcome: "partial" },
+    { status: "completed", ...transcript, cutoffOutcome: "summary" },
+    { status: "completed", ...transcript, toolFailure },
+    { status: "failed", reason: "turn-failed", ...transcript, toolFailure },
+    { status: "failed", reason: "turn-failed", ...transcript, missingAnswer: "missing" },
+    { status: "failed", reason: "turn-failed", ...transcript, missingAnswer: "output-limit" },
+    {
+      status: "failed",
+      reason: "turn-failed",
+      ...transcript,
+      toolFailure,
+      missingAnswer: "missing-after-side-effects",
+    },
+  ]) {
+    expect(parseWorkerRuntimeResult(result)).toStrictEqual(result);
+  }
+  for (const result of [
+    { status: "completed", ...transcript, cutoffOutcome: "truncated" },
+    { status: "failed", reason: "turn-failed", ...transcript, cutoffOutcome: "partial" },
+    { status: "failed", reason: "node-lost", ...transcript, toolFailure },
+    { status: "completed", ...transcript, missingAnswer: "missing" },
+    { status: "failed", reason: "turn-failed", ...transcript, missingAnswer: "empty" },
+    {
+      status: "failed",
+      reason: "turn-failed",
+      ...transcript,
+      toolFailure: { ...toolFailure, raw: "x" },
+    },
+    {
+      status: "failed",
+      reason: "turn-failed",
+      ...transcript,
+      toolFailure: { ...toolFailure, error: "x".repeat(2_001) },
+    },
+  ]) {
+    expect(parseWorkerRuntimeResult(result)).toBeNull();
+  }
 });

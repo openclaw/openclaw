@@ -100,9 +100,9 @@ it.for(["managed", "registered"] as const)(
         rowAtRevocation = readRow({ env: state.env });
         controller.abort(refusal);
       };
-      const unlink = fs.unlinkSync.bind(fs);
-      const unlinkSpy = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
-        unlink(file);
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      const unlinkSpy = vi.spyOn(fs.promises, "unlink").mockImplementation(async (file) => {
+        await unlink(file);
         if (layout === "managed" && file === linkPath) {
           revoke();
         }
@@ -115,7 +115,7 @@ it.for(["managed", "registered"] as const)(
         }
         return result;
       });
-      const symlinkSpy = vi.spyOn(fs, "symlinkSync");
+      const symlinkSpy = vi.spyOn(fs.promises, "symlink");
       syncBuiltinESMExports();
       const params = {
         ...peer.params,
@@ -220,7 +220,6 @@ it("keeps restored indexed packages usable under a fresh owner after marker comp
   expect(markerPaths.map((marker) => fs.existsSync(marker))).toEqual([false, true]);
   expect(fs.readFileSync(state.configPath, "utf8")).toBe(configBefore);
 
-  // Continuation needs fresh ownership and metadata, not saved compensation snapshots.
   await withPluginLifecycleLease({ env: state.env }, async (lease) => {
     const freshRecords = await loadInstalledPluginIndexInstallRecords({ env: state.env });
     expect(freshRecords).toEqual(records);
@@ -285,7 +284,6 @@ it("retains an initiating-owner read failure across install error normalization"
   const refusal = new Error("initiating-owner store read failed");
   let checks = 0;
   vi.spyOn(pluginUpdates, "updateNpmInstalledPlugins").mockImplementationOnce(async (params) => {
-    // Use the update error boundary without launching a package child.
     vi.spyOn(pluginInstaller, "installPluginFromNpmSpec").mockImplementationOnce(async () => {
       await Promise.resolve();
       await params.beforePersistentEffect?.();
@@ -346,8 +344,8 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
       observe("mkdir", args[0]);
       return mkdir(...args);
     });
-    const unlink = fs.unlinkSync.bind(fs);
-    vi.spyOn(fs, "unlinkSync").mockImplementation((...args) => {
+    const unlink = fs.promises.unlink.bind(fs.promises);
+    vi.spyOn(fs.promises, "unlink").mockImplementation((...args) => {
       observe("unlink", args[0]);
       return unlink(...args);
     });
@@ -356,8 +354,8 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
       observe("rm", args[0]);
       return rm(...args);
     });
-    const symlink = fs.symlinkSync.bind(fs);
-    vi.spyOn(fs, "symlinkSync").mockImplementation((...args) => {
+    const symlink = fs.promises.symlink.bind(fs.promises);
+    vi.spyOn(fs.promises, "symlink").mockImplementation((...args) => {
       observe("symlink", args[1]);
       return symlink(...args);
     });
@@ -365,7 +363,6 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     await runPostCorePluginConvergence({
       ...params,
       beforePersistentEffect: () => {
-        // Observe the submission turn; no lease, filesystem result or clock is mocked.
         inAdmissionTurn = true;
         queueMicrotask(() => {
           inAdmissionTurn = false;

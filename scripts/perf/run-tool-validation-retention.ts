@@ -1,13 +1,3 @@
-/**
- * Measure validator retention through real AsyncResources after N and 2N calls.
- * Run unchanged on base and candidate, in separate processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/run-tool-validation-retention.ts
- *   --iterations 2000 [--allocations]
- * Each call captures 40 synthetic tools and an 8 KiB continuation. AsyncResources
- * remain alive like keep-alive sockets; no callback deliberately retains the run.
- * Timing is untraced; use --allocations for a separate allocation-sampling pass.
- * This owner measurement includes fixture creation, not whole-Gateway traffic.
- */
 import assert from "node:assert/strict";
 import { AsyncResource } from "node:async_hooks";
 import { Session } from "node:inspector/promises";
@@ -132,7 +122,6 @@ try {
       hostLoadStart,
       hostLoadEnd: loadavg(),
     });
-    // WeakRef.deref keeps targets alive to the next job; end it before another phase.
     await setImmediate();
   }
   process.stdout.write(

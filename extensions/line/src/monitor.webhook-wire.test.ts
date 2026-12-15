@@ -57,7 +57,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
       handleWebhook: vi.fn(async () => "durable" as const),
       stop: vi.fn(async () => undefined),
     }));
-    // Signature matching needs the same target map as the registered route.
     registerWebhookTargetWithPluginRouteMock.mockReset().mockImplementation((params) => {
       const key = params.target.path.toLowerCase();
       const normalizedTarget = { ...params.target, path: key };
@@ -97,7 +96,6 @@ describe("monitorLineProvider webhook body limits over a real connection", () =>
   };
 
   it("counts UTF-8 bytes, not characters, for a chunked non-ASCII webhook", async () => {
-    // The under-cap control proves byte-exact chunk framing, not just rejection.
     await withLineWebhookWire(async (webhookUrl) => {
       const body = (length: number) =>
         JSON.stringify({ events: [{ type: "message" }], padding: "壓".repeat(length) });

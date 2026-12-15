@@ -5,7 +5,9 @@ import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
 } from "../../../../src/shared/tool-approval-reviews.js";
+import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { ChatGuardianNotice, ToolApprovalReview } from "../../lib/chat/chat-types.ts";
+import { readContentBlockText } from "../../lib/chat/message-extract.ts";
 import {
   readToolApprovalReviewOutcome,
   readToolApprovalReviews,
@@ -21,23 +23,22 @@ import {
   isAgentActivityItem,
 } from "../../lib/protocol-validators.generated/activity.js";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
+import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { updateChatReasoning } from "./chat-reasoning.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
 import { getChatRunOwner, getChatRunProjection } from "./history-merge.ts";
 import { observedRunInputSendId } from "./stream-causal-boundary.ts";
 import type { AgentEventPayload, ToolStreamEntry, ToolStreamHost } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
-import { handlePreambleProgress } from "./tool-stream-preamble.ts";
+import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-preamble.ts";
 import {
   cancelToolStreamSync,
+  closeWidgetInput,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
 import { handleStreamStatus, acceptsToolStreamSession } from "./tool-stream-status.ts";
 
-// How far a cyber notice has settled. A lower value never replaces a higher one
-// for the same run, which keeps reroutes and blocks safe from a late review
-// update and makes an automatic Daybreak escalation terminal.
 const PROVIDER_POLICY_PRECEDENCE = {
   buffering: 0,
   fallback: 1,
@@ -45,7 +46,6 @@ const PROVIDER_POLICY_PRECEDENCE = {
   escalated: 3,
   unavailable: 3,
 } as const;
-const TOOL_STREAM_LIMIT = 50;
 const RUN_USAGE_LIMIT = 50;
 const TOOL_STREAM_THROTTLE_MS = 80;
 const TOOL_OUTPUT_CHAR_LIMIT = 120_000;
@@ -54,47 +54,19 @@ function isPolicyState(value: unknown): value is keyof typeof PROVIDER_POLICY_PR
   return typeof value === "string" && Object.hasOwn(PROVIDER_POLICY_PRECEDENCE, value);
 }
 
-function extractToolOutputText(value: unknown): string | null {
-  const record = readRecord(value);
-  if (!record) {
-    return null;
-  }
-  if (typeof record.text === "string") {
-    return record.text;
-  }
-  if (!Array.isArray(record.content)) {
-    return null;
-  }
-  const parts: string[] = [];
-  for (const content of record.content) {
-    const entry = readRecord(content);
-    if (entry?.type === "text" && typeof entry.text === "string" && entry.text) {
-      parts.push(entry.text);
-    }
-  }
-  return parts.length > 0 ? parts.join("\n") : null;
-}
-
 function formatToolOutput(value: unknown): string | null {
-  if (value === null || value === undefined) {
+  if (value == null) {
     return null;
   }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  const contentText = extractToolOutputText(value);
-  let text: string;
-  if (typeof value === "string") {
-    text = value;
-  } else if (contentText !== null) {
-    text = contentText;
-  } else {
-    try {
-      text = JSON.stringify(value, null, 2);
-    } catch {
-      text = formatUnknownText(value);
-    }
-  }
+  const record = readRecord(value);
+  const text =
+    typeof record?.text === "string"
+      ? record.text
+      : (readContentBlockText(record?.content, (block) =>
+          block.type === "text" && typeof block.text === "string" && block.text
+            ? block.text
+            : undefined,
+        ) ?? formatUnknownText(value, 2));
   const truncated = truncateText(text, TOOL_OUTPUT_CHAR_LIMIT);
   if (!truncated.truncated) {
     return truncated.text;
@@ -112,7 +84,6 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   if (!agentId || !uiSessionEventMatches(host, targetSessionKey, agentId)) {
     return;
   }
-  // Results can be replayed from history; read current truth without replacing pending UI intent.
   void host.sessions.reconcileMutation(agentId);
 }
 
@@ -129,16 +100,9 @@ function publishToolStreamEntry(
 ) {
   host.toolStreamStructureChanged = (host.toolStreamStructureChanged ?? false) || !outputOnly;
   if (outputOnly) {
-    // Facts already advanced; build the immutable snapshot only at the existing publication.
     entry.messageDirty = true;
   } else {
     refreshToolStreamMessage(entry);
-  }
-  if (host.toolStreamOrder.length > TOOL_STREAM_LIMIT) {
-    const overflow = host.toolStreamOrder.length - TOOL_STREAM_LIMIT;
-    for (const id of host.toolStreamOrder.splice(0, overflow)) {
-      host.toolStreamById.delete(id);
-    }
   }
   if (force) {
     flushToolStreamSync(host);
@@ -174,7 +138,6 @@ function acceptActivityEvent(
     if (!toolCallId) {
       return true;
     }
-    // Admission historically trims IDs; invocation lookup retains their raw bytes.
     const ownerIdentity = `tool:${
       toolCallId === payload.data.toolCallId
         ? toolStreamIdentity
@@ -193,6 +156,13 @@ function acceptActivityEvent(
       return false;
     }
     identity = reviewId ? toolReviewSequenceIdentity(ownerIdentity, reviewId) : ownerIdentity;
+    if (phase === "update" && payload.data.partialResult === undefined) {
+      const previousOutput = host.activityEventSeqById?.get(ownerIdentity);
+      if (previousOutput !== undefined && seq <= previousOutput) {
+        return false;
+      }
+      identity = `${ownerIdentity}:compact-update`;
+    }
     if (phase === "result") {
       resultOwner = ownerIdentity;
     }
@@ -201,8 +171,6 @@ function acceptActivityEvent(
       payload.stream === "lifecycle" &&
       (payload.data?.phase === "end" || payload.data?.phase === "error");
     if (payload.stream === "compaction" || terminalLifecycle) {
-      // One visible compaction per run: older items and retry completions must
-      // not replace a newer operation restored or received on the live stream.
       identity = `compaction:${payload.runId}`;
     } else if (payload.stream === "thinking") {
       identity = `thinking:${payload.runId}`;
@@ -257,8 +225,6 @@ function handleUsageEvent(host: ToolStreamHost, payload: AgentEventPayload): boo
   if (current && payload.seq <= current.seq) {
     return true;
   }
-  // Keep the sequence with its count or unavailable fact across stream resets:
-  // recovery snapshots must not overwrite newer live usage or erase the recap.
   const usageByRun = new Map(host.chatRunUsageById);
   usageByRun.delete(payload.runId);
   usageByRun.set(payload.runId, { outputTokens, seq: payload.seq });
@@ -269,7 +235,6 @@ function handleUsageEvent(host: ToolStreamHost, payload: AgentEventPayload): boo
   return true;
 }
 
-/** True for the run this pane started or is sending, whose replies it already shows. */
 function ownsChatRun(host: ToolStreamHost, runId: string): boolean {
   return (
     host.chatRunId === runId ||
@@ -281,8 +246,6 @@ function ownsChatRun(host: ToolStreamHost, runId: string): boolean {
 }
 
 function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): boolean {
-  // The host's bounded-context warning rides the compaction stream. A run this pane owns already
-  // shows it as a status reply; for any other run, show it as a system warning.
   const boundedContext =
     payload.stream === "compaction" && payload.data?.phase === "context_bounded";
   const systemNotice = payload.stream === "notice" || boundedContext;
@@ -386,8 +349,6 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   }
   const targetItemId = toTrimmedString(data.targetItemId);
   if ((phase === "started" || phase === "completed") && targetItemId) {
-    // Targeted decisions arrive again as generic tool-review metadata. Keep
-    // vendor notices only for strict-review requirements and targetless reviews.
     if (phase === "completed") {
       host.guardianNotices = current.filter((candidate) => candidate.key !== noticeKey);
     }
@@ -431,20 +392,15 @@ export function handleAgentEvent(
   if (!payload) {
     return false;
   }
-  // A shared connection can serve inline and grouped panes. Declining the
-  // optional stream must precede both live reduction and history sequence fences.
   if (
     payload.stream === "tool" &&
     payload.data.phase === "update" &&
     payload.data.outputOnly === true &&
-    (host.settings?.chatInlineCommands !== true || !host.inlineCommandPresentation)
+    !requestsLiveToolOutput(host)
   ) {
     return false;
   }
 
-  // Filter the shared activity stream by session first. Chat-linked events use
-  // the client run id, but spawned and session-replayed events may not own the
-  // active chat run; individual run-owned projections apply their own match.
   const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
   if (sessionKey && !uiSessionEventMatches(host, sessionKey, toTrimmedString(payload.agentId))) {
     return false;
@@ -455,9 +411,6 @@ export function handleAgentEvent(
     payload.data.toolCallId
       ? buildToolStreamIdentity(payload.runId, payload.data.toolCallId)
       : "";
-  // History can replay an older active-run snapshot after newer live activity.
-  // Fence activity by Gateway sequence so restore fills gaps
-  // without regressing a result or newer progress already rendered by this pane.
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
@@ -471,6 +424,23 @@ export function handleAgentEvent(
     }
   }
 
+  const markActivity = () =>
+    reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+  const createEntry = (identity: string, toolCallId: string, name: string, startedAt: number) => {
+    const entry: ToolStreamEntry = {
+      toolCallId,
+      runId: payload.runId,
+      name,
+      startedAt,
+      receivedAt: Date.now(),
+      afterUserSendId:
+        source === "live" ? observedRunInputSendId(host.chatMessages, payload.runId) : undefined,
+      message: {},
+    };
+    host.toolStreamById.set(identity, entry);
+    host.toolStreamOrder.push(identity);
+    return entry;
+  };
   if (payload.stream === "thinking") {
     const run = getChatRunProjection(host, payload.runId);
     if (
@@ -482,9 +452,32 @@ export function handleAgentEvent(
     }
     const changed = updateChatReasoning(host, payload);
     if (changed && payload.data.phase !== "persisted") {
-      reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+      markActivity();
     }
     return changed;
+  }
+
+  if (
+    payload.stream === "lifecycle" &&
+    (payload.data.phase === "end" || payload.data.phase === "error")
+  ) {
+    let changed = false;
+    for (const entry of host.toolStreamById.values()) {
+      if (entry.runId !== payload.runId) {
+        continue;
+      }
+      entry.widgetInputClosed = true;
+      if (!entry.widgetInputPreview) {
+        continue;
+      }
+      entry.widgetInputPreview = undefined;
+      refreshToolStreamMessage(entry);
+      changed = true;
+    }
+    if (changed) {
+      host.toolStreamStructureChanged = true;
+      flushToolStreamSync(host);
+    }
   }
 
   if (
@@ -499,32 +492,18 @@ export function handleAgentEvent(
   const activityItem =
     payload.stream === "item" ? cleanAgentActivityItem({ ...payload.data }) : undefined;
   if (isAgentActivityItem(activityItem)) {
-    // Analysis items (Codex reasoning, context compaction) are not tool calls;
-    // a tool card would show a fabricated empty input and a completion.
     if (!acceptsToolStreamSession(host, payload) || activityItem.kind === "analysis") {
       return true;
     }
     const item = activityItem;
     if (item.kind === "tool" && item.phase === "start") {
-      reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+      markActivity();
     }
     const toolCallId = item.toolCallId ?? item.itemId;
     const identity = buildToolStreamIdentity(payload.runId, toolCallId);
-    let entry = host.toolStreamById.get(identity);
-    if (!entry) {
-      entry = {
-        toolCallId,
-        runId: payload.runId,
-        name: item.name ?? item.title,
-        startedAt: item.startedAt ?? payload.ts,
-        receivedAt: Date.now(),
-        afterUserSendId:
-          source === "live" ? observedRunInputSendId(host.chatMessages, payload.runId) : undefined,
-        message: {},
-      };
-      host.toolStreamById.set(identity, entry);
-      host.toolStreamOrder.push(identity);
-    }
+    const entry =
+      host.toolStreamById.get(identity) ??
+      createEntry(identity, toolCallId, item.name ?? item.title, item.startedAt ?? payload.ts);
     entry.activity = [
       ...(entry.activity ?? []).filter((previous) => previous.itemId !== item.itemId),
       item,
@@ -537,93 +516,74 @@ export function handleAgentEvent(
     return false;
   }
 
-  const data = payload.data ?? {};
-  const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId : "";
-  if (!toolCallId) {
+  const data = payload.data;
+  const toolCallId = data.toolCallId;
+  if (typeof toolCallId !== "string" || !toolCallId) {
     return false;
   }
   let entry = host.toolStreamById.get(toolStreamIdentity);
-  const phase = typeof data.phase === "string" ? data.phase : "";
+  const phase = data.phase;
+  const widgetInputPreview =
+    phase === "widget_preview" ? readWidgetInputPreview(data.preview) : undefined;
+  if (
+    phase === "widget_preview" &&
+    (source !== "live" ||
+      data.name !== "show_widget" ||
+      entry?.resultReceived ||
+      entry?.widgetInputClosed ||
+      (entry && entry.name !== "show_widget") ||
+      (data.preview !== null && !widgetInputPreview))
+  ) {
+    return true;
+  }
   const approvalReview = phase === "review" ? normalizeToolApprovalReview(data.review) : null;
   if (phase === "review" && !approvalReview) {
     return true;
   }
-  // A started call owns its concrete identity even when later events omit or
-  // contradict it; an unnamed placeholder can still adopt its first real name.
   const name =
     phase !== "start" && entry?.name && entry.name !== "tool"
       ? entry.name
       : (toTrimmedString(data.name) ?? entry?.name ?? "tool");
   if (payload.runId === host.chatRunId) {
-    reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+    markActivity();
   }
-  const args = phase === "start" ? data.args : undefined;
   const parentToolCallId = toTrimmedString(data.parentToolCallId) ?? undefined;
-  const output =
-    phase === "update"
-      ? formatToolOutput(data.partialResult)
-      : phase === "result"
-        ? formatToolOutput(data.result)
-        : undefined;
-  const resultRecord = phase === "result" ? readRecord(data.result) : undefined;
-  const resultDetails = resultRecord?.details;
+  const isUpdate = phase === "update";
+  const isResult = phase === "result";
+  const value = isResult ? data.result : data.partialResult;
+  const result = isResult ? readRecord(value) : undefined;
+  const resultDetails = result?.details;
   const resultApprovalReviewOutcome =
     readToolApprovalReviewOutcome(data) ?? readToolApprovalReviewOutcome(resultDetails);
-  const initialResultDetails = resultApprovalReviewOutcome
-    ? withToolApprovalReviews(resultDetails, [], resultApprovalReviewOutcome)
-    : resultDetails;
-  const resultIsError =
-    phase === "result" && typeof data.isError === "boolean" ? data.isError : undefined;
-  const resultExitCode = resultRecord?.exitCode;
-  const exitCode =
-    typeof resultExitCode === "number" && Number.isInteger(resultExitCode)
-      ? resultExitCode
-      : undefined;
-  const liveDiffStat = phase === "input_delta" ? readLiveDiffStat(data.diff) : undefined;
-  // Canvas output creates conversation items. Creation, identity adoption, and all
-  // non-output facts retain the structural publication path, including terminal state.
   const outputOnly =
-    phase === "update" &&
+    isUpdate &&
     entry !== undefined &&
     entry.name === name &&
     entry.resultReceived !== true &&
     entry.message["__openclawToolStreamItemEnded"] !== true &&
     !resultApprovalReviewOutcome &&
     (!parentToolCallId || entry.parentToolCallId === parentToolCallId);
-  if (name === "session_status" && phase === "result") {
-    refreshSessionStatusModel(host, data);
-  }
 
-  const now = Date.now();
-  if (!entry) {
-    // Tool execution can overlap an unfinished assistant message. Only message
-    // persistence and user boundaries may retire its stream, never tool arrival.
-    entry = {
-      toolCallId,
-      runId: payload.runId,
-      name,
-      startedAt: typeof payload.ts === "number" ? payload.ts : now,
-      receivedAt: now,
-      afterUserSendId:
-        source === "live" ? observedRunInputSendId(host.chatMessages, payload.runId) : undefined,
-      message: {},
-    };
-    host.toolStreamById.set(toolStreamIdentity, entry);
-    host.toolStreamOrder.push(toolStreamIdentity);
-  }
+  entry ??= createEntry(
+    toolStreamIdentity,
+    toolCallId,
+    name,
+    typeof payload.ts === "number" ? payload.ts : Date.now(),
+  );
   entry.name = name;
   entry.parentToolCallId ??= parentToolCallId;
-  if (args !== undefined) {
-    entry.args = args;
+  if (phase === "start" && !entry.parentToolCallId) {
+    bindTextBeforeRootTool(host, entry, source === "live" ? data.textLengthBeforeTool : undefined);
   }
-  if (output !== undefined) {
-    entry.output = output || undefined;
+  if (phase === "start" && data.args !== undefined) {
+    entry.args = data.args;
   }
-  if (phase === "update" || phase === "result") {
-    const run = getChatRunProjection(host, payload.runId);
+  if (isResult || (isUpdate && value !== undefined)) {
+    entry.output = formatToolOutput(value) || undefined;
+    const status = isUpdate ? getChatRunProjection(host, payload.runId)?.status : undefined;
     entry.liveOutput =
-      phase === "update" && (!run || run.status === "streaming")
-        ? readLiveToolOutput(readRecord(data.partialResult)?.liveOutput)
+      isUpdate && (!status || status === "streaming")
+        ? readLiveToolOutput(readRecord(value)?.liveOutput)
         : undefined;
   }
   if (resultDetails !== undefined || resultApprovalReviewOutcome) {
@@ -631,22 +591,50 @@ export function handleAgentEvent(
     const outcome =
       currentOutcome === "denied" ? "denied" : (resultApprovalReviewOutcome ?? currentOutcome);
     const reviews = readToolApprovalReviews(entry.details);
-    entry.details = reviews.length
-      ? withToolApprovalReviews(resultDetails, reviews, outcome)
-      : initialResultDetails;
+    entry.details =
+      reviews.length || resultApprovalReviewOutcome
+        ? withToolApprovalReviews(
+            resultDetails,
+            reviews,
+            reviews.length ? outcome : resultApprovalReviewOutcome,
+          )
+        : resultDetails;
   }
-  if (resultIsError !== undefined) {
-    entry.isError = resultIsError;
+  if (phase === "widget_preview") {
+    if (!entry.widgetInputPreview || !widgetInputPreview) {
+      entry.widgetLeadingTextSeq =
+        widgetInputPreview && host.chatStream
+          ? getChatRunProjection(host, payload.runId)?.seq
+          : undefined;
+    }
+    entry.widgetInputPreview = widgetInputPreview;
   }
-  if (exitCode !== undefined) {
-    entry.exitCode = exitCode;
-  }
-  if (liveDiffStat) {
-    entry.liveDiffStat = liveDiffStat;
-  }
-  if (phase === "result") {
+  if (isResult) {
+    if (
+      source === "live" &&
+      !data.isError &&
+      !entry.parentToolCallId &&
+      entry.widgetInputPreview &&
+      entry.widgetLeadingTextSeq !== undefined &&
+      getChatRunProjection(host, payload.runId)?.seq === entry.widgetLeadingTextSeq
+    ) {
+      bindTextBeforeRootTool(host, entry, host.chatStream?.length);
+    }
+    closeWidgetInput(host, entry, data.isError === true);
+    if (typeof data.isError === "boolean") {
+      entry.isError = data.isError;
+    }
+    if (typeof result?.exitCode === "number" && Number.isInteger(result.exitCode)) {
+      entry.exitCode = result.exitCode;
+    }
     entry.liveDiffStat = undefined;
     entry.resultReceived = true;
+    entry.resultTimestamp ??= payload.ts;
+    if (name === "session_status") {
+      refreshSessionStatusModel(host, data);
+    }
+  } else if (phase === "input_delta") {
+    entry.liveDiffStat = readLiveDiffStat(data.diff) ?? entry.liveDiffStat;
   }
 
   if (approvalReview) {
@@ -675,17 +663,18 @@ export function handleAgentEvent(
         sequences.delete(toolReviewSequenceIdentity(ownerIdentity, candidate.id));
       }
     }
-    const reportedOutcome = readToolApprovalReviewOutcome(payload.data);
     const derivedOutcome = resolveToolApprovalReviewOutcome(retainedReviews);
     const currentOutcome = readToolApprovalReviewOutcome(entry.details);
     const nextOutcome =
-      currentOutcome === "denied" ? "denied" : (reportedOutcome ?? derivedOutcome ?? undefined);
+      currentOutcome === "denied"
+        ? "denied"
+        : (resultApprovalReviewOutcome ?? derivedOutcome ?? undefined);
     entry.details = withToolApprovalReviews(
       entry.details,
       retainedReviews,
       nextOutcome && payload.seq >= newestReviewSeq ? nextOutcome : currentOutcome,
     );
   }
-  publishToolStreamEntry(host, entry, phase === "result" || approvalReview !== null, outputOnly);
+  publishToolStreamEntry(host, entry, isResult || approvalReview !== null, outputOnly);
   return true;
 }

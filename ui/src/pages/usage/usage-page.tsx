@@ -28,14 +28,11 @@ function UsagePageData(props: { routeData?: UsageRouteData }) {
   const context = useApplication();
   const page = createUsagePage(context);
   const routeData = createMemo(() => props.routeData);
-  // Route receipts drive the usage owner's Gateway queries while preserving local presentation.
   createEffect(routeData, (data) => page.setRouteData(data));
   return <UsagePageContent state={page.read()} result={page.result()} />;
 }
 
 export function UsagePageContent(props: { state: UsageProps; result: SessionsUsageResult | null }) {
-  // Session keys keep hydrated details from retargeting a shared roster row;
-  // other entities retain their existing id-based reconciliation.
   const state = createProjection(() => props.state, null, {
     key: (entry: { key?: unknown; id?: unknown }) => entry.key ?? entry.id,
   });

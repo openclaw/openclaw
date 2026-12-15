@@ -1,19 +1,17 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { AsyncContext } from "../../shared/async-context.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 
 type RequestAuthority = { assertCurrent: () => void; beforeRequest?: () => void };
 
-// Host runtime and plugin SDK chunks must retain the same request-owned fence.
 const requestAuthority = new AsyncContext<RequestAuthority>(
   Symbol.for("openclaw.guardedFetchRequestAuthority"),
 );
 
-/** Egress-only checks require managed fetch; lifetime assertions may also guard native transports. */
 export function hasGuardedFetchBeforeRequest(): boolean {
   return requestAuthority.getStore()?.beforeRequest !== undefined;
 }
 
-/** Capture before transport preparation so redirects retain the original caller. */
 export function captureGuardedFetchRequestAuthority(): (() => void) | undefined {
   const authority = requestAuthority.getStore();
   return authority
@@ -24,6 +22,13 @@ export function captureGuardedFetchRequestAuthority(): (() => void) | undefined 
     : undefined;
 }
 
+export function runInDetachedGuardedFetchContext<T>(run: () => T): T {
+  const authority = requestAuthority.getStore();
+  return runInDetachedAsyncContext(() =>
+    authority ? requestAuthority.run(authority, run) : run(),
+  );
+}
+
 function invokeSynchronousGuard(guard: (() => void) | undefined): void {
   const result: unknown = guard?.();
   if (isPromiseLike(result)) {
@@ -32,10 +37,6 @@ function invokeSynchronousGuard(guard: (() => void) | undefined): void {
   }
 }
 
-/**
- * Add a synchronous egress check to guarded requests started by run, including
- * requests a returned stream sends later. It narrows inherited authority only.
- */
 export function withGuardedFetchBeforeRequest<T>(
   beforeRequest: (() => void) | undefined,
   run: () => T,
@@ -56,7 +57,6 @@ export function withGuardedFetchBeforeRequest<T>(
   );
 }
 
-// Retained guards must not share the async producer's lexical frame.
 function createRequestAuthority(source: {
   assertCurrent: (() => void) | undefined;
   beforeRequest: (() => void) | undefined;
@@ -66,7 +66,7 @@ function createRequestAuthority(source: {
   const assertAuthority = () => {
     source.inherited?.assertCurrent();
     if (!active) {
-      throw new Error("Guarded request authority is no longer active.");
+      throw new Error("The guarded request ended. Start a new request to retry.");
     }
     invokeSynchronousGuard(source.assertCurrent);
   };
@@ -88,7 +88,6 @@ function createRequestAuthority(source: {
   };
 }
 
-/** Carry a host-owned assertion through provider preparation without granting new authority. */
 export async function withGuardedFetchRequestAuthority<T>(
   assertCurrent: (() => void) | undefined,
   run: (assertCurrent: (() => void) | undefined) => Promise<T>,

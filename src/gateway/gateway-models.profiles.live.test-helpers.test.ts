@@ -433,8 +433,6 @@ describe("waitForGatewayAgentRun", () => {
         return result;
       });
     try {
-      // Retained release timing: 12s preparation followed by a 270s runtime budget.
-      // Public agent.wait's terminal/publication semantics have their own owner tests.
       await vi.advanceTimersByTimeAsync(12_000 + 268_000);
       expect(settled).toBe(false);
       expect(request).not.toHaveBeenCalled();

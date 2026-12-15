@@ -26,6 +26,7 @@ import { selectManualCompactTranscriptLines } from "./session-manual-compact-sel
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import {
+  assistantReportUpdate,
   selectTranscriptReport,
   hasSettledTranscriptAssistant,
   TranscriptReportNavigation,
@@ -180,14 +181,17 @@ export function executeSessionActorMemoryReportCommand(
         kind: "assistant",
         responseId: report.message.responseId,
       });
-      if (!facts.suppressed) {
-        appendMessage({
-          message: report.preparedMessage.persistedMessage,
-          messageJson: report.preparedMessage.messageJson,
-          parentId: facts.appendParentId,
-        });
+      if (facts.suppressed) {
+        return commit(false);
       }
-      return commit(!facts.suppressed);
+      const { result } = appendMessage({
+        message: report.preparedMessage.persistedMessage,
+        messageJson: report.preparedMessage.messageJson,
+        parentId: facts.appendParentId,
+      });
+      return commit(true, {
+        assistantUpdate: assistantReportUpdate(result, entry.lifecycleRevision),
+      });
     }
     case "session.report.abortedPartial": {
       const partial = command.input.report;
@@ -233,15 +237,36 @@ export function executeSessionActorMemoryReportCommand(
         sessionEntryChanged: append.appended,
       });
     }
-    case "session.correction.prepare":
+    case "session.correction.prepare": {
+      const messageIdempotencyKey = command.input.messageIdempotencyKey;
+      const selected =
+        messageIdempotencyKey === undefined
+          ? undefined
+          : state.events.findLast((row) => {
+              if (
+                !isRecord(row.event) ||
+                row.event.type !== "message" ||
+                !isRecord(row.event.message) ||
+                row.event.message.role !== "assistant"
+              ) {
+                return false;
+              }
+              return readMessageIdempotencyKey(row.event.message) === messageIdempotencyKey;
+            });
       return {
-        rows: state.events
-          .filter(
-            (row) => command.input.afterSeq === undefined || row.rawSeq > command.input.afterSeq,
-          )
-          .map((row) => ({ seq: row.rawSeq, eventJson: row.eventJson })),
+        rows: selected
+          ? [{ seq: selected.rawSeq, eventJson: selected.eventJson }]
+          : messageIdempotencyKey !== undefined
+            ? []
+            : state.events
+                .filter(
+                  (row) =>
+                    command.input.afterSeq === undefined || row.rawSeq > command.input.afterSeq,
+                )
+                .map((row) => ({ seq: row.rawSeq, eventJson: row.eventJson })),
         version: events.version(),
       };
+    }
     case "session.correction.commit": {
       const { input } = command;
       const current = events.version();

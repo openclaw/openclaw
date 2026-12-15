@@ -444,7 +444,6 @@ suite.define(() => {
       const { start, message } = sessionControls(page);
       await commitDraft(page, "wait for fresh defaults");
       await expect.poll(() => start.isEnabled()).toBe(true);
-      // Pin past load-time requests so the wait observes the invalidation.
       const groupListsBeforeInvalidation = (await gateway.getRequests("sessions.groups.list"))
         .length;
       await gateway.deferNext("sessions.groups.list");
@@ -531,7 +530,6 @@ suite.define(() => {
         await expectText(defaultsAction, "Retry");
         await expect.poll(() => defaultsAction.isEnabled()).toBe(true);
 
-        // Pin past the load-time catalog request so the retry wait cannot return it.
         const groupListsBeforeRetry = (await gateway.getRequests("sessions.groups.list")).length;
         await gateway.deferNext("sessions.groups.list");
         await defaultsAction.click();

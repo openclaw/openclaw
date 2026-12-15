@@ -22,6 +22,7 @@ import { prepareCliProviderClassifier } from "../agents/model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { resolveRuntimePolicySessionKey } from "../auto-reply/reply/runtime-policy-session-key.js";
 import { normalizeChatType } from "../channels/chat-type.js";
+import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveFreshSessionTotalTokens, resolveSessionTotalTokens } from "../config/sessions.js";
@@ -105,8 +106,6 @@ const colorByPct = (label: string, pct: number | null, rich: boolean) => {
   return theme.muted(label);
 };
 
-// Matches `openclaw status` semantics: show the recorded total whenever one
-// exists, and withhold only the percentage when freshness provenance is missing.
 const formatTokensCell = (
   total: number | undefined,
   freshTotal: number | undefined,
@@ -157,11 +156,7 @@ function stripChannelRecipientPrefix(
   if (!raw.toLowerCase().startsWith(prefix)) {
     return raw;
   }
-  const stripped = raw.slice(prefix.length);
-  const topicMarkerIndex = stripped.toLowerCase().indexOf(":topic:");
-  // Topic suffixes are routing detail, not the peer id used by runtime-policy
-  // session-key display.
-  return topicMarkerIndex >= 0 ? stripped.slice(0, topicMarkerIndex) : stripped;
+  return resolveBaseConversationId(normalizedChannel, raw.slice(prefix.length));
 }
 
 export async function sessionsCommand(
@@ -257,13 +252,22 @@ export async function sessionsCommand(
     sessionEntries.map(async ({ acpSessionKey, agentId, entry, row }, index) => {
       const acpMeta = acpSessionMetadata[index];
       const acpRuntime = acpMeta != null;
-      // ACP rows need stored-key metadata before model/runtime resolution so
-      // bridge sessions and true ACP runtime sessions display differently.
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-      /** True ACP sessions use the child runtime's model, not the configured fallback. */
       if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
+      }
+      if (!modelRef) {
+        return Object.assign(row, {
+          agentId,
+          acpRuntime,
+          agentRuntime: undefined,
+          contextTokens: undefined,
+          displayModelRef: undefined,
+          kind: classifySessionKind(row.key, entry),
+          runtimePolicySessionKey: undefined,
+          runtimeLabel: "",
+        });
       }
       const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
         cfg,
@@ -286,7 +290,6 @@ export async function sessionsCommand(
             readOnly: true,
             providerDiscoveryProviderIds: [modelRef.provider],
           }).catch(() => undefined);
-        // The agent catalog cannot supply another spawned workspace's capacity.
         const useGatewayCatalog =
           gatewayOwner &&
           (!entry.spawnedWorkspaceDir ||
@@ -388,8 +391,6 @@ export async function sessionsCommand(
           stripChannelRecipientPrefix(to, channel) ??
           stripChannelRecipientPrefix(from, channel);
 
-        // Direct-message runtime policy can route by native user id, stripped
-        // recipient, or sender; expose the derived key when it differs from the row.
         const resolvedPolicySessionKey = resolveRuntimePolicySessionKey({
           agentId,
           cfg,
@@ -466,8 +467,8 @@ export async function sessionsCommand(
           totalTokens: resolveSessionTotalTokens(row) ?? null,
           totalTokensFresh: resolveFreshSessionTotalTokens(row) !== undefined,
           contextTokens: row.contextTokens ?? null,
-          modelProvider: modelRef.provider,
-          model: modelRef.model,
+          modelProvider: modelRef?.provider ?? null,
+          model: modelRef?.model ?? null,
         });
       }),
     });
@@ -523,7 +524,7 @@ export async function sessionsCommand(
         kind: formatKindCell(row.kind, rich),
         key: formatSessionKeyCell(row.key, rich),
         age: formatSessionAgeCell(row.updatedAt, rich),
-        model: formatSessionModelCell(row.displayModelRef.model, rich),
+        model: formatSessionModelCell(row.displayModelRef?.model, rich),
         runtime: colorize(rich, theme.info, terminalText`${row.runtimeLabel}`),
         tokens: formatTokensCell(
           resolveSessionTotalTokens(row),

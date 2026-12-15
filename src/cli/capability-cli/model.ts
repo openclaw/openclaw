@@ -2,21 +2,26 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
+import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
@@ -27,9 +32,9 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { collectOption } from "../program/helpers.js";
-import type { CapabilityEnvelope } from "./metadata.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
+import type { CapabilityEnvelope } from "./result-types.js";
 
 const LOCAL_MODEL_RUN_SYSTEM_PROMPT = "You are a personal assistant running inside OpenClaw.";
 const HEIC_MODEL_RUN_MIMES = new Set([
@@ -157,6 +162,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const run = async (
           gateway?: <R>(params: Record<string, unknown>, modelOverride: boolean) => Promise<R>,
+          localGatewayAbsent?: true,
         ): Promise<CapabilityEnvelope> => {
           const files = opts.file as string[] | undefined;
           const requestedModel = opts.model as string | undefined;
@@ -165,7 +171,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
             resolveCapabilityProviderAgentId,
             resolveLocalCapabilityRuntimeConfig,
           } = await import("./shared.js");
-          const { getModelsCommandSecretTargetIds } = await import("../command-secret-targets.js");
+          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { captureRuntimeConfigAsyncReader } = await import("../../config/config.js");
           const { canonicalizeCaseOnlyCatalogModelRef } =
             await import("../../agents/model-selection.js");
@@ -175,6 +181,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
             ? await resolveLocalCapabilityRuntimeConfig({
                 commandName: "infer model run",
                 targetIds: getModelsCommandSecretTargetIds(),
+                ...(localGatewayAbsent ? { localGatewayAbsent } : {}),
               })
             : await captureRuntimeConfigAsyncReader()();
           const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
@@ -188,7 +195,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
           const imageFiles = await Promise.all(
             (files ?? []).map(async (filePath) => {
-              const resolvedPath = path.resolve(filePath);
+              const resolvedPath = resolveFilesystemPath(filePath);
               const buffer = await fs.readFile(resolvedPath);
               const mimeType = normalizeMimeType(
                 await detectMime({
@@ -240,7 +247,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
             } = await import("../../agents/simple-completion-runtime.js");
             const callerResult = createDeferredCore<CapabilityEnvelope>();
             const trackOwner = captureAsyncWorkTracker();
-            // Command completion can precede response callbacks and cancellation drainage.
             void trackOwner(async () => {
               const { prepareLocalCapabilityAccountSecrets } =
                 await import("./local-account-secrets.js");
@@ -267,8 +273,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
                         'The codex provider is served by the Codex app-server agent runtime, not the local simple-completion transport. Use an openai/<model> ref with provider/model agentRuntime.id: "codex", run through the gateway, or use /codex commands.',
                       );
                     }
-                    // Provider transcript transforms replace images with a placeholder for text-only
-                    // models, so a raw local run would answer without ever seeing the --file input.
                     if (imageFiles.length > 0 && !prepared.model.input.includes("image")) {
                       throw new Error(
                         `Model "${prepared.selection.provider}/${prepared.selection.modelId}" does not accept image input, so --file cannot be sent to it. Use an image-capable model, run openclaw infer image describe, or add --gateway to describe images for text-only models.`,
@@ -306,14 +310,30 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}.`;
+                    const ending = detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    let target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${ending}`;
+                    if (result.stopReason === "error") {
+                      const { classifyAssistantFailoverReason } =
+                        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+                      const { getModelProviderRuntimePluginHandle } =
+                        await import("../../plugins/provider-hook-runtime.js");
+                      const reason = classifyAssistantFailoverReason(result, {
+                        provider: prepared.model.provider,
+                        providerOwner:
+                          getModelProviderRuntimePluginHandle(prepared.model)?.plugin ?? null,
+                      });
+                      if (reason === "billing") {
+                        target +=
+                          " Check the provider's billing and available quota before retrying.";
+                      } else if (reason === "rate_limit") {
+                        target += " Retry after the provider's rate limit resets.";
+                      }
+                    }
                     if (!text) {
-                      // Keep AI runtime imports out of command registration and help loading.
                       const {
                         hasOnlyAssistantReasoningContent,
                         isReasoningOnlyLengthAssistantTurn,
                       } = await import("@openclaw/ai/internal/shared");
-                      // Failed or aborted streams can keep partial reasoning; report those as provider failures.
                       const completedWithoutError =
                         (result.stopReason === "stop" || result.stopReason === "length") && !detail;
                       if (completedWithoutError && hasOnlyAssistantReasoningContent(result)) {
@@ -407,12 +427,19 @@ export function registerModelCapabilityCommands(capability: Command): void {
             );
           }
           const agentMeta = response.result?.meta?.agentMeta;
+          const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
+          const modelAttempts = agentMeta?.fallbackAttempts ?? [];
+          const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
+            modelAttempts.length,
+          );
           return {
             ok: true,
             capability: "model.run",
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
+            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
+            authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
                 ? agentMeta?.usage
@@ -420,7 +447,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
             lastCallUsage: hasObservedModelUsage(agentMeta?.lastCallUsage)
               ? agentMeta.lastCallUsage
               : undefined,
-            attempts: agentMeta?.fallbackAttempts ?? [],
+            attempts: [
+              ...modelAttempts,
+              ...(accountAttempts ?? []).filter((attempt) => attempt.result !== "success"),
+            ],
             outputs: (response?.result?.payloads ?? []).map((payload) => ({
               text: payload.text,
               mediaUrl: payload.mediaUrl,
@@ -436,10 +466,9 @@ export function registerModelCapabilityCommands(capability: Command): void {
               method: "agent",
               params,
               expectFinal: true,
+              caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
               signal,
               timeoutMs: 120_000,
-              // Provider/model overrides require trusted-operator scope. Use the backend
-              // shared-secret lane so local gateway smokes do not depend on paired CLI device scopes.
               clientName: modelOverride
                 ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
                 : GATEWAY_CLIENT_NAMES.CLI,
@@ -448,8 +477,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
             }),
           );
         }
-        // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway (#198108).
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",
@@ -462,7 +489,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
             ? "refuse"
             : ({ requestOwner }) =>
                 run((params) => requestOwner("agent", params, { expectFinal: true })),
-          runLocal: () => run(),
+          runLocal: ({ localGatewayAbsent }) => run(undefined, localGatewayAbsent),
         });
       }),
     );
@@ -536,7 +563,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
     .option("--method <id>", "Provider auth method id")
     .option("--agent <id>", "Agent id (default: configured default agent)")
     .action(async (opts, command) => {
-      // Same state owner as `models auth login`: a running Gateway performs the sign-in.
       const { runAuthModelCommand } = await import("../models-cli.js");
       await runAuthModelCommand(
         command,
@@ -557,7 +583,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
     .action((opts, command) =>
       runCapabilityCommand(opts.json, undefined, async () => {
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
-        // Same state owner as `models auth logout`: refuse while a Gateway owns credentials.
         return await runWithLocalStateOwner({
           method: "models.auth",
           params: {},

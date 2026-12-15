@@ -69,7 +69,6 @@ it.each(["complete", "shutdown"] as const)(
     vi.spyOn(agentRuns, "getActiveAgentRunContextCount").mockReturnValue(1);
     const recoveryReady = createDeferred();
     let recovering = false;
-    // A resumed turn stays active for hours; only recovery still waiting for a slot gates.
     vi.spyOn(commandQueue, "getQueueSize").mockReturnValue(1);
     const snapshot = commandQueue.getCommandLaneSnapshot;
     vi.spyOn(commandQueue, "getCommandLaneSnapshot").mockImplementation((lane) => ({
@@ -104,7 +103,13 @@ it.each(["complete", "shutdown"] as const)(
       signal: scheduler.signal,
       waitForReady: () => recoveryReady.promise,
       log,
-    })([{ database: { agentId: "main", path: "/synthetic/agent.sqlite" }, assertCurrent() {} }]);
+    })([
+      {
+        database: { agentId: "main", path: "/synthetic/agent.sqlite" },
+        assertCurrent() {},
+        backfillSource: { assertCurrent() {}, readCustody: [] },
+      },
+    ]);
     const initialTick = clock.advanceBy(250);
     await nextTurn();
     expect(runBatch).not.toHaveBeenCalled();

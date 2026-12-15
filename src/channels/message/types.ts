@@ -11,7 +11,6 @@ export type OutboundReplyFacts =
   | Readonly<{ source: "explicit"; replyToId: string }>
   | Readonly<{ source: "implicit"; replyToId: string; mode: "first" | "all" }>;
 
-/** Capability names a channel must advertise before core can rely on durable final delivery. */
 export const durableFinalDeliveryCapabilities = [
   "text",
   "media",
@@ -42,7 +41,6 @@ type DurableFinalDeliveryPayloadShape = {
 };
 
 export type MessageReceiptSourceResult = {
-  /** Provider-confirmed intentional omission before dispatch, never an ambiguous send. */
   outcome?: "not_sent";
   channel?: string;
   messageId?: string;
@@ -69,17 +67,16 @@ export type MessageReceiptPartKind =
   | "preview"
   | "unknown";
 
-/** One platform message produced by a logical outbound send. */
 export type MessageReceiptPart = {
   platformMessageId: string;
   kind: MessageReceiptPartKind;
   index: number;
   threadId?: string;
   replyToId?: string;
+  nativeReplyAbsent?: true;
   raw?: MessageReceiptSourceResult;
 };
 
-/** Normalized receipt for all platform messages that make up a logical send. */
 export type MessageReceipt = {
   primaryPlatformMessageId?: string;
   platformMessageIds: string[];
@@ -90,7 +87,6 @@ export type MessageReceipt = {
   deleteToken?: string;
   sentAt: number;
   raw?: readonly MessageReceiptSourceResult[];
-  /** Normalized physical send evidence, retained even when a source has no platform ID. */
   sourceResults?: readonly MessageReceiptSourceResult[];
 };
 
@@ -125,7 +121,6 @@ export type RenderedMessageBatchPlan = {
   items: readonly RenderedMessageBatchPlanItem[];
 };
 
-/** Rendered payload batch paired with the plan core uses for send routing and recovery. */
 export type RenderedMessageBatch<TPayload = unknown> = {
   payloads: TPayload[];
   plan: RenderedMessageBatchPlan;
@@ -164,7 +159,6 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   cfg: TConfig;
   to: string;
   text: string;
-  /** Host-resolved session that produced this send, distinct from the destination session. */
   sessionKey?: string;
   accountId?: string | null;
   deps?: OutboundSendDeps;
@@ -173,7 +167,6 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   replyToMode?: ReplyToMode;
   threadId?: string | number | null;
   silent?: boolean;
-  /** Live cancellation signal; check before each physical send and after awaited preparation. */
   signal?: AbortSignal;
   gatewayClientScopes?: readonly string[];
   /** @internal Opaque durable intent id for exact provider-side send reconciliation. */
@@ -200,7 +193,6 @@ export type ChannelMessageSendMediaContext<TConfig = OpenClawConfig> =
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
     audioAsVoice?: boolean;
     gifPlayback?: boolean;
-    /** Send image, GIF, or video as document to avoid channel compression. */
     forceDocument?: boolean;
   };
 
@@ -212,7 +204,6 @@ export type ChannelMessageSendPayloadContext<TConfig = OpenClawConfig> = Omit<
   mediaUrl?: string;
 };
 
-/** Poll send context; thread ids stay string-like because poll APIs do not accept numeric ids. */
 export type ChannelMessageSendPollContext<TConfig = OpenClawConfig> = Omit<
   ChannelMessageSendTextContext<TConfig>,
   "text" | "threadId"
@@ -231,7 +222,6 @@ export type ChannelMessageSendResult = {
 
 export type ChannelMessageSendAttemptKind = "text" | "media" | "payload" | "poll";
 
-/** Concrete send shapes an adapter can reconcile after an unknown platform outcome. */
 export const unknownSendReconciliationKinds = [
   "text",
   "media",
@@ -271,7 +261,6 @@ export type ChannelMessageUnknownSendContext<TConfig = OpenClawConfig> = {
   enqueuedAt: number;
   retryCount: number;
   platformSendStartedAt?: number;
-  /** Canonical reply target persisted after hooks and before platform I/O. */
   effectiveReplyToId?: string | null;
   payloads: readonly ReplyPayload[];
   renderedBatchPlan?: RenderedMessageBatchPlan;
@@ -296,7 +285,6 @@ export type ChannelMessageUnknownSendReconciliationResult =
       retryable?: boolean;
     };
 
-/** Provider decision made before core persists or replays a deferred delivery. */
 export type ChannelMessageDeferredDeliveryAdmissionResult =
   | { status: "allowed" }
   | { status: "permanent_rejection"; reason: string };
@@ -336,23 +324,16 @@ type ChannelMessageSendAdapter<
 
 export type ChannelMessageDurableFinalAdapter = {
   capabilities?: DurableFinalDeliveryRequirementMap;
-  /** Opt into provider reconciliation for ordinary single-payload queued sends. */
   automaticUnknownSendReconciliation?: boolean;
   /**
-   * Resend an ordinary agent final text once after an ambiguous transport failure,
-   * accepting a rare duplicate over a lost reply.
+   * @deprecated Ignored. Core resends an ordinary agent final text once after an unconfirmed
+   * send on every channel whose adapter cannot reconcile it.
    */
   replayAmbiguousFinalText?: boolean;
-  /** Recognize inert channel metadata without admitting controls or side effects. */
   isTextOnlyChannelData?: (channelData: NonNullable<ReplyPayload["channelData"]>) => boolean;
-  /**
-   * Synchronous provider admission before a durable intent is created or replayed.
-   * Providers must not perform I/O from this hook.
-   */
   admitDeferredDelivery?: (
     ctx: ChannelMessageDeferredDeliveryAdmissionContext,
   ) => ChannelMessageDeferredDeliveryAdmissionResult;
-  /** Send shapes for which reconciliation can prove the complete durable intent. */
   reconcileUnknownSendKinds?: Partial<Record<UnknownSendReconciliationKind, boolean>>;
   reconcileUnknownSend?: (
     ctx: ChannelMessageUnknownSendContext,
@@ -360,7 +341,6 @@ export type ChannelMessageDurableFinalAdapter = {
     | Promise<ChannelMessageUnknownSendReconciliationResult | null>
     | ChannelMessageUnknownSendReconciliationResult
     | null;
-  /** Cleanup after core authoritatively retires an ambiguous send as failed. */
   afterUnknownSendTerminal?: (ctx: ChannelMessageUnknownSendContext) => Promise<void> | void;
 };
 
@@ -414,7 +394,6 @@ export type ChannelMessageAdapterShape<
   receive?: ChannelMessageReceiveAdapterShape;
 };
 
-/** Concrete message adapter type, preserving channel-specific adapter refinements. */
 export type ChannelMessageAdapter<
   TAdapter extends ChannelMessageAdapterShape = ChannelMessageAdapterShape,
 > = TAdapter;

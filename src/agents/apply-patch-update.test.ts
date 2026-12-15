@@ -84,7 +84,6 @@ it.each([
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
-  // Matching may ignore indentation; changed lines must still be written literally.
   [
     "literal replacement in tab block",
     "def f():\n\tif x:\n\t\ta()\n\t\told\n\t\tb()\n\tend\n",
@@ -99,6 +98,44 @@ it.each([
   ],
 ])("preserves update bytes: %s", async (_case, initial, changes, expected) => {
   expect(await runUpdate(initial, changes)).toBe(expected);
+});
+
+it("changes only the requested typography in a hunk with mixed context spellings", async () => {
+  let seed = 164_742;
+  const draw = (limit: number) => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed % limit;
+  };
+  const spaces = [" ", "\u2000", "\u2001", "\u2009"];
+  for (let sample = 0; sample < 16; sample++) {
+    const rows = Array.from({ length: 4 + draw(5) }, (_, index) => {
+      const label = `Leg ${index}: 2`;
+      const original = label + ["-", "–"][draw(2)] + "3" + spaces[draw(spaces.length)] + "km";
+      const context = label + "—3" + spaces[draw(spaces.length)] + "km";
+      const replacement = label + "‑3\u202fkm";
+      return {
+        original,
+        context,
+        replacement,
+        edit: draw(2) === 0,
+        ending: draw(2) ? "\r\n" : "\n",
+      };
+    });
+    const source = `Distances\r\n${rows.map((row) => row.original + row.ending).join("")}Total`;
+    const hunk = rows.flatMap((row) =>
+      row.edit ? [`-${row.context}`, `+${row.replacement}`] : [` ${row.context}`],
+    );
+    const expected = rows.reduce(
+      (text, row) => (row.edit ? text.replace(row.original, row.replacement) : text),
+      source,
+    );
+    const memory = createMemoryPatchSandbox({ "source.txt": source });
+    const patch = `*** Begin Patch\n*** Update File: source.txt\n@@\n${hunk.join("\n")}\n*** End Patch`;
+    const updated = applyPatch(patch, memory.options).then(() =>
+      memory.files.get("/sandbox/source.txt"),
+    );
+    await expect(updated, `sample ${sample}`).resolves.toBe(expected);
+  }
 });
 
 it.each([

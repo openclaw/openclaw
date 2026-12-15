@@ -1,6 +1,7 @@
 import { isMainThread } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
   openOpenClawAgentDatabase,
@@ -10,7 +11,6 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { invalidateSessionBranchCache } from "./session-accessor.sqlite-branches.js";
 import {
-  commitSqliteSessionDeletion,
   runSqliteSessionDeletionTransaction,
   withSqliteSessionContextReset,
 } from "./session-accessor.sqlite-deletion.js";
@@ -27,7 +27,6 @@ import {
   toDatabaseOptions,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
-import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import type {
   SessionBranchSwitchMutationParams,
@@ -38,8 +37,17 @@ import type {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import {
+  inPlaceSessionMessageCutPreflightNeedsWrite,
+  installInPlaceSessionMessageCut,
+  refuseInPlaceSessionMessageCutInDatabase,
+} from "./session-message-cut-in-place.kernel.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
-import { planSessionMessageCut, selectSessionMessageCut } from "./session-message-cut-plan.js";
+import {
+  createMemorySessionMessageCutReader,
+  planInPlaceSessionMessageCut,
+  planSessionMessageCut,
+} from "./session-message-cut-plan.js";
 import {
   readSessionMessageCut,
   SESSION_MESSAGE_CUT_MAX_BYTES,
@@ -51,12 +59,6 @@ import type {
 } from "./session-message-cut.types.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
-import {
-  markSessionTranscriptIndexDirtyInTransaction,
-  reconcileSessionTranscriptIndexInTransaction,
-  SYNC_REBUILD_MAX_BYTES,
-  SYNC_REBUILD_MAX_ROWS,
-} from "./session-transcript-index.js";
 import { collectSessionEntryLookupKeys, normalizeStoreSessionKey } from "./store-entry.js";
 import {
   captureSessionTranscriptStorageEnvironment,
@@ -111,7 +113,6 @@ export function mutateSqliteSessionAtMessage(
   preconditions?: SessionMessageCutPreconditions,
 ): Promise<SessionMessageCutResult>;
 
-/** Gateway-owned source predicates are checked beside the transaction's fresh session row. */
 export async function mutateSqliteSessionAtMessage(
   params: SessionMessageCutMutationParams,
   mode: SessionTranscriptMutationMode,
@@ -183,7 +184,6 @@ export async function mutateSqliteSessionAtMessage(
               {
                 beforeCommit(receipt) {
                   if (mode === "fork" && receipt.value.status === "created") {
-                    // The actor rechecks authority after this observer's await, before install.
                     forkVisibility = receipt.value.entry.visibility;
                   }
                   const entry = receipt.changes.find((change) => change.sessionKey === sourceKey)
@@ -230,14 +230,14 @@ export async function mutateSqliteSessionAtMessage(
               }),
             );
             memory.authority.assertCurrent();
-            const selected = selectSessionMessageCut(
+            const planned = planInPlaceSessionMessageCut(
               entry,
-              events,
-              intent,
+              createMemorySessionMessageCutReader(events),
+              { ...intent, mode },
               preconditions?.sourceRepositoryWorkspaceId,
             );
-            if (selected.status !== "selected") {
-              return selected;
+            if (planned.status !== "prepared") {
+              return planned;
             }
           }
           const target = captureSessionTranscriptTargetBinding({
@@ -312,10 +312,8 @@ export async function mutateSqliteSessionAtMessage(
       selection?.release();
     }
   }
-  const preparedEntry = readSessionEntryRow(
-    openOpenClawAgentDatabase(toDatabaseOptions(resolved)),
-    sourceKey,
-  )?.entry;
+  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
+  const preparedEntry = readSessionEntryRow(database, sourceKey)?.entry;
   const preparedExpectedState =
     expectedState ??
     (preparedEntry?.sessionId
@@ -343,24 +341,23 @@ export async function mutateSqliteSessionAtMessage(
     );
   if (mode !== "fork" && preparedEntry) {
     if (preparedEntry.worktree) {
-      const events = await withSessionTranscriptHydrationCaller("history-mutation", () =>
-        loadSessionTranscriptEvents({
-          ...params,
-          maxEventBytes: SESSION_MESSAGE_CUT_MAX_BYTES,
-          sessionKey: sourceKey,
-          storePath: resolved.path,
-          sessionId: preparedEntry.sessionId,
-        }),
-      );
+      const refuse = () =>
+        refuseInPlaceSessionMessageCutInDatabase(
+          database,
+          preparedEntry.sessionId,
+          preparedEntry,
+          { ...intent, mode, expectedState: preparedExpectedState },
+          preconditions?.sourceRepositoryWorkspaceId,
+        );
+      const refused = inPlaceSessionMessageCutPreflightNeedsWrite(database, preparedEntry.sessionId)
+        ? runSqliteImmediateTransactionSync(database.db, refuse, {
+            databaseLabel: "agent sessions",
+            operationLabel: "session.transcript.message-cut-preflight",
+          })
+        : refuse();
       assertCurrent();
-      const selected = selectSessionMessageCut(
-        preparedEntry,
-        events,
-        { ...intent, expectedState: preparedExpectedState },
-        preconditions?.sourceRepositoryWorkspaceId,
-      );
-      if (selected.status !== "selected") {
-        return selected;
+      if (refused) {
+        return refused;
       }
     }
     intent.settledLocalWorkspace = await prepareMessageCutLocalWorkspace(
@@ -457,42 +454,36 @@ export function mutateSqliteSessionAtMessageInTransaction(
   },
 ): SessionMessageCutResult {
   const currentEntry = readSessionEntryRow(database, params.sourceKey)?.entry;
+  if (params.mode !== "fork") {
+    return installInPlaceSessionMessageCut(
+      database,
+      resolved,
+      { ...params, mode: params.mode },
+      currentEntry,
+      projection,
+    );
+  }
   const source = currentEntry?.sessionId
     ? readSessionMessageCut(database, currentEntry.sessionId, params.entryId)
     : undefined;
   const plan = planSessionMessageCut(
     currentEntry,
     source?.events ?? [],
-    params,
+    { ...params, mode: "fork" },
     projection?.sourceRepositoryWorkspaceId,
+    source ? (prefix) => source.hasDegradedCompaction(prefix) : undefined,
   );
   if (plan.status !== "prepared") {
     return plan;
   }
-  if (params.mode !== "fork" && currentEntry) {
-    commitSqliteSessionDeletion(params.sourceKey, currentEntry);
-  }
   const nextSessionId = plan.result.entry.sessionId;
   const targetScope = { ...resolved, sessionId: nextSessionId, sessionKey: params.targetKey };
-  const rebuildSynchronously =
-    params.mode !== "fork" &&
-    plan.events.length <= SYNC_REBUILD_MAX_ROWS &&
-    source!.payloadBytes <= SYNC_REBUILD_MAX_BYTES;
-  if (params.mode !== "fork" && !rebuildSynchronously) {
-    ensureTranscriptSessionRoot(database, targetScope, Date.parse(plan.header.timestamp));
-    markSessionTranscriptIndexDirtyInTransaction(database.db, nextSessionId);
-  }
   appendTranscriptEventsInTransaction(
     database,
     targetScope,
     source!.hydrate(plan.events),
     projection,
   );
-  if (rebuildSynchronously) {
-    reconcileSessionTranscriptIndexInTransaction(database.db, nextSessionId);
-  } else if (params.mode !== "fork") {
-    projection?.onProjectionReconcileNeeded?.();
-  }
   writeSessionEntry(database, params.targetKey, plan.result.entry);
   return plan.result;
 }

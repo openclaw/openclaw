@@ -1,6 +1,33 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
 
+const auditCliConfig = "test/vitest/vitest.cli-process.config.ts";
+const auditMethodsConfig = "test/vitest/vitest.gateway-methods.config.ts";
+const auditDatabaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
+/** @type {Array<[string[], string]>} */
+const auditConfigGroups = [
+  [[auditCliConfig], auditCliConfig],
+  [[auditMethodsConfig], auditMethodsConfig],
+  [[auditDatabaseConfig], auditDatabaseConfig],
+  [
+    [auditMethodsConfig, "test/vitest/vitest.gateway-methods-isolated.config.ts"],
+    auditMethodsConfig,
+  ],
+  [
+    ["test/vitest/vitest.gateway-server-isolated.config.ts", auditDatabaseConfig],
+    auditDatabaseConfig,
+  ],
+];
+
+export function resolveCiTestAuditConfig(configs) {
+  return auditConfigGroups.find(
+    ([expected]) =>
+      Array.isArray(configs) &&
+      configs.length === expected.length &&
+      configs.every((config, index) => config === expected[index]),
+  )?.[1];
+}
+
 const digest = /^[a-f0-9]{64}$/iu;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 export const observationFileId = ({ project, pool, file }) => JSON.stringify([project, pool, file]);
@@ -11,6 +38,9 @@ export const isObservationPath = (value) =>
   !value.startsWith("/") &&
   !/^[A-Za-z]:/u.test(value) &&
   value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+export const isObservationDependencyPath = (value) =>
+  isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
 
 export function observationFile(value) {
   assert(object(value) && isObservationPath(value.file), "Invalid observation file path");
@@ -74,9 +104,10 @@ function dependenciesFor(record, file, root) {
   if (!paths.every(isObservationPath)) {
     return null;
   }
-  return [
-    ...new Set([file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))]),
-  ].toSorted((a, b) => a.localeCompare(b));
+  const dependencies = [file.file, ...paths.map((entry) => (root ? `${root}/${entry}` : entry))];
+  return dependencies.every(isObservationDependencyPath)
+    ? [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b))
+    : null;
 }
 
 /**
@@ -182,7 +213,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
           counts.pending === 0 &&
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
-        // Native caches omit pool/runtime identity. Never share edges across incompatible runs.
         const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
         const dependencies = unambiguous
           ? dependenciesFor(dependencyRecord, file, event.dependencyRoot)
@@ -221,8 +251,6 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
   };
 }
 
-// Large native graphs repeat the same paths across many files. Compact only the
-// exchange representation; selection and model code keep resolved path arrays.
 export function compactTestObservations(observations) {
   const indexes = new Map();
   const dependencyPaths = [];

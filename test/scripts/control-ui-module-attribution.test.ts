@@ -31,7 +31,6 @@ describe("Control UI emitted module attribution", () => {
           "/build/node_modules/.pnpm/example@1.0.0/node_modules/example/a.js",
           "../../ui/src/b.ts",
         ],
-        // Deliberately unrelated source sizes: measure emitted code, not these.
         sourcesContent: ["", "very large original source".repeat(200)],
         names: [],
         mappings: "EAAA,W,ECAA;;",
@@ -174,11 +173,12 @@ describe("Control UI emitted module attribution", () => {
     expect(collectControlUiCoverageAttribution(dist, coverage, []).inventoryScope).toBe(
       "whole-run (may include later fetches)",
     );
-    expect(collectControlUiCoverageAttribution(dist, coverage).inventoryScope).toBe("V8 only");
+    const v8Only = collectControlUiCoverageAttribution(dist, coverage);
+    expect(v8Only.inventoryScope).toBe("V8 only");
     expect(formatControlUiCoverageAttribution(report)).toContain("<unmapped>");
-    expect(
-      formatControlUiCoverageAttribution(collectControlUiCoverageAttribution(dist, coverage)),
-    ).toContain("fetched-only scripts are excluded");
+    expect(formatControlUiCoverageAttribution(v8Only)).toContain(
+      "fetched-only scripts are excluded",
+    );
     expect(() =>
       collectControlUiCoverageAttribution(dist, [{ ...coverage[0]!, loadedBytes: 19 }]),
     ).toThrow("Coverage/bundle byte mismatch");
