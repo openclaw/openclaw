@@ -114,22 +114,44 @@ export async function snapshotRoleViaPlaywright(
           page,
           ...findAiSnapshotFrameRefs(raw).map((ref) => page.frameLocator(`aria-ref=${ref}`)),
         ];
-        const scan = Promise.all(
-          scopes.map(async (frame) => {
-            const fields = await frame
-              .locator(
-                `input[type="password" i], input[${marker}], input[autocomplete], textarea[autocomplete]`,
-              )
-              .evaluateAll(describeSnapshotFields, { ...SNAPSHOT_FIELD_POLICY, visibleOnly: true });
-            for (const field of fields) {
-              if (field === null || (field && isSensitiveFieldDescriptor(field))) {
-                sensitive.addObservedValue(field?.value ?? null);
-              }
-            }
-          }),
-        );
-        await raceWithTimeout(
-          scan,
+        const snapshot = await raceWithTimeout(
+          async () => {
+            await Promise.all(
+              scopes.map(async (frame) => {
+                const fields = await frame
+                  .locator(
+                    `input[type="password" i], input[${marker}], input[autocomplete], textarea[autocomplete]`,
+                  )
+                  .evaluateAll(describeSnapshotFields, {
+                    ...SNAPSHOT_FIELD_POLICY,
+                    visibleOnly: true,
+                  });
+                for (const field of fields) {
+                  if (field === null || (field && isSensitiveFieldDescriptor(field))) {
+                    sensitive.addObservedValue(field?.value ?? null);
+                  }
+                }
+              }),
+            );
+            assertCurrent();
+            return await redactAiSnapshotFieldValues(
+              raw,
+              async (ref) => {
+                const fields = await page
+                  .locator(`aria-ref=${ref}`)
+                  .evaluate(
+                    describeSnapshotFields,
+                    { ...SNAPSHOT_FIELD_POLICY, metadataOnly: true },
+                    {
+                      timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
+                    },
+                  )
+                  .catch(() => null);
+                return fields?.[0] ?? null;
+              },
+              sensitive,
+            );
+          },
           Math.max(1, Math.ceil(captureDeadline - performance.now())),
           () => {
             throw new Error("Browser snapshot capture timed out.");
@@ -137,23 +159,6 @@ export async function snapshotRoleViaPlaywright(
           { signal: opts.signal },
         );
         assertCurrent();
-        const snapshot = await redactAiSnapshotFieldValues(
-          raw,
-          async (ref) => {
-            const fields = await page
-              .locator(`aria-ref=${ref}`)
-              .evaluate(
-                describeSnapshotFields,
-                { ...SNAPSHOT_FIELD_POLICY, metadataOnly: true },
-                {
-                  timeout: Math.max(1, Math.ceil(captureDeadline - performance.now())),
-                },
-              )
-              .catch(() => null);
-            return fields?.[0] ?? null;
-          },
-          sensitive,
-        );
         const built = buildRoleSnapshotFromAiSnapshot(snapshot, opts.options);
         if (opts.options === undefined) {
           built.snapshot = snapshot;

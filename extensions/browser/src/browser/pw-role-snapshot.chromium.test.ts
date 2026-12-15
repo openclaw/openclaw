@@ -6,7 +6,7 @@ import type { CdpProtocolSend } from "./cdp-ax.js";
 import { snapshotRoleViaCdpSession } from "./cdp-role-snapshot.js";
 import { snapshotAria, snapshotRoleViaCdp } from "./cdp.js";
 import { assertBrowserFramesAllowed } from "./navigation-guard.js";
-import { withChromiumPage } from "./pw-chromium.test-support.js";
+import { blockPasswordMarkerSetter, withChromiumPage } from "./pw-chromium.test-support.js";
 import { isPolicyDenyNavigationError } from "./pw-session-navigation.js";
 import {
   getDocumentIdentitiesViaPlaywright,
@@ -486,6 +486,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             Object.defineProperty(input, "setAttribute", { value: null });
           });
           if (refsMode === "aria") {
+            await blockPasswordMarkerSetter(page);
             await page.locator("body").evaluate((body) => body.setAttribute("aria-hidden", "true"));
           }
           const initial = await capture();
@@ -560,9 +561,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             );
             if (failure === "setAttribute") {
               await page.evaluate(() => {
-                Element.prototype.setAttribute = () => {
+                const fail = () => {
                   throw new Error("Marker unavailable");
                 };
+                Element.prototype.setAttribute = fail;
+                Element.prototype.toggleAttribute = fail;
               });
             }
             const replies: unknown[] = [];

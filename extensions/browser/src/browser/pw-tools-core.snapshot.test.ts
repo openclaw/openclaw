@@ -174,22 +174,26 @@ describe("pw-tools-core aria snapshot storage", () => {
     expect(publishRefs).not.toHaveBeenCalled();
   });
 
-  it.each(["timeout", "abort"])(
+  it.each(["timeout", "abort", "ref abort"])(
     "stops a stalled field scan on %s before publishing refs",
     async (stop) => {
       const fields = createDeferred<never[]>();
       const controller = new AbortController();
-      const evaluateAll = vi.fn(() => fields.promise);
+      const evaluateAll = vi.fn(() =>
+        stop === "ref abort" ? Promise.resolve([]) : fields.promise,
+      );
+      const evaluate = vi.fn(() => fields.promise);
       makePage({
-        ariaSnapshot: async () => '- button "Save" [ref=e1]',
-        locator: () => ({ evaluateAll }),
+        ariaSnapshot: async () => '- textbox "Email" [ref=e1]: test',
+        locator: () => ({ evaluateAll, evaluate }),
       });
       await withFakeTimers(async () => {
         const pending = snapshot({ refsMode: "aria", timeoutMs: 500, signal: controller.signal });
         void pending.catch(() => {});
         await vi.advanceTimersByTimeAsync(0);
         expect(evaluateAll).toHaveBeenCalledOnce();
-        if (stop === "abort") {
+        expect(evaluate).toHaveBeenCalledTimes(stop === "ref abort" ? 1 : 0);
+        if (stop !== "timeout") {
           controller.abort();
         }
         await vi.advanceTimersByTimeAsync(stop === "timeout" ? 500 : 0);

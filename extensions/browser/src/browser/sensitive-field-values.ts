@@ -64,7 +64,12 @@ export function describeSnapshotFields(
       const marked = Element.prototype.hasAttribute.call(element, policy.passwordMarker);
       if (element instanceof HTMLInputElement && (marked || type?.toLowerCase() === "password")) {
         if (!marked && !policy.metadataOnly) {
-          Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
+          try {
+            Element.prototype.setAttribute.call(element, policy.passwordMarker, "");
+          } catch {
+            // AI and MCP need the same empty marker without a native CDP fallback.
+            Element.prototype.toggleAttribute.call(element, policy.passwordMarker, true);
+          }
         }
         // A failed marker write must return null so CDP can mark the input natively.
         field = { tagName: "INPUT", type: "password", autocomplete: null };

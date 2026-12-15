@@ -21,6 +21,7 @@ import {
   type ChromeMcpSnapshotNode,
 } from "./chrome-mcp.snapshot.js";
 import { DEFAULT_UPLOAD_DIR } from "./paths.js";
+import { blockPasswordMarkerSetter } from "./pw-chromium.test-support.js";
 import { createBrowserRouteResponse } from "./routes/test-helpers.js";
 import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 import { getFreePort } from "./test-port.js";
@@ -282,6 +283,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         await page.setContent(
           '<input type=password><input type=email value="visible@example.test"><button>Copy</button>',
         );
+        await blockPasswordMarkerSetter(page);
         expect(JSON.stringify(await capture())).not.toContain(REDACTED_FIELD_VALUE);
         const password = page.locator("input[type=password]");
         await password.fill("SECRET-PIN");
