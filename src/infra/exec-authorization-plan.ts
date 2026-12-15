@@ -524,7 +524,8 @@ function directoryEffect(
     }
     const literalNoOp =
       /^\.(?:\/+\.)*\/*$/u.test(step.argv.at(-1) ?? "") &&
-      (step.argv.length === 2 || (step.argv.length === 3 && step.argv[1] === "-P")) &&
+      (step.argv.length === 2 ||
+        (step.argv.length === 3 && (step.argv[1] === "-P" || step.argv[1] === "-L"))) &&
       !/[$`]/u.test(step.text);
     if (literalNoOp) {
       return "unchanged";

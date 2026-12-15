@@ -484,7 +484,7 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
-    it.each(["cd '.'", "cd -P .", "cd ./", "cd ././", "cd -P .//."])(
+    it.each(["cd '.'", "cd -P .", "cd -L .", "cd ./", "cd ././", "cd -P .//."])(
       "runs a directory no-op under the original grant: %s",
       async (cd) => {
         const result = await evaluateShellAllowlistWithAuthorization({
@@ -517,6 +517,41 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(realpathSync("/tmp"));
       },
     );
+
+    it("preserves a spaced argument inside an escaped directory guard", async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const command = String.raw`sh -c "cd ${cwd} && printf \"%s\" \"Team Files\""`;
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd,
+        safeBins: new Set(),
+        enforceDirectoryAtLaunch: true,
+        allowlist: [
+          {
+            pattern: "**/printf",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(
+              ["printf", "%s", "Team Files"],
+              cwd,
+              process.platform,
+            ),
+          },
+        ],
+      });
+      expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+      const rendered = buildAuthorizedShellCommandFromPlan({
+        plan: expectDefined(result.authorizationPlan, "expected plan"),
+        mode: "enforced",
+        segmentSatisfiedBy: result.segmentSatisfiedBy,
+      });
+      if (!rendered.ok) {
+        throw new Error(rendered.reason);
+      }
+      expect(rendered.command).toContain("command pwd -P");
+      expect(execFileSync("/bin/sh", ["-c", rendered.command], { cwd, encoding: "utf8" })).toBe(
+        "Team Files",
+      );
+    });
 
     it("runs the enforced builtin in the directory used for the grant", async () => {
       const result = await evaluateShellAllowlistWithAuthorization({

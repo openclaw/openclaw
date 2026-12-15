@@ -240,52 +240,12 @@ export function buildAuthorizedShellCommandFromPlan(params: {
     return { ok: false, reason: "segment metadata mismatch" };
   }
 
-  const replacements: SourceReplacement[] = [];
-  const requiresEnforcedRender = candidates.some(requiresEnforcedShellRender);
-  for (const [index, candidate] of candidates.entries()) {
-    const replacement = replacementForCandidate({
-      command: params.plan.originalCommand,
-      candidate,
-      mode: params.mode,
-      satisfiedBy: segmentSatisfiedBy[index],
-      requiresEnforcedRender,
-    });
-    if (!replacement) {
-      continue;
-    }
-    if ("ok" in replacement) {
-      return replacement;
-    }
-    const required = candidate.requiredCwd;
-    if (required) {
-      const step = candidate.sourceStep;
-      if (
-        params.mode !== "enforced" ||
-        replacement.startIndex !== step.span.startIndex ||
-        !required.startsWith("/")
-      ) {
-        return { ok: false, reason: "cannot enforce working directory" };
-      }
-      // Preserve trailing newlines in physical paths using a sentinel. Keep the
-      // check and command in the same shell group, including inside pipelines.
-      const guard = `command test "$(command pwd -P && command printf .)" = ${shellEscapeSingleArg(required + "\n.")} || exit 126`;
-      const tail = params.plan.originalCommand.slice(replacement.endIndex, step.span.endIndex);
-      const guarded = validatedReplacement(
-        params.plan.originalCommand,
-        step.span,
-        step.text,
-        `{ ${guard}; ${replacement.text}${tail}; }`,
-      );
-      if ("ok" in guarded) {
-        return guarded;
-      }
-      replacements.push(guarded);
-    } else {
-      replacements.push(replacement);
-    }
-  }
   const transport = candidates[0]?.transport;
-  if (transport?.kind === "shell-wrapper" && params.mode === "enforced" && replacements.length) {
+  if (
+    transport?.kind === "shell-wrapper" &&
+    params.mode === "enforced" &&
+    candidates.some(requiresEnforcedShellRender)
+  ) {
     const span = transport.payloadSpan;
     const original = params.plan.originalCommand;
     const payload = transport.inlineCommand;
@@ -306,10 +266,9 @@ export function buildAuthorizedShellCommandFromPlan(params: {
     const decoded = new Map(offsets.map((offset, index) => [offset, index]));
     const localIndex = (index: number) =>
       single ? index - span.startIndex - 1 : decoded.get(index - span.startIndex);
-    const nested: SourceReplacement[] = [];
-    for (const replacement of replacements) {
-      const startIndex = localIndex(replacement.startIndex);
-      const endIndex = localIndex(replacement.endIndex);
+    const mapSpan = (source: SourceSpan): SourceSpan | null => {
+      const startIndex = localIndex(source.startIndex);
+      const endIndex = localIndex(source.endIndex);
       if (
         startIndex === undefined ||
         endIndex === undefined ||
@@ -317,11 +276,21 @@ export function buildAuthorizedShellCommandFromPlan(params: {
         endIndex > payload.length ||
         endIndex <= startIndex
       ) {
+        return null;
+      }
+      return { ...source, startIndex, endIndex };
+    };
+    const nested: ExecAuthorizationCandidate[] = [];
+    for (const candidate of candidates) {
+      const step = candidate.sourceStep;
+      const stepSpan = mapSpan(step.span);
+      const executableSpan = mapSpan(step.executableSpan);
+      if (!stepSpan || !executableSpan) {
         return { ok: false, reason: "replacement outside wrapper payload" };
       }
-      nested.push({ ...replacement, startIndex, endIndex });
+      nested.push({ ...candidate, sourceStep: { ...step, span: stepSpan, executableSpan } });
     }
-    const inner = applyReplacements({ command: payload, replacements: nested });
+    const inner = renderCandidates(payload, nested, params.mode, segmentSatisfiedBy);
     if (!inner.ok) {
       return inner;
     }
@@ -336,10 +305,60 @@ export function buildAuthorizedShellCommandFromPlan(params: {
       ],
     });
   }
-  return applyReplacements({
-    command: params.plan.originalCommand,
-    replacements,
-  });
+  return renderCandidates(params.plan.originalCommand, candidates, params.mode, segmentSatisfiedBy);
+}
+
+function renderCandidates(
+  command: string,
+  candidates: ExecAuthorizationCandidate[],
+  mode: AuthorizedShellRenderMode,
+  segmentSatisfiedBy: readonly ExecSegmentSatisfiedBy[],
+): AuthorizedShellRenderResult {
+  const replacements: SourceReplacement[] = [];
+  const requiresEnforcedRender = candidates.some(requiresEnforcedShellRender);
+  for (const [index, candidate] of candidates.entries()) {
+    const replacement = replacementForCandidate({
+      command,
+      candidate,
+      mode,
+      satisfiedBy: segmentSatisfiedBy[index],
+      requiresEnforcedRender,
+    });
+    if (!replacement) {
+      continue;
+    }
+    if ("ok" in replacement) {
+      return replacement;
+    }
+    const required = candidate.requiredCwd;
+    if (required) {
+      const step = candidate.sourceStep;
+      if (
+        mode !== "enforced" ||
+        replacement.startIndex !== step.span.startIndex ||
+        !required.startsWith("/")
+      ) {
+        return { ok: false, reason: "cannot enforce working directory" };
+      }
+      // Preserve trailing newlines in physical paths using a sentinel. Keep the
+      // check and command in the same shell group, including inside pipelines.
+      const guard = `command test "$(command pwd -P && command printf .)" = ${shellEscapeSingleArg(required + "\n.")} || exit 126`;
+      const tail = command.slice(replacement.endIndex, step.span.endIndex);
+      const guarded = validatedReplacement(
+        command,
+        step.span,
+        step.text,
+        `{ ${guard}; ${replacement.text}${tail}; }`,
+      );
+      if ("ok" in guarded) {
+        return guarded;
+      }
+      replacements.push(guarded);
+    } else {
+      replacements.push(replacement);
+    }
+  }
+  return applyReplacements({ command, replacements });
 }
 
 export function buildReviewedShellCommandFromPlan(params: {
