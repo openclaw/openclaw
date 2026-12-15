@@ -187,10 +187,7 @@ async function startGatewayServerWithRuntime(
               stateSchemaReader,
             });
           },
-          {
-            deferInspections: !opts.updateCanary,
-            requiredAgentId: opts.dangerouslyAllowSessionsAsUser,
-          },
+          { deferInspections: !opts.updateCanary },
         );
       });
       return {

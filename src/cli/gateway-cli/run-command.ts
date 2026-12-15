@@ -7,7 +7,6 @@ import {
 import type { RuntimeEnv } from "../../runtime.js";
 import type { resolveCliStartupPolicy } from "../command-startup-policy.js";
 import type { createGatewayDispatchStartupTrace } from "../startup-trace.js";
-import { toOptionString } from "./run-option-values.js";
 import type { GatewayRunOpts } from "./run-options.js";
 import { resolveGatewayRunOptions } from "./run-options.js";
 import { getGatewayRunRuntimeHooks } from "./runtime-hooks.js";
@@ -79,12 +78,6 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .option("--password-file <path>", "Read gateway password from file")
     .option("--tailscale <mode>", 'Tailscale exposure mode ("off"|"serve"|"funnel")')
     .addOption(new Option("--tailscale-reset-on-exit").hideHelp())
-    .addOption(
-      new Option(
-        "--dangerously-allow-sessions-as-user <agent-id>",
-        "Dangerous: let this agent start sessions as you, with each worker's own permissions",
-      ).hideHelp(),
-    )
     .option(
       "--allow-unconfigured",
       "Allow gateway start without enforcing gateway.mode=local in config (does not repair config)",
@@ -136,10 +129,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
               }
             }
           }),
-        {
-          deferInspections: !resolved.updateCanary,
-          requiredAgentId: toOptionString(resolved.dangerouslyAllowSessionsAsUser),
-        },
+        { deferInspections: !resolved.updateCanary },
       );
     });
 }

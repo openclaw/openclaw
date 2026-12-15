@@ -548,9 +548,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault:
-        isAttendedSessionCreator(client) ||
-        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
+      applyAgentPermissionDefault: isAttendedSessionCreator(client),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
         client !== null &&
