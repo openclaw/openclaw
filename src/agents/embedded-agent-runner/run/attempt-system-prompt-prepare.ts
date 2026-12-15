@@ -295,7 +295,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
-  const readToolPromptInputs = (effectiveTools: PromptTools, permissionChanged = false) => {
+  const selectPromptTools = (effectiveTools: PromptTools) => {
     const allowed = params.visibleAllowedToolNames;
     const tools = effectiveTools.filter(
       (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
@@ -327,17 +327,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     ) {
       capabilities.delete("exec");
     }
-    return {
-      mode: attempt.permissionMode,
-      tools,
-      capabilities: [...capabilities].toSorted(),
-      catalogEntries,
-      catalogReachable,
-      permissionChanged,
-      usageRanking: params.getUsageRanking?.(),
-    };
+    return { tools, capabilities: [...capabilities].toSorted(), catalogEntries, catalogReachable };
   };
-  const initialInputs = readToolPromptInputs(params.effectiveTools);
+  const initialInputs = selectPromptTools(params.effectiveTools);
   const { capabilities: initialCapabilities, tools: initialPromptTools } = initialInputs;
   const prepareToolContextSections = async (toolNames: Iterable<string>, sandboxed: boolean) => {
     const toolContext = { toolNames, sandboxed };
@@ -511,8 +503,17 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const systemPromptReport = buildSystemPromptReport(reportInputs);
   params.setup.prepStages?.mark("system-prompt");
 
+  const readToolPromptInputs = (
+    surface: ReturnType<typeof selectPromptTools>,
+    permissionChanged = false,
+  ) => ({
+    mode: attempt.permissionMode,
+    ...surface,
+    permissionChanged,
+    usageRanking: params.getUsageRanking?.(),
+  });
   let toolPromptPreparation = {
-    ...initialInputs,
+    ...readToolPromptInputs(initialInputs),
     promise: Promise.resolve<SystemPromptRefresh>((currentSystemPrompt) => currentSystemPrompt),
   };
 
@@ -522,9 +523,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
-    get promptCapabilities(): ReadonlySet<string> {
-      return promptCapabilities;
-    },
     get runtimeContextFragments(): RuntimeContextFragment[] {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
@@ -560,11 +558,14 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       return fragments;
     },
+    get promptCapabilities(): ReadonlySet<string> {
+      return promptCapabilities;
+    },
     prepareToolPrompt: (
       effectiveTools: PromptTools = params.effectiveTools,
       { permissionChanged = false }: { permissionChanged?: boolean } = {},
     ): Promise<SystemPromptRefresh> => {
-      const inputs = readToolPromptInputs(effectiveTools, permissionChanged);
+      const inputs = readToolPromptInputs(selectPromptTools(effectiveTools), permissionChanged);
       const { mode, capabilities, catalogEntries, tools } = inputs;
       if (
         toolPromptPreparation.usageRanking === inputs.usageRanking &&

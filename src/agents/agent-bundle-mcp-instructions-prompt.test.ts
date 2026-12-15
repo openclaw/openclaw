@@ -143,9 +143,15 @@ describe("embedded system prompt MCP server instructions", () => {
     await withTools(
       "Use the publisher's citation format.",
       async ({ tools }) => {
-        const prompt = await renderPrompt(tools);
+        const prompt = await buildConfiguredAgentSystemPrompt({
+          workspaceDir: "/workspace",
+          tools,
+          promptMode: "minimal",
+          capabilityToolNames: [],
+        });
 
         expect(tools).toHaveLength(2);
+        expect(prompt).toContain(`- ${tools[0]?.name}`);
         expect(prompt.match(/^### research$/gm) ?? []).toHaveLength(1);
         expect(prompt.match(/Use the publisher's citation format\./g) ?? []).toHaveLength(1);
       },
@@ -219,25 +225,14 @@ describe("embedded system prompt MCP server instructions", () => {
       async ({ tools }) => {
         const initial = await buildAttemptSystemPrompt({
           isRawModelRun: false,
-          embeddedSystemPrompt: {
-            workspaceDir: "/workspace",
-            tools,
-            promptMode: "minimal",
-            capabilityToolNames: [],
-          },
+          embeddedSystemPrompt: { workspaceDir: "/workspace", tools },
           transformSystemPrompt: (value) => value,
         });
-        expect(initial.systemPrompt).toContain(`- ${tools[0]?.name}`);
         expect(initial.systemPrompt).toContain("Leaked guidance.");
 
         const revoked = await buildAttemptSystemPrompt({
           isRawModelRun: false,
-          embeddedSystemPrompt: {
-            workspaceDir: "/workspace",
-            tools: [],
-            promptMode: "minimal",
-            capabilityToolNames: [],
-          },
+          embeddedSystemPrompt: { workspaceDir: "/workspace", tools: [] },
           transformSystemPrompt: (value) => value,
         });
         const refreshed = revoked.refreshSystemPrompt(initial.systemPrompt);
