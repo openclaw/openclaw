@@ -74,7 +74,7 @@ export function issueTicket(
 
 export let nowMs = 1_800_000_000_000;
 afterEach(() => vi.restoreAllMocks());
-const policyConfig = { mcp: { apps: { enabled: true } } };
+const policyConfig = { mcp: { apps: { enabled: true }, servers: { demo: { command: "demo" } } } };
 export const policyContext = { getRuntimeConfig: () => policyConfig };
 export const policyEntry: SessionEntry = { sessionId: "runtime-session", updatedAt: 1 };
 export const policyServer: McpServerConfig = { command: "demo" };

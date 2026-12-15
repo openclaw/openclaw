@@ -124,7 +124,10 @@ async function invoke(
   const respond = vi.fn();
   const cfg = {
     ...config,
-    mcp: { apps: { enabled: mcpAppsEnabled, sandboxOrigin: "https://apps.example.com" } },
+    mcp: {
+      servers: policyServer ? { demo: policyServer } : {},
+      apps: { enabled: mcpAppsEnabled, sandboxOrigin: "https://apps.example.com" },
+    },
   };
   await expectDefined(
     mcpAppHandlers[method],
@@ -425,14 +428,23 @@ describe("MCP App gateway bridge", () => {
     async (method, operation, upstream) => {
       const active = runtime();
       mocks.peekSessionMcpRuntime.mockReturnValue(active);
+      mocks.loadSessionMcpConfig.mockClear();
       const params = { uri: "fixture://private" };
       expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
       expect(active[upstream]).toHaveBeenCalledOnce();
       active[upstream].mockClear();
       policyEntry.toolOverrides = { mcpToolsDeny: { demo: [operation] } };
-      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(false);
+      const denied = await invoke(method, params);
+      expect(denied.mock.calls[0]?.[0]).toBe(false);
+      expect(denied.mock.calls[0]?.[2]).toMatchObject({ code: "FORBIDDEN" });
+      expect(denied.mock.calls[0]?.[2]?.message).toContain("Ask a Gateway admin");
       expect(active[upstream]).not.toHaveBeenCalled();
+      expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
       expect((await invoke("mcp.app.view")).mock.calls[0]?.[0]).toBe(true);
+      policyEntry.toolOverrides = undefined;
+      expect((await invoke(method, params)).mock.calls[0]?.[0]).toBe(true);
+      expect(active[upstream]).toHaveBeenCalledOnce();
+      expect(mocks.loadSessionMcpConfig).not.toHaveBeenCalled();
     },
   );
 

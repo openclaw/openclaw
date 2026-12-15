@@ -16,6 +16,7 @@ import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
 } from "../agents/agent-bundle-mcp-request-context.js";
+import { sessionMcpRuntimeOwners } from "../agents/agent-bundle-mcp-runtime-owner.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import {
@@ -37,6 +38,7 @@ import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { restoreMcpAppView } from "./mcp-app-reconstruction.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import type {
   GatewayRequestContext,
@@ -284,12 +286,10 @@ async function assertMcpAppResourcePolicy(
   request: Parameters<typeof executeMcpAppOperation>[2],
 ): Promise<void> {
   const [
-    { loadSessionMcpConfig },
     { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
     { getSessionRowProjection },
     { resolveSessionResourceToolPolicy },
   ] = await Promise.all([
-    import("../agents/agent-bundle-mcp-runtime-config.js"),
     import("../agents/mcp-tool-filter.js"),
     import("./session-row-projection-access.js"),
     import("./session-resource-tool-policy.js"),
@@ -299,7 +299,7 @@ async function assertMcpAppResourcePolicy(
   const client = request?.options?.client ?? null;
   const projection = getSessionRowProjection(context);
   if (!runtime.sessionKey || !context || !projection) {
-    throw new Error("MCP App current session policy is unavailable");
+    throw new Error("MCP App session policy is unavailable. Reopen the App from its conversation.");
   }
   const cfg = context.getRuntimeConfig();
   const catalog = await getRequestCatalog(runtime);
@@ -313,32 +313,30 @@ async function assertMcpAppResourcePolicy(
     cfg.mcp?.apps?.enabled !== true ||
     getSessionRowProjection(context) !== projection ||
     !current ||
+    sessionMcpRuntimeOwners.get(runtime)?.isCurrent() === false ||
     current.entry.sessionId !== runtime.sessionId ||
     view.sessionId !== runtime.sessionId ||
     (view.requesterId !== undefined && resolveMcpAppRequesterId(client) !== view.requesterId)
   ) {
-    throw new Error("MCP App requester or session changed");
+    throw new Error("MCP App session changed. Reopen the App from its conversation.");
   }
-  const { loaded } = loadSessionMcpConfig({
-    workspaceDir: runtime.workspaceDir,
-    cfg,
-    toolOverrides: current.entry.toolOverrides,
-  });
-  const rawServer = loaded.mcpServers[view.serverName];
+  const configuredServer = cfg.mcp?.servers?.[view.serverName];
   const server = catalog.servers[view.serverName];
   if (
     !projected ||
     !server ||
-    (!rawServer && !(runtime.assertOwnerCurrent && server.pluginId)) ||
+    (!configuredServer && !server.pluginId) ||
+    (configuredServer?.enabled === false &&
+      current.entry.toolOverrides?.mcpServers?.[view.serverName] !== true) ||
     current.entry.toolOverrides?.mcpServers?.[view.serverName] === false ||
     current.entry.toolOverrides?.mcpToolsDeny?.[view.serverName]?.includes(operation) ||
-    (rawServer &&
+    (configuredServer &&
       !createMcpToolFilter(
-        normalizeMcpToolFilter(rawServer.toolFilter),
+        normalizeMcpToolFilter(configuredServer.toolFilter),
         mcpCatalogToolFilterScope(catalog, view.serverName),
       )(operation))
   ) {
-    throw new Error("MCP App resource operation is denied by current policy");
+    throw new OperatorRefusalError("tool-policy-denies", { action: "access these App resources" });
   }
   resolveSessionResourceToolPolicy({
     config: cfg,
