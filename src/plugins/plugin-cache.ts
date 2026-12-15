@@ -109,6 +109,12 @@ export function getPluginCacheRetirementSignal(cache: PluginCache): AbortSignal 
   return getPluginCacheRetainers(cache).controller.signal;
 }
 
+export function assertPluginCacheCurrent(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new PluginInventoryRetiredError();
+  }
+}
+
 /** Admitted generations keep their exact prepared facts through publication replacement. */
 export function retainPluginCache(cache: PluginCache): () => void {
   const retained = getPluginCacheRetainers(cache);
@@ -267,14 +273,14 @@ export async function preparePluginCacheFact<T>(
   read: () => Promise<T>,
 ): Promise<{ value: T; assertCurrent: () => void }> {
   const signal = getPluginCacheRetirementSignal(owner);
-  signal.throwIfAborted();
+  assertPluginCacheCurrent(signal);
   let current = facts.get(key);
   if (!current) {
     const reading = read();
     const pending: { pending: Promise<{ value: T }> } = {
       pending: reading
         .then((value) => {
-          signal.throwIfAborted();
+          assertPluginCacheCurrent(signal);
           const published = facts.get(key);
           if (published && "value" in published) {
             return published;
@@ -297,7 +303,7 @@ export async function preparePluginCacheFact<T>(
   }
   const ready = "pending" in current ? await current.pending : current;
   const assertCurrent = () => {
-    signal.throwIfAborted();
+    assertPluginCacheCurrent(signal);
   };
   assertCurrent();
   return { value: ready.value, assertCurrent };
