@@ -3,6 +3,7 @@ import type {
   PortalOpenResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
 import type { GatewayPortalService } from "../portals/portal-service.js";
@@ -11,6 +12,7 @@ import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import { portalHandlers } from "./portals.js";
+import type { GatewayClient } from "./types.js";
 
 const publicPortal = {
   id: "p3000",
@@ -44,6 +46,7 @@ function harness(
   service?: GatewayPortalService,
   scopes = ["operator.admin"],
   config: OpenClawConfig = { tools: { profile: "full" } },
+  internal?: GatewayClient["internal"],
 ) {
   const broadcast = vi.fn();
   const invoke = async (method: keyof typeof portalHandlers, params: Record<string, unknown>) => {
@@ -51,7 +54,7 @@ function harness(
     await portalHandlers[method]!({
       params,
       respond,
-      client: { connect: { scopes } } as never,
+      client: { connect: { scopes }, internal } as never,
       context: { portalService: service, broadcast, getRuntimeConfig: () => config } as never,
     } as never);
     return respond;
@@ -131,6 +134,25 @@ describe("portal gateway methods", () => {
       status: 200,
       body: "target",
     });
+  });
+
+  it("keeps a retained owner grant within the effective request scopes", async () => {
+    const { service } = makeService();
+    const narrowed = harness(
+      service,
+      ["operator.write"],
+      { tools: { profile: "full" } },
+      {
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: "retained-owner",
+          scopes: ["operator.admin"],
+        }),
+      },
+    );
+    expectFailure(await narrowed.invoke("portal.open", { port: target.port }), {
+      code: "FORBIDDEN",
+    });
+    expect(service.list()).toEqual([]);
   });
 
   it("lets writers reopen only configured permanent host ports under restrictive tool policy", async () => {

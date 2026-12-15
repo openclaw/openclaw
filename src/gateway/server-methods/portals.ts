@@ -83,12 +83,12 @@ async function portalOperations(
     return { operations: createPortalOperations(service), release() {} };
   }
   const { context } = options;
-  if (opening) {
-    admitGatewayPortalOpen(admission, {
-      kind: "attached-environment",
-      hasSessionToolCaller: Boolean(toolCaller),
-    });
-  }
+  const attachmentAccess = opening
+    ? admitGatewayPortalOpen(admission, {
+        kind: "attached-environment",
+        hasSessionToolCaller: Boolean(toolCaller),
+      })
+    : undefined;
   const environments = context.workerEnvironmentService;
   if (!environments) {
     throw new Error("Conversation environments are unavailable");
@@ -96,7 +96,7 @@ async function portalOperations(
   const caller = await resolveSessionEnvironmentCaller(options);
   try {
     const target = opening
-      ? admission.grant.owner
+      ? attachmentAccess === "owner"
         ? { ...environments.captureSessionAttachment(caller.identity), signal: undefined }
         : captureSessionPortalTarget(environments, caller.identity, environmentId)
       : undefined;

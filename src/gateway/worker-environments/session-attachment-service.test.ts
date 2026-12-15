@@ -4,12 +4,14 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement as awaitBlocked } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createEnteredGate as barrier } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createAvailablePortalTools } from "../../agents/tools/portal-tool.js";
@@ -245,15 +247,31 @@ it.each([
       port,
       ...(selected ? { environmentId: selected } : {}),
     });
-  const open = async (selected: string, asOwner = owner) => {
+  const open = async (selected: string, asOwner = owner, retainedOwner = false) => {
     if (asOwner) {
       try {
         return [true, (await openFromTool(selected)).details, undefined] as const;
       } catch (error) {
-        return [false, undefined, { message: String(error) }] as const;
+        return [
+          false,
+          undefined,
+          {
+            ...(error instanceof GatewayClientRequestError ? { code: error.code } : {}),
+            message: String(error),
+          },
+        ] as const;
       }
     }
     const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
+    if (retainedOwner) {
+      rpc.options.client = createSyntheticPluginRuntimeClient({
+        scopes: ["operator.write"],
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: creator.id,
+          scopes: ["operator.admin"],
+        }),
+      });
+    }
     await handleGatewayRequest({
       ...rpc.options,
       req: { ...rpc.options.req, params: rpc.options.params },
@@ -283,7 +301,7 @@ it.each([
       async () => {
         expect((await open("worker:another-conversation"))?.[0]).toBe(false);
         state.config.tools = { deny: ["portal"] };
-        expect((await open(environmentId))?.[0]).toBe(false);
+        expect(await open(environmentId)).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
         state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
         if (owner) {
           await expect(
@@ -299,6 +317,7 @@ it.each([
         }
         if (sharedHost !== false) {
           expect((await open(environmentId, false))?.[0]).toBe(false);
+          expect((await open(environmentId, false, true))?.[0]).toBe(false);
         }
         expect(openNodePortal).not.toHaveBeenCalled();
         const response = await open(environmentId);

@@ -32,6 +32,8 @@ const SENTENCES = {
     "I did not start this request. This run is read-only. Present the proposed skill change in your reply for later authorized application.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "gateway-tool-policy-denies":
+    "I did not start this request. This Gateway's tool policy does not allow it. Ask a Gateway admin to change the Gateway-wide tool policy.",
   "portal-session-required":
     "I did not start this request. An environment ID does not grant access to its conversation. Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   "channel-access-ended":

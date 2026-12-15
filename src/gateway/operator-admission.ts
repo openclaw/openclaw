@@ -342,34 +342,37 @@ export const LOCAL_HOST = Object.freeze({ grant: decideTurnGrant(["operator.admi
 export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   grant:
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
+  scopes: client?.connect?.scopes ?? [],
 });
 
 export function admitGatewayPortalOpen(
-  authority: { grant: TurnGrant },
+  authority: { grant: TurnGrant; scopes: readonly string[] },
   target:
     | { kind: "configured-permanent" }
     | { kind: "gateway-host"; isToolAllowed: () => boolean }
     | { kind: "attached-environment"; hasSessionToolCaller: boolean },
-): void {
+): "owner" | "session" | "configured-permanent" {
   if (target.kind === "configured-permanent") {
-    return;
+    return "configured-permanent";
   }
+  const owner = authority.grant.owner && operatorScopeSatisfied("operator.admin", authority.scopes);
   if (target.kind === "attached-environment") {
     if (!target.hasSessionToolCaller) {
       throw new OperatorRefusalError("portal-session-required", {
         action: "open an attached-environment portal",
       });
     }
-    return;
+    return owner ? "owner" : "session";
   }
-  if (!authority.grant.owner) {
+  if (!owner) {
     throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
   }
   if (!target.isToolAllowed()) {
-    throw new OperatorRefusalError("tool-policy-denies", {
+    throw new OperatorRefusalError("gateway-tool-policy-denies", {
       action: "open a Gateway-host portal",
     });
   }
+  return "owner";
 }
 
 export function readCommandSenderAdmission(
