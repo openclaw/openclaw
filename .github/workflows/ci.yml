@@ -2495,6 +2495,8 @@ jobs:
           dependency-cache: *trusted_dependency_cache
 
       - name: Check Control UI performance
+        env:
+          OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
         shell: bash
         run: |
           set -euo pipefail

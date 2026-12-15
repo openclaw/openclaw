@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -16,6 +16,8 @@ import {
   WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
 } from "../../src/shared/worker-bundle-hash.ts";
 import { createControlUiBuildInputs } from "../lib/control-ui-build-inputs.mts";
+import { runManagedCommand } from "../lib/managed-child-process.mts";
+import { assertRealOutputRoot } from "../lib/output-root-guard.mjs";
 
 const { values } = parseArgs({ options: { pairs: { type: "string", default: "5" } } });
 const pairs = Number(values.pairs);
@@ -38,6 +40,8 @@ clean();
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const uiRoot = path.join(root, "ui");
 const uiDist = path.join(root, "dist/control-ui");
+assertRealOutputRoot(path.join(root, "dist"));
+assertRealOutputRoot(uiDist);
 const require = createRequire(path.join(uiRoot, "package.json"));
 const vite = path.join(path.dirname(require.resolve("vite/package.json")), "bin/vite.js");
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-ui-preparation-measure-"));
@@ -65,16 +69,27 @@ function outputIdentity(directory) {
   return digest.digest("hex");
 }
 
-function run(command, args, options) {
-  const result = spawnSync(command, args, {
+async function run(command, args, options) {
+  const output = { stdout: "", stderr: "" };
+  const status = await runManagedCommand({
+    bin: command,
+    args,
     cwd: root,
-    encoding: "utf8",
-    timeout: 300_000,
-    maxBuffer: 8 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeoutMs: 300_000,
+    timeoutForceKillOnLeaderExit: true,
+    requireProcessTreeExit: true,
     ...options,
+    onReady(child) {
+      for (const stream of ["stdout", "stderr"]) {
+        child[stream].setEncoding("utf8").on("data", (chunk) => {
+          output[stream] = (output[stream] + chunk).slice(-8 * 1024 * 1024);
+        });
+      }
+    },
   });
-  assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);
-  return result;
+  assert.equal(status, 0, `${output.stdout}\n${output.stderr}`);
+  return output;
 }
 
 try {
@@ -114,7 +129,7 @@ try {
       delete env.NODE_DISABLE_COMPILE_CACHE;
       const metrics = path.join(temporary, "time.txt");
       const loadBefore = os.loadavg();
-      const result = run(
+      const result = await run(
         "/usr/bin/time",
         [
           ...(process.platform === "darwin" ? ["-l"] : ["-f", "%e %U %S %M", "-o", metrics]),
@@ -162,10 +177,16 @@ try {
         assert.equal(deployedChunks, 0, "Stale deployment chunks survived warm cleanup");
       }
       if (pair === -1) {
-        run(process.execPath, [vite, "build", "--config", path.join(uiRoot, "vite.config.ts")], {
-          cwd: uiRoot,
-          env,
-        });
+        assertRealOutputRoot(path.join(root, "dist"));
+        assertRealOutputRoot(uiDist);
+        await run(
+          process.execPath,
+          [vite, "build", "--config", path.join(uiRoot, "vite.config.ts")],
+          {
+            cwd: uiRoot,
+            env,
+          },
+        );
         const inputs = JSON.parse(fs.readFileSync(path.join(uiDist, ".build-inputs.json"), "utf8"));
         const output = outputIdentity(uiDist);
         if (arm === "baseline") {
