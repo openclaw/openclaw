@@ -171,6 +171,7 @@ export function startStateDatabaseCheck(pathname: string, workerPid: number): ()
   }
   const baseline = readLinuxProcessBytes(workerPid);
   const progress: Progress = { totalBytes };
+  let reported = false;
   const report = () => {
     const current = readLinuxProcessBytes(workerPid);
     if (current !== undefined && baseline !== undefined) {
@@ -179,15 +180,19 @@ export function startStateDatabaseCheck(pathname: string, workerPid: number): ()
     log.info(formatStateDatabaseCheck(progress), {
       stateDatabaseCheck: { database, workerPid, ...progress },
     });
+    reported = true;
   };
-  report();
   const timer = setInterval(report, progressIntervalMs);
   timer.unref();
   const cacheAdvice = startCacheDiscard(pathname, workerPid);
   return () => {
     clearInterval(timer);
     cacheAdvice?.kill();
-    log.info("State database check finished", { stateDatabaseCheck: { database, finished: true } });
+    if (reported) {
+      log.info("State database check finished", {
+        stateDatabaseCheck: { database, finished: true },
+      });
+    }
   };
 }
 

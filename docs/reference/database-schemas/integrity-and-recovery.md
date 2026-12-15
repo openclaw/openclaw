@@ -281,11 +281,12 @@ Legacy seals report `identity-mismatch` when their combined identity differs.
 Shared-state startup reports the admission owner's refusal as
 `stateIntegrityReason` on `cli.bootstrap.admission.database-readiness` whenever
 it runs integrity verification. `schema-mismatch` can follow a clean shutdown:
-canonical SQL changes, including same-version additive columns, change the seal
-identity even when the numeric schema version stays unchanged. The first startup
-under that schema verifies the database; a successful runtime open and clean
-close publishes compatible proof for subsequent restarts. Read-only preflight
-does not reseal the database, so repeating preflight alone repeats verification.
+canonical SQL changes change the seal identity even when the numeric schema
+version stays unchanged. Outside recognized additive transitions, the first
+startup under that schema verifies the database. A successful runtime open and
+clean close publishes compatible proof for subsequent restarts. Read-only
+preflight does not reseal the database, so repeating preflight alone repeats
+verification.
 `startup-not-ready` means no refusal was recorded but reusable startup admission
 was unavailable; `maintenance` identifies explicit maintenance inspection.
 These diagnostics do not weaken integrity checks or change the seal lifetime.

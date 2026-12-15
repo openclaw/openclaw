@@ -29,9 +29,9 @@ When a schema change may require a startup check of the SQLite state database,
 the updater reports the size and an estimated duration in text and JSON. The
 estimate uses a reference read speed of 300 MB/s and excludes migration time.
 For a recognized additive change, the estimate applies if startup cannot reuse
-the clean-close seal. During the check, startup logs and `openclaw update status`
-show the database size and approximate bytes read when available. SQLite can
-read the same pages more than once.
+the clean-close seal. When a check lasts at least five seconds, startup logs and
+`openclaw update status` show the database size and approximate bytes read when
+available. SQLite can read the same pages more than once.
 
 The older admission, in-place replacement, and recovery details on this page
 remain relevant to the first hop performed by an older installed updater.

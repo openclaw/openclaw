@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import {
@@ -30,14 +30,21 @@ it("reports the selected database while its startup verification is running", as
   fs.writeFileSync(database, "state");
   fs.writeFileSync(other, "other");
   setLoggerOverride({ file: logfile, level: "info", consoleLevel: "silent" });
+  startStateDatabaseCheck(database, process.pid)();
+  await flushLogger();
+  expect(fs.existsSync(logfile)).toBe(false);
+
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const finish = startStateDatabaseCheck(database, process.pid);
   try {
+    vi.advanceTimersByTime(5_000);
     await expect(readStateDatabaseCheckProgress(database)).resolves.toMatchObject({
       totalBytes: 5,
     });
     await expect(readStateDatabaseCheckProgress(other)).resolves.toBeUndefined();
   } finally {
     finish();
+    vi.useRealTimers();
   }
   await flushLogger();
   await expect(readStateDatabaseCheckProgress(database)).resolves.toBeUndefined();
