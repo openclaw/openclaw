@@ -76,6 +76,20 @@ async function fixture(all = true) {
   return { ...repository, global, agent, repoFile, backup, updateAgent, restore };
 }
 
+it("refuses Git LFS on a backup table before replacing the previous snapshot", async () => {
+  const { backup, git, repoFile, updateAgent, write } = await fixture(false);
+  await write(".gitattributes", "*.mp4 filter=lfs\n");
+  const { commit } = await backup();
+  const table = "agents/main/tables/payload.jsonl";
+  const previous = await fs.readFile(repoFile(table), "utf8");
+  updateAgent();
+  await write("agents/main/.gitattributes", "tables/*.jsonl filter=lfs\n");
+
+  await expect(backup()).rejects.toThrow(/Git LFS.*agents\/main\/tables\//);
+  expect(await git("rev-parse", "HEAD")).toBe(commit);
+  await expectContents(repoFile(table), previous);
+});
+
 it("preserves extras and their staging while refreshing and pruning declared artifacts", async () => {
   const { global, agent, git, repoFile, backup, write } = await fixture();
   const extras = [

@@ -539,6 +539,12 @@ not whole directories. Unrelated documents and filesystem metadata such as
 `.DS_Store` remain untouched, including inside a backup scope or its `tables/`
 directory. Directories are removed only when empty.
 
+Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
+directly and cannot use LFS pointers. Creation stops before replacing files
+if an LFS rule matches an artifact being written. Remove the matching rule or
+use a separate repository, then create and verify a new backup. LFS rules for
+unrelated files can stay in place.
+
 OpenClaw checks all selected scopes before refreshing or pruning. An existing
 file that would collide with a new backup artifact without belonging to the
 previous manifest causes a refusal; so does a non-regular artifact or a symbolic

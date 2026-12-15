@@ -216,6 +216,26 @@ export async function initializeGitBackupRepository(params: {
   return { repositoryPath };
 }
 
+async function prepareGitBackupPaths(repositoryPath: string, updates: GitBackupScopeUpdate[]) {
+  const paths = (key: "files" | "previousFiles") =>
+    updates.flatMap((update) =>
+      update[key].map((file) => path.join(update.relative, file).split(path.sep).join("/")),
+    );
+  const files = paths("files");
+  const attributes = await requireGit(repositoryPath, ["check-attr", "-z", "--stdin", "filter"], {
+    input: files.join("\0") + "\0",
+  });
+  const fields = attributes.split("\0");
+  for (let index = 0; index < fields.length; index += 3) {
+    if (fields[index + 2] === "lfs") {
+      throw new Error(
+        `Git LFS tracks ${fields[index]}. OpenClaw cannot restore backups from LFS pointers. Remove the matching LFS rule or use a separate backup repository.`,
+      );
+    }
+  }
+  return [...new Set([...files, ...paths("previousFiles")])];
+}
+
 async function commitGitBackup(params: {
   repositoryPath: string;
   head?: string;
@@ -357,8 +377,9 @@ export async function createGitBackup(params: {
   });
   const manifests: GitBackupManifest[] = [];
   const warnings: string[] = [];
-  const updates: GitBackupScopeUpdate[] = [];
+  let paths: string[];
   try {
+    const updates: GitBackupScopeUpdate[] = [];
     for (const [index, database] of databases.entries()) {
       const outputPath = path.join(staging.dir, gitBackupScopePath(database.identity));
       await fs.mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
@@ -408,6 +429,7 @@ export async function createGitBackup(params: {
     if (params.all) {
       updates.push(...(await prepareStaleScopeUpdates(repositoryPath, scopes, repositoryState)));
     }
+    paths = await prepareGitBackupPaths(repositoryPath, updates);
     for (const update of updates) {
       await applyScopeUpdate(staging.dir, repositoryPath, update);
     }
@@ -417,15 +439,7 @@ export async function createGitBackup(params: {
   const commit = await commitGitBackup({
     repositoryPath,
     head: repositoryState.head,
-    paths: [
-      ...new Set(
-        updates.flatMap(({ relative, previousFiles, files }) =>
-          [...previousFiles, ...files].map((file) =>
-            path.join(relative, file).split(path.sep).join("/"),
-          ),
-        ),
-      ),
-    ],
+    paths,
   });
   let pushed = false;
   let pushWarning: string | undefined;
