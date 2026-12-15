@@ -12,8 +12,8 @@ public struct OpenClawNativeStateError: Error, LocalizedError, Sendable {
 
     public let message: String
     public let code: Code
-    // State admission fails immediately. A busy credential database has already
-    // waited for SQLite's timeout and must not enter another automatic wait.
+    /// State admission fails immediately. A busy credential database has already
+    /// waited for SQLite's timeout and must not enter another automatic wait.
     public private(set) var isStateOwnerBusy = false
 
     public var errorDescription: String? {
