@@ -10,6 +10,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { resolveBundledNpmCommand } from "../infra/npm-command.js";
 import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
@@ -24,6 +25,8 @@ import {
   useNodeUpdateRuntime,
   writeNodeUpdateCandidate,
 } from "./auto-update.test-support.js";
+
+type CommandOptions = Parameters<typeof import("../process/exec.js").runCommandWithTimeout>[1];
 
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -381,7 +384,12 @@ describe("private node runtime installation", () => {
   beforeEach(async () => {
     const { runCommandWithTimeout } =
       await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
-    mocks.command.mockImplementation(runCommandWithTimeout);
+    mocks.command.mockImplementation((argv: string[], options: CommandOptions) =>
+      runCommandWithTimeout(
+        argv[0] === "npm" ? resolveBundledNpmCommand(argv.slice(1)) : argv,
+        options,
+      ),
+    );
     Object.defineProperty(process, "execPath", { value: node });
   });
 
@@ -475,16 +483,49 @@ describe("private node runtime installation", () => {
     },
   );
 
-  it("falls back to the global install when single-unpack preparation is refused", async () => {
+  it.each([
+    { ignoreScripts: "true", ran: false },
+    { ignoreScripts: "false", ran: true },
+  ])("honors npm ignore-scripts=$ignoreScripts", async ({ ignoreScripts, ran }) => {
+    const directory = tempDirs.make("openclaw-node-scripts-");
+    const trace = path.join(directory, "hook-ran");
+    vi.stubEnv("npm_config_ignore_scripts", ignoreScripts);
+    mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
+      const packageRoot = path.join(cwd, "package");
+      await writeCandidate(packageRoot);
+      const manifest = await readPackage(packageRoot);
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ ...Object(manifest), scripts: { postinstall: "node hook.cjs" } }),
+      );
+      await fs.writeFile(
+        path.join(packageRoot, "hook.cjs"),
+        `require("node:fs").writeFileSync(${JSON.stringify(trace)}, "");`,
+      );
+      await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
+      return { ok: true, archivePath: path.join(cwd, "openclaw.tgz"), metadata };
+    });
+    const candidate = await prepare(path.join(directory, "state"));
+    expect(candidate.warnings).toBeUndefined();
+    expect((await fs.readdir(directory)).includes("hook-ran")).toBe(ran);
+  });
+
+  it("falls back to the global install when Windows npm is refused", async () => {
     const run = mocks.command.getMockImplementation();
-    mocks.command.mockImplementation(async (argv: string[], options: unknown) =>
-      argv.includes("--location=project")
-        ? commandResult("", 1, "refused")
-        : await run?.(argv, options),
-    );
+    const pack = mocks.pack.getMockImplementation();
+    const { platform } = process;
+    mocks.pack.mockImplementation(async (params: unknown) => {
+      const packed = await pack?.(params);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      return packed;
+    });
+    mocks.command.mockImplementation(async (argv: string[], options: unknown) => {
+      Object.defineProperty(process, "platform", { value: platform });
+      return argv.at(-1) === "--version" ? commandResult("12.0.1") : await run?.(argv, options);
+    });
     const candidate = await prepare(tempDirs.make("openclaw-node-fallback-"));
     expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
-    expect(candidate.warnings?.[0]).toContain("refused");
+    expect(candidate.warnings?.[0]).toContain("npm 12.0.1 on Windows");
   });
 
   it("leaves the current selection and old runtime intact when npm fails", async () => {

@@ -27,6 +27,7 @@ export async function preparePackage(params: {
   node: string;
   timeoutMs: number;
   env?: NodeJS.ProcessEnv;
+  inheritIgnoreScripts?: boolean;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
@@ -68,11 +69,10 @@ export async function preparePackage(params: {
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
         params.staging,
       );
-      const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
-        (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
-      );
-      const archive = packages[0];
-      if (packages.length !== 1 || !archive) {
+      const [archive, ...extra] = (
+        await fs.readdir(params.staging, { withFileTypes: true })
+      ).filter((entry) => entry.isFile() && entry.name.endsWith(".tgz"));
+      if (!archive || extra.length) {
         throw new Error("npm pack did not produce one package archive.");
       }
       archivePath = path.join(params.staging, archive.name);
@@ -199,7 +199,7 @@ export async function preparePackage(params: {
           "--omit=dev",
           "--no-fund",
           "--no-audit",
-          "--ignore-scripts=false",
+          ...(params.inheritIgnoreScripts ? [] : ["--ignore-scripts=false"]),
         ],
         prefix,
         Object.fromEntries(

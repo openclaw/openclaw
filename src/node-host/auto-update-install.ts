@@ -274,6 +274,7 @@ export async function prepareNodeRuntimeUpdate(params: {
                   node: process.execPath,
                   timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
                   env: { ...env, PATH: env[findPathKey(env)] },
+                  inheritIgnoreScripts: true,
                 }),
               params.signal,
             );
