@@ -1,4 +1,3 @@
-import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { decodeSkillXml } from "../skills/loading/skill-contract.js";
 import { parseSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
@@ -21,9 +20,8 @@ export function compactCatalogForSkillRead(skillsPrompt: string, withDescription
 
 export function buildSkillsSection(params: {
   skillsPrompt?: string;
-  readToolName: string;
+  readToolName?: string;
   codeModeActive?: boolean;
-  promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   visibleTools: ReadonlyMap<string, string>;
   deferredToolsDirectlyCallable?: boolean;
@@ -32,7 +30,7 @@ export function buildSkillsSection(params: {
   const installedSkillRead = availableTools.has("skills_read");
   const canAccess = params.codeModeActive
     ? visibleTools.has("exec") && installedSkillRead
-    : availableTools.has("read") || installedSkillRead || params.promptSurface === "cli_backend";
+    : Boolean(params.readToolName) || installedSkillRead;
   const installedSkillSearch = availableTools.has("skills_search");
   const skillsPrompt =
     canAccess && !(params.codeModeActive && installedSkillSearch)

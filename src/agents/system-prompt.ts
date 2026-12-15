@@ -271,7 +271,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   const restartCommandsEnabled = params.restartCommandsEnabled !== false;
   const messageToolAvailable = availableTools.has("message");
   const hasAutomations = availableTools.has(AUTOMATIONS_TOOL_NAME);
-  const readToolName = resolveToolName("read");
+  const readToolName =
+    (availableTools.has("read") &&
+      (visibleTools.has("read") || params.deferredToolsDirectlyCallable)) ||
+    promptSurface === "cli_backend"
+      ? resolveToolName("read")
+      : undefined;
   const waitHints = [
     hasExec ? `${resolveToolName("exec")} awaitResults=true` : "",
     hasProcess ? `${resolveToolName("process")}(poll, timeout=<ms>)` : "",
@@ -378,7 +383,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     skillsPrompt,
     readToolName,
     codeModeActive: params.codeModeActive,
-    promptSurface,
     visibleTools,
     availableTools,
     deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
@@ -403,8 +407,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     : buildDocumentationSection({
         docsPath: params.docsPath,
         sourcePath: params.sourcePath,
-        readToolName:
-          availableTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
+        readToolName,
         availableTools,
         sandboxed: sandboxedRuntime,
       });
