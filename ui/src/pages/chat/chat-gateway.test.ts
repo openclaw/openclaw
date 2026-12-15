@@ -794,6 +794,28 @@ describe("handleChatGatewayEvent", () => {
     );
   });
 
+  it("keeps a finishing reply above a correction still awaiting delivery", () => {
+    const correction = steer("Change", "change", 3);
+    const state = createState({
+      chatRunId: "run-1",
+      chatStream: "Draft",
+      chatStreamStartedAt: 2,
+      chatMessages: [
+        userText("Ask", { idempotencyKey: "run-1:user" }, 1),
+        {
+          ...correction,
+          __openclaw: { ...correction["__openclaw"], kind: "pending-send", state: "sending" },
+        },
+      ],
+    });
+    receive(state, "final", { message: replyText("Draft complete", undefined, 4) });
+    expect(renderedMessageTexts(state, "terminal-before-steer")).toEqual([
+      "Ask",
+      "Draft complete",
+      "Change",
+    ]);
+  });
+
   it("keeps the complete terminal reply after an accepted steer when no later delta arrived", () => {
     const state = createState({
       chatRunId: "run-1",
