@@ -123,7 +123,7 @@ it.each(["recovery", "direct"])(
       return;
     }
     await resume(host);
-    await retry(host, "legacy");
+    await retry(host, "legacy", { source: "user" });
     expect(requestCalls(host.request, "chat.send")).toEqual([]);
     expect(recovery(host).entries).toEqual([]);
     expect(recoveredIds).toEqual(["legacy"]);
@@ -183,7 +183,7 @@ it("delivers a stored v4 input that predates failure retirement markers", async 
   await resume(host);
   expect(host.chatQueue).toMatchObject([{ id: legacy.id, text: legacy.text, sendState: "failed" }]);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  await retry(host, legacy.id);
+  await retry(host, legacy.id, { source: "user" });
   expect(requestCalls(host.request, "chat.send")).toEqual([
     ["chat.send", expect.objectContaining({ message: legacy.text }), expect.anything()],
   ]);
