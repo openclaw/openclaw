@@ -74,3 +74,39 @@ export function createMixedOpenAIAuthStore() {
     },
   };
 }
+
+export const noopRelease = async () => {};
+export const generatedPngRequest = {
+  response: {
+    json: async () => ({ data: [{ b64_json: Buffer.from("png-bytes").toString("base64") }] }),
+  },
+  release: noopRelease,
+};
+
+export function imageItem(
+  result: string | null = Buffer.from("codex-image").toString("base64"),
+  status?: string,
+) {
+  return { type: "image_generation_call", result, ...(status ? { status } : {}) };
+}
+
+export function done(item = imageItem()) {
+  return { type: "response.output_item.done", item };
+}
+
+export function completed(output: unknown[] = []) {
+  return { type: "response.completed", response: { output } };
+}
+
+export const imageCredentialCases = [
+  ["https://myresource.openai.azure.com/v1", "configured-key", "api-key", "configured-key"],
+  ["https://api.openai.com/v1", "configured-key", "authorization", "Bearer environment-key"],
+  ["https://myresource.openai.azure.com/v1", undefined, "api-key", "environment-key"],
+  ["https://myresource.openai.azure.com/v1", "", "api-key", "environment-key"],
+] as const;
+
+type ProviderHttp = typeof import("openclaw/plugin-sdk/provider-http");
+export type RequestCall = Parameters<ProviderHttp["postJsonRequest"]>[0];
+export type AuthResolutionCall = Parameters<
+  typeof import("openclaw/plugin-sdk/provider-auth-runtime").resolveApiKeyForProvider
+>[0];

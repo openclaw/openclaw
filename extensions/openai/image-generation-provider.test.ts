@@ -9,6 +9,14 @@ import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIImageGenerationProvider } from "./image-generation-provider.js";
 import {
+  type AuthResolutionCall,
+  type RequestCall,
+  completed,
+  done,
+  generatedPngRequest,
+  imageCredentialCases,
+  imageItem,
+  noopRelease,
   createCodexApiKeyAuthStore,
   createCodexOAuthAuthStore,
   createCodexTokenAuthStore,
@@ -93,14 +101,6 @@ vi.mock("openclaw/plugin-sdk/logging-core", () => ({
   })),
 }));
 
-const noopRelease = async () => {};
-const generatedPngRequest = {
-  response: {
-    json: async () => ({ data: [{ b64_json: Buffer.from("png-bytes").toString("base64") }] }),
-  },
-  release: noopRelease,
-};
-
 function mockGeneratedPngResponse() {
   postJsonRequestMock.mockResolvedValue(generatedPngRequest);
   postMultipartRequestMock.mockResolvedValue(generatedPngRequest);
@@ -117,21 +117,6 @@ function mockCodexEvents(events: readonly unknown[]) {
   mockCodexRawStream(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
 }
 
-function imageItem(
-  result: string | null = Buffer.from("codex-image").toString("base64"),
-  status?: string,
-) {
-  return { type: "image_generation_call", result, ...(status ? { status } : {}) };
-}
-
-function done(item = imageItem()) {
-  return { type: "response.output_item.done", item };
-}
-
-function completed(output: unknown[] = []) {
-  return { type: "response.completed", response: { output } };
-}
-
 function mockCodexImageStream() {
   mockCodexEvents([done(), completed()]);
 }
@@ -143,12 +128,6 @@ function mockCodexAuthOnly() {
       : {},
   );
 }
-
-type ProviderHttp = typeof import("openclaw/plugin-sdk/provider-http");
-type RequestCall = Parameters<ProviderHttp["postJsonRequest"]>[0];
-type AuthResolutionCall = Parameters<
-  typeof import("openclaw/plugin-sdk/provider-auth-runtime").resolveApiKeyForProvider
->[0];
 
 function jsonRequestCall(callIndex = 0): RequestCall {
   return expectDefined(
@@ -682,6 +661,29 @@ describe("openai image generation provider", () => {
     expect(jsonRequestCall().headers?.get("authorization")).toBe("Bearer configured-openai-key");
     expect(logInfoMock).not.toHaveBeenCalled();
   });
+
+  it.each(imageCredentialCases)(
+    "selects image credentials for %s with apiKey %s",
+    async (baseUrl, apiKey, header, expected) => {
+      vi.stubEnv("OPENAI_API_KEY", "environment-key");
+      const store = createCodexApiKeyAuthStore();
+      const realAuth = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/provider-auth-runtime")
+      >("openclaw/plugin-sdk/provider-auth-runtime");
+      resolveApiKeyForProviderMock.mockImplementation((params) =>
+        realAuth.resolveApiKeyForProvider({ ...params, provider: "openai", store }),
+      );
+      await generateOpenAIImage("Endpoint credentials", {
+        cfg: openAIImageConfig({
+          baseUrl,
+          apiKey,
+          auth: apiKey === undefined ? "api-key" : undefined,
+        }),
+        authStore: store,
+      });
+      expect(jsonRequestCall().headers?.get(header)).toBe(expected);
+    },
+  );
 
   it.each(["https://openai-compatible.example.test/v1", "https://api.openai.com/v1?proxy=1"])(
     "does not send subscription credentials to %s",
