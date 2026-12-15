@@ -173,6 +173,22 @@ export function buildOllamaChatRequest(params: {
   };
 }
 
+export function resolveOllamaRequestFormat(
+  model: ProviderRuntimeModel,
+  hasTools: boolean,
+  responseFormat?: Record<string, unknown>,
+  baseUrl = model.baseUrl,
+) {
+  return hasTools
+    ? { omitsResponseFormat: true, format: undefined }
+    : {
+        omitsResponseFormat: false,
+        format:
+          resolveOllamaResponseFormat(responseFormat, { baseUrl, modelId: model.id }) ??
+          model.params?.format,
+      };
+}
+
 function resolveOllamaResponseFormat(
   responseFormat: Record<string, unknown> | undefined,
   params: { baseUrl: string; modelId: string },
@@ -463,13 +479,12 @@ function createRawOllamaStreamFn(
         }
         normalizeOllamaGreedySamplingOptions(ollamaOptions);
 
-        const responseFormat =
-          ollamaTools.length > 0
-            ? undefined
-            : (resolveOllamaResponseFormat(options?.responseFormat, {
-                baseUrl,
-                modelId: model.id,
-              }) ?? model.params?.format);
+        const { format: responseFormat } = resolveOllamaRequestFormat(
+          model,
+          ollamaTools.length > 0,
+          options?.responseFormat,
+          baseUrl,
+        );
         const think = resolveOllamaThink(
           model,
           baseUrl,

@@ -56,7 +56,16 @@ const wrapOpenAIResponsesProviderStreamFn: NonNullable<
   const loadStream = createLazyRuntimeSurface(loadResponsesStream, (runtime) =>
     runtime.wrapOpenAIResponsesStream(ctx),
   );
-  return async (...args) => (await loadStream())(...args);
+  const wrapped: NonNullable<ReturnType<typeof wrapOpenAIResponsesProviderStreamFn>> = async (
+    ...args
+  ) => (await loadStream())(...args);
+  if (!(ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW)) {
+    wrapped.resolveRequestOutputTokens = (model, _options, limit) =>
+      model.api === "openai-chatgpt-responses" || isOpenAICodexBaseUrl(model.baseUrl)
+        ? undefined
+        : limit;
+  }
+  return wrapped;
 };
 
 export function buildOpenAIResponsesProviderHooks(options?: {

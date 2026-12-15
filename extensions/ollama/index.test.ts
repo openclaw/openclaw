@@ -278,6 +278,7 @@ describe("ollama compaction policy", () => {
         ).toEqual({
           maxTokens: 1_200,
           contextWindow: 7_000,
+          omitsResponseFormat: true,
         });
       }
       expect(resolved).toMatchObject(model);

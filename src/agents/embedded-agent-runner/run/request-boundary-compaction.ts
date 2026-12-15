@@ -177,10 +177,10 @@ export function createRequestBoundaryCompaction(params: {
       hasTools: Boolean(context.tools?.length),
     });
     assertActive();
-    const { maxTokens, contextWindow } =
+    const { maxTokens, contextWindow, omitsResponseFormat } =
       limit !== null && typeof limit === "object"
         ? limit
-        : { maxTokens: limit, contextWindow: undefined };
+        : { maxTokens: limit, contextWindow: undefined, omitsResponseFormat: false };
     const window = Math.min(
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
@@ -421,7 +421,10 @@ export function createRequestBoundaryCompaction(params: {
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
     const reservation =
-      options?.responseFormat || hasMutableModelPayloadHook(options?.onPayload) ? null : maxTokens;
+      (options?.responseFormat && !omitsResponseFormat) ||
+      hasMutableModelPayloadHook(options?.onPayload)
+        ? null
+        : maxTokens;
     const bounded =
       typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (

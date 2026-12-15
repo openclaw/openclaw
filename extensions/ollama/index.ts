@@ -585,15 +585,25 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       if (model.api !== "ollama") {
         return undefined;
       }
-      const { resolveOllamaModelOptions } = await import("./src/stream.runtime.js");
+      const { resolveOllamaModelOptions, resolveOllamaRequestFormat } =
+        await import("./src/stream.runtime.js");
       const { num_predict, num_ctx } = resolveOllamaModelOptions(model, options.maxTokens);
+      const { format, omitsResponseFormat } = resolveOllamaRequestFormat(
+        model,
+        Boolean(options.hasTools),
+      );
       const maxTokens =
-        !options.hasTools &&
-        typeof model.params?.format === "object" &&
-        model.params.format !== null
+        typeof format === "object" && format !== null
           ? null
           : (asPositiveFiniteNumber(num_predict) ?? null);
       const contextWindow = asPositiveFiniteNumber(num_ctx);
+      if (omitsResponseFormat) {
+        return {
+          maxTokens,
+          contextWindow: contextWindow ?? model.contextWindow,
+          omitsResponseFormat,
+        };
+      }
       return contextWindow === undefined ? maxTokens : { maxTokens, contextWindow };
     },
     createStreamFn: ({ config, model, provider }) => {

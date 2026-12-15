@@ -45,19 +45,27 @@ async function request(
     return createAssistantMessageEventStream();
   };
   const context = { ...baseContext, streamFn, ...overrides };
-  const wrapped = completion
-    ? buildOpenAIResponsesProviderHooks().wrapSimpleCompletionStreamFn?.(context)
-    : wrapOpenAIResponsesStream(context);
+  const hooks = buildOpenAIResponsesProviderHooks();
+  const agentStream = completion ? undefined : hooks.wrapStreamFn?.(context);
+  const wrapped = completion ? hooks.wrapSimpleCompletionStreamFn?.(context) : agentStream;
   const stream = wrapped ?? streamFn;
   await stream(model, completion ? { messages: [], tools: [] } : { messages: [] }, requestOptions);
-  return { options: observed, payload: await result };
+  return {
+    options: observed,
+    payload: await result,
+    limit: await agentStream?.resolveRequestOutputTokens?.(
+      model,
+      {},
+      apiControls.max_output_tokens,
+    ),
+  };
 }
 
 it.each([false, true])(
   "enforces sharing policy after payload transforms (completion=%s)",
   async (completion) => {
     const tools = completion ? [] : [userTool()];
-    const { payload, options } = await request(
+    const { payload, options, limit } = await request(
       { input: preserved().input, tools },
       {
         completion,
@@ -75,6 +83,7 @@ it.each([false, true])(
         }),
       },
     );
+    expect(limit).toBeUndefined();
     expect(options).toMatchObject({ transport: "sse", replayResponsesItemIds: false });
     expect(Object.fromEntries(new Headers(omitNullRequestHeaders(options?.headers)))).toMatchObject(
       {
@@ -101,7 +110,7 @@ it.each([
   "leaves non-sharing credentials unchanged: $auth.mode / completion=$completion",
   async ({ auth, completion }) => {
     const controls = { ...apiControls, service_tier: "flex" };
-    const { options, payload } = await request(
+    const { options, payload, limit } = await request(
       { ...controls, tools: [], store: true },
       { auth, completion },
       { headers: { "x-custom": "preserved" } },
@@ -111,6 +120,9 @@ it.each([
     expect(headers.get("x-custom")).toBe("preserved");
     if (completion) {
       expect(payload).toMatchObject({ tools: [], store: true });
+    }
+    if (!completion) {
+      expect(limit).toBe(controls.max_output_tokens);
     }
     expect(payload).toMatchObject(controls);
   },

@@ -1037,6 +1037,7 @@ describe("warm text compaction at the request boundary", () => {
     [google, googleOptions, false, false, "google"],
     [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
     [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
+    [native, { ...explicitReply, responseFormat: { type: "json_schema" } }, true, false, "ollama"],
     [{ ...native, params: { format: { type: "object" } } }, explicitReply, false, false, "ollama"],
     [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
     [converse, { maxTokens: 3_000, reasoning: "off" }, false, false, "amazon-bedrock"],
@@ -1082,12 +1083,21 @@ describe("warm text compaction at the request boundary", () => {
           assertActive: () => {},
           withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
           onCompacted: () => {},
-        })(f.session.agent.streamFn, selected, { messages }, options, {
-          requestIndex: 1,
-          messageCount: messages.length,
-          contextTokens:
-            outputProvider === undefined || outputProvider === "lmstudio" ? 6_988 : 6_100,
-        });
+        })(
+          f.session.agent.streamFn,
+          selected,
+          {
+            messages,
+            tools: "responseFormat" in options ? f.session.agent.state.tools : undefined,
+          },
+          options,
+          {
+            requestIndex: 1,
+            messageCount: messages.length,
+            contextTokens:
+              outputProvider === undefined || outputProvider === "lmstudio" ? 6_988 : 6_100,
+          },
+        );
       };
       await expect(send()).resolves.toBeUndefined();
       if (defer) {

@@ -69,7 +69,7 @@ type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thin
 };
 type OutputLimit =
   | number
-  | { maxTokens: number | null | undefined; contextWindow: number }
+  | { maxTokens: number | null | undefined; contextWindow: number; omitsResponseFormat?: boolean }
   | null
   | undefined;
 type OutputReservation = (

@@ -125,7 +125,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         model,
         applies && extraBody ? { ...options, extraBody } : options,
       );
-      if ((!replacesInput && !overridesLimit) || (!applies && !structured)) {
+      const omitsFormat = base && typeof base === "object" && base.omitsResponseFormat;
+      if (applies ? !replacesInput && !overridesLimit : !structured || omitsFormat) {
         return base;
       }
       if (base && typeof base === "object") {
