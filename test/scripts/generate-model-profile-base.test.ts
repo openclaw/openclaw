@@ -1,5 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import path from "node:path";
+import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
 import { expect, it } from "vitest";
 import { generateModelProfileModules } from "../../scripts/generate-model-profile-base.mjs";
 
@@ -15,9 +16,10 @@ it("reproduces every checked-in profile and defaults module byte for byte", asyn
     ],
     { cwd: root },
   );
-  expect([...outputs.keys()].toSorted()).toEqual(
-    files.map((file) => file.split(path.sep).join("/")).toSorted(),
-  );
+  expect(
+    [...outputs.keys()].filter((file) => !file.endsWith("/openclaw.plugin.json")).toSorted(),
+  ).toEqual(files.map((file) => file.split(path.sep).join("/")).toSorted());
+  expect(outputs.has("extensions/deepseek/openclaw.plugin.json")).toBe(true);
   for (const [file, content] of outputs) {
     expect(content, file).toBe(readFileSync(path.join(root, file), "utf8"));
   }
@@ -43,7 +45,7 @@ function generateInterleavedDefaults(opusModel = "claude-opus-5-5") {
   ]);
 }
 
-it("keeps declaration order in the shared manifest table and each plugin's defaults", async () => {
+it("keeps binding order and updates only the selected models in each packaged manifest", async () => {
   const outputs = await generateInterleavedDefaults();
   expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
     `export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
@@ -73,22 +75,24 @@ it("keeps declaration order in the shared manifest table and each plugin's defau
   },
 ] as const;`,
   );
-  expect(outputs.get("extensions/anthropic/model-profiles/defaults.generated.ts")).toContain(
-    `export const ANTHROPIC_MODEL_DEFAULTS = [
-  { id: "claude-sonnet-5-5", compat: { defaultThinkingLevel: "high" } },
-  { id: "claude-opus-5-5", compat: { defaultThinkingLevel: "medium" } },
-] as const;`,
-  );
-  expect(outputs.get("extensions/deepseek/model-profiles/defaults.generated.ts")).toContain(
-    `export const DEEPSEEK_MODEL_DEFAULTS = [
-  { id: "deepseek-v4-flash", compat: { defaultThinkingLevel: "high" } },
-] as const;`,
-  );
+  const file = "extensions/anthropic/openclaw.plugin.json";
+  const expected = JSON.parse(readFileSync(path.join(root, file), "utf8"));
+  const rows: ModelCatalogModel[] = expected.modelCatalog.providers.anthropic.models;
+  for (const [id, level] of [
+    ["claude-sonnet-5-5", "high"],
+    ["claude-opus-5-5", "medium"],
+  ] as const) {
+    const row = rows.find((model) => model.id === id)!;
+    row.compat = { ...row.compat, defaultThinkingLevel: level };
+  }
+  expect(JSON.parse(outputs.get(file)!)).toStrictEqual(expected);
+  const deepseek = "extensions/deepseek/openclaw.plugin.json";
+  expect(outputs.get(deepseek)).toBe(readFileSync(path.join(root, deepseek), "utf8"));
 });
 
 it("rejects distinct profiles targeting the same plugin output and model", async () => {
   await expect(generateInterleavedDefaults("claude-sonnet-5-5")).rejects.toThrow(
-    "Duplicate manifest default for claude-sonnet-5-5 in extensions/anthropic/model-profiles/defaults.generated.ts",
+    "Duplicate manifest default for claude-sonnet-5-5 in extensions/anthropic/openclaw.plugin.json",
   );
 });
 

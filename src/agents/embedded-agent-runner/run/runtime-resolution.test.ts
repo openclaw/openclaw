@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
   prepareProfileOwnedThinkingRow,
   prepareThinkingProfileFixture,
@@ -59,6 +60,47 @@ describe("resolveInitialThinkLevel", () => {
         }),
       ).toBe("low");
       expect(owner).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["the selected size class", 25_000_000_000, undefined, undefined, "max"],
+    ["an explicit request", 25_000_000_000, "low", undefined, "low"],
+    ["a configured default", 25_000_000_000, undefined, "low", "low"],
+    ["a different size class", 70_000_000_000, undefined, undefined, "off"],
+    ["a missing size", undefined, undefined, undefined, "off"],
+  ] as const)(
+    "resolves the standalone GLM-5.2 level with %s",
+    (_name, parameterCount, requested, thinkingDefault, expected) => {
+      const provider = "zai";
+      const modelId = "glm-5.2";
+      const model = { id: modelId, reasoning: true, parameterCount: 25_000_000_000 };
+      const modelProfile = "openclaw/zai-glm-5-3";
+      const config = { agents: { defaults: { modelProfile, thinkingDefault } } };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        config,
+        provider,
+        modelId,
+        wireModelId: model.id,
+        selectedModel: model,
+        runtime: "openclaw",
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: modelProfile,
+        selection: { source: "defaults-explicit" },
+        context: { runtime: "embedded", modelSizeClass: "medium" },
+      });
+      expect(
+        resolveInitialThinkLevel({
+          config,
+          provider,
+          modelId,
+          model: { ...model, parameterCount },
+          agentRuntime: "openclaw",
+          preparedModelProfile,
+          requested,
+        }),
+      ).toBe(expected);
     },
   );
 

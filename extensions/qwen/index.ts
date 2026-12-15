@@ -212,23 +212,25 @@ function createQwenTokenPlanAuthMethod(region: "global" | "cn") {
 
 function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyContext) {
   const { modelId, api } = ctx;
+  const requestedDefaultLevel =
+    api && api !== "openai-completions" ? undefined : ctx.modelProfileDefaultThinkingLevel;
   const qwenProfile = resolveQwenThinkingProfile(modelId);
   if (qwenProfile) {
-    return qwenProfile;
+    return modelId === "qwen3.8-flash" && requestedDefaultLevel !== undefined
+      ? { ...qwenProfile, requestedDefaultLevel }
+      : qwenProfile;
   }
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
-    const requestedDefaultLevel =
+    const acceptsProfile =
       ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
       ctx.agentRuntime === "openclaw" &&
       api === "openai-completions" &&
-      ctx.modelProfileDefaultThinkingLevel === "low"
-        ? ctx.modelProfileDefaultThinkingLevel
-        : undefined;
+      requestedDefaultLevel === "low";
     return {
       levels: [{ id: "low" as const, label: "on" }],
       defaultLevel: "low" as const,
       preserveWhenCatalogReasoningFalse: true,
-      ...(requestedDefaultLevel === undefined ? {} : { requestedDefaultLevel }),
+      ...(acceptsProfile ? { requestedDefaultLevel } : {}),
     };
   }
   if (isQwenTokenPlanDeepSeekV4ModelId(modelId)) {
@@ -241,8 +243,6 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
     const levels = supportsQwenTokenPlanGlmMaxThinking(modelId)
       ? QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS
       : QWEN_TOKEN_PLAN_GLM_NO_MAX_THINKING_LEVEL_IDS;
-    const requestedDefaultLevel =
-      api && api !== "openai-completions" ? undefined : ctx.modelProfileDefaultThinkingLevel;
     return {
       levels: levels.map((id) => ({ id })),
       defaultLevel: "high" as const,
