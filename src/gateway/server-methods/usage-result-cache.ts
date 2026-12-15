@@ -86,7 +86,6 @@ type SharedUsageRead<T> = {
   controller: AbortController;
   promise: Promise<T>;
   waiters: number;
-  settled: boolean;
 };
 const sharedSessionsUsageReads = new Map<string, SharedUsageRead<SessionsUsageCacheValue>>();
 
@@ -116,7 +115,7 @@ async function joinSharedUsageRead<T>(params: {
     }
     joined = false;
     read.waiters -= 1;
-    if (read.waiters === 0 && !read.settled) {
+    if (read.waiters === 0) {
       if (reads.get(key) === read) {
         reads.delete(key);
       }
@@ -151,9 +150,7 @@ function startSharedUsageRead<T>(params: {
     access: params.access,
     controller,
     waiters: 0,
-    settled: false,
     promise: params.load(controller.signal).finally(() => {
-      read.settled = true;
       if (params.reads.get(params.key) === read) {
         params.reads.delete(params.key);
       }
