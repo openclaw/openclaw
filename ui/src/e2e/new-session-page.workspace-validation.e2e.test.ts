@@ -1,3 +1,4 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
@@ -254,6 +255,61 @@ suite.define(() => {
     });
   });
 
+  it("keeps invalid worktree guidance visible when Checkout fails to load", async () => {
+    await suite.withPage(DESKTOP_CONTEXT, async ({ page }) => {
+      const workspace = WORKSPACE;
+      const gatewayUrl = suite.server.baseUrl.replace(/^http/u, "ws");
+      await page.addInitScript(
+        ({ key, preference }) => {
+          localStorage.setItem(key, JSON.stringify({ agents: { main: preference } }));
+        },
+        {
+          key: `openclaw.new-session.preferences.v1:${gatewayOriginScope(gatewayUrl)}`,
+          preference: {
+            workspace,
+            folder: workspace,
+            worktree: true,
+            baseRef: "main",
+            worktreeName: "-task",
+          },
+        },
+      );
+      await page.route(
+        controlUiE2eBuiltModuleRequest("ui/src/pages/new-session/checkout-picker-content.tsx"),
+        (route) => route.abort("failed"),
+      );
+      const gateway = await openNewPage(page, LOCAL_GIT_WORKSPACE_RESPONSES, {
+        workspaceGit: true,
+        models: NEW_SESSION_MODEL_CATALOG,
+      });
+      const guidance =
+        "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.";
+      const checkout = checkoutPopover(page);
+      const trigger = page.locator("#new-session-checkout-trigger");
+      const start = startButton(page);
+      const draft = "Keep the draft when Checkout fails";
+      await messageInput(page).fill(draft);
+      await expectBrowser(trigger).toHaveAccessibleName(/Worktree.*-task/u);
+      await expectBrowser(start).toHaveAccessibleDescription(guidance);
+      await trigger.click();
+      const reload = checkout.getByRole("button", { name: "Reload", exact: true });
+      await expectBrowser(reload).toBeEnabled();
+      await expectBrowser(checkout.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(
+        0,
+      );
+      await expectBrowser(checkout.getByText(guidance, { exact: true })).toBeVisible();
+      await expectBrowser(
+        page.getByText(guidance, { exact: true }).filter({ visible: true }),
+      ).toHaveCount(1);
+      await expectBrowser(start).toBeDisabled();
+      await reload.press("Escape");
+      await expectOpen(checkout, false);
+      await expectBrowser(start).toHaveAccessibleDescription(guidance);
+      await expectInput(messageInput(page), draft);
+      await expectRequests(gateway, "sessions.create", 0);
+    });
+  });
+
   it("keeps worktree editing stable and resets the accepted name", async () => {
     await suite.withPage(DESKTOP_CONTEXT, async ({ page }) => {
       const sessionKey = "agent:main:picker-inputs";
@@ -317,7 +373,6 @@ suite.define(() => {
       const branchPreview = "Creates branch openclaw/picker-inputs in a separate checkout.";
       await expectBrowser(name).toHaveAccessibleDescription(branchPreview);
 
-      // The pointer may already be over Name before it has a branch preview.
       await baseRef.hover();
       await name.hover();
       await expectBrowser(
