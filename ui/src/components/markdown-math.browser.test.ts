@@ -344,6 +344,7 @@ describe("Control UI lazy LaTeX rendering", () => {
       ["(-1)", "−1"],
       ["x=-1", "−1"],
       ["x=+ 1", "+1"],
+      [String.raw`x=\textcolor{red}{+ 1}`, "+1"],
       [String.raw`x\approx-1`, "−1"],
       [String.raw`x\textcolor{red}{\approx}-1`, "−1"],
       [String.raw`x=\quad-1`, "−1"],
@@ -358,16 +359,16 @@ describe("Control UI lazy LaTeX rendering", () => {
       await typeset(host);
       expect(search.highlightMatcher!.firstMatch(host)?.range.toString()).toBe(query);
     }
-    expect(
-      compileTranscriptSearch("+1").matches!({ role: "assistant", content: String.raw`\(x+ 1\)` }),
-    ).toBe(false);
-    const subtraction = compileTranscriptSearch("−1");
-    for (const content of [
-      String.raw`\(x-1\)`,
-      String.raw`\((x)-1\)`,
-      String.raw`\(\left|x\right|-1\)`,
-    ]) {
-      expect(subtraction.matches!({ role: "assistant", content })).toBe(false);
+    for (const [source, query] of [
+      ["x+ 1", "+1"],
+      [String.raw`x\textcolor{red}{+ 1}`, "+1"],
+      ["x-1", "−1"],
+      ["(x)-1", "−1"],
+      [String.raw`\left|x\right|-1`, "−1"],
+    ] as const) {
+      const content = String.raw`\(${source}\)`;
+      const search = compileTranscriptSearch(query);
+      expect(search.matches!({ role: "assistant", content }), source).toBe(false);
     }
   });
 

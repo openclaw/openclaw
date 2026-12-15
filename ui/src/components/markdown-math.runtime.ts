@@ -168,6 +168,14 @@ export function getMarkdownMathText(
   return text;
 }
 
+function previousMathSibling(node: Element): Element | null {
+  let current = node;
+  while (!current.previousElementSibling && current.parentElement?.localName === "mstyle") {
+    current = current.parentElement;
+  }
+  return current.previousElementSibling;
+}
+
 function readMarkdownMathText(mathml: Element | null | undefined, following: string) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
@@ -228,10 +236,10 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
       return text;
     }
     if (text === "−" || text === "+") {
-      let previous = node.previousElementSibling;
+      let previous = previousMathSibling(node);
       while (previous) {
         if (previous.localName === "mspace") {
-          previous = previous.previousElementSibling;
+          previous = previousMathSibling(previous);
         } else if (previous.localName === "mstyle") {
           previous = previous.lastElementChild;
         } else if (/^(?:mover|munder|munderover|msub|msup|msubsup)$/u.test(previous.localName)) {
@@ -251,7 +259,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
         if (
           !fence ||
           /^\p{Ps}$/u.test(symbol) ||
-          (!previous.previousElementSibling && /^[|‖∣∥]$/u.test(symbol))
+          (!previousMathSibling(previous) && /^[|‖∣∥]$/u.test(symbol))
         ) {
           return text;
         }
