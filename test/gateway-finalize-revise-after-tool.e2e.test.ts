@@ -19,7 +19,10 @@ import {
   writeRestartToolCall,
 } from "./gateway-restart.test-support.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
-import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
+import {
+  createOpenClawTestInstance,
+  type OpenClawTestInstance,
+} from "./helpers/openclaw-test-instance.js";
 import { createDeferred, withinTest } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
@@ -95,28 +98,40 @@ it.skipIf(process.platform === "win32")(
   "revises a rejected final answer after a side-effecting tool without replaying the tool",
   { timeout: 180_000 },
   async ({ signal }) => {
-    const provider = await startProvider(signal);
-    const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
-    const noProxy = [process.env.no_proxy ?? process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
-      .filter(Boolean)
-      .join(",");
-    const instance = await createOpenClawTestInstance({
-      name: "gateway-finalize-revise",
-      signal,
-      startTimeoutMs: 120_000,
-      stopTimeoutMs: 10_000,
-      env: { NO_PROXY: noProxy, no_proxy: noProxy, ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
-    });
-    const pluginDir = instance.state.path("plugin");
-    const tracePath = instance.state.path("finalize.trace");
-    await writeRestartPlugin(
-      pluginDir,
-      {
-        id: PLUGIN_ID,
-        activation: { onStartup: true },
-        configSchema: { type: "object", additionalProperties: false, properties: {} },
-      },
-      `import { appendFileSync } from "node:fs";
+    // Every acquired resource is released by the fixture, including on setup failure.
+    let provider: Awaited<ReturnType<typeof startProvider>> | undefined;
+    let instance: OpenClawTestInstance | undefined;
+    let client: GatewayClient | undefined;
+    const events: Array<{ event?: string; payload?: unknown }> = [];
+    await runQaGatewayFixture(
+      async () => {
+        provider = await startProvider(signal);
+        const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
+        const noProxy = [
+          process.env.no_proxy ?? process.env.NO_PROXY,
+          "127.0.0.1",
+          "localhost",
+          "::1",
+        ]
+          .filter(Boolean)
+          .join(",");
+        instance = await createOpenClawTestInstance({
+          name: "gateway-finalize-revise",
+          signal,
+          startTimeoutMs: 120_000,
+          stopTimeoutMs: 10_000,
+          env: { NO_PROXY: noProxy, no_proxy: noProxy, ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+        });
+        const pluginDir = instance.state.path("plugin");
+        const tracePath = instance.state.path("finalize.trace");
+        await writeRestartPlugin(
+          pluginDir,
+          {
+            id: PLUGIN_ID,
+            activation: { onStartup: true },
+            configSchema: { type: "object", additionalProperties: false, properties: {} },
+          },
+          `import { appendFileSync } from "node:fs";
 export default {
   id: ${JSON.stringify(PLUGIN_ID)},
   register(api) {
@@ -129,42 +144,37 @@ export default {
   },
 };
 `,
-    );
-    await instance.state.writeConfig({
-      update: { checkOnStart: false },
-      browser: { enabled: false },
-      discovery: { mdns: { mode: "off" } },
-      plugins: {
-        enabled: true,
-        allow: [PLUGIN_ID],
-        load: { paths: [pluginDir] },
-        entries: { [PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
-        slots: { memory: "none" },
-      },
-      ...restartModelConfig(
-        model,
-        instance.state.workspaceDir,
-        {},
-        { catalogRefresh: { enabled: false } },
-      ),
-      tools: {
-        allow: ["exec"],
-        codeMode: { enabled: false },
-        exec: { host: "gateway", security: "full", ask: "off" },
-      },
-      gateway: {
-        mode: "local",
-        controlUi: { enabled: false },
-        bind: "loopback",
-        port: instance.port,
-        auth: { mode: "token", token: instance.gatewayToken },
-      },
-    });
-
-    const events: Array<{ event?: string; payload?: unknown }> = [];
-    let client: GatewayClient | undefined;
-    await runQaGatewayFixture(
-      async () => {
+        );
+        await instance.state.writeConfig({
+          update: { checkOnStart: false },
+          browser: { enabled: false },
+          discovery: { mdns: { mode: "off" } },
+          plugins: {
+            enabled: true,
+            allow: [PLUGIN_ID],
+            load: { paths: [pluginDir] },
+            entries: { [PLUGIN_ID]: { enabled: true, hooks: { allowConversationAccess: true } } },
+            slots: { memory: "none" },
+          },
+          ...restartModelConfig(
+            model,
+            instance.state.workspaceDir,
+            {},
+            { catalogRefresh: { enabled: false } },
+          ),
+          tools: {
+            allow: ["exec"],
+            codeMode: { enabled: false },
+            exec: { host: "gateway", security: "full", ask: "off" },
+          },
+          gateway: {
+            mode: "local",
+            controlUi: { enabled: false },
+            bind: "loopback",
+            port: instance.port,
+            auth: { mode: "token", token: instance.gatewayToken },
+          },
+        });
         try {
           await instance.startGateway();
           client = await connectGatewayClient({
@@ -258,8 +268,8 @@ export default {
         }
       },
       () => client && disconnectGatewayClient(client),
-      () => instance.cleanup(),
-      provider.close,
+      () => instance?.cleanup(),
+      () => provider?.close(),
     );
   },
 );
