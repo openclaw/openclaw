@@ -356,5 +356,8 @@ export function resolveSharedNativeLoginRoute(params: {
     requestedRuntime: harness.id,
     modelProvider: { preparedAuth: { source: "harness" } },
   });
-  return harness.supports(context).supported ? context.modelProvider : undefined;
+  return context.modelProvider?.runtimePolicy?.compatibleIds?.includes(harness.id) &&
+    harness.supports(context).supported
+    ? context.modelProvider
+    : undefined;
 }

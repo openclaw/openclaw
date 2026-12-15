@@ -81,3 +81,27 @@ it.each([
     expect(outcome).toBe(expected === "implicit" ? "native-test:implicit" : expected);
   },
 );
+
+it("keeps normal credential preparation when the provider does not approve the shared route", async () => {
+  vi.mocked(providerRoutes.resolveProviderModelRoutes).mockReturnValue({
+    kind: "routes",
+    routes: [
+      {
+        api: "openai-completions",
+        baseUrl: "https://shared.example.test/v1",
+        authRequirement: "api-key",
+        requestTransportOverrides: "none",
+      },
+    ],
+  });
+  const prepared = await prepareCompactionHarnessAuth({
+    config: {},
+    provider: "shared",
+    modelId: "shared-model",
+    agentDir: state.agentDir(),
+    workspaceDir: state.workspaceDir,
+    runtimePolicyAgentId: "main",
+    agentHarnessRuntimeOverride: "native-test",
+  }).catch((error: unknown) => ({ ok: false as const, error }));
+  expect(prepared.ok && prepared.runtimeAuthPreparation.attempts[0]?.kind).not.toBe("implicit");
+});
