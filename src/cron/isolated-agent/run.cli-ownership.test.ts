@@ -46,6 +46,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
   it.each(["none", "announce"] as const)(
     "sets CLI exec notifications for %s delivery",
     async (mode) => {
+      harness.resolveCronDeliveryPlanMock.mockReturnValue({ mode, requested: mode === "announce" });
       harness.runCliAgentMock.mockResolvedValueOnce({
         payloads: [{ text: "summary done" }],
         meta: { agentMeta: { provider: "test-cli", model: "test-model" } },
