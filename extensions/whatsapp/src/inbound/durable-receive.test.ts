@@ -365,6 +365,12 @@ describe("WhatsApp durable receive", () => {
       replay: ["A1\nA2", "B1", "C"],
     },
     {
+      scenario: "a failed initial owner checkpoint",
+      failOwner: true,
+      batches: [["A1", "A2"]],
+      live: ["A1\nA2"],
+    },
+    {
       scenario: "a saved member in retry backoff",
       batches: [["A1", "A2"]],
       retryBefore: "A2",
@@ -440,6 +446,13 @@ describe("WhatsApp durable receive", () => {
     },
   ])("replays only the queued turns after $scenario", async (scenario) => {
     const { batches, tied = true, checkpoint = true, live, replay = live } = scenario;
+    const failure = new Error("initial owner write failed");
+    if (scenario.failOwner) {
+      const refresh = queue.refreshClaim!.bind(queue);
+      vi.spyOn(queue, "refreshClaim").mockImplementation((claim, options) =>
+        options?.metadata?.groupHistory ? Promise.reject(failure) : refresh(claim, options),
+      );
+    }
     const bodies: string[] = [];
     const recoveredIds: string[] = [];
     const recoveredTurns: unknown[] = [];
@@ -504,11 +517,16 @@ describe("WhatsApp durable receive", () => {
                   ],
                 }
               : undefined;
+          lifecycle.onDeferred();
           if (snapshot) {
-            await lifecycle.groupHistory!.capture("group", snapshot);
+            const capture = lifecycle.groupHistory!.capture("group", snapshot);
+            if (scenario.failOwner) {
+              await expect(capture).rejects.toBe(failure);
+            } else {
+              await capture;
+            }
           }
           savedTurns.push([msg.event.id, snapshot]);
-          lifecycle.onDeferred();
         }
       },
     });

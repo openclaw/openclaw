@@ -370,15 +370,16 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const enqueue = async (input: WhatsAppQueuedInboundMessage) => {
     const history = input.turnAdoptionLifecycle?.groupHistory;
     const ids = history?.restoredIngressIds;
-    const replayId = ids?.at(-1);
+    const key = buildKey(input);
+    let pending = pendingKeys.get(key);
+    const replayId =
+      ids?.at(-1) ?? (pending?.replayId === history?.ingressId ? pending?.replayId : undefined);
     const message: BufferedMessage = {
       ...input,
+      debounceKey: key,
       replayId,
       debounceMs: replayId ? (history?.replayPollMs ?? 0) : options.resolveDebounceMs(),
     };
-    const key = buildKey(message);
-    message.debounceKey = key;
-    let pending = pendingKeys.get(key);
     if (
       pending &&
       (pending.replayId !== replayId ||
