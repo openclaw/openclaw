@@ -310,6 +310,80 @@ it.each(["patternProperties", "$defs", "definitions", "dependentSchemas", "depen
   },
 );
 
+it.each([
+  ["dependentRequired", { dependentRequired: { "x-mcp-header": ["region"] } }],
+  ["required", { required: ["x-mcp-header"] }],
+  ["const", { const: { "x-mcp-header": "Hidden" } }],
+  ["enum", { enum: [{ "x-mcp-header": "Hidden" }] }],
+  ["default", { default: { "x-mcp-header": "Hidden" } }],
+  ["examples", { examples: [{ "x-mcp-header": "Hidden" }] }],
+  ["an unknown vendor keyword", { "x-vendor-extension": { "x-mcp-header": "Hidden" } }],
+])("ignores an x-mcp-header key inside %s because it is keyword data", async (_label, data) => {
+  const headers = await send(
+    "events/subscribe",
+    { name: "incident.created", arguments: { region: "us-west1" } },
+    {
+      type: "object",
+      properties: {
+        region: { type: "string", "x-mcp-header": "Region", ...data },
+      },
+      ...data,
+    },
+  );
+  expect(headers["mcp-param-region"]).toBe("us-west1");
+  expect(Object.keys(headers).filter((key) => key.startsWith("mcp-param-"))).toEqual([
+    "mcp-param-region",
+  ]);
+});
+
+const annotated = { type: "string", "x-mcp-header": "Hidden" };
+it.each([
+  ["items", "items", annotated],
+  ["items as an array", "items", [annotated]],
+  ["prefixItems", "prefixItems", [annotated]],
+  ["additionalItems", "additionalItems", annotated],
+  ["additionalProperties", "additionalProperties", annotated],
+  ["unevaluatedProperties", "unevaluatedProperties", annotated],
+  ["unevaluatedItems", "unevaluatedItems", annotated],
+  ["contains", "contains", annotated],
+  ["propertyNames", "propertyNames", annotated],
+  ["contentSchema", "contentSchema", annotated],
+  ["not", "not", annotated],
+  ["if", "if", annotated],
+  ["then", "then", annotated],
+  ["else", "else", annotated],
+  ["allOf", "allOf", [annotated]],
+  ["anyOf", "anyOf", [annotated]],
+  ["oneOf", "oneOf", [annotated]],
+])("refuses an annotation in a subschema under %s", async (_label, keyword, subschema) => {
+  await expect(
+    send(
+      "events/subscribe",
+      { name: "incident.created", arguments: {} },
+      {
+        type: "object",
+        properties: { region: { type: "string", ...Object.fromEntries([[keyword, subschema]]) } },
+      },
+    ),
+  ).rejects.toMatchObject({ kind: "invalid_routing_schema", argument: "region" });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it("carries the argument path and header name on a refused argument, never its value", async () => {
+  const error = await send(
+    "events/subscribe",
+    { name: "incident.created", arguments: { ratio: 9007199254740992 } },
+    integerSchema,
+  ).catch((caught: unknown) => caught);
+  expect(error).toMatchObject({
+    kind: "invalid_routing_argument",
+    argument: "ratio",
+    header: "Ratio",
+  });
+  assert(error instanceof Error);
+  expect([error.message, ...Object.values(error)].join("|")).not.toContain("9007199254740992");
+});
+
 it("keeps an event type with an x-mcp-header map key in the events/list result", async () => {
   const mapKeyed = {
     name: "pattern.event",

@@ -27,6 +27,21 @@ import type { EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 /** JSON-RPC code SEP-3415 assigns to HeaderMismatch. */
 const HEADER_MISMATCH_CODE = -32020;
 
+function readRoutingFailure(error: unknown): SubscriptionBinding["lastErrorDetail"] {
+  const failure = record(error);
+  if (failure?.kind !== "invalid_routing_argument" && failure?.kind !== "invalid_routing_schema") {
+    return undefined;
+  }
+  const detail: NonNullable<SubscriptionBinding["lastErrorDetail"]> = { reason: failure.kind };
+  if (typeof failure.argument === "string") {
+    detail.argument = failure.argument.slice(0, 128);
+  }
+  if (typeof failure.header === "string") {
+    detail.header = failure.header.slice(0, 64);
+  }
+  return detail;
+}
+
 type LiveBinding = SourceBinding & {
   /** Set after HeaderMismatch so the next attempt re-reads the event type before it subscribes. */
   staleDefinition?: boolean;
@@ -447,6 +462,7 @@ export class McpEventsService {
         facts.truncated ||= result.truncated;
         facts.failures = 0;
         delete facts.lastError;
+        delete facts.lastErrorDetail;
         facts.nextAttemptAt =
           this.now + Math.max(1, Math.floor((result.refreshBefore - this.now) * 0.8));
       });
@@ -455,7 +471,8 @@ export class McpEventsService {
         return;
       }
       // SEP-3415: after HeaderMismatch the server's event type may have changed, so re-list it.
-      if (record(error)?.code === HEADER_MISMATCH_CODE) {
+      const routingFailure = readRoutingFailure(error);
+      if (record(error)?.code === HEADER_MISMATCH_CODE || routingFailure) {
         binding.staleDefinition = true;
       }
       if (error instanceof SourceRevokedError) {
@@ -484,6 +501,11 @@ export class McpEventsService {
         (facts) => {
           facts.failures++;
           facts.lastError = "subscribe_failed";
+          if (routingFailure) {
+            facts.lastErrorDetail = routingFailure;
+          } else {
+            delete facts.lastErrorDetail;
+          }
           facts.nextAttemptAt = nextAttemptAt;
         },
         assertBindingCurrent,
@@ -513,8 +535,10 @@ export class McpEventsService {
           facts.failures = 0;
           if (reason === undefined) {
             delete facts.lastError;
+            delete facts.lastErrorDetail;
           } else {
             facts.lastError = reason;
+            delete facts.lastErrorDetail;
           }
           facts.nextAttemptAt = this.now;
         },
@@ -599,6 +623,7 @@ export class McpEventsService {
           (facts) => {
             facts.cleanupPending = false;
             delete facts.lastError;
+            delete facts.lastErrorDetail;
           },
           this.assertService,
         );
@@ -611,6 +636,7 @@ export class McpEventsService {
           binding,
           (facts) => {
             facts.lastError = "cleanup_failed";
+            delete facts.lastErrorDetail;
             facts.failures++;
             facts.nextAttemptAt = retryAt;
           },

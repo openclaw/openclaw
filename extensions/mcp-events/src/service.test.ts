@@ -700,6 +700,56 @@ describe("MCP Events callback and subscription lifecycle", () => {
       expect((await bindings().lookup(bindingId))?.pendingSecret).toBeUndefined();
     });
 
+    it.each([
+      [
+        "invalid_routing_argument",
+        { kind: "invalid_routing_argument", argument: "document_id", header: "Document" },
+        { reason: "invalid_routing_argument", argument: "document_id", header: "Document" },
+      ],
+      [
+        "invalid_routing_schema",
+        { kind: "invalid_routing_schema", argument: "document_id" },
+        { reason: "invalid_routing_schema", argument: "document_id" },
+      ],
+    ])(
+      "reports %s in the detail with the argument name, never the value, and keeps lastError subscribe_failed",
+      async (_reason, fields, detail) => {
+        failOnce(
+          Object.assign(new Error("MCP event argument refused for doc-1"), fields, {
+            value: "doc-1",
+          }),
+        );
+        await current!.start();
+        expect(diagnostics()).toMatchObject([
+          {
+            status: "pending",
+            lastError: "subscribe_failed",
+            lastErrorDetail: detail,
+            failures: 1,
+          },
+        ]);
+        expect((await bindings().lookup(bindingId))?.lastError).toBe("subscribe_failed");
+        expect(JSON.stringify(diagnostics())).not.toContain("doc-1");
+        expect(JSON.stringify(await bindings().lookup(bindingId))).not.toContain("refused");
+        const listed = listEvents.mock.calls.length;
+        await runSchedule("refresh:" + bindingId, true);
+        expect(listEvents.mock.calls.length).toBeGreaterThan(listed);
+        expect(diagnostics()).toMatchObject([{ status: "active" }]);
+        expect(diagnostics()[0]).toMatchObject({
+          lastError: undefined,
+          lastErrorDetail: undefined,
+        });
+      },
+    );
+
+    it("keeps reporting subscribe_failed, without detail, for other failures", async () => {
+      failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
+      await current!.start();
+      expect(diagnostics()).toMatchObject([
+        { lastError: "subscribe_failed", lastErrorDetail: undefined },
+      ]);
+    });
+
     it("keeps the stored event type when the failure is not HeaderMismatch", async () => {
       failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
       await current!.start();

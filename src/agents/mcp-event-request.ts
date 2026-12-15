@@ -32,72 +32,116 @@ function isMcpParamType(value: unknown): value is McpParamType {
   return value === "string" || value === "integer" || value === "boolean";
 }
 const MCP_HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-// Keywords whose values are data, not subschemas, so an `x-mcp-header` key inside them is inert.
-const MCP_SCHEMA_DATA_KEYWORDS = new Set(["default", "const", "enum", "examples"]);
-// Keywords whose value maps names or patterns to subschemas (JSON Schema 2020-12 and draft-07).
-// The map's own keys are names, never keywords, so only the values are visited.
-const MCP_SCHEMA_MAP_KEYWORDS = new Set([
+// Keywords whose value is one subschema, or an array of subschemas (JSON Schema 2020-12 and
+// draft-07). Only these and the map keywords below are schema positions; every other keyword
+// value (const, enum, default, examples, required, dependentRequired, unknown or vendor
+// keywords) is data, and an `x-mcp-header` key inside it is not an annotation.
+const MCP_SUBSCHEMA_KEYWORDS = [
+  "items",
+  "prefixItems",
+  "additionalItems",
+  "additionalProperties",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+  "contains",
+  "propertyNames",
+  "contentSchema",
+  "not",
+  "if",
+  "then",
+  "else",
+  "allOf",
+  "anyOf",
+  "oneOf",
+];
+// Keywords whose value maps names or patterns to subschemas. The map's own keys are names,
+// never keywords. `dependencies` also allows an array of property names, which is data.
+const MCP_SUBSCHEMA_MAP_KEYWORDS = [
   "patternProperties",
   "$defs",
   "definitions",
   "dependentSchemas",
   "dependencies",
-]);
+];
+
+type McpRoutingFault = { reason: string; path: string[] };
+
+/** What a caller across the plugin boundary can test structurally: `kind`, never the argument value. */
+class McpEventRoutingError extends Error {
+  constructor(
+    readonly kind: "invalid_routing_argument" | "invalid_routing_schema",
+    message: string,
+    readonly argument: string | undefined,
+    readonly header: string | undefined,
+  ) {
+    super(message);
+    this.name = "McpEventRoutingError";
+  }
+}
+
+function describeMcpPath(path: string[]): string {
+  return (path.length === 0 ? "(root)" : path.join(".")).slice(0, 128);
+}
 
 /**
  * Collect the `x-mcp-header` annotations of an event type's `inputSchema` using the
  * Streamable HTTP transport's constraints for tool parameters: the annotation sits on a
  * string, integer or boolean property reachable through `properties` only, carries an
  * RFC 9110 token, and is unique ignoring case. An annotation that breaks a constraint is
- * reported in `faults` and left out of `declarations`.
+ * reported in `faults` and left out of `declarations`. Only schema positions are walked, so
+ * an `x-mcp-header` key inside keyword data is ignored, while one on a node in any other
+ * subschema position is a fault.
  */
 function readMcpParamDeclarations(inputSchema: unknown): {
   declarations: McpParamDeclaration[];
-  faults: string[];
+  faults: McpRoutingFault[];
 } {
   const declarations: McpParamDeclaration[] = [];
-  const faults: string[] = [];
+  const faults: McpRoutingFault[] = [];
   const seen = new Set<string>();
   const visit = (node: unknown, path: string[], reachable: boolean): void => {
-    if (Array.isArray(node)) {
-      node.forEach((item) => visit(item, path, false));
-      return;
-    }
     if (!isRecord(node)) {
       return;
     }
     if (Object.hasOwn(node, "x-mcp-header")) {
       const name = node["x-mcp-header"];
       if (!reachable || path.length === 0) {
-        faults.push("x-mcp-header is only allowed on properties reached through properties");
+        faults.push({
+          reason: "x-mcp-header is only allowed on properties reached through properties",
+          path,
+        });
       } else if (typeof name !== "string" || !MCP_HEADER_TOKEN.test(name)) {
-        faults.push("x-mcp-header must be an RFC 9110 token");
+        faults.push({ reason: "x-mcp-header must be an RFC 9110 token", path });
       } else if (!isMcpParamType(node.type)) {
-        faults.push("x-mcp-header is only allowed on string, integer or boolean properties");
+        faults.push({
+          reason: "x-mcp-header is only allowed on string, integer or boolean properties",
+          path,
+        });
       } else if (seen.has(name.toLowerCase())) {
-        faults.push("x-mcp-header names must be unique ignoring case");
+        faults.push({ reason: "x-mcp-header names must be unique ignoring case", path });
       } else {
         seen.add(name.toLowerCase());
         declarations.push({ path, headerName: name, type: node.type });
       }
     }
-    for (const [key, value] of Object.entries(node)) {
-      if (MCP_SCHEMA_DATA_KEYWORDS.has(key)) {
-        continue;
+    if (isRecord(node.properties)) {
+      for (const [property, child] of Object.entries(node.properties)) {
+        visit(child, [...path, property], reachable);
       }
-      if (key === "properties" && isRecord(value)) {
-        for (const [property, child] of Object.entries(value)) {
-          visit(child, [...path, property], reachable);
-        }
-        continue;
+    }
+    for (const keyword of MCP_SUBSCHEMA_KEYWORDS) {
+      const value = node[keyword];
+      for (const child of Array.isArray(value) ? value : [value]) {
+        visit(child, path, false);
       }
-      if (MCP_SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value)) {
+    }
+    for (const keyword of MCP_SUBSCHEMA_MAP_KEYWORDS) {
+      const value = node[keyword];
+      if (isRecord(value)) {
         for (const child of Object.values(value)) {
           visit(child, path, false);
         }
-        continue;
       }
-      visit(value, path, false);
     }
   };
   visit(inputSchema, [], true);
@@ -124,7 +168,10 @@ function omitMcpEventTypesWithInvalidHeaders(list: unknown): unknown {
     }
     const name = typeof event.name === "string" ? event.name.slice(0, 64) : "(unnamed)";
     logWarn(
-      "Ignoring MCP event type " + JSON.stringify(name) + ": inputSchema is invalid: " + faults[0],
+      "Ignoring MCP event type " +
+        JSON.stringify(name) +
+        ": inputSchema is invalid: " +
+        faults[0]?.reason,
     );
     return false;
   });
@@ -163,9 +210,14 @@ function buildMcpEventRoutingHeaders(
   }
   const { declarations, faults } = readMcpParamDeclarations(inputSchema);
   if (faults.length > 0) {
-    const reason = "MCP event inputSchema is invalid: " + faults[0] + ".";
+    const reason = "MCP event inputSchema is invalid: " + faults[0]?.reason + ".";
     if (method !== "events/unsubscribe") {
-      throw new Error(reason);
+      throw new McpEventRoutingError(
+        "invalid_routing_schema",
+        reason,
+        describeMcpPath(faults[0]?.path ?? []),
+        undefined,
+      );
     }
     logWarn(reason + " Unsubscribing without the invalid headers.");
   }
@@ -188,7 +240,12 @@ function buildMcpEventRoutingHeaders(
         headerName +
         ".";
       if (method !== "events/unsubscribe") {
-        throw new Error(reason);
+        throw new McpEventRoutingError(
+          "invalid_routing_argument",
+          reason,
+          describeMcpPath(path),
+          headerName.slice(0, 64),
+        );
       }
       logWarn(reason + " Unsubscribing without that header.");
       continue;
