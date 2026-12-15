@@ -134,6 +134,22 @@ class ChatScreenTest {
   }
 
   @Test
+  fun realtimeTalkLaunchExplainsOfflineGatewayBeforeAskingForTheMicrophone() {
+    assertEquals(
+      ChatRealtimeTalkLaunch.ShowGatewayMessage,
+      resolveChatRealtimeTalkLaunch(hasMicPermission = false, requiresSetup = true, gatewayConnected = false),
+    )
+    assertEquals(
+      ChatRealtimeTalkLaunch.ShowGatewayMessage,
+      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false, gatewayConnected = false),
+    )
+    assertEquals(
+      ChatRealtimeTalkLaunch.AlreadyStarted,
+      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false, talkActive = true, gatewayConnected = false),
+    )
+  }
+
+  @Test
   fun repeatedTalkLaunchLeavesActiveTalkAloneEvenIfSetupChanged() {
     assertEquals(
       ChatRealtimeTalkLaunch.AlreadyStarted,

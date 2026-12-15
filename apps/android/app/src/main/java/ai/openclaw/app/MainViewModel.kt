@@ -1377,12 +1377,16 @@ class MainViewModel internal constructor(
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)
 
+  internal fun talkGatewayConnected(): Boolean = ensureRuntime().gatewayConnectionDisplay.value.isConnected
+
+  internal fun showTalkGatewayUnavailable(): Unit = showTalkSetupMessage(nativeText("Gateway not connected"))
+
   /** [expectedTarget] is the conversation a microphone prompt was opened for; Talk starts only while it is still selected. */
   internal fun ensureTalkStarted(expectedTarget: SelectedTalkTarget? = null) {
     val runtime = ensureRuntime()
     if (runtime.voiceCaptureMode.value == VoiceCaptureMode.TalkMode) return
-    if (!runtime.gatewayConnectionDisplay.value.isConnected) {
-      showTalkSetupMessage(nativeText("Gateway not connected"))
+    if (!talkGatewayConnected()) {
+      showTalkGatewayUnavailable()
       return
     }
     pendingTalkSetupMessageMutable.value = null

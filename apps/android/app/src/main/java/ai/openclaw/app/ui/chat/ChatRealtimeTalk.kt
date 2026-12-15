@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 
 internal enum class ChatRealtimeTalkLaunch {
   AlreadyStarted,
+  ShowGatewayMessage,
   RequestPermission,
   ShowSetupMessage,
   StartTalk,
@@ -63,14 +64,16 @@ internal fun TalkMicrophoneButton(
   }
 }
 
-/** Resolves the only side effect a Live Talk tap may perform. */
+/** Resolves the only side effect a Live Talk tap may perform. Offline is reported before a microphone prompt that would lead nowhere. */
 internal fun resolveChatRealtimeTalkLaunch(
   hasMicPermission: Boolean,
   requiresSetup: Boolean,
   talkActive: Boolean = false,
+  gatewayConnected: Boolean = true,
 ): ChatRealtimeTalkLaunch =
   when {
     talkActive -> ChatRealtimeTalkLaunch.AlreadyStarted
+    !gatewayConnected -> ChatRealtimeTalkLaunch.ShowGatewayMessage
     !hasMicPermission -> ChatRealtimeTalkLaunch.RequestPermission
     requiresSetup -> ChatRealtimeTalkLaunch.ShowSetupMessage
     else -> ChatRealtimeTalkLaunch.StartTalk
@@ -135,10 +138,15 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): (MainVi
         hasMicPermission = context.hasRecordAudioPermission(),
         requiresSetup = talkSetupReadiness.launch.requiresSetup,
         talkActive = viewModel.voiceCaptureMode.value == VoiceCaptureMode.TalkMode,
+        gatewayConnected = viewModel.talkGatewayConnected(),
       )
     ) {
       ChatRealtimeTalkLaunch.AlreadyStarted -> {
         return@launch
+      }
+
+      ChatRealtimeTalkLaunch.ShowGatewayMessage -> {
+        viewModel.showTalkGatewayUnavailable()
       }
 
       ChatRealtimeTalkLaunch.RequestPermission -> {

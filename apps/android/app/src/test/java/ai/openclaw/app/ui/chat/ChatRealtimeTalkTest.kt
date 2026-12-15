@@ -8,6 +8,7 @@ import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.voice.TalkChime
 import android.Manifest
 import android.app.Activity
@@ -25,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -68,6 +70,7 @@ class ChatRealtimeTalkTest {
 
   @Test
   fun talkTapAfterPermanentMicrophoneDenialOffersAndroidSettings() {
+    runBlocking { gateway.connect() }
     requestMicrophone()
     deliverMicrophoneResult(PackageManager.PERMISSION_DENIED)
     composeRule.waitUntil(timeoutMillis = 5_000) {
@@ -77,6 +80,15 @@ class ChatRealtimeTalkTest {
     val dialog = checkNotNull(ShadowDialog.getLatestDialog())
     val title = checkNotNull(dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle))
     assertEquals("Enable permission in Settings", title.text.toString())
+  }
+
+  @Test
+  fun offlineTalkTapExplainsInsteadOfAskingForTheMicrophone() {
+    val model = requestMicrophone()
+    composeRule.waitForIdle()
+    assertNull(shadowOf(composeRule.activity).lastRequestedPermission)
+    assertEquals("Gateway not connected", (model.pendingTalkSetupMessage.value as NativeText.Resource).source)
+    assertTrue(model.beginTalkPermissionRequest(null, model.selectedTalkTarget()))
   }
 
   @Test
@@ -145,6 +157,7 @@ class ChatRealtimeTalkTest {
 
   @Test
   fun canceledMicrophonePromptLeavesTalkOffWithoutOfferingSettings() {
+    runBlocking { gateway.connect() }
     requestMicrophone()
     deliverMicrophoneResult(null)
     composeRule.waitForIdle()
@@ -155,6 +168,7 @@ class ChatRealtimeTalkTest {
 
   @Test
   fun leavingTheLauncherWhilePromptIsOpenAllowsTheNextTalkTapToPrompt() {
+    runBlocking { gateway.connect() }
     val shown = mutableStateOf(true)
     val model = requestMicrophone(shown)
     composeRule.runOnIdle { shown.value = false }
