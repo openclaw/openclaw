@@ -139,7 +139,6 @@ type SessionEntryPatchStep = (
   | {
       /** Clears the stored idle summary made after this reply, leaving any other in place. */
       kind: "idle-summary-clear";
-      sessionId: string;
       entryId: string;
     }
 ) & { expected?: ExpectedSession | null };
@@ -444,8 +443,7 @@ export function reduceSessionEntryPatch(
     case "compaction-accounting":
       return projectCompactionAccountingPatch(entry, operation.accounting);
     case "idle-summary-clear":
-      return entry.idleSummary?.source.sessionId === operation.sessionId &&
-        entry.idleSummary.source.entryId === operation.entryId
+      return entry.idleSummary?.source.entryId === operation.entryId
         ? { idleSummary: undefined }
         : null;
     case "pending-final-clear": {

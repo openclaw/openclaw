@@ -85,7 +85,6 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
       row,
       {
         kind: "idle-summary-clear",
-        sessionId: idle.source.sessionId,
         entryId: idle.source.entryId,
       },
       { preserveActivity: true, skipMaintenance: true, result: "none" },
@@ -100,7 +99,7 @@ export function releaseIdleSummary(idle: PromptCacheIdleCompaction): Promise<voi
 export function restoreHeldIdleSummary(params: {
   key: string;
   target: SessionTranscriptTargetBinding | undefined;
-  entry: Pick<SessionEntry, "sessionId" | "idleSummary"> | undefined;
+  entry: Pick<SessionEntry, "idleSummary"> | undefined;
   row: SessionRow;
   config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
@@ -112,17 +111,10 @@ export function restoreHeldIdleSummary(params: {
     return current;
   }
   const idle: PromptCacheIdleCompaction = { ...stored, row };
-  // A summary of an earlier session generation, or one kept after idle summaries were turned
-  // off, can never apply.
-  if (stored.source.sessionId !== entry.sessionId || isIdleSummaryDisabled(params.config)) {
+  // A summary kept after idle summaries were turned off can never apply. One from another
+  // transcript fails the transcript check where it would be read, which discards it.
+  if (isIdleSummaryDisabled(params.config)) {
     void releaseIdleSummary(idle);
-    return undefined;
-  }
-  if (
-    stored.source.sessionId !== target.sessionId ||
-    stored.source.sessionKey !== target.sessionKey ||
-    stored.source.agentId !== target.agentId
-  ) {
     return undefined;
   }
   {
