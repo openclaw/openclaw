@@ -78,6 +78,7 @@ import {
   parseTelegramOpaqueCallbackData,
 } from "./native-command-callback-data.js";
 import { isTelegramMessageNotModifiedError } from "./network-errors.js";
+import { editTelegramPreview3d, TELEGRAM_PREVIEW_CALLBACK_PREFIX } from "./preview-3d.js";
 import {
   hasTelegramQuestionCallbackPrefix,
   parseTelegramQuestionCallbackData,
@@ -292,6 +293,25 @@ export function createTelegramCallbackRouter({
           senderId,
           context: eventAuthContext,
         });
+      if (data.startsWith(TELEGRAM_PREVIEW_CALLBACK_PREFIX)) {
+        if (callbackDataOnMessage && (await authorizeCallback())) {
+          try {
+            await editTelegramPreview3d({
+              cfg: runtimeCfg,
+              accountId,
+              api: bot.api,
+              message: callbackMessage,
+              thread: threadSpec,
+              data,
+            });
+          } catch (error) {
+            if (!isTelegramMessageNotModifiedError(error)) {
+              throw new TelegramRetryableCallbackError(error);
+            }
+          }
+        }
+        return;
+      }
       if (typedApprovalCallback) {
         await approvalRuntime.handleCanonical(typedApprovalCallback);
         return;
