@@ -7,9 +7,8 @@ import {
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
-  desktopSafari,
+  desktopSafariOptions,
   emulateDesktopSafariTouch,
-  safariDevices,
 } from "./browser-dictation-phone-proof.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -18,39 +17,29 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it.each(["iPhone", "iPad"] as const)(
-    "keeps the Send inset for %s in desktop Safari at 402px",
+  it.each(["iPhone", "iPhone2x", "iPad"] as const)(
+    "keeps the Send inset for %s in desktop Safari",
     async (device) => {
-      const profile = safariDevices[device];
-      await suite.withPage(
-        {
-          ...profile,
-          ...(device === "iPad" ? { screen: profile.viewport } : {}),
-          viewport: { width: 402, height: 874 },
-          userAgent: desktopSafari,
-          colorScheme: "dark",
-        },
-        async ({ page }) => {
-          await emulateDesktopSafariTouch(page);
-          await installMockGateway(page, { assistantName: "OpenClaw" });
-          await page.goto(`${suite.server.baseUrl}chat`);
-          const composer = page.locator(".agent-chat__input--chat");
-          await composer.locator("textarea").fill("Please summarize the planning notes.");
-          const send = composer.getByRole("button", { name: "Send message", exact: true });
-          await send.waitFor();
-          await waitForControlUiFrameLayout([composer]);
-          const frame = await takeControlUiScreenshotFrame(page, composer, [send], {
-            animations: "disabled",
-          });
-          await writeFile(path.join(suite.artifactDir, `desktop-${device}.png`), frame.png);
-          const gap = await send.evaluate(
-            (button) =>
-              button.closest(".agent-chat__input")!.getBoundingClientRect().right -
-              button.getBoundingClientRect().right,
-          );
-          expect(gap).toBe(device === "iPhone" ? 9 : 43);
-        },
-      );
+      await suite.withPage(desktopSafariOptions(device), async ({ page }) => {
+        await emulateDesktopSafariTouch(page);
+        await installMockGateway(page, { assistantName: "OpenClaw" });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const composer = page.locator(".agent-chat__input--chat");
+        await composer.locator("textarea").fill("Please summarize the planning notes.");
+        const send = composer.getByRole("button", { name: "Send message", exact: true });
+        await send.waitFor();
+        await waitForControlUiFrameLayout([composer]);
+        const frame = await takeControlUiScreenshotFrame(page, composer, [send], {
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, `desktop-${device}.png`), frame.png);
+        const gap = await send.evaluate(
+          (button) =>
+            button.closest(".agent-chat__input")!.getBoundingClientRect().right -
+            button.getBoundingClientRect().right,
+        );
+        expect(gap).toBe(device === "iPad" ? 43 : 9);
+      });
     },
   );
 

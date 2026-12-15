@@ -15,7 +15,7 @@ export function needsIpadKeyboardAccessoryClearance(): boolean {
     return false;
   }
   const shortSide = Math.min(screen.width, screen.height);
-  const phoneScreen = shortSide > 0 && shortSide <= 480 && devicePixelRatio >= 3;
+  const phoneScreen = shortSide > 0 && shortSide <= 480 && devicePixelRatio >= 2;
   return !phoneScreen;
 }
 

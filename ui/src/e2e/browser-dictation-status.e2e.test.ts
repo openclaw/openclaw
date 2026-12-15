@@ -9,6 +9,7 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureVoiceProof,
   desktopSafari,
+  desktopSafariOptions,
   emulateDesktopSafariTouch,
   phone,
   samplePhoneDictation,
@@ -363,23 +364,16 @@ suite.define(() => {
       },
     ));
 
-  for (const device of ["iPhone", "iPad"] as const) {
-    const profile = safariDevices[device];
-    const options = {
-      ...profile,
-      ...(device === "iPad" ? { screen: profile.viewport } : {}),
-      viewport: { width: 402, height: 874 },
-      colorScheme: phone.colorScheme,
-      userAgent: desktopSafari,
-    };
+  for (const device of ["iPhone", "iPhone2x", "iPad"] as const) {
+    const options = desktopSafariOptions(device);
     const safariDraft = async (page: Page, baseUrl?: string) => {
       await emulateDesktopSafariTouch(page);
       await exercisePhoneRecording(page, "draft", baseUrl, undefined, device);
     };
-    it(`uses the 402px Safari dictation inset for ${device} across editor focus`, () =>
+    it(`uses the desktop Safari dictation inset for ${device} across editor focus`, () =>
       suite.withPage(options, ({ page }) => safariDraft(page)));
     it.skipIf(process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1")(
-      `uses the 402px Safari dictation inset for ${device} across editor focus in WebKit`,
+      `uses the desktop Safari dictation inset for ${device} across editor focus in WebKit`,
       () => withWebKitPhone(suite, options, safariDraft),
     );
   }
