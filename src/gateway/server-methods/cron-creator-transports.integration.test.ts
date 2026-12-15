@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -16,6 +17,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { saveCronStore } from "../../cron/store.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -187,6 +189,106 @@ function addJob(tools: CreatorTransportTools, name: string, overrides: Record<st
     },
   });
 }
+
+it("records the owner's chat turn when it adds or re-enables a conversation automation", async () => {
+  const owner = ensureProfileForEmail("automation-owner@example.test").id;
+  const session = { sessionKey: "agent:main:dashboard:owner", sessionId: "owner-dashboard" };
+  replaceSessionEntrySync(
+    { sessionKey: session.sessionKey },
+    {
+      sessionId: session.sessionId,
+      updatedAt: 1,
+      lifecycleRevision: "1",
+      createdActor: { type: "human", source: "profile", id: owner },
+      owner: { actor: { type: "human", id: owner } },
+    },
+  );
+  const turn = async (work: (tools: CreatorTransportTools) => Promise<void>) => {
+    const client = createOperatorClient({ profileId: owner, scopes: ["operator.admin"] });
+    client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+    client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+    const source = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client,
+        context: fixture.context,
+        sourceAuthority: null,
+      }),
+      "signed-in owner",
+    );
+    const runId = `owner-turn-${crypto.randomUUID()}`;
+    const admitted = expectDefined(
+      resolveGatewayChatCronCreatorAuthorityAdmission({
+        runId,
+        resolvedSessionKey: session.sessionKey,
+        client,
+        grant: source.authority.grant,
+        operatorAuthority: source.authority,
+        hasExplicitOrigin: false,
+        hasRestoredCronContinuation: false,
+        isIncognito: false,
+        isSystemGenerated: false,
+        turnKind: "main",
+        isDirectExternalUser: true,
+      }),
+      "chat admission",
+    );
+    try {
+      await withPluginRuntimeGatewayRequestScope(
+        { client, context: fixture.context, isWebchatConnect: () => false },
+        () =>
+          inRun(
+            runId,
+            admitted,
+            boundTo(fixture, async (_identity, run, creator) => {
+              await work(
+                await createCreatorTransportTools({
+                  transport: "embedded",
+                  config,
+                  admitted: run,
+                  creator,
+                  senderIsOwner: true,
+                  session,
+                }),
+              );
+            }),
+            source.authority,
+            { sessionKey: session.sessionKey, operatorProfileId: owner },
+            session,
+          ),
+      );
+    } finally {
+      source.release();
+    }
+  };
+  await turn(async (tools) => {
+    await addJob(tools, "Daily watch", { sessionTarget: `session:${session.sessionKey}` });
+  });
+  const added = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Daily watch"),
+    "added job",
+  );
+  expect(added.ownerProfileId).toBe(owner);
+  expect(added.operatorSource?.source.snapshot.profileId).toBe(owner);
+
+  const { operatorSource: _recorded, ...legacy } = added;
+  await saveCronStore(path.join(stateDir, "cron", "jobs.json"), {
+    version: 1,
+    jobs: [{ ...legacy, enabled: false }],
+  });
+  await turn(async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: added.id,
+      job: { enabled: true },
+    });
+  });
+  const reenabled = expectDefined(
+    (await fixture.read()).find((job) => job.id === added.id),
+    "re-enabled job",
+  );
+  expect(reenabled.enabled).toBe(true);
+  expect(reenabled.operatorSource?.source.snapshot.profileId).toBe(owner);
+});
 
 it("edits the requester’s personal automations from any conversation without borrowing its owner", async () => {
   const alice = ensureProfileForEmail("automation-alice@example.test").id;

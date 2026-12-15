@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
 const refusal =
-  "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+  "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
 const scopes = [
   "operator.read",
   "operator.sessions.read",

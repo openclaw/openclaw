@@ -136,7 +136,7 @@ const refusalCauses = {
   },
   "automation-requester-source-required": {
     why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
-    nextStep: "Open it on the Automations page and enable it again while signed in.",
+    nextStep: "While signed in, pause it on the Automations page, then resume it.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",

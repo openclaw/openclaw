@@ -491,7 +491,7 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 const root = process.env.UNIT_ROOT;
 const scopes = ["operator.read", "operator.sessions.read", "operator.sessions.write", "operator.cron"];
-const refusal = "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+const refusal = "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
 const db = new DatabaseSync(path.join(root, "state/state/openclaw.sqlite"));
 let enabled = true, checked = true, revision = "initial", lastRunAtMs;
 let uiSocket, clickCount = 0, nextId = 0, enabledReads = 0, enabledRenderObserved = false;

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
+import { resolveScheduledRequester } from "../cron/execution-context.js";
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
@@ -16,8 +17,10 @@ import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
+import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { operatorRefusalText } from "./operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
+import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -28,6 +31,7 @@ import {
   type RestoredGatewayOperatorAuthority,
 } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { restoreSessionOperatorSource } from "./session-operator-sources.js";
 
 export async function restoreCronOperatorSource(params: {
   job: CronStoredJob;
@@ -44,7 +48,7 @@ export async function restoreCronOperatorSource(params: {
         operatorRefusalText("automation-script-source-required", "run this script"),
       );
     }
-    return undefined;
+    return await restoreCronRequesterSessionSource(params);
   }
   let operator: RestoredGatewayOperatorAuthority | undefined;
   try {
@@ -134,6 +138,48 @@ export async function restoreCronOperatorSource(params: {
       throw error;
     }
     throw new CronOperatorSourceError(error);
+  }
+}
+
+async function restoreCronRequesterSessionSource(
+  params: Parameters<typeof restoreCronOperatorSource>[0],
+): Promise<RestoredGatewayOperatorAuthority | undefined> {
+  const { job, target } = params;
+  const requester = resolveScheduledRequester(job);
+  const context =
+    params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
+  const guard = params.sourceGuard ?? params.deliveryAttemptFence?.assertCurrent;
+  if (
+    requester.kind !== "profile" ||
+    !target ||
+    !context ||
+    !guard ||
+    job.ownerTransferPending ||
+    job.payload.kind !== "agentTurn" ||
+    job.sessionTarget === "isolated"
+  ) {
+    return undefined;
+  }
+  const subject = operatorRoleSubject(
+    captureResidentUserProfileAccess(requester.profileId).readCurrentFacts(),
+  );
+  try {
+    return await restoreSessionOperatorSource({
+      ...target,
+      context,
+      profileId: requester.profileId,
+      memberOnly:
+        isOperatorRoleEnforcedFor(context.getRuntimeConfig(), subject) && !subject.openclawIdMember,
+      assertCurrent: () => {
+        params.signal?.throwIfAborted();
+        guard();
+      },
+    });
+  } catch (error) {
+    if (error instanceof OperatorRefusalError) {
+      return undefined;
+    }
+    throw error;
   }
 }
 

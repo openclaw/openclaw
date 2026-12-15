@@ -20,6 +20,10 @@ import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import { resolveCurrentProjectGrant } from "../../gateway/operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../gateway/operator-run-recovery.test-support.js";
+import {
   CREATOR,
   SESSION,
   createCronFixture,
@@ -29,6 +33,7 @@ import {
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import {
@@ -408,9 +413,33 @@ async function prepareJob(
   roles = true,
   payload?: CronStoredJob["payload"],
   memberRole?: { sandbox?: "required" },
+  sessionSourceScopes?: string[],
 ) {
   const config = await prepareConfig(roles, memberRole);
   const fixture = createCronFixture(undefined, config);
+  if (sessionSourceScopes) {
+    const signedIn = await createOperatorRecoveryFixture({
+      stateDir,
+      context: fixture.context,
+      config,
+      profileId: member().id,
+      scopes: sessionSourceScopes,
+      device: pairedOperator(),
+      sessionKey: MAIN_KEY,
+      sessionId: "member-main-session",
+      parentSessionKey: null,
+    });
+    await recordSessionOperatorSource({
+      agentId: "main",
+      sessionKey: MAIN_KEY,
+      storePath: signedIn.target.storePath,
+      authority: signedIn.sourceAuthority,
+      log: { warn: (message) => expect.fail(message) },
+    });
+    expect(
+      loadSessionEntry({ agentId: "main", sessionKey: MAIN_KEY })?.operatorSources?.[member().id],
+    ).toBeDefined();
+  }
   await fixture.context.ensureSessionRowProjection?.();
   const projection = await createSessionRowProjection({ cfg: config });
   await projection.ensureMaterialized();
@@ -518,9 +547,24 @@ it.each(["main", "isolated"] as const)(
     console.log(`ROLE_CEILING_ROW source-less ${target} ${JSON.stringify(row)}`);
     expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
     const refusal =
-      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. Open it on the Automations page and enable it again while signed in.";
+      "I did not run this automation. The automation’s original Gateway access wasn’t saved, so it can’t be checked. While signed in, pause it on the Automations page, then resume it.";
     expect(row.lastError).toBe(target === "main" ? admissionFailure(refusal) : refusal);
     expect(row.history).toContain(refusal);
+  },
+);
+
+const LIMITED_SCOPES = ["operator.read", "operator.write", "operator.sessions.write"];
+it.each([
+  { name: "signed in with admin access", scopes: ["operator.admin"], owner: true },
+  { name: "signed in with limited access", scopes: LIMITED_SCOPES, owner: false },
+])(
+  "without named roles, a source-less job runs in its conversation as its owner $name there",
+  async ({ scopes, owner }) => {
+    const row = await (await prepareJob("main", "member", false, undefined, undefined, scopes))();
+    console.log(`ROLE_CEILING_ROW session-source owner=${owner} ${JSON.stringify(row)}`);
+    expect(row).toMatchObject({ status: "ok", enabled: true, lastError: undefined });
+    expect(row.observed?.["run client"]).toContain('"runAuthority":true');
+    expect(row.observed?.["history: another person's session"]).toMatch(owner ? /^ok/ : /^refused/);
   },
 );
 

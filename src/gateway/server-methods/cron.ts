@@ -198,6 +198,13 @@ export const cronHandlers: GatewayRequestHandlers = {
       Boolean(
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
+    const ownerReauthorizes =
+      patch.enabled === true &&
+      !currentJob.operatorSource &&
+      !currentJob.ownerTransferPending &&
+      currentJob.ownerProfileId !== undefined &&
+      client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ===
+        currentJob.ownerProfileId;
     let needsOwnerConsent = false;
     let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
@@ -429,7 +436,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           !nextJob.enabled &&
           !accountOnly &&
           !(patch.payload && "model" in patch.payload);
-        keepExecutionSource = !changesExecution || savesPendingTransfer;
+        keepExecutionSource = (!changesExecution || savesPendingTransfer) && !ownerReauthorizes;
         needsOwnerConsent = transferredCreator && changesExecution;
         if (needsOwnerConsent) {
           definitionPatch.enabled = false;
@@ -485,6 +492,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             captureIndependentOperatorSource:
               takingOwnership ||
+              ownerReauthorizes ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
                 client?.internal?.operatorRunAuthority?.recoverySnapshot)
