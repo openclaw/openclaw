@@ -10,7 +10,7 @@ import {
   parseWorkerLaunchDescriptor,
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
+import { projectPlacementTurnClaim, type WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   attachedEnvironment,
@@ -181,7 +181,14 @@ export function createRemoteExecTunnel(
   return {
     environmentId: ENVIRONMENT_ID,
     ownerEpoch: OWNER_EPOCH,
-    runWorkspaceCommand: vi.fn(),
+    runWorkspaceCommand: vi.fn(async () => ({
+      stdout: "",
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit" as const,
+    })),
     quiesceWorkspace: vi.fn(async () => ({
       assertActive: vi.fn(async () => {}),
       resume: vi.fn(async () => {}),
@@ -206,8 +213,12 @@ export function nativeRunnerReply(text: string, timestamp: number) {
   return () => appendNativeRunnerReply(text, timestamp);
 }
 
-export function currentTurnClaim() {
-  const claim = placements.get(SESSION_ID)?.turnClaim;
+export function currentTurnClaim(): WorkerSessionTurnClaim {
+  const placement = placements.get(SESSION_ID);
+  const claim =
+    placement?.state === "active" || placement?.state === "draining"
+      ? projectPlacementTurnClaim(placement)
+      : undefined;
   if (!claim) {
     throw new Error("expected the native runner to hold a turn claim");
   }
