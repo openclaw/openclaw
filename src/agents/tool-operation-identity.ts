@@ -49,6 +49,9 @@ export function bindToolOperationResolver<T extends object>(
   });
   return tool;
 }
+export function clearToolOperationResolver(tool: object): void {
+  Reflect.deleteProperty(tool, operationResolver);
+}
 export function readToolOperationResolver(tool: Named): ToolOperationResolver | undefined {
   return tool[operationResolver];
 }
