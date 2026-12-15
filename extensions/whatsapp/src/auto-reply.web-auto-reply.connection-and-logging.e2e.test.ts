@@ -538,6 +538,129 @@ it("attributes watchdog recovery lines per account on a multi-account gateway", 
   }
 });
 
+it("writes account-tagged watchdog and reconnect records to the real file journal", async ({
+  signal,
+}) => {
+  // Drives the shipped monitor with real timers and the real subsystem logger so
+  // the structured watchdog + retry records land in the on-disk journal, then
+  // asserts each record carries its own account id and connection id (and not
+  // the sibling account's). This is the attribution operators filter on.
+  const logPath = `/tmp/openclaw-wa-account-journal-${crypto.randomUUID()}.log`;
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file: logPath });
+
+  const driveWatchdog = async (accountId: string) => {
+    const monitor = startMonitor({
+      accountId,
+      heartbeatSeconds: 60,
+      watchdogCheckMs: 5,
+      transportTimeoutMs: 5,
+      messageTimeoutMs: 20,
+    });
+    const { scripted } = monitor;
+    try {
+      await waitForScriptedListeners(scripted, 1);
+      // Let the real-timer watchdog fire and the reconnect retry schedule.
+      await waitForScriptedListeners(scripted, 2, true);
+    } finally {
+      try {
+        await stopMonitor(monitor, true);
+      } catch {
+        // Stop may race the in-flight retry; the journal is already written.
+      }
+    }
+  };
+
+  try {
+    await driveWatchdog("enzo");
+    await driveWatchdog("valentina");
+    const content = await waitForLogText(logPath, "web reconnect: scheduling retry", signal);
+    const records = content
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .flatMap((line) => {
+        try {
+          return [JSON.parse(line) as Record<string, unknown>];
+        } catch {
+          return [];
+        }
+      });
+    const structuredMeta = (record: Record<string, unknown>) =>
+      (["0", "1"]
+        .map((key) => record[key])
+        .find(
+          (value): value is Record<string, unknown> =>
+            value !== null && typeof value === "object" && "accountId" in value,
+        ) ?? {}) as Record<string, unknown>;
+    const watchdogRecords = records.filter((record) =>
+      JSON.stringify(record).includes("WhatsApp watchdog timeout detected"),
+    );
+    const retryRecords = records.filter((record) =>
+      JSON.stringify(record).includes("web reconnect: scheduling retry"),
+    );
+
+    const perAccount = (accountId: string, other: string) => {
+      const watchdog = watchdogRecords
+        .map(structuredMeta)
+        .filter((meta) => meta.accountId === accountId);
+      const retry = retryRecords.map(structuredMeta).filter((meta) => meta.accountId === accountId);
+      expect(watchdog.length).toBeGreaterThan(0);
+      expect(retry.length).toBeGreaterThan(0);
+      for (const meta of [...watchdog, ...retry]) {
+        expect(typeof meta.connectionId).toBe("string");
+        expect(String(meta.connectionId).length).toBeGreaterThan(0);
+        expect(meta.accountId).not.toBe(other);
+      }
+    };
+    perAccount("enzo", "valentina");
+    perAccount("valentina", "enzo");
+  } finally {
+    setLoggerOverride(null);
+  }
+});
+
+it.each([
+  [401, true, "logged-out", "Stream Errored (logged out)", "channels login --channel whatsapp"],
+  [
+    440,
+    false,
+    "conflict",
+    "Unknown Stream Errored (conflict)",
+    "channels logout --channel whatsapp",
+  ],
+] as const)(
+  "prints account-qualified recovery command on terminal %i for a named account",
+  async (status, isLoggedOut, _healthState, error, command) => {
+    // A terminal close on a named account must tell the operator to act on THAT
+    // account, not the configured default, so following the printed command does
+    // not clear the wrong account's auth.
+    const accountId = `remedy-${status}`;
+    const authDir = path.join(resolveOAuthDir(), "whatsapp", accountId);
+    await fs.mkdir(authDir, { recursive: true });
+    await fs.writeFile(
+      resolveWebCredsPath(authDir),
+      JSON.stringify({ me: { id: "123@s.whatsapp.net" } }),
+    );
+    setLoadConfigMock({
+      channels: {
+        whatsapp: {
+          allowFrom: ["*"],
+          accounts: { [accountId]: { authDir } },
+        },
+      },
+      messages: { messagePrefix: undefined, responsePrefix: undefined },
+    });
+
+    const { runtime, run, scripted } = startMonitor({ accountId });
+    await vi.waitFor(() => expect(scripted.getListenerCount()).toBe(1), polling);
+    scripted.resolveClose(0, { status, isLoggedOut, error });
+    await run;
+
+    const remedy = mockStringMessages(runtime.error).find((line) => line.includes(command));
+    assert(remedy, `expected a ${command} remedy in ${JSON.stringify(runtime.error.mock.calls)}`);
+    expect(remedy).toContain(`--account ${accountId}`);
+  },
+);
+
 it("keeps quiet linked-device sessions open when transport frames keep arriving", async () => {
   await withWatchdog({ cleanupWithoutError: true }, async ({ scripted }) => {
     const socket = getLastWebAutoReplySessionSocket();
