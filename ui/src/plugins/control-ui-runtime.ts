@@ -628,17 +628,17 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     key: string | null,
     pluginSignal?: AbortSignal,
   ): void {
+    const userSelected = this.selected.get(surface)?.source === "user";
     if (
       pluginSignal &&
-      this.selected.get(surface)?.source === "user" &&
+      userSelected &&
       (key !== null || this.selectedReplacement(surface)?.host.signal !== pluginSignal)
     ) {
       return;
     }
-    const source = pluginSignal ? "plugin" : "user";
     if (key === null) {
-      if (source === "user") {
-        this.selected.set(surface, { key, signal: null, source });
+      if (!pluginSignal || userSelected) {
+        this.selected.set(surface, { key, signal: null, source: "user" });
       } else {
         this.selected.delete(surface);
       }
@@ -649,7 +649,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!replacement) {
         throw new Error("The selected UI replacement is unavailable.");
       }
-      this.selected.set(surface, { key, signal: replacement.signal, source });
+      this.selected.set(surface, {
+        key,
+        signal: replacement.signal,
+        source: pluginSignal ? "plugin" : "user",
+      });
     }
     this.publish();
   }

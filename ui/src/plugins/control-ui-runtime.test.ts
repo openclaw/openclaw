@@ -653,6 +653,8 @@ it("lets only the selected plugin release a personal view back to Built-in", asy
   expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
   runtime.selectedReplacement("workspace")!.host.ui.selectReplacement("workspace", null);
   expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  peer.ui.selectReplacement("workspace", "custom");
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
 });
 
 it("clears a plugin view when a Gateway module replaces its bundled owner", async () => {

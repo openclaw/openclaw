@@ -976,8 +976,9 @@ activation without retiring the preceding working UI.
 
 If **Customize UI** already shows the view you want, select **Keep on reload**
 beside it. Changing the selection also records your choice for this connection.
-Plugin defaults cannot replace your choice during or after activation. The
-selected plugin can still return its own view to **Built-in**. Removing the plugin,
+Plugin defaults cannot replace your choice during or after activation. If
+the view you chose returns you to **Built-in**, that becomes your choice
+for the rest of the connection unless you select another view. Removing the plugin,
 unregistering its view, or switching between bundled and Gateway-served plugin
 assets clears that plugin view selection. Choose the view again even if it
 has the same ID. Reconnecting clears all choices, including **Built-in**.
