@@ -435,7 +435,12 @@ export function registerCliMcpPreparationTests({
 
   it("preserves already-admitted authority through MCP grant transfer", async () => {
     const messageActionTurnCapability = "test-current-message-authority";
-    const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
+    const activateCapture = vi.fn(() => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
     let scopedArgs: unknown;

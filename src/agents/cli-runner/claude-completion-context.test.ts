@@ -102,6 +102,7 @@ it.each([
       toolAvailability: { native: [], openClaw: ["message"] },
       timeoutMs: 10_000,
       worktrees: {
+        bindMcpToolCall: async ({ input }) => input,
         create: async () => {
           throw new Error("No worktrees in this probe.");
         },

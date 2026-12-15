@@ -115,7 +115,12 @@ beforeEach(() => {
       return createTestMcpLoopbackClientGrant(grant);
     },
     bindMcpLoopbackClientGrantAdmission: () => true,
-    activateMcpLoopbackClientGrantCapture: () => ({ captureNativeToolAuthority: () => true }),
+    activateMcpLoopbackClientGrantCapture: () => ({
+      captureNativeToolAuthority: () => true,
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
+    }),
     revokeMcpLoopbackClientGrant: () => true,
     revokeMintedMcpLoopbackClientGrant: () => true,
     resolveMcpLoopbackPolicyTools,

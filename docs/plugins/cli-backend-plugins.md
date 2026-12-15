@@ -305,7 +305,11 @@ authority. OpenClaw retains cancellation, watchdogs, session policy, and MCP
 grant ownership. `CliBackendExecuteContextV2.worktrees` supplies separately
 admitted host worktree creation and lossless removal. Pass the native request's
 repository and name to `worktrees.create`, use its returned path, and pass that
-path to `worktrees.remove`. The host binds the grant to the task, repository,
+path to `worktrees.remove`. Before each inherited OpenClaw MCP tool call, pass the
+native runtime's working directory and tool input to `worktrees.bindMcpToolCall`
+and forward the returned input unchanged. Refuse the tool call if binding fails.
+The host selects only workspaces admitted by this run and releases their bindings
+when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
 owner-selected destination, and execution environment. Repository settings and
 plugin-local checks cannot authorize this host action. The legacy `execute`
 transport and `CliBackendExecuteContext` remain source-compatible but are

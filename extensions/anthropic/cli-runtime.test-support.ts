@@ -62,6 +62,7 @@ export function createCliTestHarness(prefix = "openclaw-claude-stderr-") {
         useResume: false,
         timeoutMs: 10_000,
         worktrees: {
+          bindMcpToolCall: async ({ input }) => input,
           create: async () => {
             throw new Error("No worktrees in this probe.");
           },

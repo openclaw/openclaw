@@ -44,6 +44,10 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
+import {
+  resolveAuthorizedWorktreeRepository,
+  resolveWriteScopedWorktreeRepository,
+} from "../worktree-authorization.js";
 import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
@@ -56,7 +60,6 @@ import type {
   GatewayRequestHandlers,
 } from "./types.js";
 import type { Validator } from "./validation.js";
-import { resolveWorkspacePathContainment } from "./workspace-path-containment.js";
 
 function publicWorktreeRecord(
   { gcRetry: _gcRetry, ...record }: ManagedWorktreeRecord,
@@ -106,14 +109,6 @@ function captureWorktreeMutationGuard(
   }
 }
 
-async function resolveWriteScopedRepoRoot(
-  repoRoot: string,
-  cfg: OpenClawConfig,
-): Promise<string | undefined> {
-  const containment = await resolveWorkspacePathContainment(repoRoot, cfg);
-  return containment?.path ?? (await resolveRecordedProjectByRoot(repoRoot))?.repoRoot;
-}
-
 export async function resolveWriteScopedManagedWorktree(
   requestedPath: string,
   cfg: OpenClawConfig,
@@ -127,7 +122,9 @@ export async function resolveWriteScopedManagedWorktree(
   if (!record || record.ownerKind === "session") {
     return undefined;
   }
-  return (await resolveWriteScopedRepoRoot(record.repoRoot, cfg)) ? record.path : undefined;
+  return (await resolveWriteScopedWorktreeRepository(record.repoRoot, cfg))
+    ? record.path
+    : undefined;
 }
 
 async function resolveAuthorizedRepoRoot(
@@ -135,12 +132,10 @@ async function resolveAuthorizedRepoRoot(
   opts: Parameters<GatewayRequestHandlers[string]>[0],
 ): Promise<string | undefined> {
   const scopes = Array.isArray(opts.client?.connect.scopes) ? opts.client.connect.scopes : [];
-  if (scopes.includes(ADMIN_SCOPE)) {
-    return repoRoot;
-  }
-  const authorizedRoot = await resolveWriteScopedRepoRoot(
+  const authorizedRoot = await resolveAuthorizedWorktreeRepository(
     repoRoot,
     opts.context.getRuntimeConfig(),
+    scopes,
   );
   if (authorizedRoot) {
     return authorizedRoot;

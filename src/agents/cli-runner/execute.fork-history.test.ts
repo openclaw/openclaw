@@ -35,7 +35,7 @@ import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./se
 const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
 
-function expectOpeningRequest(request: CliBackendExecuteContext | undefined) {
+function expectOpeningRequest(request: CliBackendExecuteContextV2 | undefined) {
   assert(request);
   const input = [
     request.prompt,

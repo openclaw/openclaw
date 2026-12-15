@@ -1,8 +1,65 @@
+import fs from "node:fs";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { withLocalOnlyGit } from "../../infra/git-transport-policy.js";
 import type {
   CreateManagedWorktreeParams,
   ManagedWorktreeCreationTarget,
   ManagedWorktreeRecord,
 } from "./types.js";
+
+export const CLI_NATIVE_WORKTREE_OWNER_PREFIX = "cli-native:";
+
+export function captureNativeWorktreeCheckoutIdentity(
+  checkout: string,
+  commonDir: string,
+): () => boolean {
+  const metadata = readGitMetadataDirectories(checkout);
+  if (!metadata || metadata.physicalRoot !== checkout || metadata.commonDir !== commonDir) {
+    throw new Error("The worktree’s repository changed. Start a new child task.");
+  }
+  const paths = [metadata.physicalRoot, metadata.gitDir, metadata.commonDir];
+  const identities = paths.map((target) => fs.statSync(target));
+  let current = true;
+  return () => {
+    if (!current) {
+      return false;
+    }
+    const actual = readGitMetadataDirectories(checkout);
+    current =
+      actual?.physicalRoot === metadata.physicalRoot &&
+      actual.gitDir === metadata.gitDir &&
+      actual.commonDir === metadata.commonDir &&
+      paths.every((target, index) => {
+        try {
+          const stat = fs.statSync(target);
+          return (
+            stat.isDirectory() &&
+            stat.dev === identities[index]!.dev &&
+            stat.ino === identities[index]!.ino
+          );
+        } catch {
+          return false;
+        }
+      });
+    return current;
+  };
+}
+
+export function isCliNativeWorktreeOwner(
+  owner: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId">,
+): boolean {
+  return (
+    (owner.ownerKind ?? "manual") === "manual" &&
+    owner.ownerId?.startsWith(CLI_NATIVE_WORKTREE_OWNER_PREFIX) === true
+  );
+}
+
+export function withManagedWorktreeOwnerGit<T>(
+  owner: Pick<CreateManagedWorktreeParams, "ownerKind" | "ownerId">,
+  run: () => T,
+): T {
+  return isCliNativeWorktreeOwner(owner) ? withLocalOnlyGit(run) : run();
+}
 
 export async function admitWorktreeCreation(
   params: Pick<CreateManagedWorktreeParams, "admitCreation" | "signal" | "commitGuard">,

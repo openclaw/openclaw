@@ -455,7 +455,6 @@ export async function executePluginOwnedProcess(params: {
     worktreeOwner = prepareCliWorktreeCapability({
       context: params.context,
       signal,
-      onPendingApproval: updatePendingApproval,
     });
     const execution = params.execute({
       command,

@@ -14,6 +14,7 @@ function authorizerFor(requestUserInput: CliBackendExecuteContextV2["requestUser
     useResume: false,
     timeoutMs: 30_000,
     worktrees: {
+      bindMcpToolCall: async ({ input }) => input,
       create: async () => {
         throw new Error("No worktrees in this input probe.");
       },

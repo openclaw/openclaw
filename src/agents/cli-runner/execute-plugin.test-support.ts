@@ -8,6 +8,7 @@ import type {
   CliBackendExecuteContextV2,
 } from "../../plugins/cli-backend.types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "../agent-tools.before-tool-call.state.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
@@ -29,6 +30,7 @@ export async function createExecution(
     config?: OpenClawConfig;
     sessionEntry?: RunCliAgentParams["sessionEntry"];
     nativeTools?: string[];
+    operatorScopes?: string[];
     abortSignal?: AbortSignal;
     timeoutMs?: number;
     runId?: string;
@@ -38,7 +40,15 @@ export async function createExecution(
   const runId = options.runId ?? `plugin-owner-${++nextRunId}`;
   const config = options.config ?? { tools: { exec: { security: "full", ask: "off" } } };
   setRuntimeConfigSnapshot(config);
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "plugin-test");
+  const admission = prepareSystemAgentRunAdmission(
+    config,
+    runId,
+    "main",
+    "plugin-test",
+    undefined,
+    options.operatorScopes &&
+      createTestOperatorAuthority({ profileId: "plugin-test", scopes: options.operatorScopes }),
+  );
   activeAdmissions.push(admission);
   const context = buildPreparedCliRunContext({
     provider: "claude-cli",

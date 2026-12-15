@@ -60,6 +60,7 @@ it("carries the admitted Claude route into resumed stdio preparation", async () 
       toolAvailability: context.toolAvailability,
       timeoutMs: 1_000,
       worktrees: {
+        bindMcpToolCall: async ({ input }) => input,
         create: async () => {
           throw new Error("No worktrees in this probe.");
         },

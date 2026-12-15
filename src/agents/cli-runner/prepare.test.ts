@@ -2290,6 +2290,9 @@ describe("prepareCliRunContext", () => {
     const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
     const activateMcpLoopbackClientGrantCapture = vi.fn(() => ({
       captureNativeToolAuthority: vi.fn((_names: readonly string[] | null) => true),
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
     }));
     const deactivateMcpLoopbackClientGrantCapture = vi.fn(() => true);
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);

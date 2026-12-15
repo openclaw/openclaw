@@ -218,7 +218,31 @@ async function handleRequest(
       typeof input.tool_name === "string" &&
       input.tool_name.startsWith("mcp__openclaw__")
     ) {
-      return { continue: true };
+      try {
+        if (typeof input.cwd !== "string" || !isRecord(input.tool_input)) {
+          throw new Error("MCP tool call needs its native working directory and input.");
+        }
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            updatedInput: await turn.context.worktrees.bindMcpToolCall({
+              cwd: input.cwd,
+              input: input.tool_input,
+            }),
+          },
+        };
+      } catch (error) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: toErrorObject(
+              error,
+              "OpenClaw couldn’t bind this tool call to the task’s workspace. Start a new turn.",
+            ).message,
+          },
+        };
+      }
     }
     const decision = await authorizeTool(
       session,

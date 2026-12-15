@@ -225,6 +225,10 @@ export type CliBackendWorktreeCapability = Readonly<{
     signal?: AbortSignal;
   }): Promise<{ path: string }>;
   remove(request: { path: string; signal?: AbortSignal }): Promise<{ removed: boolean }>;
+  bindMcpToolCall(request: {
+    cwd: string;
+    input: Record<string, unknown>;
+  }): Promise<Record<string, unknown>>;
 }>;
 
 export type CliBackendExecuteContextV2 = CliBackendExecuteContext & {

@@ -224,7 +224,7 @@ export async function createClaudeCliTransport({
           error:
             request.subtype === "hook_callback" &&
             (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove")
-              ? "OpenClaw could not complete this native worktree request. Use OpenClaw’s managed worktree action to obtain host approval or inspect the retained worktree."
+              ? "OpenClaw could not complete this native worktree request. Use OpenClaw’s managed worktree action to check repository permissions, fetch missing objects, or inspect the retained worktree."
               : "OpenClaw could not handle this Claude control request.",
         });
       }

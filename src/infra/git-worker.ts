@@ -23,6 +23,7 @@ import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { withContentGitSlot } from "./git-content-budget.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
+import { isLocalOnlyGit, withLocalOnlyGit } from "./git-transport-policy.js";
 import { restoreGitWorkerFailure, serializeGitWorkerFailure } from "./git-worker-context.js";
 import type {
   GitWorkerCommand,
@@ -277,6 +278,7 @@ async function executeOperation(
   baseEnv: NodeJS.ProcessEnv,
   options: GitWorkerOperationOptions,
 ): Promise<GitWorkerResult> {
+  const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
@@ -542,7 +544,11 @@ async function executeOperation(
           throw new Error("Invalid Git worker request batch");
         }
         const pending = Promise.all(
-          value.input.requests.map((item) => request(item, context.signal)),
+          value.input.requests.map((item) =>
+            localOnlyGit
+              ? withLocalOnlyGit(() => request(item, context.signal))
+              : request(item, context.signal),
+          ),
         ).then((replies): WorkerTaskResponse => ({
           input: replies.map((response) => response.input),
           transferList: [...new Set(replies.flatMap((response) => response.transferList ?? []))],

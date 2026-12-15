@@ -194,6 +194,12 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  hasNativeWorktreeCreationAuthority?: () => boolean;
+  prepareNativeWorktreeWorkspaceBinding?: () => (workspace: {
+    workspaceDir: string;
+    cwd: string;
+    isCurrent: () => boolean;
+  }) => import("../../gateway/mcp-grant-store.js").McpWorkspaceBindingOwner;
   mcpSkillReadContext?: Pick<
     import("../agent-tools.before-tool-call.types.js").HookContext,
     "skillsSnapshot" | "skillUsagePaths"
