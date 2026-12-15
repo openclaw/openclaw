@@ -155,10 +155,19 @@ it("distinguishes a failed receipt attestation from plugin npm reconciliation", 
     ["true", "verified exact bytes"],
     ["false", "not visible"],
     ["error", "unresolved"],
+    ["timeout", "unresolved"],
   ]) {
-    const command = `node() {
+    writeFileSync(summary, "");
+    const command = `timeout() {
+      [[ "$1 $2" == "--kill-after=5s 150s" ]] || exit 98
+      [[ "$READBACK" != timeout ]] || return 124
+      shift 2
+      "$@"
+    }
+    node() {
       [[ "$1 $2" == "scripts/plugin-npm-prepared-release.mjs registry" ]] || exit 99
-      [[ "$READBACK" != error ]] || return 1
+      [[ "$READBACK" != error ]] || { echo "registry unavailable" >&2; return 1; }
+      echo "qualified artifact ready for publication"
       echo "already_published=$READBACK" > "\${!#}"
     }
     ${diagnostic.run}`;
@@ -175,6 +184,11 @@ it("distinguishes a failed receipt attestation from plugin npm reconciliation", 
       encoding: "utf8",
     });
     expect(check.status, check.stderr).toBe(0);
+    expect(check.stdout).not.toContain("ready for publication");
+    if (result === "error") {
+      expect(check.stderr).toContain("registry unavailable");
+    }
+    expect(readFileSync(summary, "utf8")).toContain("Confirm provenance separately");
     expect(readFileSync(summary, "utf8")).toContain(
       `@openclaw/chutes@2026.12.12-beta.1: ${expected}`,
     );
