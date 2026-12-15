@@ -439,6 +439,10 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const switched = await readLaunchAgentProgramArguments(env);
+    const originalBun = path.join(previous, "bun");
+    vi.mocked(runtimePaths.resolvePinnedDaemonRuntimePath).mockResolvedValueOnce(originalBun);
+    await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: originalBun });
+    const restored = await readLaunchAgentProgramArguments(env);
 
     const operator = path.join(env.HOME, "operator ");
     const preferred = path.join(operator, "openclaw");
@@ -453,7 +457,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const restarted = await readLaunchAgentProgramArguments(env);
     mockProcessPlatform("darwin");
-    vi.spyOn(process, "execPath", "get").mockReturnValue(replacement);
+    const executable = vi.spyOn(process, "execPath", "get").mockReturnValue(replacement);
     vi.spyOn(process, "argv", "get").mockReturnValue([replacement, entry, "gateway"]);
     const withGateway = async (
       environment: NodeJS.ProcessEnv | undefined,
@@ -464,7 +468,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         cleanup = close;
         return vi.fn();
       });
-      await withEnvAsync({ ...environment, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, async () => {
+      await withEnvAsync({ OPENCLAW_PATH_BOOTSTRAPPED: undefined, ...environment }, async () => {
         try {
           ensureOpenClawCliOnPath();
           await check();
@@ -479,18 +483,38 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         expect.soft(run()).toBe("app");
       });
     }
+    executable.mockReturnValue(originalBun);
+    await withGateway(restored?.environment, async () => {
+      const profile = path.join(env.HOME, "bin/openclaw");
+      await fs.unlink(profile);
+      expect.soft(run()).toBe("old");
+      await writeFile(profile, cli.script, 0o755);
+    });
+    executable.mockReturnValue(replacement);
     await writeFile(sibling, "#!/bin/sh\necho sibling\n", 0o755);
     await withGateway(restarted?.environment, async () => {
       expect(run()).toBe("operator sibling");
-      await fs.unlink(preferred);
-      expect(run()).toBe("sibling");
-      await fs.unlink(sibling);
       const tools = path.join(env.HOME, "plugin tools");
       await writeFile(path.join(tools, "openclaw"), "#!/bin/sh\necho plugin\n", 0o755);
-      const plugin = { ...process.env, PATH: `${process.env.PATH}:${tools}` };
-      expect.soft(run(plugin)).toBe("plugin");
-      await fs.unlink(path.join(previous, "openclaw"));
-      expect(run(plugin)).toBe("plugin");
+      const runPlugin = () => run({ ...process.env, PATH: `${process.env.PATH}:${tools}` });
+      await fs.unlink(sibling);
+      await writeFile(
+        preferred,
+        '#!/bin/sh\ndir=${0%/*}:\nPATH=${PATH%%"$dir"*}${PATH#*"$dir"}\necho operator\nexec openclaw\n',
+        0o755,
+      );
+      expect.soft(runPlugin()).toBe("operator\nplugin");
+      await fs.unlink(preferred);
+      expect.soft(runPlugin()).toBe("plugin");
+      await withGateway(restarted?.environment, () => {
+        expect.soft(runPlugin()).toBe("plugin");
+      });
+      const stale = path.join(previous, "openclaw");
+      await writeFile(`${stale}.new`, "#!/bin/sh\necho replacement\n", 0o755);
+      await fs.rename(`${stale}.new`, stale);
+      expect.soft(runPlugin()).toBe("replacement");
+      await fs.unlink(stale);
+      expect(runPlugin()).toBe("plugin");
     });
   });
 

@@ -7,7 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
 import { macosAppCliDispatch } from "../daemon/macos-app-cli.js";
-import { appCliSearchDirs } from "../daemon/service-path-policy.js";
+import { appCliSearchDirs, pendingCliExclusions } from "../daemon/service-path-policy.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -94,14 +94,19 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
   return path.join(params.homeDir, ".local", "share", "mise");
 }
 
-function isolateGatewayCli(existingPathParts: ReadonlySet<string>, root: string) {
+function isolateGatewayCli(
+  existingPathParts: ReadonlySet<string>,
+  root: string,
+  bootstrap?: string,
+) {
   try {
     const cwd = process.cwd();
     const anchor = (dir: string) => (path.isAbsolute(dir) ? dir : `${cwd}/${dir}`);
     const dirs = [...existingPathParts].map(anchor);
-    const { search, excluded } = appCliSearchDirs(dirs, process.env.OPENCLAW_SERVICE_RETIRED_CLI);
+    const excluded = pendingCliExclusions(bootstrap);
+    const search = appCliSearchDirs(dirs, excluded);
     const cli = resolveExecutableFromPathEnv("openclaw", search, process.env, { useCache: false });
-    if (!cli) {
+    if (!cli && !excluded.size) {
       return undefined;
     }
     const configured = os.tmpdir();
@@ -113,18 +118,27 @@ function isolateGatewayCli(existingPathParts: ReadonlySet<string>, root: string)
     }
     const directory = fs.mkdtempSync(path.join(tmp, "openclaw-cli-"));
     const shim = path.join(directory, "openclaw");
+    const fallback = path.join(directory, "fallback");
     registerProcessExitCleanup(() => {
       fs.chmodSync(directory, 0o700);
-      fs.rmSync(shim, { force: true });
-      fs.rmdirSync(directory);
+      fs.rmSync(directory, { recursive: true, force: true });
     });
+    if (excluded.size) {
+      fs.mkdirSync(fallback, { mode: 0o700 });
+      fs.symlinkSync(shim, path.join(fallback, "openclaw"));
+    }
     const relative = [...existingPathParts].filter((dir) => !path.isAbsolute(dir));
     const anchorSaved = relative.length
       ? `case "$dir" in ${relative.map(shellEscape).join("|")}) dir=${shellEscape(cwd)}/"$dir" ;; esac`
       : "";
+    const skipRetired = excluded.size
+      ? `id=$(/usr/bin/stat -L ${os.type() === "Darwin" ? "-f" : "-c"} '%d:%i' "$candidate")
+    case "$id" in ${[...excluded].map(shellEscape).join("|")}) continue ;; esac`
+      : "";
     const script = `#!/bin/sh
-cli=${shellEscape(cli)}
-if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
+selected=${shellEscape(cli ?? "")}
+cli=$selected
+if [ "$0" = ${shellEscape(path.join(fallback, "openclaw"))} ] || [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   search=$PATH:
   cli=
   while [ -n "$search" ]; do
@@ -134,22 +148,23 @@ if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
     ${anchorSaved}
     candidate="$dir/openclaw"
     [ -f "$candidate" ] && [ -x "$candidate" ] || continue
-    for file in ${[shim, ...excluded].map(shellEscape).join(" ")}; do
-      [ "$candidate" -ef "$file" ] && continue 2
-    done
+    [ "$candidate" -ef "$0" ] && continue
+    [ "$candidate" -ef "$selected" ] && continue
+    ${skipRetired}
     cli=$candidate
     break
   done
   [ -n "$cli" ] || exit 127
 fi
 ${macosAppCliDispatch(root, process.env, dirs)}
-entry=${shellEscape(`:${directory}:`)}
+entry=:\${0%/*}:
 search=:$PATH:
 while [ "\${search#*"$entry"}" != "$search" ]; do
   search=\${search%%"$entry"*}:\${search#*"$entry"}
 done
 PATH=\${search#:}
 PATH=\${PATH%:}
+${excluded.size ? `if [ "$cli" = "$selected" ]; then PATH=${shellEscape(fallback)}:$PATH; fi` : ""}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
@@ -263,7 +278,8 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
 }
 
 export function ensureOpenClawCliOnPath() {
-  if (isTruthyEnvValue(process.env.OPENCLAW_PATH_BOOTSTRAPPED)) {
+  const bootstrap = process.env.OPENCLAW_PATH_BOOTSTRAPPED;
+  if (isTruthyEnvValue(bootstrap)) {
     return;
   }
   process.env.OPENCLAW_PATH_BOOTSTRAPPED = "1";
@@ -288,7 +304,7 @@ export function ensureOpenClawCliOnPath() {
     ...normalizeStringEntries(append),
   ]).join(path.delimiter);
   if (merged) {
-    const cliDir = appRoot && isolateGatewayCli(existingPathParts, appRoot);
+    const cliDir = appRoot && isolateGatewayCli(existingPathParts, appRoot, bootstrap);
     process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;
   }
 }

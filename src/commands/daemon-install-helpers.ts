@@ -30,7 +30,7 @@ import {
 import {
   mergeServicePath,
   normalizeServicePathForCompare,
-  retiredRuntimeClis,
+  resolveAppPathBootstrap,
 } from "../daemon/service-path-policy.js";
 import {
   resolveManagedGatewayServiceCommand,
@@ -169,7 +169,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
-  appCli?: { bin: string; runtime: string; retired?: string };
+  appCli?: { bin: string; runtime: string; bootstrap?: string };
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -704,18 +704,18 @@ export async function buildGatewayInstallPlan(params: {
   });
 
   const previous = resolveManagedGatewayServiceCommand(params.existingCommand);
-  const retired =
+  const bootstrap =
     appBinDir && executable
-      ? retiredRuntimeClis(
+      ? resolveAppPathBootstrap(
           serviceEnvironment.PATH?.split(":") ?? [],
           appBinDir,
           executable,
           previous?.environment?.OPENCLAW_WRAPPER ? undefined : previous?.programArguments[0],
-          existingEnvironment.OPENCLAW_SERVICE_RETIRED_CLI,
+          existingEnvironment.OPENCLAW_PATH_BOOTSTRAPPED,
         )
       : undefined;
-  if (retired) {
-    serviceEnvironment.OPENCLAW_SERVICE_RETIRED_CLI = retired;
+  if (bootstrap) {
+    serviceEnvironment.OPENCLAW_PATH_BOOTSTRAPPED = bootstrap;
   }
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({
     env: serviceInputEnv,
@@ -723,7 +723,8 @@ export async function buildGatewayInstallPlan(params: {
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
-    appCli: appBinDir && executable ? { bin: appBinDir, runtime: executable, retired } : undefined,
+    appCli:
+      appBinDir && executable ? { bin: appBinDir, runtime: executable, bootstrap } : undefined,
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,
