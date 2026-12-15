@@ -1,4 +1,6 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
@@ -8,6 +10,7 @@ import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.t
 import { formatUiError } from "../../lib/format-error.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { getAcceptedChatHistorySession, getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -30,6 +33,29 @@ import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
+export async function retryChatQueueItem(
+  host: ChatHost,
+  item: ChatQueueItem,
+  automatic?: { canDispatch: () => boolean },
+) {
+  const connectionIsCurrent = captureChatConnectionOwner(host, host.connected);
+  const { sessions, sessionKey } = host;
+  const review = {
+    session: getAcceptedChatHistorySession(host),
+    required:
+      host.chatLoading ||
+      host.chatMessages.length > 0 ||
+      getChatHistoryLoadState(host).phase === "failed",
+    sessionId: host.currentSessionId,
+  };
+  const [{ retryChatDelivery }] = await retryControlUiImport(() =>
+    Promise.all([import("./chat-outbox-readiness.ts"), import("./chat-send-delivery.runtime.ts")]),
+  );
+  if (connectionIsCurrent() && host.sessions === sessions && host.sessionKey === sessionKey) {
+    await retryChatDelivery(host, item, review, automatic);
+  }
+}
+
 export async function sendQueuedChatMessage(
   host: ChatHost,
   id: string,
@@ -51,10 +77,16 @@ export async function sendQueuedChatMessage(
     surfaceChatDeliveryFailure(host, retrySessionKey, retryAgentId, error);
     return false;
   };
-  const retryOwnerIsCurrent = () =>
-    !options?.canDispatch ||
-    options.canDispatch() ||
-    failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR);
+  const retryOwnerIsCurrent = () => {
+    if (options?.retryTargetIsCurrent && !options.retryTargetIsCurrent(host)) {
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    }
+    return (
+      !options?.canDispatch ||
+      options.canDispatch() ||
+      failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR)
+    );
+  };
   if (!retryOwnerIsCurrent()) {
     return "failed";
   }

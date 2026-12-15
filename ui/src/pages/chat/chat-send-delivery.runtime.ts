@@ -36,8 +36,10 @@ import {
 import {
   deliveryStateWriter,
   finishChatDeliveryAdmission,
+  resolveQueuedChatLeaf,
   settleDeliverySettings,
   updateQueuedSendItem,
+  waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
 import { requestChatSend } from "./chat-send-request.ts";
 import {
@@ -67,7 +69,7 @@ export { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 export async function sendPreparedChatQueueItem(
   host: ChatHost,
   preparedItem: ChatQueueItem,
-  expectedLeafEntryId: string | null | undefined,
+  initialLeafEntryId: string | null | undefined,
   options: QueuedChatSendOptions | undefined,
   queuedSessionKey: string,
   allowNativeRecovery: boolean,
@@ -90,17 +92,39 @@ export async function sendPreparedChatQueueItem(
     }
     queued = prepared;
   }
+  const checkRetry = options?.retryTargetIsCurrent ? retryOwnerIsCurrent : undefined;
   return settleDeliverySettings(
     host,
     queued,
     storageMode,
     queued.sessionKey ?? queuedSessionKey,
     options,
-    async (settledItem) => {
+    async function deliver(settledItem): Promise<QueuedChatSendResult> {
+      const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
+      if (options?.retryTargetIsCurrent && host.chatLoading) {
+        const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
+        if (!retryOwnerIsCurrent()) {
+          return "failed";
+        }
+        if (!ready) {
+          return "pending";
+        }
+        return settleDeliverySettings(
+          host,
+          ready.item,
+          storageMode,
+          queueSessionKey,
+          options,
+          deliver,
+          checkRetry,
+        );
+      }
       if (!retryOwnerIsCurrent()) {
         return "failed";
       }
-      const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
+      const expectedLeafEntryId = options?.retryTargetIsCurrent
+        ? resolveQueuedChatLeaf(host, settledItem, options)
+        : initialLeafEntryId;
       const route = options?.routingSessionKey ?? queueSessionKey;
       let prepared = finishChatDeliveryAdmission(
         host,
@@ -527,5 +551,6 @@ export async function sendPreparedChatQueueItem(
         }
       }
     },
+    checkRetry,
   );
 }

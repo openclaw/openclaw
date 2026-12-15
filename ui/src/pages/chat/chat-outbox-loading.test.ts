@@ -4,16 +4,80 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock, expectRequestCounts } from "./chat-host.test-support.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { queued as makeQueued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 
 afterEach(() => vi.doUnmock("./chat-outbox-readiness.ts"));
+
+function delayOutboxReadiness() {
+  const started = createDeferred();
+  const ready = createDeferred();
+  vi.doMock("./chat-outbox-readiness.ts", async () => {
+    started.resolve();
+    await ready.promise;
+    return vi.importActual<typeof import("./chat-outbox-readiness.ts")>(
+      "./chat-outbox-readiness.ts",
+    );
+  });
+  return { started, ready };
+}
+
+it.each(["reset", "edit", "route", "reconnect"])(
+  "holds the reviewed Retry across module loading (%s)",
+  async (change) => {
+    const sessionKey = "agent:main:retry";
+    const history = (lifecycleRevision: string) => ({
+      messages: [{ role: "assistant", content: "Previous turn" }],
+      sessionInfo: {
+        ...idleChatHistory(sessionKey).sessionInfo,
+        sessionId: "same-id",
+        lifecycleRevision,
+      },
+    });
+    const host = makeChatHost({
+      sessionKey,
+      chatQueue: [
+        makeQueued("failed", "Keep this", 1, "failed", { sessionKey, sendRunId: "original" }),
+      ],
+      requestHandlers: { "chat.startup": history("first"), "chat.history": history("next") },
+    });
+    admitHostQueueItems(host);
+    await loadChatHistory(host, { startup: true, deferBranches: true });
+    const { started, ready } = delayOutboxReadiness();
+    const retry = retryQueuedChatMessage(host, "failed");
+    try {
+      await started.promise;
+      if (change === "edit") {
+        updateQueuedMessage(host, "failed", (entry) => ({ ...entry, text: "Edited" }));
+      } else if (change === "route") {
+        host.sessionKey = "agent:main:other";
+      } else if (change === "reconnect") {
+        host.connectionEpoch++;
+      } else {
+        await loadChatHistory(host, { deferBranches: true });
+      }
+    } finally {
+      ready.resolve();
+      await retry;
+    }
+    expectRequestCounts(host.request, { "chat.send": 0 });
+    expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+      {
+        sendRunId: "original",
+        sendState: "failed",
+        text: change === "edit" ? "Edited" : "Keep this",
+      },
+    ]);
+  },
+);
 
 it.each([
   "current",
@@ -55,15 +119,7 @@ it.each([
   });
   flush();
 
-  const started = createDeferred();
-  const ready = createDeferred();
-  vi.doMock("./chat-outbox-readiness.ts", async () => {
-    started.resolve();
-    await ready.promise;
-    return vi.importActual<typeof import("./chat-outbox-readiness.ts")>(
-      "./chat-outbox-readiness.ts",
-    );
-  });
+  const { started, ready } = delayOutboxReadiness();
   const draining = resumeStoredChatOutboxes(host);
   try {
     await Promise.race([

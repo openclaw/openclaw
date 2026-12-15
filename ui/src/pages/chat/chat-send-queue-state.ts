@@ -185,6 +185,9 @@ export function finishChatDeliveryAdmission(
       routeVisible(current.agentId) &&
       (isChatBusy(host) || hasDirectSessionRun(host)))
   ) {
+    if (options?.retryTargetIsCurrent) {
+      return "pending";
+    }
     const parked = setState(reconnectSafeQueuedSendState(host));
     if (!parked) {
       setChatError(host, chatOfflineQueueStorageError());
@@ -202,6 +205,7 @@ export async function settleDeliverySettings(
   queueSessionKey: string,
   options: QueuedChatSendOptions | undefined,
   deliver: (item: ChatQueueItem) => QueuedChatSendResult | Promise<QueuedChatSendResult>,
+  retryOwnerIsCurrent?: () => boolean,
 ): Promise<QueuedChatSendResult> {
   const route = options?.routingSessionKey ?? queueSessionKey;
   const setState = deliveryStateWriter(host, storageMode, item.id);
@@ -230,6 +234,9 @@ export async function settleDeliverySettings(
     if (current.sendState === "held") {
       return "pending";
     }
+    if (retryOwnerIsCurrent && !retryOwnerIsCurrent()) {
+      return "failed";
+    }
     if (!ready) {
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
@@ -241,7 +248,9 @@ export async function settleDeliverySettings(
     pendingSettings = getPendingChatPickerPatch(host, route, current.agentId);
   }
   if (consumed.size) {
-    current = setState(reconnectSafeQueuedSendState(host));
+    current = options?.retryTargetIsCurrent
+      ? setState("failed", item.sendError)
+      : setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
     setChatError(host, chatOfflineQueueStorageError());

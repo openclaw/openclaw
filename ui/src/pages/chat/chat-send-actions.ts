@@ -1,4 +1,3 @@
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
@@ -8,30 +7,19 @@ import {
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
-import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { generateUUID } from "../../lib/uuid.ts";
-import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
-import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import {
-  parkedChatQueueRows,
-  resumeParkedChatQueueItem,
-  setChatQueuePaused,
-} from "./chat-queue-pause.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
-import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
+import { retryChatQueueItem } from "./chat-send-delivery.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
@@ -43,37 +31,6 @@ import {
 export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 
 registerChatGoalsEnglish();
-
-function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
-  return Boolean(
-    entry.sendRunId &&
-    !entry.localCommandName &&
-    ((entry.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined),
-  );
-}
-
-const resetRetryState = (
-  entry: ChatQueueItem,
-  sendState: ChatQueueItem["sendState"],
-  reviewedSessionId?: string,
-): ChatQueueItem => {
-  const renewAdmission =
-    !reviewedSessionId &&
-    entry.sendState === "failed" &&
-    !entry.attachmentStorageError &&
-    entry.queueMode !== "steer" &&
-    !entry.intent;
-  const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
-  return {
-    ...entry,
-    sendAttempts: attempted ? entry.sendAttempts : 0,
-    sendError: entry.sendState === "failed" ? entry.sendError : undefined,
-    sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
-    sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
-    sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
-    sendState,
-  };
-};
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   if (id.startsWith("pending-input:")) {
@@ -204,8 +161,6 @@ export async function retryQueuedChatMessage(
   if (isExpiredIncognitoSession(host, item?.sessionKey ?? host.sessionKey)) {
     return;
   }
-  const retriesFailedDelivery = item?.sendState === "failed" && !item.localCommandName;
-  const retriesAttempted = item !== undefined && hasAttemptedChatDelivery(item);
   if (isQueuedMessageBeingEdited(host, id)) {
     setChatError(host, QUEUED_MESSAGE_RETRY_CONFLICT_ERROR);
     return;
@@ -220,106 +175,5 @@ export async function retryQueuedChatMessage(
   ) {
     return;
   }
-  const owner = chatOutboxOwner(host);
-  const located = owner.locate(host, item.id);
-  if (!located) {
-    return;
-  }
-  if (automatic && parkedChatQueueRows(host, located.scope)?.has(id)) {
-    return;
-  }
-  const needsReviewedBinding =
-    retriesAttempted &&
-    !item.sessionId &&
-    !item.intent &&
-    (item.sendState === "held" || Boolean(item.attachmentStorageError));
-  const reviewedSessionId =
-    needsReviewedBinding &&
-    visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId)
-      ? host.currentSessionId?.trim()
-      : undefined;
-  if (needsReviewedBinding && !reviewedSessionId) {
-    return;
-  }
-  if (!located.durable) {
-    const wasVolatile = chatOutboxOwner(host).hasVolatile(host, item.id);
-    const admission = {
-      ...captureChatOutboxAdmission(host, located.scope.sessionKey, located.scope.agentId),
-      scope: located.scope,
-    };
-    if (chatOutboxOwner(host).admit(host, admission, item) !== "admitted") {
-      if (
-        wasVolatile &&
-        !item.localCommandName &&
-        item.sendRunId &&
-        (item.sendState === "failed" || item.sendState === "held") &&
-        canSendVolatileQueueItem(host, item)
-      ) {
-        const retry = chatOutboxOwner(host).change(host, id, (entry) =>
-          resetRetryState(entry, undefined, reviewedSessionId),
-        );
-        if (!retry) {
-          setChatError(host, chatOfflineQueueStorageError());
-          return;
-        }
-        if (!automatic) {
-          resumeParkedChatQueueItem(host, located.scope, id);
-        }
-        await deliverChatQueueItem(host, retry, {
-          routingSessionKey: retry.sessionKey ?? host.sessionKey,
-          storageMode: "memory",
-          canDispatch,
-        });
-        return;
-      }
-      setChatError(host, chatOfflineQueueStorageError());
-      return;
-    }
-  }
-  const retry = updateQueuedMessage(host, id, (entry) =>
-    resetRetryState(entry, reconnectSafeQueuedSendState(host), reviewedSessionId),
-  );
-  if (!retry) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  const retried = owner.locate(host, retry.id);
-  if (!retried?.durable) {
-    setChatError(host, chatOfflineQueueStorageError());
-    return;
-  }
-  const outbox = retried.scope;
-  if (!automatic) {
-    resumeParkedChatQueueItem(host, outbox, id);
-  }
-  const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
-  const options: QueuedChatSendOptions | undefined = explicitAdmission
-    ? {
-        routingSessionKey: host.sessionKey,
-        canDispatch,
-        ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
-      }
-    : undefined;
-  const connectionIsCurrent = captureChatConnectionOwner(host);
-  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
-    () => import("./chat-send-delivery.runtime.ts"),
-  );
-  if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
-    return;
-  }
-  const drain = scheduleStoredChatOutboxDrain(
-    host,
-    outbox,
-    chatOutboxDrainDependencies,
-    explicitAdmission ? retry.id : undefined,
-    options,
-  );
-  if (host.chatSending && host.chatSendingScopeKey === storedChatOutboxScopeKey(outbox)) {
-    void drain;
-    return;
-  }
-  await drain;
-  if (!host.chatRunId) {
-    void flushChatQueueForEvent(host);
-  }
+  return retryChatQueueItem(host, item, automatic);
 }

@@ -44,6 +44,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
+  retryTargetIsCurrent?: (host: ChatHost) => boolean;
   expectedLeafEntryId?: string | null;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
