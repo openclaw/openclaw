@@ -83,7 +83,8 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
+  result: CronJobRunResult &
+    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "triggerEval">,
   opts: {
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
@@ -641,10 +642,15 @@ export function applyTriggerNoFireResult(
   delete job.state.admissionDeferred;
   job.updatedAtMs = result.endedAt;
   if (opts.triggerOwnership !== "stale") {
-    job.state.consecutiveErrors = 0;
-    job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
-    resolveFailureIncident(job, { triggerOnly: true });
+    if (job.state.failureAlertIncident?.scope === "trigger") {
+      resolveFailureIncident(job, { triggerOnly: true });
+      job.state.consecutiveErrors = 0;
+      delete job.state.lastStatus;
+      delete job.state.lastRunStatus;
+      delete job.state.lastError;
+      delete job.state.lastErrorReason;
+    }
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {
     job.state.nextRunAtMs = previousNextRunAtMs;
@@ -670,6 +676,9 @@ export function applyTriggerNoFireResult(
           naturalNext === undefined ? undefined : Math.max(naturalNext, result.endedAt + floorMs),
         deferredNotifications: opts.deferredNotifications,
       });
+    }
+    if (job.state.nextRunAtMs !== undefined) {
+      job.state.scheduleErrorCount = 0;
     }
   } catch (err) {
     recordScheduleComputeError({
