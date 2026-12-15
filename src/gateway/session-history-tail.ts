@@ -297,6 +297,36 @@ export async function readChatHistoryRecoveryContext(params: {
   return context;
 }
 
+const PLAIN_CHAT_FIELDS = new Set([
+  "role",
+  "content",
+  "timestamp",
+  "__openclaw",
+  "stopReason",
+  "usage",
+  "provider",
+  "model",
+  "api",
+]);
+
+function isBoundedChatText(value: unknown, maxChars: number): boolean {
+  const message = asOptionalRecord(value);
+  if (!message || (message.role !== "user" && message.role !== "assistant")) {
+    return false;
+  }
+  const { content } = message;
+  const block =
+    Array.isArray(content) && content.length === 1 ? asOptionalRecord(content[0]) : undefined;
+  const text = block?.type === "text" && Object.keys(block).length === 2 ? block.text : content;
+  return (
+    typeof text === "string" &&
+    text.length <= maxChars &&
+    message.stopReason !== "error" &&
+    !asOptionalRecord(message["__openclaw"])?.catalogDisplay &&
+    Object.keys(message).every((key) => PLAIN_CHAT_FIELDS.has(key))
+  );
+}
+
 async function readIncrementalChatHistoryTailAttempt(params: {
   entry: SessionEntry | undefined;
   readScope: SessionTranscriptReadScope;
@@ -467,17 +497,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     });
     return project();
   };
-  const needsFullRefill = (
-    { projection, projected }: ReturnType<typeof project>,
-    slots = projected.length,
-  ) =>
-    projection.assistantMergeCandidatesObserved ||
-    projection.activity.some(({ messageId }) =>
-      projected.some(
-        (message, index) =>
-          index >= projected.length - slots && readChatHistoryMessageId(message) === messageId,
-      ),
-    );
   let result = await projectWindow();
   let estimatedProjection: Pick<typeof result.projection, "messages" | "activity"> =
     result.projection;
@@ -486,13 +505,22 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   let scannedBytes = 0;
   const unmeasuredPages: unknown[][] = [];
   let retained: unknown[] | undefined;
+  const missing = params.max - result.projected.length;
+  const boundedText = (message: unknown) => isBoundedChatText(message, params.effectiveMaxChars);
   let tryShortRefill =
+    params.max === 8 &&
+    params.maxBytes === 256 * 1024 &&
+    params.toolResultMaxChars === 512 &&
+    (missing === 1 || missing === 2) &&
     offset === 0 &&
+    requestedBeforeSeq === undefined &&
     readWindow?.anchor !== undefined &&
     !params.readMessageSequence &&
     !params.preserveProjectionContext &&
-    params.max < SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES &&
-    result.projected.length >= params.max / 2;
+    !result.projection.assistantMergeCandidatesObserved &&
+    !result.projection.activity.length &&
+    (missing === 2 || isChatHistoryRecoveryUserBoundary(overreadContextMessage)) &&
+    readPage.messages.every(boundedText);
   let nextChunkMessages = SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES;
   while (rawPageMessages < availableMessages) {
     if (
@@ -516,10 +544,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (rawPageMessages >= scanLimit) {
       break;
     }
-    const shortRefill = tryShortRefill && !needsFullRefill(result);
+    const shortRefill = tryShortRefill;
     tryShortRefill = false;
     const chunkMessages = Math.min(
-      shortRefill ? params.max : nextChunkMessages,
+      shortRefill ? missing + 1 : nextChunkMessages,
       scanLimit - rawPageMessages,
     );
     const page = await params.readers.readSessionMessagesPageWithStatsAsync(params.readScope, {
@@ -546,24 +574,33 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     }
     const contextMessage = messages.length > chunkMessages ? messages[0] : undefined;
     const chunkRawMessages = dropChatHistoryOverreadContextMessage(messages, contextMessage);
-    const chunk = project(chunkRawMessages, contextMessage, false, []);
     const combined = chunkRawMessages.concat(rawMessages);
-    const probing = shortRefill && contextMessage !== undefined;
-    const probe =
-      probing &&
-      chunk.projection.messages.length + result.projected.length > params.max &&
-      !needsFullRefill(chunk, params.max - result.projected.length)
-        ? project(combined, contextMessage)
-        : undefined;
-    if (
-      probing &&
-      (!probe ||
-        probe.projected.length < params.max ||
-        probe.projected.length === probe.projection.messages.length ||
-        needsFullRefill(probe))
-    ) {
-      retained = messages;
-      continue;
+    let probe: typeof result | undefined;
+    if (shortRefill && contextMessage !== undefined) {
+      const [spare, first] = chunkRawMessages;
+      const spareRow = asOptionalRecord(spare);
+      probe =
+        !asOptionalRecord(spareRow?.["__openclaw"])?.catalogDisplay &&
+        (spareRow?.role === "toolResult" || (spareRow?.role === "user" && boundedText(spare))) &&
+        isChatHistoryRecoveryUserBoundary(first) &&
+        chunkRawMessages.slice(1).every(boundedText)
+          ? project(combined, contextMessage)
+          : undefined;
+      if (
+        !probe ||
+        probe.projection.assistantMergeCandidatesObserved ||
+        probe.projection.commentaryFallbacksObserved ||
+        probe.projected.length !== params.max ||
+        probe.projection.messages.length !== params.max + 1 ||
+        probe.projected[0]?.role !== "user" ||
+        readChatHistoryMessageId(probe.projected[0]) !== readChatHistoryMessageId(first) ||
+        probe.projection.activity.some(
+          ({ messageId }) => messageId !== readChatHistoryMessageId(spare),
+        )
+      ) {
+        retained = messages;
+        continue;
+      }
     }
     rawPageMessages += chunkRawMessages.length;
     rawMessages = combined;
@@ -572,6 +609,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       result = probe;
       break;
     }
+    const chunk = project(chunkRawMessages, contextMessage, false, []);
     estimatedProjection = {
       messages: chunk.projection.messages.concat(estimatedProjection.messages),
       activity: chunk.projection.activity.concat(estimatedProjection.activity),

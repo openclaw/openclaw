@@ -404,7 +404,7 @@ it.each(["exact", "speech", "surplus", "initial", "tool", "large"])(
               }
             : { role: "assistant", content: [answer] };
         }
-        if (n === 32) {
+        if (n === (kind === "exact" ? 25 : 32)) {
           return kind === "speech" || kind === "large"
             ? speech
             : { role: kind === "tool" ? "assistant" : "user", content: "Next question" };
@@ -437,10 +437,12 @@ it.each(["exact", "speech", "surplus", "initial", "tool", "large"])(
         ...tailDefaults,
         readScope,
         max: 8,
+        maxBytes: 256 * 1024,
+        toolResultMaxChars: 512,
         readers: recordingReaders((page) => reads.push(page.messages.length)),
       });
       const merged = kind === "speech" || kind === "initial" || kind === "large";
-      const oldest = merged ? "33" : kind === "tool" ? "31" : "32";
+      const oldest = merged ? "33" : kind === "tool" ? "31" : kind === "exact" ? "25" : "32";
       expect(tail.oldestMessageId).toBe(oldest);
       expect(tail.projected[0]).toMatchObject({
         __openclaw: { id: oldest },
@@ -448,8 +450,61 @@ it.each(["exact", "speech", "surplus", "initial", "tool", "large"])(
       });
       expect(tail.rawPageMessages).toBe(kind === "large" ? 33 : 124);
       expect(reads).toEqual(
-        kind === "initial" ? [25, 101] : kind === "large" ? [25, 9, 0] : [25, 9, 92],
+        kind === "large" ? [25, 9] : kind === "exact" ? [25, 3, 98] : [25, 101],
       );
+    });
+  },
+);
+
+it.each([64, 8_000])(
+  "preserves a managed reply with distant speech at %i chars",
+  async (effectiveMaxChars) => {
+    await withHistoryState(async (state) => {
+      const readScope = historyTarget(state, "distant-speech");
+      const answer = "a".repeat(effectiveMaxChars);
+      const row = (n: number) => {
+        if (n === 34) {
+          return {
+            role: "assistant",
+            content: [{ type: "audio", url: "/media/reply.wav" }],
+            openclawTtsSupplement: { spokenText: "Unrelated" },
+          };
+        }
+        if (n === 25) {
+          return {
+            role: "assistant",
+            content: "MEDIA:./proof.png\n" + answer,
+            openclawDelivery: { mediaUrls: ["./proof.png"] },
+          };
+        }
+        return n === 26 || (n >= 18 && n <= 24)
+          ? { role: "user", content: String(n) }
+          : { role: "assistant", content: "NO_REPLY" };
+      };
+      await replaceTranscriptEvents(readScope, [
+        { type: "session", version: 3, id: readScope.sessionId },
+        ...Array.from({ length: 125 }, (_, i) =>
+          messageEvent(String(125 - i), row(125 - i), i ? String(126 - i) : null),
+        ),
+      ]);
+      await waitForSessionTranscriptProjection(readScope);
+      const params = {
+        ...tailDefaults,
+        readScope,
+        max: 8,
+        effectiveMaxChars,
+        maxBytes: 256 * 1024,
+        toolResultMaxChars: 512,
+      };
+      const wide = await readIncrementalChatHistoryTail({
+        ...params,
+        readMessageSequence: readChatHistoryMessageSeq,
+      });
+      const actual = await readIncrementalChatHistoryTail(params);
+      expect(wide.projected[0]).toMatchObject({ content: answer, __openclaw: { id: "25" } });
+      expect(actual.projected).toEqual(wide.projected);
+      expect(actual.projection.activity).toEqual(wide.projection.activity);
+      expect(actual.oldestMessageId).toEqual(wide.oldestMessageId);
     });
   },
 );
