@@ -41,7 +41,7 @@ export function recordResponsesReasoningState(
   }
   if (
     !supportsResponsesReasoningUpdate(request) ||
-    !request.input ||
+    !Array.isArray(request.input) ||
     request.previous_response_id ||
     message.providerReplay
   ) {
@@ -90,7 +90,7 @@ export function restoreResponsesReasoningState(
     latest?.providerReplay ||
     !supportsResponsesReasoningUpdate(request) ||
     !isRecord(request.reasoning) ||
-    !request.input ||
+    !Array.isArray(request.input) ||
     request.previous_response_id ||
     request.input.some(isConfigurationUpdate) ||
     typeof effort !== "string" ||

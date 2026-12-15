@@ -20,7 +20,7 @@ import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   readOpenAIResponsesHttpContinuation,
-  replayResponsesHistory,
+  recoverResponsesHistory,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
@@ -322,6 +322,7 @@ function createResponsesTransportExecutor(config: {
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
+        const originalInput = params.input;
         let fullHistory: ResponsesContinuationRequest | undefined;
         if (
           httpContinuationEligible &&
@@ -391,7 +392,12 @@ function createResponsesTransportExecutor(config: {
         const buildFullHistoryRequest = async (mode?: OpenAIResponsesReplayMode) => {
           const rebuilt = await buildRequest(mode);
           return fullHistory
-            ? (replayResponsesHistory(fullHistory, rebuilt, 0) as typeof rebuilt)
+            ? (recoverResponsesHistory(
+                fullHistory,
+                originalInput,
+                rebuilt,
+                Boolean(mode),
+              ) as typeof rebuilt)
             : rebuilt;
         };
         const buildItemConflictRequest = () => itemRecovery.retry(buildFullHistoryRequest);
@@ -618,6 +624,7 @@ function createResponsesTransportExecutor(config: {
           if (
             continuationClaim &&
             continuationBaseline &&
+            Array.isArray(continuationBaseline.input) &&
             terminal &&
             (!persistentClaim || stored)
           ) {

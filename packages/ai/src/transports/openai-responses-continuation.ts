@@ -488,7 +488,34 @@ export function responsesTranscriptInput(input: ContinuationInput): Continuation
   return transcript ?? input;
 }
 
-export function replayResponsesHistory(
+export function recoverResponsesHistory(
+  previous: ResponsesContinuationRequest,
+  original: ResponsesContinuationRequest["input"],
+  rebuilt: ResponsesContinuationRequest,
+  reanchored: boolean,
+) {
+  const input = rebuilt.input;
+  if (!Array.isArray(original) || !Array.isArray(input) || original.length !== input.length) {
+    return rebuilt;
+  }
+  for (let i = 0; i < original.length; ++i) {
+    const prior = original[i];
+    const next = input[i];
+    if (!prior || !next || prior.type !== next.type || isUserInput(prior) !== isUserInput(next)) {
+      return rebuilt;
+    }
+    if (
+      i < original.length - 1 &&
+      (!reanchored || isUserInput(prior)) &&
+      !jsonValuesEqual(prior, next)
+    ) {
+      return rebuilt;
+    }
+  }
+  return replayResponsesHistory(previous, rebuilt, 0);
+}
+
+function replayResponsesHistory(
   previous: ResponsesContinuationRequest,
   rebuilt: ResponsesContinuationRequest,
   outputLength: number,
@@ -497,7 +524,11 @@ export function replayResponsesHistory(
   const request = replayResponsesReasoningUpdates(previous, rebuilt, outputLength, steering);
   const baselineLength = (previous.input?.length ?? 0) + outputLength;
   const current = request.input;
-  if (!current || !previous.input || current.length < baselineLength) {
+  if (
+    !Array.isArray(current) ||
+    !Array.isArray(previous.input) ||
+    current.length < baselineLength
+  ) {
     return request;
   }
   const first = current.findIndex(isUserInput);

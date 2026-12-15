@@ -1565,6 +1565,57 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests[1]?.input).toHaveLength(3);
   });
 
+  it.each(["string", "shorter", "edited", "unchanged"] as const)(
+    "respects %s retry input after an effort change",
+    async (shape) => {
+      sseState.outcomes.push(
+        sdkCompletion("resp_1", "first answer"),
+        Object.assign(new Error("expired"), { code: "previous_response_not_found", status: 400 }),
+        sdkCompletion("resp_2", "second answer"),
+      );
+      const messages: Context["messages"] = [userMessage("first", 1)];
+      const replacement = {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "replacement" }],
+      };
+      const onPayload = (payload: Record<string, unknown>) => {
+        const request = { ...payload, store: true };
+        if (sseState.requests.length !== 2 || shape === "unchanged") {
+          return request;
+        }
+        if (shape === "string") {
+          return { ...request, input: "replacement" };
+        }
+        if (shape === "shorter") {
+          return { ...request, input: [replacement] };
+        }
+        if (!Array.isArray(payload.input)) {
+          throw new Error("Expected array input");
+        }
+        return { ...request, input: [replacement, ...payload.input.slice(1)] };
+      };
+      const first = await run({ messages }, { onPayload }, astra);
+      messages.push(first, userMessage("second", 2));
+      const answer = await run({ messages }, { onPayload, reasoningEffort: "high" }, astra);
+      expect(answer.stopReason, answer.errorMessage).toBe("stop");
+      expect(sseState.requests[1]).toHaveProperty("previous_response_id", "resp_1");
+      const retry = sseState.requests[2];
+      expect(retry).not.toHaveProperty("previous_response_id");
+      expect(retry?.reasoning).toMatchObject({ effort: shape === "unchanged" ? "low" : "high" });
+      if (shape === "unchanged") {
+        expect(retry?.input).toContainEqual({
+          type: "configuration_update",
+          reasoning: { effort: "high" },
+        });
+      } else if (shape === "edited") {
+        expect(retry?.input).toMatchObject([replacement, { role: "assistant" }, { role: "user" }]);
+      } else {
+        expect(retry?.input).toEqual(shape === "string" ? "replacement" : [replacement]);
+      }
+    },
+  );
+
   it("restores effort changes after a runtime update but rejects edited transcripts", async () => {
     vi.useFakeTimers();
     const messages: Context["messages"] = [];
