@@ -109,7 +109,10 @@ import {
   getPluginValueInstance,
 } from "../plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugin-instance.types.js";
-import { createChannelRuntimeContextRegistry } from "./channel-runtime-contexts.js";
+import {
+  createChannelRuntimeContextRegistry,
+  type ChannelRuntimeContextsDonor,
+} from "./channel-runtime-contexts.js";
 import { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
 import type { PluginRuntime } from "./types.js";
 
@@ -268,6 +271,7 @@ const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
 
 export function createRuntimeChannel(options?: {
   dispatchReplyFromConfig?: typeof dispatchLowLevelChannelReplyFromConfig;
+  runtimeContextsDonor?: ChannelRuntimeContextsDonor;
 }): PluginRuntime["channel"] {
   const runInbound = <TRaw, TResult>(
     params: PublicChannelTurnParams<TRaw, TResult, ChannelTurnDeliveryAdapter>,
@@ -408,7 +412,9 @@ export function createRuntimeChannel(options?: {
       setIdleTimeoutBySessionKey: setChannelConversationBindingIdleTimeoutBySessionKey,
       setMaxAgeBySessionKey: setChannelConversationBindingMaxAgeBySessionKey,
     },
-    runtimeContexts: createChannelRuntimeContextRegistry(),
+    runtimeContexts: createChannelRuntimeContextRegistry(
+      options?.runtimeContextsDonor ? { donor: options.runtimeContextsDonor } : undefined,
+    ),
   } satisfies PluginRuntime["channel"];
 
   return channelRuntime;

@@ -7,11 +7,18 @@ import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.j
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
+import { createBorrowedGatewayRuntimeOptions } from "../loader-module-runtime.js";
 import { PluginInstance } from "../plugin-instance.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
+import {
+  bindPluginRegistryGatewayOwner,
+  markPluginRegistryRetired,
+} from "../registry-lifecycle.js";
+import { bindPluginRegistryRuntime } from "../registry-runtime-binding.js";
 import { createPluginRecord } from "../status.test-helpers.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeChannel } from "./runtime-channel.js";
+import type { PluginRuntime } from "./types.js";
 
 const dispatchRoutedChannelTurn = vi.hoisted(() =>
   vi.fn(
@@ -413,5 +420,185 @@ describe("runtimeContexts", () => {
     expectWatcherEvents(badWatcher, "registered", "unregistered");
     expectWatcherEvents(goodWatcher, "registered", "unregistered");
     unsubscribe();
+  });
+
+  it("resolves local before prioritized donors without cycles or mutating donors on dispose", () => {
+    const retainedOwner = createRuntimeChannel().runtimeContexts;
+    const publishedRoot = createRuntimeChannel().runtimeContexts;
+    let scoped!: ReturnType<typeof createRuntimeChannel>["runtimeContexts"];
+    scoped = createRuntimeChannel({
+      runtimeContextsDonor: () => [scoped, retainedOwner, publishedRoot],
+    }).runtimeContexts;
+    const sharedKey = { channelId: "matrix", capability: "controller" };
+    const retainedOnlyKey = { channelId: "matrix", capability: "retained-only" };
+    const publishedOnlyKey = { channelId: "matrix", capability: "published-only" };
+    const scopedOnlyKey = { channelId: "matrix", capability: "scoped-only" };
+
+    const scopedWatcher = vi.fn();
+    const stopWatchingScoped = scoped.watch({ onEvent: scopedWatcher });
+
+    const retainedLease = retainedOwner.register({
+      ...sharedKey,
+      context: { source: "retained-channel" },
+    });
+    const retainedOnlyLease = retainedOwner.register({
+      ...retainedOnlyKey,
+      context: { source: "retained-transport" },
+    });
+    const publishedLease = publishedRoot.register({
+      ...sharedKey,
+      context: { source: "published-gateway" },
+    });
+    const publishedOnlyLease = publishedRoot.register({
+      ...publishedOnlyKey,
+      context: { source: "published-service" },
+    });
+    expect(scopedWatcher).not.toHaveBeenCalled();
+
+    const scopedLease = scoped.register({ ...sharedKey, context: { source: "scoped-local" } });
+    const scopedOnlyLease = scoped.register({
+      ...scopedOnlyKey,
+      context: { source: "scoped-only" },
+    });
+    expect(scopedWatcher).toHaveBeenCalledTimes(2);
+
+    expect(retainedOwner.get(scopedOnlyKey)).toBeUndefined();
+    expect(publishedRoot.get(scopedOnlyKey)).toBeUndefined();
+    expect(scoped.get(sharedKey)).toEqual({ source: "scoped-local" });
+    expect(scoped.get(retainedOnlyKey)).toEqual({ source: "retained-transport" });
+    expect(scoped.get(publishedOnlyKey)).toEqual({ source: "published-service" });
+
+    scopedLease.dispose();
+    expect(scoped.get(sharedKey)).toEqual({ source: "retained-channel" });
+    expect(scopedWatcher).toHaveBeenCalledTimes(3);
+
+    retainedLease.dispose();
+    expect(scoped.get(sharedKey)).toEqual({ source: "published-gateway" });
+    expect(scopedWatcher).toHaveBeenCalledTimes(3);
+
+    scopedOnlyLease.dispose();
+    publishedLease.dispose();
+    publishedOnlyLease.dispose();
+    retainedOnlyLease.dispose();
+    expect(scopedWatcher).toHaveBeenCalledTimes(4);
+    stopWatchingScoped();
+    expect(scoped.get(sharedKey)).toBeUndefined();
+    expect(scoped.get(retainedOnlyKey)).toBeUndefined();
+    expect(scoped.get(publishedOnlyKey)).toBeUndefined();
+  });
+
+  it("shadows donor contexts when a local registration stores undefined until disposal", () => {
+    const donor = createRuntimeChannel().runtimeContexts;
+    const scoped = createRuntimeChannel({
+      runtimeContextsDonor: () => donor,
+    }).runtimeContexts;
+    const key = { channelId: "matrix", accountId: "default", capability: "controller" };
+
+    const donorLease = donor.register({ ...key, context: { source: "gateway-owner" } });
+    expect(scoped.get(key)).toEqual({ source: "gateway-owner" });
+
+    const localUndefinedLease = scoped.register({ ...key, context: undefined });
+    expect(scoped.get(key)).toBeUndefined();
+
+    localUndefinedLease.dispose();
+    expect(scoped.get(key)).toEqual({ source: "gateway-owner" });
+
+    donorLease.dispose();
+    expect(scoped.get(key)).toBeUndefined();
+  });
+
+  it("reads retained channel owners across reload while leaving root and default-mode reads local", () => {
+    const initialRegistry = createEmptyPluginRegistry();
+    const reloadedRegistry = createEmptyPluginRegistry();
+    let currentRegistry: typeof initialRegistry | undefined = initialRegistry;
+    const ownerA = { current: () => currentRegistry };
+    bindPluginRegistryGatewayOwner(initialRegistry, ownerA);
+
+    let initialRuntime!: PluginRuntime;
+    let reloadedRuntime!: PluginRuntime;
+    let scopedRuntime!: PluginRuntime;
+
+    const rootOpts = createBorrowedGatewayRuntimeOptions({
+      getSelfRuntime: () => initialRuntime,
+      defaultModelAuth: {} as PluginRuntime["modelAuth"],
+      defaultModelConfig: {} as PluginRuntime["modelConfig"],
+    });
+    expect(rootOpts.channelRuntimeContextsDonor).toBeUndefined();
+    initialRuntime = {
+      channel: createRuntimeChannel({
+        runtimeContextsDonor: rootOpts.channelRuntimeContextsDonor,
+      }),
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(initialRegistry, initialRuntime);
+
+    reloadedRuntime = {
+      channel: createRuntimeChannel(),
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(reloadedRegistry, reloadedRuntime);
+    reloadedRegistry.channels.push({
+      pluginId: "retained-channel",
+      source: "/virtual/retained-channel.js",
+      plugin: { id: "matrix" } as (typeof reloadedRegistry.channels)[number]["plugin"],
+      resolveChannelRuntime: () => initialRuntime.channel,
+    });
+    currentRegistry = reloadedRegistry;
+    bindPluginRegistryGatewayOwner(reloadedRegistry, ownerA);
+    markPluginRegistryRetired(initialRegistry);
+
+    const scopedOpts = createBorrowedGatewayRuntimeOptions({
+      borrowedChannelRuntimeContextsRegistry: reloadedRegistry,
+      getSelfRuntime: () => scopedRuntime,
+      defaultModelAuth: {} as PluginRuntime["modelAuth"],
+      defaultModelConfig: {} as PluginRuntime["modelConfig"],
+    });
+    scopedRuntime = {
+      channel: createRuntimeChannel({
+        runtimeContextsDonor: scopedOpts.channelRuntimeContextsDonor,
+      }),
+    } as PluginRuntime;
+
+    const explicitDonor = () => undefined;
+    const overriddenOpts = createBorrowedGatewayRuntimeOptions({
+      borrowedChannelRuntimeContextsRegistry: reloadedRegistry,
+      getSelfRuntime: () => undefined,
+      runtimeOptions: { channelRuntimeContextsDonor: explicitDonor },
+      defaultModelAuth: {} as PluginRuntime["modelAuth"],
+      defaultModelConfig: {} as PluginRuntime["modelConfig"],
+    });
+    expect(overriddenOpts.channelRuntimeContextsDonor).toBe(explicitDonor);
+
+    const retainedKey = { channelId: "matrix", accountId: "default", capability: "controller" };
+    const reloadedKey = { channelId: "matrix", accountId: "default", capability: "post-reload" };
+    const scopedOnlyKey = { channelId: "matrix", accountId: "default", capability: "scoped-only" };
+
+    const retainedLease = initialRuntime.channel.runtimeContexts.register({
+      ...retainedKey,
+      context: { source: "retained-account" },
+    });
+    const reloadedLease = reloadedRuntime.channel.runtimeContexts.register({
+      ...reloadedKey,
+      context: { source: "reloaded-gateway" },
+    });
+    const scopedOnlyLease = scopedRuntime.channel.runtimeContexts.register({
+      ...scopedOnlyKey,
+      context: { source: "prepared-only" },
+    });
+
+    expect(scopedRuntime.channel.runtimeContexts.get(retainedKey)).toEqual({
+      source: "retained-account",
+    });
+    expect(scopedRuntime.channel.runtimeContexts.get(reloadedKey)).toEqual({
+      source: "reloaded-gateway",
+    });
+    expect(reloadedRuntime.channel.runtimeContexts.get(scopedOnlyKey)).toBeUndefined();
+    expect(initialRuntime.channel.runtimeContexts.get(scopedOnlyKey)).toBeUndefined();
+
+    currentRegistry = undefined;
+    expect(scopedRuntime.channel.runtimeContexts.get(retainedKey)).toBeUndefined();
+    expect(scopedRuntime.channel.runtimeContexts.get(reloadedKey)).toBeUndefined();
+
+    scopedOnlyLease.dispose();
+    reloadedLease.dispose();
+    retainedLease.dispose();
   });
 });
