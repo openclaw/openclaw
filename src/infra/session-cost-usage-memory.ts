@@ -114,7 +114,6 @@ async function runCapturedSessionActorUsage(
   if (
     operation.kind === "overview" ||
     operation.kind === "overview-sql" ||
-    operation.kind === "overview-entries" ||
     operation.kind === "logs" ||
     operation.kind === "timeseries" ||
     operation.kind === "latency"

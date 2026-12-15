@@ -1124,16 +1124,13 @@ UNION ALL SELECT ${columns({
   };
   const hydrate = params.page.hydrate;
   const wanted =
-    hydrate === undefined
-      ? undefined
-      : new Set(
-          hydrate === false
-            ? []
-            : rankUsageOverviewPageRows(new Map(report.page.map((row) => [row.sessionKey, row])), {
-                ...params.page,
-                ...hydrate,
-              }).concat(params.page.selected),
-        );
+    hydrate &&
+    new Set(
+      rankUsageOverviewPageRows(new Map(report.page.map((row) => [row.sessionKey, row])), {
+        ...params.page,
+        ...hydrate,
+      }).concat(params.page.selected),
+    );
   const pageKeys = new Set<string>();
   for (const row of report.page) {
     if (wanted && !wanted.has(row.sessionKey)) {
@@ -1258,7 +1255,7 @@ export function readKeptUsageSourcesInDatabase(
   });
 }
 
-export function readUsageOverviewPageEntriesInDatabase(
+function readUsageOverviewPageEntriesInDatabase(
   db: EngineConnection,
   keys: ReadonlySet<string>,
   sessionFileOf: (sessionId: string) => string,
@@ -1293,17 +1290,6 @@ export function readUsageOverviewPageEntriesInDatabase(
   return entries;
 }
 
-export type UsageOverviewEntriesOperation = {
-  kind: "overview-entries";
-  keys: string[];
-  sessionFileOf: Record<string, string>;
-};
-
-export type UsageOverviewEntriesResult = {
-  kind: "overview-entries";
-  entries: UsageOverviewSqlReport["entries"];
-};
-
 export type UsageOverviewSqlPageOrder = {
   creatorsOnly?: boolean;
   size: number;
@@ -1311,7 +1297,7 @@ export type UsageOverviewSqlPageOrder = {
   ascending: boolean;
   selected: string[];
   days?: string[];
-  hydrate?: { offset: number; limit: number } | false;
+  hydrate?: { offset: number; limit: number };
 };
 
 type UsageOverviewSqlPageRow = {

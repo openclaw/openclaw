@@ -12,7 +12,6 @@ import {
   createEmptyCostUsageTotals,
 } from "../../infra/session-cost-usage-totals.js";
 import {
-  loadUsageOverviewEntriesFromCache,
   loadUsageOverviewSqlFromCache,
   type UsageOverviewSqlLoad,
   type CostUsageTotals,
@@ -66,37 +65,6 @@ function usageOverviewSqlPageKeys(
     }
   }
   return rankUsageOverviewPageRows(rows, page);
-}
-
-export async function hydrateUsageOverviewSqlEntries(params: {
-  agents: readonly AgentOverview[];
-  config: OpenClawConfig;
-  keeps: (agentId: string, sessionKey: string) => boolean;
-}): Promise<void> {
-  await runUsageAgentTasks(
-    params.agents.map(({ agentId, report }) => async () => {
-      const keys = new Set<string>();
-      const sessionFileOf: Record<string, string> = {};
-      for (const row of report.page) {
-        sessionFileOf[row.sessionId] = row.sessionFile;
-        if (params.keeps(agentId, row.sessionKey)) {
-          keys.add(row.sessionKey);
-          if (row.historyOwnerKey) {
-            keys.add(row.historyOwnerKey);
-          }
-        }
-      }
-      Object.assign(
-        report.entries,
-        await loadUsageOverviewEntriesFromCache({
-          config: params.config,
-          agentId,
-          keys: [...keys],
-          sessionFileOf,
-        }),
-      );
-    }),
-  );
 }
 
 export async function loadUsageOverviewSqlAgents(params: {
