@@ -20,7 +20,6 @@ extension WebSocketTasking {
 
 extension URLSessionWebSocketTask: WebSocketTasking {}
 
-/// Carries the native request owner's completion across transports that retain their own RPC state.
 public final class WebSocketRequestLifetime: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
@@ -28,16 +27,14 @@ public final class WebSocketRequestLifetime: @unchecked Sendable {
 
     public init() {}
 
-    /// Enqueue the request while holding the same lock that orders its retirement.
-    /// The actions must only enqueue work; running I/O here would block cancellation.
     public func performIfActive(
-        _ action: () -> Void,
+        _ enqueue: () -> Void,
         onFinish: @escaping @Sendable () -> Void) -> Bool
     {
         self.lock.lock()
         defer { self.lock.unlock() }
         guard !self.finished else { return false }
-        action()
+        enqueue()
         self.onFinish = onFinish
         return true
     }
@@ -62,8 +59,6 @@ public protocol WebSocketRequestSending: WebSocketTasking {
 }
 
 public struct WebSocketTaskBox: @unchecked Sendable {
-    /// Bounds a ping whose pong handler URLSession may never invoke. Long enough that a
-    /// slow-but-live link still pongs, short enough that a wedged keepalive recovers.
     public static let pingTimeout: Duration = .seconds(10)
 
     public let task: any WebSocketTasking
@@ -83,11 +78,6 @@ public struct WebSocketTaskBox: @unchecked Sendable {
         self.task.resume()
     }
 
-    /// URLSessionWebSocketTask cancellation can lose a race with its HTTP 101: the task completes
-    /// as canceled, then Foundation opens the upgraded socket anyway. Nothing in URLSession (task
-    /// cancel, session invalidation or reset) reclaims that socket, and its descriptor outlives
-    /// the peer's close. Callers keep it unused through socket generations and admission; the
-    /// Gateway closes its end at the preauth handshake timeout.
     public func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         self.task.cancel(with: closeCode, reason: reason)
     }
@@ -128,25 +118,16 @@ public struct WebSocketTaskBox: @unchecked Sendable {
                 }
                 if first { ThrowingContinuationSupport.resumeVoid(continuation, error: error) }
             }
-            // URLSession drops the pong handler entirely when the task is cancelled or
-            // closed mid-flight, which orphans this continuation and wedges the keepalive
-            // loop forever on an await that can never return. The deadline guarantees the
-            // continuation always resumes; the gate keeps that resume exactly once.
             let deadline = Task {
                 do {
                     try await Task.sleep(for: timeout)
                 } catch {
-                    // Cancelled because a pong arrived first; that callback owns the resume.
-                    // Swallowing this error instead would race the gate and report a healthy
-                    // ping as timed out.
                     return
                 }
                 finish(URLError(.timedOut))
             }
             self.task.sendPing { error in
                 deadline.cancel()
-                // URLSession can race ping callbacks with cancellation; only the first
-                // pong result owns this checked continuation or Swift traps the app.
                 finish(error)
             }
         }
@@ -156,7 +137,6 @@ public struct WebSocketTaskBox: @unchecked Sendable {
 enum WebSocketGatewayRoleError: Error { case incompatibleRole }
 
 public protocol WebSocketSessioning: AnyObject {
-    /// Credential-bearing transports may restrict their Gateway role before any socket opens.
     var requiredGatewayRole: String? { get }
     func makeWebSocketTask(url: URL) -> WebSocketTaskBox
     func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox
@@ -167,8 +147,6 @@ extension WebSocketSessioning {
         nil
     }
 
-    /// Compatibility path for existing session conformers. URLSession and pinning sessions
-    /// override this requirement so operator headers remain attached to the upgrade request.
     public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
         guard let url = request.url else { preconditionFailure("WebSocket request URL is required") }
         return self.makeWebSocketTask(url: url)
@@ -182,8 +160,7 @@ extension URLSession: WebSocketSessioning {
 
     public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
         let task = self.webSocketTask(with: request)
-        // Avoid "Message too long" receive errors for large snapshots / history payloads.
-        task.maximumMessageSize = 16 * 1024 * 1024 // 16 MB
+        task.maximumMessageSize = 16 * 1024 * 1024
         return WebSocketTaskBox(task: task)
     }
 }

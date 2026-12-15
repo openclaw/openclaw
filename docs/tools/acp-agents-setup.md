@@ -444,6 +444,16 @@ publication. Files and SQLite are not one atomic transaction. Interrupted repair
 can be rerun: Doctor checks the existing destination and stored owner claim before
 finishing the metadata update and archiving the old persistent record.
 
+## Closed session records
+
+ACPX keeps one record file per native session in its state directory. When
+`session.maintenance.mode` is `enforce` (the default), the ACPX runtime deletes,
+when it first starts after a Gateway start (on the first ACP use), the records of
+closed sessions that were closed or last used more than
+`session.maintenance.pruneAfter` ago (default `30d`) and logs
+`pruned N closed ACPX session records`. Open sessions are never pruned, and
+ACPX event-stream files stay in place. Set `mode: "warn"` to keep every record.
+
 ## Plugin setup for acpx backend
 
 Packaged installs use the official `@openclaw/acpx` runtime plugin for ACP.

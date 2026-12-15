@@ -35,6 +35,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  hasSessionToolPin,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
@@ -47,7 +48,6 @@ import {
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
-import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -68,6 +68,7 @@ import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import type { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
 import type { EmbeddedAttemptExternalAbortController, EmbeddedRunAttemptResult } from "./types.js";
@@ -273,12 +274,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
-  const toolPolicyDigest = resolveSessionToolPolicyDigest(
-    attempt.config,
-    sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
-    attempt.toolBindings,
-  );
   const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const promptSeriesInput = () => ({
     state: sessionPromptState,
@@ -287,6 +282,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     historyBoundaryCount: sessionManager.getBoundaryCount(),
     requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
   });
+  const toolPolicyDigest = selectSessionToolPolicyDigest(
+    attempt,
+    sessionAgentId,
+    readRunOperatorAuthority(attempt)?.participationCeiling,
+    (toolPolicy) => {
+      const scope = { ...promptSeriesInput(), toolPolicy };
+      return hasSessionToolPin({
+        ...scope,
+        snapshot: readSessionToolSnapshot(scope),
+        coveredToolNames: effectiveTools.map((tool) => tool.name),
+      });
+    },
+  );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
     const scope = { ...promptSeriesInput(), toolPolicy: toolPolicyDigest };

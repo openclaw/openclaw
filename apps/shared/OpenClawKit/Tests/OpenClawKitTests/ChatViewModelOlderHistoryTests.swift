@@ -1,5 +1,6 @@
 import Foundation
 import OpenClawKit
+import os
 import Testing
 @testable import OpenClawChatUI
 
@@ -281,6 +282,50 @@ struct ChatViewModelOlderHistoryTests {
         #expect(reader.messages.first?.id == retainedID)
         let saved = await cache.loadHistoryPage(sessionKey: "main", agentID: nil, cursor: "before-m3")
         #expect(saved?.flatMap { $0.content.compactMap(\.text) } == ["after edit"])
+    }
+
+    @Test @MainActor
+    func `confirming an unchanged cached page publishes its provenance`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let embed = #"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#
+        let newest = [historyPage([historyRow("latest", id: "m3", seq: 3)], olderCursor: "before-m3")]
+        let older = ["before-m3": historyPage([historyRow(embed, id: "m1", seq: 1)])]
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        let (_, warm) = self.fixture(newest: newest, older: older, cache: databases.store(gatewayID: "gateway"))
+        #expect(await warm.refreshHistoryAfterRun().applied)
+        #expect(await warm.loadOlderHistory())
+        warm.detachTransport()
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        let gate = OlderHistoryGate()
+        let (_, reader) = self.fixture(
+            newest: newest,
+            older: older,
+            gate: gate,
+            cache: reopened.store(gatewayID: "gateway"))
+        defer { reader.detachTransport() }
+        #expect(await reader.refreshHistoryAfterRun().applied)
+        let load = Task { await reader.loadOlderHistory() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while Self.texts(reader).count != 2, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let row = try #require(reader.messages.first)
+        #expect(reader.isProvisionalHistoryRow(row.id))
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = reader.isProvisionalHistoryRow(row.id) } onChange: {
+            changed.withLock { $0 = true }
+        }
+        await gate.open()
+        #expect(await load.value)
+        #expect(changed.withLock { $0 })
+        let confirmed = try #require(reader.messages.first)
+        #expect(confirmed.id == row.id)
+        #expect(!reader.isProvisionalHistoryRow(confirmed.id))
+        #expect(confirmed.presentingYouTubeEmbeds(restoredFromCache: false).content.contains { $0.preview != nil })
     }
 
     @Test(arguments: [true, false]) @MainActor

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expect, it, vi } from "vitest";
 import { createNativeCommandItem } from "./event-projector-command.test-support.js";
 import { CodexEventProjection } from "./event-projector-events.js";
@@ -14,6 +15,57 @@ import {
 } from "./run-attempt-test-harness.js";
 
 setupRunAttemptTestHooks();
+
+it("logs the native model metadata fallback without hiding other chat warnings", async () => {
+  const harness = createStartedThreadHarness(undefined, { persistedThreads: [] });
+  const onAgentEvent = vi.fn();
+  const warn = vi.spyOn(embeddedAgentLog, "warn");
+  const fallback = (slug: string) =>
+    "Model metadata for `" +
+    slug +
+    "` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
+  const diagnostic = fallback("example/custom-model-v1");
+  const extended = `${diagnostic} Select a supported model.`;
+  const withDetails = fallback("other-model");
+  const details = "Contact your administrator to fix the catalog.";
+  const actionable = "Your configured model is unavailable. Select a different model.";
+  const run = runCodexAppServerAttempt({ ...createTestParams(), onAgentEvent });
+  await run.waitForTurnAccepted();
+  for (const message of [
+    diagnostic,
+    extended,
+    fallback(""),
+    fallback("one` or `two"),
+    actionable,
+  ]) {
+    await harness.notify({ method: "warning", params: { threadId: "thread-1", message } });
+  }
+  await harness.notify({
+    method: "warning",
+    params: { threadId: "thread-1", message: withDetails, details },
+  });
+  await harness.notify({
+    method: "configWarning",
+    params: { summary: fallback("configured-model") },
+  });
+  await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  await run;
+
+  const notices = onAgentEvent.mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.stream === "notice");
+  expect(notices).toEqual(
+    [
+      extended,
+      fallback(""),
+      fallback("one` or `two"),
+      actionable,
+      [withDetails, details].join("\n"),
+      fallback("configured-model"),
+    ].map((message) => ({ stream: "notice", data: { phase: "warning", message } })),
+  );
+  expect(warn.mock.calls.filter(([message]) => message === diagnostic)).toEqual([[diagnostic]]);
+});
 
 it.skipIf(process.platform !== "linux").each(["workspace", "read-only"] as const)(
   "checks namespace setup separately for a proxy workspace failure (base=%s)",
