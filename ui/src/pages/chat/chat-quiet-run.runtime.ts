@@ -31,23 +31,40 @@ export async function checkQuietRunHistory(
     return;
   }
   const { chatRunId: runId, chatRunStartup: startup } = state;
-  const { historyVersion } = chatHistoryRequests(state);
+  const requests = chatHistoryRequests(state);
+  const { historyVersion, delayedAck } = requests;
   const streamLength = state.chatStream?.length ?? 0;
-  const previous = probe.observation;
+  let previous = probe.observation;
   const now = performance.now();
+  const early =
+    delayedAck?.runId === runId &&
+    !streamLength &&
+    delayedAck.sessionId === state.currentSessionId &&
+    delayedAck.connectionEpoch === state.connectionEpoch &&
+    load.phase === "committed" &&
+    load.sessionId === delayedAck.sessionId &&
+    load.client === state.client &&
+    load.connectionEpoch === state.connectionEpoch &&
+    (previous?.runId !== runId ||
+      previous.historyVersion !== historyVersion ||
+      previous.startup === startup);
+  if (delayedAck && !early) {
+    delete requests.delayedAck;
+  }
   if (
     previous?.runId !== runId ||
     previous.historyVersion !== historyVersion ||
     previous.streamLength !== streamLength ||
     previous.startup !== startup
   ) {
-    probe.observation = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    previous = { runId, historyVersion, streamLength, startup, readAfter: now + 30_000 };
+    probe.observation = previous;
+  }
+  if (now < (early ? delayedAck.readAfter : previous.readAfter) || !state.client) {
     return;
   }
-  if (now < previous.readAfter || !state.client) {
-    return;
-  }
-  const { sessionKey, client } = state;
+  delete requests.delayedAck;
+  const { sessionKey, client, currentSessionId, chatDisplayedLeafEntryId } = state;
   const agentId = resolveChatAgentId(state);
   const ownsConnection = captureChatConnectionOwner(state);
   previous.readAfter = Infinity;
@@ -66,6 +83,8 @@ export async function checkQuietRunHistory(
     !isCurrent() ||
     !ownsConnection() ||
     state.sessionKey !== sessionKey ||
+    state.currentSessionId !== currentSessionId ||
+    state.chatDisplayedLeafEntryId !== chatDisplayedLeafEntryId ||
     resolveChatAgentId(state) !== agentId ||
     state.chatRunId !== runId ||
     state.chatRunStartup !== startup ||

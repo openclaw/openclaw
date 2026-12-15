@@ -712,7 +712,9 @@ reload, follow the displayed save or cancel guidance, then try again.
 A delayed history refresh preserves any newer run and its live output. A fresh idle
 response can clear a stale busy indicator after the run finishes. If a visible
 chat stops receiving updates during a run, it checks the run status on the
-same connection. While the Gateway confirms that run is still active, the chat
+same connection. If the Gateway took at least five seconds to acknowledge the
+send and no answer is streaming, the chat makes one earlier status check after
+a quiet interval. While the Gateway confirms that run is still active, the chat
 does not download the transcript again. Otherwise, it checks for a saved reply
 without resending your message or requiring a page reload.
 
