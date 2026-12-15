@@ -149,6 +149,14 @@ async function withManager(
   }
 }
 
+it("hands the requested release channel to OCM before a config reload", async () => {
+  await withManager(async () => {
+    await invokeUpdateRun({ channel: "stable" }, vi.fn(), { update: { channel: "beta" } });
+    const start = exec.mock.calls.find(([, args]) => args[2] === "start");
+    expect(start?.[1]).toEqual(expect.arrayContaining(["--channel", "stable"]));
+  });
+});
+
 it.each([
   { binding: "runtime", outcome: "up-to-date", status: "skipped" },
   { binding: "launcher", outcome: "source-updated", status: "succeeded" },

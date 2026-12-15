@@ -47,6 +47,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       restartMethod?: "update.run" | "gateway.restart.request";
       handleRequest?: (request: WireRequest) => boolean;
       supportsConsent?: () => boolean;
+      supportsChannel?: boolean;
     },
     run: (peer: {
       update: (options?: Partial<ReleaseUpdateOptions>) => ReturnType<typeof runReleaseUpdateCli>;
@@ -118,9 +119,12 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             tokens.push(params?.auth?.token);
             const hello = buildMinimalGatewayHelloOkPayload();
             Object.assign(hello.features, {
-              capabilities: options.supportsConsent?.()
-                ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY]
-                : [],
+              capabilities: [
+                ...(options.supportsConsent?.()
+                  ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY]
+                  : []),
+                ...(options.supportsChannel ? [GATEWAY_SERVER_CAPS.UPDATE_RUN_CHANNEL] : []),
+              ],
             });
             sendMinimalGatewayResponse(ws, id, hello);
           } else {
@@ -225,28 +229,46 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
-  it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
-    await withWireGateway(
-      {
-        handleRequest: (request) => {
-          if (request.method === "update.run") {
-            request.ws.close();
-            return true;
-          }
-          return false;
-        },
-      },
-      async (peer) => {
-        await expect(peer.update()).rejects.toThrow(
-          "The update did not finish in time. Run `openclaw update status` to see it.",
-        );
-        expect(peer.requests).toEqual(["update.run"]);
-        expect(peer.json).toEqual([]);
-        expect(context().createRun).not.toHaveBeenCalled();
-        expect(context().prepared).toEqual([]);
-      },
-    );
+  it("refuses a channel switch before dispatch to an older Gateway", async () => {
+    await fs.rm(path.join(context().root, ".git"), { recursive: true });
+    await withWireGateway({}, async (peer) => {
+      await expect(peer.update({ channel: "beta", storedChannel: "stable" })).rejects.toThrow(
+        "does not support",
+      );
+      expect(peer.requests).toEqual([]);
+      expect(context().createRun).not.toHaveBeenCalled();
+      expect(context().prepared).toEqual([]);
+    });
   });
+
+  it.each([undefined, "stable"] as const)(
+    "does not retry a dispatched update after losing its acknowledgement (channel=%s)",
+    async (channel) => {
+      await fs.rm(path.join(context().root, ".git"), { recursive: true });
+      await withWireGateway(
+        {
+          supportsChannel: Boolean(channel),
+          handleRequest: (request) => {
+            if (request.method === "update.run") {
+              request.ws.close();
+              return true;
+            }
+            return false;
+          },
+        },
+        async (peer) => {
+          await expect(peer.update({ channel, storedChannel: "beta" })).rejects.toThrow(
+            "The update did not finish in time. Run `openclaw update status` to see it.",
+          );
+          expect(peer.requests).toEqual(["update.run"]);
+          expect(peer.receipts[0]?.params).toEqual(channel ? { channel } : {});
+          expect(peer.json).toEqual([]);
+          expect(context().createRun).not.toHaveBeenCalled();
+          expect(context().prepared).toEqual([]);
+        },
+      );
+    },
+  );
 
   it.for([
     { scenario: "acknowledgement", json: true },

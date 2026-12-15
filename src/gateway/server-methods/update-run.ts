@@ -19,6 +19,7 @@ import {
   recordUpdateRunPhaseAsync,
 } from "../../infra/update-run-write.async.js";
 import { resolveUnmanagedUpdateInstallReason } from "../../infra/update-runner-install-surface.js";
+import { getUpdateSchedule } from "../../infra/update-status-state.js";
 import { prepareUpdate } from "../../update/run.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -94,7 +95,16 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
-  const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
+  const controller = currentUpdateCheckLifecycle().campaign;
+  if (
+    params.channel &&
+    controller &&
+    controller.getState()?.state !== "applying" &&
+    getUpdateSchedule()?.channel !== params.channel
+  ) {
+    controller.clear();
+  }
+  const adoption = controller?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
   if (adoption?.status === "mismatch" || adoption?.status === "applying") {
@@ -142,7 +152,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ...(tag ? { target: { kind: "package", version: tag } } : {}),
   });
   if (campaign) {
-    currentUpdateCheckLifecycle().campaign?.bindRun(campaign.campaignId, run.runId);
+    controller?.bindRun(campaign.campaignId, run.runId);
   }
   if (noticeInApp) {
     context.broadcast?.(GATEWAY_EVENT_UPDATE_RUN_CHANGED, {
@@ -179,7 +189,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   void runUpdateInBackground(run.runId, {
     root,
     installKind: installed.status.installKind,
-    channel: normalizeUpdateChannel(config.update?.channel),
+    channel: params.channel ?? normalizeUpdateChannel(config.update?.channel),
     git: installed.status.git,
     sha,
     tag,

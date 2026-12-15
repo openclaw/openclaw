@@ -95,7 +95,7 @@ export async function admitGatewayUpdateRequest(
   }
   const run = await manager.start(
     authority.assertCurrent,
-    normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
+    params.channel ?? normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
   );
   respond(true, {
     runId: run.runId,

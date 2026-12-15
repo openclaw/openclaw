@@ -19,11 +19,13 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { UpdateCampaignController } from "../../infra/update-campaign.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
 } from "../../infra/update-check-lifecycle.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../../infra/update-run-reader.js";
+import * as updateStatus from "../../infra/update-status-state.js";
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -354,6 +356,42 @@ it("uses the originating chat for a mobile agent tool request", async () => {
   expect((await listUpdateRunsAsync())[0]?.origin.sessionKey).toBe(sessionKey);
 });
 
+it.each(["waiting", "applying"] as const)(
+  "switches away from a scheduled beta only before it starts (%s)",
+  async (state) => {
+    install.kind = "package";
+    const campaign = new UpdateCampaignController(lifecycle.scheduler);
+    lifecycle.campaign = campaign;
+    const target = { kind: "package", version: "2026.12.15-beta.1" } as const;
+    campaign.announce({
+      target,
+      inspect: { getQueueSize: () => 1 },
+      apply: async () => "failed",
+      onChange: () => {},
+    });
+    vi.spyOn(updateStatus, "getUpdateSchedule").mockReturnValue({
+      channel: "beta",
+      autoEnabled: true,
+      target,
+    });
+    if (state === "applying") {
+      campaign.adopt();
+    }
+    const { payload } = await invoke({ channel: "stable" });
+    if (state === "applying") {
+      expect(payload).toMatchObject({ ok: false, code: "update-campaign-applying" });
+      expect(prepareUpdate).not.toHaveBeenCalled();
+      return;
+    }
+    expect(payload).toMatchObject({ ok: true });
+    await vi.waitFor(() =>
+      expect(prepareUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: "stable", tag: undefined }),
+      ),
+    );
+  },
+);
+
 it.each(["git", "package"] as const)(
   "applies the %s target a scheduled campaign pinned",
   async (kind) => {
@@ -500,6 +538,27 @@ it("matches a forwarding installation whose launcher marker names a symlinked st
   });
   expect(payload).toMatchObject({ ok: true });
 });
+it.each([
+  { runtime: "stable", requested: "beta" },
+  { runtime: "beta", requested: "stable" },
+  { runtime: "beta", requested: undefined },
+] as const)(
+  "resolves update.run with runtime=$runtime and channel=$requested",
+  async ({ runtime, requested }) => {
+    install.kind = "package";
+    const { payload } = await invoke(requested ? { channel: requested } : {}, null, {
+      getRuntimeConfig: () => ({ update: { channel: runtime } }),
+      broadcast: vi.fn(),
+    });
+    expect(payload).toMatchObject({ ok: true });
+    await vi.waitFor(() =>
+      expect(prepareUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: requested ?? runtime }),
+      ),
+    );
+  },
+);
+
 it("prepares package installs through the release path on the stable channel", async () => {
   install.kind = "package";
   const { payload } = await invoke({});
