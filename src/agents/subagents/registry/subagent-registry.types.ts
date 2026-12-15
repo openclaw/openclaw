@@ -214,6 +214,7 @@ export type SubagentRunMaintenanceRecord = Pick<
 > & {
   execution: Pick<SubagentExecutionState, "status" | "endedAt">;
   requesterSettleWake?: Pick<RequesterSettleWakeState, "status">;
+  lateExecCompletion?: Pick<NonNullable<SubagentRunRecord["lateExecCompletion"]>, "settled">;
   delivery?: Pick<SubagentCompletionDeliveryState, "status" | "suspendedAt">;
 };
 

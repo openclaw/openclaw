@@ -99,6 +99,11 @@ describe("late command completion", () => {
               default: "reader",
               definitions: {
                 writer: { scopes: ["operator.write"], agents: "*", sessions: { others: "none" } },
+                limited: {
+                  scopes: ["operator.write"],
+                  agents: ["other"],
+                  sessions: { others: "none" },
+                },
                 reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
               },
             },
@@ -422,13 +427,13 @@ describe("late command completion", () => {
     },
   );
 
-  it.each(["owner-removed", "role-denies"] as const)(
+  it.each(["owner-removed", "role-denies", "agent-not-in-role"] as const)(
     "keeps a correction through policy outage but retires %s",
     async (refusal) => {
-      const f = await setup(true, refusal === "role-denies");
+      const f = await setup(true, refusal !== "owner-removed");
       let source = f.run.requesterOperatorSource;
       let removeAccess = () => {
-        setUserProfileRole(f.person.id, "reader");
+        setUserProfileRole(f.person.id, refusal === "agent-not-in-role" ? "limited" : "reader");
       };
       let restoreAccess = () => {
         setUserProfileRole(f.person.id, "writer");
@@ -459,6 +464,7 @@ describe("late command completion", () => {
         };
       }
       const accepted = await recovery.restoreGatewayQueuedOperatorRecovery({
+        agentId: f.run.requesterAgentId,
         source,
         context: f.context,
         assertCurrent() {},
@@ -489,6 +495,7 @@ describe("late command completion", () => {
       removeAccess();
       await expect(
         recovery.restoreGatewayQueuedOperatorRecovery({
+          agentId: f.run.requesterAgentId,
           source,
           context: f.context,
           assertCurrent() {},
