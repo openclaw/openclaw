@@ -57,6 +57,13 @@ struct ChatMessageVisibleTextTests {
         #expect(ChatMessageVisibleText.copyText(in: message) == prefix)
     }
 
+    @Test func `citation delimiters do not hide prose and links`() {
+        let raw = "\u{E200}cite\u{E202}turn1view0 Answer [Source](https://example.org/guide)\u{E201}"
+        let message = OpenClawChatMessage(role: "assistant", content: [textContent(raw)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.copyText(in: message) == raw)
+    }
+
     @Test func `assistant visible text skips non text blocks`() {
         let message = OpenClawChatMessage(
             role: "assistant",

@@ -27,7 +27,7 @@ enum AssistantTextParser {
 
     private static func removingCitationControls(from text: String) -> String {
         guard text.utf8.contains(0xEE), text.contains("\u{E200}cite") else { return text }
-        let marker = "\u{E200}cite(?:\u{E202}[^\u{E200}\u{E201}\\r\\n]*)?\u{E201}"
+        let marker = "\u{E200}cite(?:\u{E202}turn[0-9]+[a-zA-Z]+[0-9]+)+\u{E201}"
         return text
             .replacingOccurrences(of: "[ \\t]*\(marker)(?=\\r?\\n|$)", with: "", options: .regularExpression)
             .replacingOccurrences(of: marker, with: "", options: .regularExpression)
