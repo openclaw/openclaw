@@ -100,14 +100,21 @@ describe("provider stream lifecycle registration", () => {
         id: "local",
         baseUrl: "https://fixture.invalid/v1",
         maxTokens: 3_000,
+        contextTokens: 8_000,
       }),
       { proxy: { mode: "env-proxy" } },
     );
     const stream = registerProviderStreamForModel({ model });
-    expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toBe(1_200);
+    expect(await stream?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+      maxTokens: 1_200,
+      contextWindow: 7_999,
+    });
     vi.mocked(resolveProviderStreamFn).mockReturnValueOnce(undefined);
     const wrapped = registerProviderStreamForModel({ model, wrapProviderStream: true });
-    expect(wrapped?.resolveOutputTokens).toBeUndefined();
+    expect(await wrapped?.resolveOutputTokens?.(model, { maxTokens: 1_200 })).toEqual({
+      maxTokens: undefined,
+      contextWindow: 7_999,
+    });
   });
 
   it.each([undefined, new Error("preset reload failed")])(

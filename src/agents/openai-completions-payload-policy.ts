@@ -124,7 +124,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       if (base && typeof base === "object") {
         return {
           ...base,
-          maxTokens: bounded && base.maxTokens !== null ? Math.max(base.maxTokens, override) : null,
+          maxTokens: bounded && base.maxTokens != null ? Math.max(base.maxTokens, override) : null,
         };
       }
       return bounded && base != null ? Math.max(base, override) : null;

@@ -177,7 +177,7 @@ describe("applyExtraParamsToAgent", () => {
     return capturedOptions?.replayResponsesItemIds;
   };
 
-  it("passes the agent context to a replacement wrapper and drops the base reply guarantee", () => {
+  it("passes the agent context to a replacement wrapper and drops the base reply guarantee", async () => {
     let capturedContext: WrapProviderStreamFnParams["context"] | undefined;
     extraParamsTesting.setProviderRuntimeDepsForTest({
       prepareProviderExtraParams: () => undefined,
@@ -225,7 +225,7 @@ describe("applyExtraParamsToAgent", () => {
       },
     );
 
-    expect(applied.resolveOutputTokens).toBeUndefined();
+    expect(await applied.resolveOutputTokens?.(model, {})).toBeUndefined();
     expect(capturedContext?.agentDir).toBe("/tmp/openclaw-agent");
     expect(capturedContext?.workspaceDir).toBe("/tmp/openclaw-workspace");
     expect(capturedContext?.nativeWebSearchAllowedByToolPolicy).toBe(false);

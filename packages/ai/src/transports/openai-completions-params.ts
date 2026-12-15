@@ -278,7 +278,27 @@ export function resolveCompletionsContextOutputBudget(
   return budget.cap;
 }
 
-export function resolveCompletionsMaxTokens(
+function resolveProxyContextBudget(
+  model: OpenAIModeModel,
+  detection: ReturnType<typeof detectOpenAICompletionsCompat> | undefined,
+) {
+  if (!detection?.capabilities.usesExplicitProxyLikeEndpoint) {
+    return undefined;
+  }
+  const window =
+    asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
+  return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
+}
+
+export function resolveManagedCompletionsOutput(model: OpenAIModeModel, requested?: number) {
+  const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
+  const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
+  return budget && maxTokens !== undefined
+    ? { maxTokens, contextWindow: budget.usable }
+    : maxTokens;
+}
+
+function resolveCompletionsMaxTokens(
   model: Pick<OpenAIModeModel, "params" | "maxTokens">,
   requested: number | undefined,
   mode: "direct" | "managed",
@@ -496,9 +516,7 @@ export function buildOpenAICompletionsRequest(
       policy.mode,
     );
     let clampedMaxTokens = maxTokens;
-    const effectiveContextTokens =
-      asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
-      asPositiveFiniteNumber(model.contextWindow);
+    const budget = resolveProxyContextBudget(model, compatDetection);
     if (!direct && effectiveMaxTokens && clampedMaxTokens !== effectiveMaxTokens) {
       emitModelTransportDebug(
         log,
@@ -508,18 +526,15 @@ export function buildOpenAICompletionsRequest(
           `modelMaxTokens=${modelMaxTokens}`,
       );
     }
-    if (
-      compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-      clampedMaxTokens !== undefined &&
-      effectiveContextTokens !== undefined
-    ) {
+    if (budget && clampedMaxTokens !== undefined) {
+      const effectiveContextTokens = budget.window;
       const measuredInputTokens =
         params.response_format === undefined
           ? measuredRequestPressure.get(model, context)
           : undefined;
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
-      const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
+      const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
         const minimumOutputTokens =
           params.tools?.length && params.tool_choice !== "none"

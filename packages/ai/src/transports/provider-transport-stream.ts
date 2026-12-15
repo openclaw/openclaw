@@ -3,7 +3,7 @@ import { getAiTransportHost } from "../host.js";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
-import { resolveCompletionsMaxTokens } from "./openai-completions-params.js";
+import { resolveManagedCompletionsOutput } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
@@ -64,7 +64,11 @@ function createProviderOwnedGoogleTransportStreamFn(
 }
 
 type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thinkingBudgets">;
-type OutputLimit = number | { maxTokens: number | null; contextWindow: number } | null | undefined;
+type OutputLimit =
+  | number
+  | { maxTokens: number | null | undefined; contextWindow: number }
+  | null
+  | undefined;
 type OutputReservation = (
   model: Model,
   options: OutputOptions,
@@ -76,10 +80,23 @@ export function resolveWrappedOutputReservation(
   base: OutputReservation | undefined,
   wrapper: OutputReservation | undefined,
 ): OutputReservation | undefined {
-  if (!wrapper || !base || wrapper === base) {
+  if (!base || wrapper === base) {
     return wrapper;
   }
-  return async (model, options) => wrapper(model, options, await base(model, options));
+  return async (model, options) => {
+    const limit = await base(model, options);
+    const resolved = await wrapper?.(model, options, limit);
+    if (limit && typeof limit === "object") {
+      if (resolved && typeof resolved === "object") {
+        return {
+          ...resolved,
+          contextWindow: Math.min(limit.contextWindow, resolved.contextWindow),
+        };
+      }
+      return { maxTokens: resolved, contextWindow: limit.contextWindow };
+    }
+    return resolved;
+  };
 }
 
 const reserveResponses: OutputReservation = (model, options) =>
@@ -104,8 +121,7 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     "openai-completions",
     {
       create: createOpenAICompletionsTransportStreamFn,
-      reserveOutput: (model, options) =>
-        resolveCompletionsMaxTokens(model, options.maxTokens, "managed").maxTokens,
+      reserveOutput: (model, options) => resolveManagedCompletionsOutput(model, options.maxTokens),
     },
   ],
   [
