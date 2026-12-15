@@ -325,7 +325,8 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const original = old + " Keep the receipt.\nAnother note.";
   const clock = "The pass expires at 5pm UTC on May 1, 2025.";
   const long = "Admission terms for visitors, ".repeat(20) + permit;
-  const note = [text, annual, day, long, timed, noon, clock, original].join("\n\n");
+  const longDay = "Admission terms for visitors, ".repeat(20) + day;
+  const note = [text, annual, longDay, long, timed, noon, clock, original].join("\n\n");
   const { f, file, workspace } = await openImport(note);
   type Bounds = { valid_from?: string; expires_at?: string };
   const save = (bounds: Bounds, claim = text, excerpt = claim) =>
@@ -338,8 +339,12 @@ it("keeps a verified Memory validity window out of current retrieval after expir
   const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
   expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
   expect(saved.unresolvedDate).toBeUndefined();
-  for (const claim of [annual, day, permit]) {
-    expect((await save({ expires_at: end }, claim, claim === permit ? long : claim)).saved).toBe(1);
+  for (const [claim, source] of [
+    [annual, annual],
+    [day, longDay],
+    [permit, long],
+  ] as const) {
+    expect((await save({ expires_at: end }, claim, source)).saved).toBe(1);
   }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
   await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
@@ -464,6 +469,25 @@ it.each(["event", "commitment", "mixed", "dashes"])(
     expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(3);
   },
 );
+
+it("reuses an unchanged commitment when a rejected deadline is omitted", async () => {
+  const item = { kind: "commitment", text: "File the report." };
+  const line = "- 2025-04-01 — " + item.text;
+  const { f, file, workspace } = await openImport(line);
+  const save = (excerpt: string, entry: typeof item & { due_at?: string }) =>
+    f.tool(progress, {
+      operation: "save",
+      file: { path: file.path },
+      result: { excerpt, items: [entry] },
+    });
+  expect(await save(line, { ...item, due_at: "2025-04-01" })).toMatchObject({
+    saved: 1,
+    unresolvedDate: true,
+  });
+  const edited = line + "\nNew note.";
+  await writeFile(path.join(workspace, file.path), edited);
+  expect(await save(edited, item)).toMatchObject({ saved: 0, alreadyKnown: 1 });
+});
 
 it("keeps the date on the exact gallery entry only", async () => {
   const text = "Alice and Bob opened the gallery.";

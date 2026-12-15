@@ -126,7 +126,9 @@ completed path with the same hash is already covered. Leave all originals intact
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
    continuation. A filename dates the note only. Quote complete lines. For a
-   dated claim, copy the complete sentence into `text`. Propose a date only when the
+   dated claim, copy the complete sentence into `text`. If a validity statement
+   is too long, keep the sentence in `excerpt` and copy the exact clause with
+   the subject and all dates and times into `text`. Propose a date only when the
    sentence states it for that claim. Use `occurred_at` for an event,
    `due_at` for a commitment deadline, or `valid_from` or `expires_at` for a
    stated UTC validity boundary. If the sentence states a validity window,

@@ -388,7 +388,9 @@ export function planRemember(
           const same =
             quote && prior?.quote
               ? sameQuote
-              : !ambiguousOccurrence && prior && prior.sha256 === input.importSource?.hash;
+              : !ambiguousOccurrence &&
+                input.importSource &&
+                sameImportPassage(input.importSource, prior, item.text, undefined);
           if (!sameSource || !same) {
             continue;
           }

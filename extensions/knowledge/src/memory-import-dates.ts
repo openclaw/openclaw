@@ -1,3 +1,4 @@
+import { Check } from "typebox/value";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { RememberItem } from "./remember-contract.js";
@@ -156,10 +157,35 @@ export function memoryImportDates(
       return item;
     }
     const text = importSentenceText(item.text);
-    const matches = Array.from(text.matchAll(calendarDate));
-    const dates = matches.map((match) => calendarValue(text, match[0], match.index));
-    const unique = sentences.filter((sentence) => sentence === text).length === 1;
-    if (valid_from != null || expires_at != null) {
+    const validity = valid_from != null || expires_at != null;
+    const cited = sentences.filter((sentence) => {
+      if (sentence === text) {
+        return true;
+      }
+      const start = sentence.indexOf(text);
+      return (
+        validity &&
+        start >= 0 &&
+        start === sentence.lastIndexOf(text) &&
+        !Check(RememberItem.properties.text, sentence)
+      );
+    });
+    const unique = cited.length === 1;
+    const source = unique ? cited[0]! : text;
+    const matches = Array.from(source.matchAll(calendarDate));
+    const dates = matches.map((match) => calendarValue(source, match[0], match.index));
+    if (validity) {
+      if (!unique) {
+        return item;
+      }
+      const offset = source.indexOf(text);
+      if (
+        matches.some(
+          (match) => match.index < offset || match.index + match[0].length > offset + text.length,
+        )
+      ) {
+        return item;
+      }
       const bounds = [valid_from, expires_at].filter((bound) => bound != null);
       const instants = new Set<number>();
       for (const date of dates) {
@@ -174,36 +200,12 @@ export function memoryImportDates(
         last &&
         day?.length === 10 &&
         validSourceDate(day) &&
-        /^[.!?]?$/u.test(text.slice(last.index + last[0].length)) &&
-        text.match(/\d+/gu)?.length === (last[0].length === 4 ? 2 : 3)
+        /^[.!?]?$/u.test(source.slice(last.index + last[0].length)) &&
+        source.match(/\d+/gu)?.length === (last[0].length === 4 ? 2 : 3)
       ) {
         instants.add(Date.parse(day));
       }
-      const cited = sentences.filter((sentence) => {
-        if (sentence === text) {
-          return true;
-        }
-        if (
-          sentence.length <= (RememberItem.properties.text.maxLength ?? Infinity) ||
-          !dates.some((date) => date?.includes("T"))
-        ) {
-          return false;
-        }
-        const index = sentence.indexOf(text);
-        if (index < 0 || index !== sentence.lastIndexOf(text)) {
-          return false;
-        }
-        const sourceDates = Array.from(sentence.matchAll(calendarDate));
-        return (
-          sourceDates.length === matches.length &&
-          matches.every(
-            (match, i) =>
-              sourceDates[i]?.index === index + match.index && sourceDates[i]?.[0] === match[0],
-          )
-        );
-      });
       if (
-        cited.length === 1 &&
         instants.size === bounds.length &&
         bounds.every(
           (bound) =>
