@@ -416,11 +416,8 @@ export async function redactAiSnapshotFieldValues(
   const fragments = new SnapshotLabelFragments(sensitive);
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
-    const independent = fragments.enter(
-      getIndentLevel(line),
-      parsed?.role ?? "",
-      Boolean(parsed?.nameToken),
-    );
+    const depth = getIndentLevel(line);
+    fragments.enter(depth, parsed?.role ?? "", Boolean(parsed?.nameToken));
     if (!parsed) {
       const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
       if (placeholder) {
@@ -443,9 +440,7 @@ export async function redactAiSnapshotFieldValues(
       const maskName = () => {
         lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
       };
-      if (!independent) {
-        fragments.add(name, maskName);
-      }
+      fragments.add(depth, name, maskName);
       if (
         sensitive.redact(name) !== name ||
         localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE
@@ -461,9 +456,7 @@ export async function redactAiSnapshotFieldValues(
           lines[index] = current.slice(0, current.length - tail.length + 2) + REDACTED_FIELD_VALUE;
         }
       };
-      if (!independent) {
-        fragments.add(text, maskValue);
-      }
+      fragments.add(depth, text, maskValue);
       const masked = VALUE_FIELD_ROLES.has(role)
         ? sensitive.redactSelection(role, text)
         : sensitive.redact(text);

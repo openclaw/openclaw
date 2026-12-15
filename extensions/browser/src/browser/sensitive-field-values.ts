@@ -474,7 +474,10 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-type LabelScope = { depth: number; fragments: Array<{ text: string; mask: () => void }> };
+type LabelScope = {
+  depth: number;
+  fragments: Array<{ depth: number; text: string; mask: () => void }>;
+};
 
 export class SnapshotLabelFragments {
   private readonly scopes: LabelScope[] = [{ depth: -1, fragments: [] }];
@@ -494,8 +497,8 @@ export class SnapshotLabelFragments {
     return independent;
   }
 
-  add(text: string, mask: () => void) {
-    this.scopes.at(-1)!.fragments.push({ text, mask });
+  add(depth: number, text: string, mask: () => void) {
+    this.scopes.at(-1)!.fragments.push({ depth, text, mask });
   }
 
   flush(depth = -1) {
@@ -505,7 +508,9 @@ export class SnapshotLabelFragments {
         continue;
       }
       const parts = fragments.map(({ text }) => text);
-      const collapsed = parts.filter((text, i) => text !== parts[i - 1]);
+      const collapsed = parts.filter(
+        (text, i) => text !== parts[i - 1] || fragments[i]!.depth <= fragments[i - 1]!.depth,
+      );
       if (collapsed.length === parts.length) {
         this.sensitive.matchText(parts, (part) => fragments[part]!.mask());
         continue;
@@ -545,8 +550,8 @@ export function redactSnapshotLabels<T>(
     const independent = fragments.enter(depth, role, !text && Boolean(name));
     const inherited = maskText && !independent;
     const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
-    if (name && !independent && role !== "inlinetextbox") {
-      fragments.add(name, () => setName(node, REDACTED_FIELD_VALUE));
+    if (name && role !== "inlinetextbox") {
+      fragments.add(depth, name, () => setName(node, REDACTED_FIELD_VALUE));
     }
     if (masked && name) {
       setName(node, REDACTED_FIELD_VALUE);
