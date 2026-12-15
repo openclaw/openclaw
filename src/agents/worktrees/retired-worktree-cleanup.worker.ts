@@ -31,7 +31,7 @@ async function cleanup(): Promise<void> {
   const removalRoot = fs.lstatSync(directory, { throwIfNoEntry: false });
   const canonicalRemovalRoot = removalRoot?.isDirectory() ? fs.realpathSync(directory) : undefined;
 
-  let pressured = false;
+  let pressured: boolean;
 
   async function remove(target: string): Promise<boolean> {
     if (performance.now() >= deadline) {
