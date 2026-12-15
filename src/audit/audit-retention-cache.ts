@@ -1,12 +1,15 @@
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { readSqliteDatabaseScopedWriteToken } from "../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 
 type AuditRetentionState = {
   rowCount: number;
   nextExpiryAt: number;
+  writeToken: string;
 };
 
 type AuditRetentionPrunerConfig = {
+  writeScope: string;
   retentionMs: number;
   readRowCount: (db: EngineConnection) => number;
   readOldestTimestamp: (db: EngineConnection) => number | undefined;
@@ -30,24 +33,38 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       insertedAt: number,
       limits: { maxRows: number; pruneBatchRows: number },
     ): void {
-      const cacheable = !isPostgresSqlConnection(db);
-      if (cacheable) {
+      const writeToken = isPostgresSqlConnection(db)
+        ? undefined
+        : readSqliteDatabaseScopedWriteToken(db, config.writeScope);
+      if (writeToken !== undefined) {
         stageSqliteTransactionState(db, {
-          commit: () => {},
+          commit: () => {
+            const current = cache.get(db);
+            if (!current) {
+              return;
+            }
+            const nextToken = readSqliteDatabaseScopedWriteToken(db, config.writeScope);
+            if (nextToken === undefined) {
+              cache.delete(db);
+            } else {
+              current.writeToken = nextToken;
+            }
+          },
           rollback: () => cache.delete(db),
           invalidate: () => cache.delete(db),
         });
       }
-      const cached = cacheable ? cache.get(db) : undefined;
-      const retention = cached
-        ? {
-            rowCount: cached.rowCount + 1,
-            nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
-          }
-        : {
-            rowCount: config.readRowCount(db),
-            nextExpiryAt: readNextExpiryAt(db),
-          };
+      const cached = writeToken === undefined ? undefined : cache.get(db);
+      const retention =
+        cached && cached.writeToken === writeToken
+          ? {
+              rowCount: cached.rowCount + 1,
+              nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
+            }
+          : {
+              rowCount: config.readRowCount(db),
+              nextExpiryAt: readNextExpiryAt(db),
+            };
       let remaining = limits.pruneBatchRows;
       let pruned = false;
       let staleCount = false;
@@ -69,14 +86,14 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
           }
         }
       }
-      if (cacheable) {
+      if (writeToken !== undefined) {
         if (staleCount) {
           cache.delete(db);
         } else {
           if (pruned) {
             retention.nextExpiryAt = readNextExpiryAt(db);
           }
-          cache.set(db, retention);
+          cache.set(db, { ...retention, writeToken });
         }
       }
     },
