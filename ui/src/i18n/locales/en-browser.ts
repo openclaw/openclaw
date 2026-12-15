@@ -23,6 +23,7 @@ const enBrowser = {
     loginCancelled:
       "Sign-in cancelled. The requested sign-in tab stays hidden from the agent’s browser tool.",
     loginNotifyFailed: "Couldn’t notify the agent. Try again.",
+    signInReleaseOther: "Release control in the other window, then hand back this tab.",
     takeControl: "Take control",
     takeControlHint: "Pause the agent’s clicks and typing. The agent can still see the page.",
     releaseControl: "Release control",

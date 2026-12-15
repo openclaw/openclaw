@@ -548,7 +548,13 @@ export function BrowserPanelChrome(
                 {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
               </strong>
               <span>
-                {t(props.controller.controlling ? "browser.signInRelease" : "browser.signInAccess")}
+                {t(
+                  props.controller.controlling
+                    ? "browser.signInRelease"
+                    : props.controller.login?.releaseElsewhere
+                      ? "browser.signInReleaseOther"
+                      : "browser.signInAccess",
+                )}
               </span>
             </div>
           )}

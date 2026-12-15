@@ -12,6 +12,7 @@ import {
   finishBrowserLogin,
   focusBrowserTab,
   goBrowserHistory,
+  hasBrowserErrorCode,
   isBrowserEvaluateDisabledError,
   isBrowserNavigationBlockedError,
   navigateBrowser,
@@ -697,8 +698,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             t(cancel ? "browser.loginCancelled" : "browser.loginReturned"),
           );
         }
-      } catch {
+      } catch (error) {
         if (panel.login === sending) {
+          if (hasBrowserErrorCode(error, "USER_HAS_CONTROL")) {
+            panel.setState("login", { ...login, releaseElsewhere: true });
+            return;
+          }
           panel.setState("login", login);
           panel.setState("errorText", t("browser.loginNotifyFailed"));
           errorFromAction = true;

@@ -11,8 +11,10 @@ import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
 import { CdpSocketError } from "./cdp-websocket.js";
 import * as cdpHelpers from "./cdp.helpers.js";
 import * as cdp from "./cdp.js";
+import { resolveProfile } from "./config.js";
 import { BrowserError, BrowserTargetAmbiguousError } from "./errors.js";
 import { InvalidBrowserNavigationUrlError } from "./navigation-guard.js";
+import { takeBrowserOperatorControl } from "./operator-control.js";
 import { withBrowserRequestScope } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
@@ -800,6 +802,28 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("POPUP");
   });
+});
+
+it("keeps sign-in pending until the operator releases the browser profile", async () => {
+  const browserControl = await import("../browser-control-state.js");
+  const state = makeState("openclaw");
+  vi.spyOn(browserControl, "getBrowserControlState").mockReturnValue(state);
+  const controller = new AbortController();
+  const { sessionKey, enqueueSessionEvent } = await signInRequest("held");
+  takeBrowserOperatorControl(state, resolveProfile(state.resolved, "openclaw")!, {
+    connId: "other-window",
+    signal: controller.signal,
+    isCurrent: () => true,
+  });
+  try {
+    await finishBrowserLogin(sessionKey, "request", false);
+    expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    expect(browserLoginForTab("held")?.id).toBe("request");
+  } finally {
+    controller.abort();
+  }
+  await finishBrowserLogin(sessionKey, "request", false);
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
 });
 
 it("keeps the active tab when checking another tab for a sign-in form", async () => {

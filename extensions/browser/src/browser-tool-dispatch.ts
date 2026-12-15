@@ -64,6 +64,7 @@ import { resolveExistingUploadPaths } from "./browser/paths.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
 import { filterTrackedSessionBrowserTabs } from "./browser/session-tab-registry.js";
+import { normalizeTabLabel } from "./browser/target-id.js";
 
 type BrowserActRequest = Parameters<typeof browserAct>[1];
 type BrowserActResponse = Awaited<ReturnType<typeof browserAct>>;
@@ -584,6 +585,9 @@ export async function executeBrowserTabAction(context: {
       const targetUrl = readTargetUrlParam(params);
       const label = normalizeOptionalString(params.label);
       if (!target && context.canRequestLogin) {
+        if (label) {
+          normalizeTabLabel(label);
+        }
         const existing = await existingSessionTab(targetUrl, label);
         if (existing) {
           getBrowserRequestScope()?.toolTab?.select(existing.targetId);

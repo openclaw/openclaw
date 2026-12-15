@@ -10,6 +10,7 @@ import {
   getPendingBrowserDashboardRegistrations,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
+import { isBrowserInputPaused } from "./browser-tool.operator-control.js";
 import type { BrowserTab, BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
@@ -171,7 +172,12 @@ export async function requestBrowserLogin(params: {
   };
 }
 
-export async function finishBrowserLogin(sessionKey: string, id: string, cancelled: boolean) {
+export async function finishBrowserLogin(
+  sessionKey: string,
+  id: string,
+  cancelled: boolean,
+  assertCurrent?: () => void,
+) {
   const runtime = getBrowserStateRuntime();
   const login = browserLoginForSession(sessionKey, runtime);
   if (!login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
@@ -188,10 +194,14 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
         profile: login.tab.profile,
         targetId: login.tab.targetId,
       });
+      if (await isBrowserInputPaused(login.tab.profile)) {
+        return false;
+      }
       if (login.closed || browserLoginForSession(sessionKey) !== login) {
         throw new Error("This sign-in request has ended.");
       }
     }
+    assertCurrent?.();
     const tab = JSON.stringify(login.tab);
     const receipt = runtime.system.enqueueSessionEvent(
       cancelled
@@ -214,6 +224,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
         logger.warn("Browser sign-in notification failed after acceptance.");
       }
     });
+    return true;
   } finally {
     login.sending = false;
   }

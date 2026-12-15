@@ -350,7 +350,19 @@ export async function handleBrowserGatewayRequest({
     }
     try {
       assertRequesterCurrent();
-      await finishBrowserLogin(panelSessionKey, id, methodRaw === "DELETE");
+      if (
+        !(await finishBrowserLogin(
+          panelSessionKey,
+          id,
+          methodRaw === "DELETE",
+          assertRequesterCurrent,
+        ))
+      ) {
+        reject(ErrorCodes.UNAVAILABLE, "Release browser control before handing back the tab.", {
+          details: { code: "USER_HAS_CONTROL" },
+        });
+        return;
+      }
       respond(true, { ok: true });
     } catch {
       reject(ErrorCodes.UNAVAILABLE, "Couldn’t notify the agent. Try again.");

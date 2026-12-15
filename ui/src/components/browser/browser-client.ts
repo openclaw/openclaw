@@ -397,7 +397,7 @@ export async function requestBrowserScreencast(
   return wsPath;
 }
 
-function hasBrowserErrorCode(error: unknown, code: string): boolean {
+export function hasBrowserErrorCode(error: unknown, code: string): boolean {
   const record = asRecord(error);
   const details = asRecord(record?.details);
   return (

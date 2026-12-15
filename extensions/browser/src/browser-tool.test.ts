@@ -2264,6 +2264,9 @@ it("keeps the matching session tab at sign-in, including for a labeled open", as
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
   const tab = { targetId: "live", url: "https://example.test/", title: "Already here" };
   const open = { action: "open", target: "host", targetUrl: tab.url };
+  await expect(tool.execute("invalid", { ...open, label: "second copy" })).rejects.toThrow(
+    /tab label/,
+  );
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
   sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
   const reused = await tool.execute("existing", open);

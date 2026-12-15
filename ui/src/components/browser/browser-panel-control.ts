@@ -37,6 +37,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         return;
       }
       const reveal = !probed;
+      const controlling = host.controlling;
       const probe: Probe = { client, routeKey, ended: new Set() };
       probed = probe;
       const current = () => probed === probe && host.operations.captureClient() === client;
@@ -58,6 +59,12 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             }
             if (status.available !== undefined) {
               host.setState("controlAvailable", status.available);
+              if (host.controlling === controlling && status.byYou !== controlling) {
+                host.setState("controlling", status.byYou);
+                if (status.byYou) {
+                  this.watch();
+                }
+              }
             }
             const { login, pendingCancellationId } = status;
             const ended = login && probe.ended?.has(login.id);
