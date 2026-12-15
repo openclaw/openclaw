@@ -490,6 +490,7 @@ async function preflightUpdateHunks(
                       throw error;
                     })
                 : async () => readStaged(current),
+            staged: current !== undefined,
           }).catch((error: unknown) => {
             if (unreadable && hasCaseVariant(staged, stage)) {
               return null;

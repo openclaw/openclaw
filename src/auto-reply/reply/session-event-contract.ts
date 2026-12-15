@@ -10,6 +10,7 @@ import type {
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -115,6 +116,7 @@ export type SessionEventOptions = {
     | "cron_failure_repair";
   contextKey?: string;
   sourceTurnId?: string;
+  internalPluginId?: string;
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
@@ -178,7 +180,7 @@ export type ScheduledSessionAutomation = {
     operation?: ReplyOperationObservation,
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
-  onStarted?: () => void;
+  onStarted?: (source?: "cli") => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
   onExecutionStarted?: (info: {
     runId: string;
@@ -201,6 +203,8 @@ export type SessionEventExecution = {
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
+  requesterOrigin?: RequesterOrigin;
+  requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,
@@ -213,6 +217,7 @@ export type SessionEventExecution = {
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;
   beforeScheduledStart?: (runId: string) => Promise<void>;
+  onCliLaunch?: () => void;
   onFailed?: (error: unknown) => void;
   onSuppressed?: (
     reason: "send-policy" | "room-event" | "silent" | "message-tool-only" | "aborted",

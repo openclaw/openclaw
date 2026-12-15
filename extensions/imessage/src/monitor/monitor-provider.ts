@@ -780,21 +780,22 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         : undefined;
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
     const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
-    const { ctxPayload, chatTarget, imessageTo, historyRows } = await buildIMessageInboundContext({
-      cfg,
-      accountService: imessageCfg.service,
-      decision: contextDecision,
-      message,
-      previousTimestamp,
-      remoteHost,
-      historyLimit,
-      groupHistories,
-      dmHistory,
-      buildContext: pluginChannelRuntime.inbound.buildContext,
-      media: {
-        facts: mediaAttachments,
-      },
-    });
+    const { ctxPayload, chatTarget, imessageTo, historyRows, capturedHistory } =
+      await buildIMessageInboundContext({
+        cfg,
+        accountService: imessageCfg.service,
+        decision: contextDecision,
+        message,
+        previousTimestamp,
+        remoteHost,
+        historyLimit,
+        groupHistories,
+        dmHistory,
+        buildContext: pluginChannelRuntime.inbound.buildContext,
+        media: {
+          facts: mediaAttachments,
+        },
+      });
 
     const updateTarget = chatTarget || imessageTo;
     const pinnedMainDmOwner = resolvePinnedMainDmOwnerFromAllowlist({
@@ -957,6 +958,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             isGroup: decision.isGroup,
             historyKey: decision.historyKey,
             historyMap: groupHistories,
+            capturedEntries: capturedHistory,
             limit: historyLimit,
           },
           delivery,

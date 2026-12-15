@@ -148,7 +148,10 @@ function parseCatalogRoute(value: unknown): CatalogRoute | undefined {
   };
 }
 
-function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined {
+function parseCatalogInput(
+  value: unknown,
+  api?: ModelDefinitionConfig["api"],
+): ModelDefinitionConfig["input"] | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -161,7 +164,10 @@ function parseCatalogInput(value: unknown): Array<"text" | "image"> | undefined 
     return ["text"];
   }
   const input = value.filter(
-    (modality): modality is "text" | "image" => modality === "text" || modality === "image",
+    (modality): modality is "text" | "image" | "audio" =>
+      modality === "text" ||
+      modality === "image" ||
+      (api === "openai-responses" && modality === "audio"),
   );
   return input.length > 0 ? input : ["text"];
 }
@@ -518,7 +524,7 @@ function buildRoutedModel(
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
     ...(identityFacts?.family ? { family: identityFacts.family } : {}),
-    input: parseCatalogInput(endpointFacts?.input) ??
+    input: parseCatalogInput(endpointFacts?.input, api) ??
       parseCatalogInput(row?.input) ??
       identityFacts?.input ?? ["text"],
     cost: pricing

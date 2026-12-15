@@ -189,6 +189,7 @@ export function getRegularAgentSetupNotice(
 
 export type ExecuteOptions = {
   approved?: boolean;
+  onboarding?: boolean;
   requesterAgentId?: string;
   operatorApprovalOnly?: boolean;
   deps?: SystemAgentCommandDeps;

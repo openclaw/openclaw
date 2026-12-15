@@ -813,6 +813,48 @@ describe("channel notification destination", () => {
       );
     });
 
+    it.each([
+      ["keys_missing", "Remote access is off: a key file is missing."],
+      ["key_mismatch", "Remote access is off: a key file doesn't match."],
+      ["binding_superseded", "Newer keys are in use for this claw."],
+    ] as const)(
+      "points %s recovery to the local account menu without changing private copy",
+      async (reason, cause) => {
+        const matrix = {
+          channelId: "matrix",
+          accountId: "default",
+          senderId: "@owner:example.test",
+        };
+        link("alice", matrix);
+        const titleUrl = "https://claw.example/?openclawId=move-keys";
+        for (const detailLevel of ["private", "identified", "detailed"]) {
+          enable("alice", [[matrix, { enabled: true, detailLevel }]]);
+          mocks.send.mockClear();
+
+          await deliver(ownerIntent({ kind: "keys", id: `keys:claw:${reason}`, reason }));
+
+          const title =
+            detailLevel === "private" ? "OpenClaw ID remote access needs attention" : "OpenClaw ID";
+          const body =
+            detailLevel === "private"
+              ? "OpenClaw ID needs your attention."
+              : `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`;
+          expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              channel: "matrix",
+              payloads: [
+                {
+                  text: `${title}\n${body}\n${titleUrl}`,
+                  presentation: { title, titleUrl, blocks: [{ type: "text", text: body }] },
+                  presentationTextMode: "fallback",
+                },
+              ],
+            }),
+          );
+        }
+      },
+    );
+
     it("fails closed once the owner account changed or the request is gone", async () => {
       await deliver(ownerIntent(browserRequest, { owner: false }));
       await deliver(ownerIntent(browserRequest, { current: false }));

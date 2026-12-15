@@ -3,7 +3,6 @@ import Foundation
 import UIKit
 #endif
 
-/// Chat-specific image upload policy built on the shared JPEG transcoder.
 public enum ChatImageProcessor {
     public static let maxLongEdgePx = 1600
     public static let jpegQuality = 0.8

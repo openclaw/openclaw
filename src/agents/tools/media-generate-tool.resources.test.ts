@@ -238,7 +238,7 @@ async function prepareSnapshot(
     ],
     "static",
     { includeCredentialProviders: false },
-    () => registry,
+    async () => registry,
   );
   return {
     snapshot: createPreparedSnapshot(prepared, async () => {
