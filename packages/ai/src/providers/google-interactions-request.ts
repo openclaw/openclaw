@@ -97,6 +97,7 @@ export type GoogleInteractionsRequestBody = {
     thinking_level?: string;
     thinking_summaries?: "auto" | "none";
     tool_choice?: GoogleInteractionsToolChoice;
+    stream_function_call_arguments?: boolean;
   };
   store: boolean;
   stream: boolean;
@@ -291,6 +292,14 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  if (
+    options.perUserQuota &&
+    tools?.length &&
+    options.toolChoice !== "none" &&
+    (model.id === "gemini-4-neon" || model.id === "gemini-4-carbon")
+  ) {
+    generationConfig.stream_function_call_arguments = true;
+  }
   const input = convertMessages(
     { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
     context,

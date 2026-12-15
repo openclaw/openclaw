@@ -296,6 +296,39 @@ describe("google-interactions provider", () => {
     );
   });
 
+  it.each([
+    { id: "gemini-4-neon", perUserQuota: true, tools: "auto", enabled: true },
+    { id: "gemini-4-carbon", perUserQuota: true, tools: "auto", enabled: true },
+    { id: "gemini-4-neon", perUserQuota: false, tools: "auto", enabled: false },
+    { id: "gemini-4-carbon", perUserQuota: true, tools: "absent", enabled: false },
+    { id: "gemini-4-neon", perUserQuota: true, tools: "none", enabled: false },
+    { id: "gemini-4-hydrogen", perUserQuota: true, tools: "auto", enabled: false },
+  ] as const)(
+    "sets argument streaming to $enabled for $id with plan=$perUserQuota and tools=$tools",
+    async ({ id, perUserQuota, tools, enabled }) => {
+      mockSse(completedSse());
+      const context: Context = {
+        ...basicContext,
+        tools:
+          tools === "absent"
+            ? []
+            : [{ name: "write", description: "Write a file", parameters: { type: "object" } }],
+      };
+      await streamGoogleInteractions({ ...makeInteractionsModel(), id }, context, {
+        apiKey: "test-token",
+        perUserQuota,
+        toolChoice: tools === "none" ? "none" : undefined,
+      }).result();
+      const body = requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body);
+      const flag = "generation_config.stream_function_call_arguments";
+      if (enabled) {
+        expect(body).toHaveProperty(flag, true);
+      } else {
+        expect(body).not.toHaveProperty(flag);
+      }
+    },
+  );
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
