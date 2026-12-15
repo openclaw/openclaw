@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
@@ -21,6 +23,7 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
+import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -55,6 +58,8 @@ export type ExecAuthorizationCandidate = {
   transport: ExecAuthorizationTransport;
   trustMode: ExecAuthorizationTrustMode;
   allowAlways: boolean;
+  shellBuiltinOnly?: true;
+  effectiveCwd?: string | null;
   reasons: string[];
 };
 
@@ -460,6 +465,95 @@ function unanalyzablePlan(params: {
   };
 }
 
+// undefined means the original request; null means multiple or unknown directories.
+type Directory = string | null | undefined;
+
+async function literalCd(
+  step: CommandStep,
+  cwd: Directory,
+  context: PlanningContext,
+): Promise<Directory> {
+  const env = context.env ?? process.env;
+  const target = step.argv[1];
+  if (
+    !target ||
+    step.argv.length !== 2 ||
+    !/^cd[ \t]+[~a-zA-Z0-9_./-]+$/u.test(step.text.trim()) ||
+    target.startsWith("-") ||
+    target.split("/").includes("..") ||
+    target.startsWith("//")
+  ) {
+    return null;
+  }
+  let destination = target;
+  if (target.startsWith("~/")) {
+    if (!env.HOME || !path.isAbsolute(env.HOME)) {
+      return null;
+    }
+    destination = path.join(env.HOME, target.slice(2));
+  } else if (!path.isAbsolute(target)) {
+    const base = cwd === undefined ? context.cwd : cwd;
+    if (!base || !path.isAbsolute(base) || env.CDPATH || target.startsWith("~")) {
+      return null;
+    }
+    destination = path.resolve(base, target);
+  }
+  // Do not translate logical symlink paths into grants for their current targets.
+  const normalized = path.resolve(destination);
+  return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
+}
+
+function mergeDirectory(a: Directory, b: Directory): Directory {
+  return a === b ? a : null;
+}
+
+async function applyDirectoryContext(
+  groups: ExecAuthorizationGroup[],
+  operators: CommandOperator[],
+  context: PlanningContext,
+) {
+  const links = new Map(operators.map((op) => [op.fromCommandId, op.kind]));
+  let success: Directory;
+  let failure: Directory;
+  let link: CommandOperator["kind"] | undefined;
+  for (const group of groups) {
+    // && and || have equal precedence. Retain the skipped branch for later joins.
+    const input: Directory =
+      link === "and" ? success : link === "or" ? failure : mergeDirectory(success, failure);
+    let passed: Directory = input;
+    let failed: Directory = input;
+    for (const candidate of group.candidates) {
+      const step = candidate.sourceStep;
+      if (passed !== undefined || failed !== undefined) {
+        candidate.allowAlways = false;
+        candidate.effectiveCwd = mergeDirectory(passed, failed);
+        if (
+          candidate.trustMode !== "prompt-only" &&
+          isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform })
+        ) {
+          candidate.shellBuiltinOnly = true;
+        }
+      }
+      const head = step.argv[0]?.trim();
+      if (head === "cd" && group.candidates.length === 1) {
+        passed = await literalCd(step, input, context);
+      } else if (
+        head === "cd" ||
+        head === "pushd" ||
+        head === "popd" ||
+        head === "builtin" ||
+        head === "command"
+      ) {
+        passed = failed = null;
+      }
+    }
+    success = link === "or" ? mergeDirectory(success, passed) : passed;
+    failure = link === "and" ? mergeDirectory(failure, failed) : failed;
+    const id = group.candidates.at(-1)?.sourceStep.id;
+    link = id ? links.get(id) : undefined;
+  }
+}
+
 async function planFromExplanation(params: {
   command: string;
   explanation: CommandExplanation;
@@ -518,6 +612,7 @@ async function planFromExplanation(params: {
       reason: "no commands to authorize",
     });
   }
+  await applyDirectoryContext(groups, params.explanation.operators ?? [], params.context);
   return {
     ok: true,
     dialect: "posix-shell",

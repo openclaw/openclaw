@@ -9,6 +9,7 @@ import {
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
+import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 
 const builtinSegment = (argv: string[], resolvedPath?: string) => ({
@@ -72,12 +73,50 @@ describe.skipIf(process.platform === "win32")(
 
     it.each([
       "cd /tmp && git status",
+      "cd ~/repos && git status",
+      "cd /; git status",
       "test -d /tmp && git status",
       "test -d '/tmp/space path' && git status",
       "[ -d /tmp ] && git status",
     ])("allows safe builtin plus allowlisted binary: %s", async (command) => {
       const result = await evaluate(command);
       expect(result.allowlistSatisfied).toBe(true);
+    });
+
+    it("keeps shell-only operations available after changing directories", async () => {
+      const result = await evaluate("cd . && pwd");
+      expect(result.allowlistSatisfied).toBe(true);
+      expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "safeBuiltins"]);
+    });
+
+    it.each([
+      ["cd / && git status", "/", true],
+      ["cd / && git status", "/tmp", false],
+      ["cd ~/usr && git status", "/usr", true],
+      ["cd / || git status", "/tmp", true],
+      ["cd / && pwd && git status", "/", true],
+      ["cd /; git status", "/", false],
+      ["cd / && pwd || git status", "/", false],
+    ] as const)("checks the reachable directory for %s", async (command, directory, expected) => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/tmp",
+        env: { ...process.env, HOME: "/" },
+        safeBins: new Set(),
+        allowlist: [
+          {
+            pattern: "**/git",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(
+              ["git", "status"],
+              directory,
+              process.platform,
+            ),
+          },
+        ],
+      });
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(expected);
     });
 
     it("non-allowlisted binary still gates after a safe builtin", async () => {

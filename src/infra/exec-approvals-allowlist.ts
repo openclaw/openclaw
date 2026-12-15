@@ -674,6 +674,34 @@ async function evaluateSegments(
   return result;
 }
 
+// Segment resolution and mutable script bindings still use the request directory.
+// Reuse them only for commands whose executable lookup does not depend on it.
+function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
+  const independent = (token: string | undefined) => {
+    if (!token || token.startsWith("~")) {
+      return false;
+    }
+    if (path.isAbsolute(token)) {
+      return true;
+    }
+    const search = context.env?.PATH ?? process.env.PATH;
+    return (
+      !token.includes("/") &&
+      search !== undefined &&
+      search.split(":").every((dir) => path.isAbsolute(dir))
+    );
+  };
+  const argv = segment.resolution?.effectiveArgv ?? segment.argv;
+  const target = resolvePolicyTargetResolution(segment.resolution);
+  return (
+    independent(segment.argv[0]) &&
+    independent(argv[0]) &&
+    (!target || independent(target.rawExecutable)) &&
+    !isShellWrapperSegment(segment) &&
+    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+  );
+}
+
 async function evaluateAuthorizationPlan(params: {
   plan: Extract<ExecAuthorizationPlan, { ok: true }>;
   context: ExecAllowlistContext;
@@ -692,17 +720,27 @@ async function evaluateAuthorizationPlan(params: {
     for (const candidate of group.candidates) {
       let match: ExecAllowlistEntry | null = null;
       let satisfiedBy: ExecSegmentSatisfiedBy = null;
-      if (candidate.trustMode !== "prompt-only") {
+      if (candidate.shellBuiltinOnly) {
+        satisfiedBy = "safeBuiltins";
+      } else if (
+        candidate.trustMode !== "prompt-only" &&
+        (candidate.effectiveCwd === undefined ||
+          hasIndependentLookup(candidate.sourceSegment, params.context))
+      ) {
+        const context =
+          candidate.effectiveCwd === undefined
+            ? params.context
+            : { ...params.context, cwd: candidate.effectiveCwd ?? undefined };
         const evaluation = await resolveSegmentAllowlistMatch({
           segment: candidate.sourceSegment,
-          context: params.context,
+          context,
         });
         match = evaluation.match;
         satisfiedBy = await resolveSegmentSatisfaction({
           match,
           segment: candidate.sourceSegment,
           effectiveArgv: evaluation.effectiveArgv,
-          context: params.context,
+          context,
           allowSkills,
           skillBinTrust,
         });
