@@ -35,6 +35,9 @@ setup. For example:
 CRABBOX_ACTIONS_JOB=hydrate-node node scripts/crabbox-wrapper.mjs run -- pnpm test test/scripts/crabbox-hydrate-dependencies.test.ts --maxWorkers=1
 ```
 
+The `changed` job preset selects `hydrate-node` for `pnpm check`, which runs
+static checks without launching browsers.
+
 The default `hydrate` job still installs both browsers. Use a fresh lease with
 default hydration for browser tests; keep the selected job unchanged when
 reusing a lease. Explicit hydration also accepts `crabbox actions hydrate --job

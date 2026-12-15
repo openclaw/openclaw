@@ -4062,6 +4062,7 @@ describe("ci workflow guards", () => {
       steps: {
         dist_build: { outputs: {}, outcome: "success" as const },
         built_artifact_checks: { outputs: {}, outcome: "success" as const },
+        built_verification_ready: { outputs: {}, outcome: "success" as const },
       },
     };
     const evaluateCondition = (expression: string) =>
@@ -4249,6 +4250,7 @@ describe("ci workflow guards", () => {
         steps: {
           dist_build: { outputs: {}, outcome: "success" as const },
           built_artifact_checks: { outputs: {}, outcome: "success" as const },
+          built_verification_ready: { outputs: {}, outcome: "success" as const },
         },
       };
       const steps = workflow.jobs["build-artifacts"].steps as WorkflowStep[];
@@ -6871,10 +6873,12 @@ describe("ci workflow guards", () => {
     for (const [sharing, needsSdk, selection, modes] of [
       ["true", true, "", ["restore-run"]],
       ["true", true, "{}", ["restore-run"]],
+      ["true", false, "{}", []],
       ["true", undefined, "", ["restore-main"]],
       ["true", undefined, "{}", []],
       ["false", true, "", ["restore-main"]],
       ["false", true, "{}", ["restore-main"]],
+      ["false", false, "{}", []],
       ["false", undefined, "", ["restore-main"]],
       ["false", undefined, "{}", ["restore-main"]],
     ] as const) {
@@ -8254,6 +8258,56 @@ describe("ci workflow guards", () => {
       "Target does not provide a supported deadcode check.",
     );
   });
+
+  it.each([
+    ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
+    ["node", undefined, true],
+    ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
+  ] as const)(
+    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    (policy, files, requiresBun) => {
+      const manifest = runCiManifestFixture({
+        bundledPlanner: true,
+        bunTestRuntime: true,
+        runtimeJobs: true,
+        historicalCompatibility: false,
+        eventName: "workflow_dispatch",
+        scopeEnv: { OPENCLAW_CI_TEST_RUNTIME_POLICY: policy },
+        changedPaths: ["src/process/terminal-pty-node.test.ts"],
+        nodeTestShards: [
+          {
+            checkName: "checks-node-process",
+            shardName: "process",
+            configs: ["test/vitest/vitest.process.config.ts"],
+            includePatterns: files ? [...files] : undefined,
+            requiresDist: false,
+            runner: "ubuntu-24.04",
+          },
+        ],
+      });
+      expect(manifest.status, manifest.output).toBe(0);
+      const rows = readJsonOutput(manifest.outputs, "checks_node_core_nondist_matrix").include;
+      const row = expectDefined(
+        rows.find((entry: { test_runtime?: string }) => entry.test_runtime !== "bun"),
+        "Node process test row",
+      );
+      expect(row).toMatchObject({
+        test_runtime_policy: policy,
+        ...(policy === "dual-all" ? { test_runtime: "node" } : {}),
+      });
+      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
+      const setup = requiredWorkflowStep(job.steps, "Setup pinned Bun test runtime");
+      expect(
+        evaluateWorkflowCondition(setup.if, {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          matrix: row,
+          runAttempt: 1,
+        }),
+      ).toBe(requiresBun);
+    },
+  );
 
   it.each(["bun-all", "dual-all"])("schedules independent required %s runtime jobs", (policy) => {
     const targets = ["src/cli/cli-process-diagnostics.test.ts", "src/utils/fixture.test.ts"];
@@ -10461,7 +10515,7 @@ describe("ci workflow guards", () => {
     expect(releaseCandidateStep.if).toBe("inputs.release_candidate_ref != ''");
     expect(releaseCandidateStep.run).toContain('[[ "$branch_sha" != "$EXPECTED_SHA" ]]');
     expect(workflow.jobs["qa-smoke-ci-profile"].if).toBe(
-      "needs.preflight.outputs.run_qa_smoke_ci == 'true'",
+      "${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.run_qa_smoke_ci == 'true' }}",
     );
     expect(workflow.jobs["checks-fast-channel-contracts-shard"].if).toBe(
       "needs.preflight.outputs.run_channel_contracts_shards == 'true'",
@@ -13646,9 +13700,11 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const gate = workflow.jobs["ci-gate"];
     const requiredJobs = ["preflight", "security-fast"];
+    const transitiveJobs = new Set(["qa-smoke-runtime"]);
     const selectedJobs = [
       "check-plan",
       "build-artifacts",
+      "verify-built-artifacts",
       "control-ui-performance",
       "native-i18n",
       "checks-ui",
@@ -13692,7 +13748,10 @@ describe("ci workflow guards", () => {
     expect(gate.needs).toEqual([...requiredJobs, ...selectedJobs]);
     expect(gate.needs.toSorted()).toEqual(
       Object.keys(workflow.jobs)
-        .filter((job) => job !== "ci-gate" && job !== "seal_release_child_evidence")
+        .filter(
+          (job) =>
+            job !== "ci-gate" && job !== "seal_release_child_evidence" && !transitiveJobs.has(job),
+        )
         .toSorted(),
     );
     expect(gate.permissions).toEqual({ contents: "read" });
@@ -13715,7 +13774,43 @@ describe("ci workflow guards", () => {
           : `${job}=\${{ needs.${job}.result }}|`,
       );
     }
-    expect(resultRows).toHaveLength(gate.needs.length);
+    expect(resultRows).toHaveLength(requiredJobs.length + selectedJobs.length);
+  });
+
+  it("requires the dist verifier only for full FRV with the native lane", () => {
+    const workflow = readCiWorkflow();
+    const select = workflow.jobs.preflight.outputs.split_built_verification;
+    const context = {
+      eventName: "workflow_dispatch" as const,
+      dispatchId: "full-release-validation-example",
+      steps: {
+        manifest: {
+          outputs: {
+            validation_tier: "full",
+            release_scope: "full",
+            run_macos_swift: "true",
+            run_build_artifacts: "true",
+          },
+        },
+      },
+    };
+    expect(evaluateWorkflow(select, context)).toBe(true);
+    expect(evaluateWorkflow(select, { ...context, dispatchId: "ordinary-ci" })).toBe(false);
+    expect(evaluateWorkflow(select, { ...context, releaseGate: true })).toBe(false);
+
+    const verify = workflow.jobs["verify-built-artifacts"];
+    const selected = { preflightOutputs: { split_built_verification: "true" } };
+    const producer = (id: string) => ({
+      "build-artifacts": { outputs: { verification_dist_id: id } },
+    });
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("123") })).toBe(
+      true,
+    );
+    expect(evaluateWorkflow(verify.if, { ...selected, additionalNeeds: producer("") })).toBe(false);
+    const results = renderCiGateEnvironment(selected, { "verify-built-artifacts": "skipped" });
+    expect(runCiGateFixture(results).status).toBe(1);
+    expect(verify.needs).toEqual(["preflight", "build-artifacts"]);
+    expect(workflow.jobs["macos-swift"].needs).not.toContain("verify-built-artifacts");
   });
 
   it("ci-gate selection projections match their owning job predicates", () => {
@@ -13756,11 +13851,13 @@ describe("ci workflow guards", () => {
         )
         .replace(/^\((.*)\)$/u, "$1")
         .replace(/!cancelled\(\) && needs\.preflight\.result == 'success' && /u, "")
+        .replace(/needs\.preflight\.result == 'success'\s*&&\s*/gu, "")
         .replace(
           /always\(\)\s*&&\s*|!github.event.pull_request.draft\s*&&\s*|needs.preflight.result == 'success'\s*&&\s*/gu,
           "",
         )
         .replace(/needs\.build-artifacts\.outputs\.published_driver_artifact_id != ''\s*&&\s*/u, "")
+        .replace(/\s*&&\s*needs\.build-artifacts\.outputs\.verification_dist_id != ''$/u, "")
         .replace(
           /\s*&&\s*\(needs\.build-artifacts\.result == 'success' \|\| needs\.build-artifacts\.result == 'skipped'\)$/u,
           "",
@@ -14159,6 +14256,7 @@ describe("ci workflow guards", () => {
             ),
             shared_sdk_declarations: String(selected),
             reuse_browser_extension_build: String(selected),
+            split_built_verification: String(selected),
             validation_tier: "full",
             checkout_revision: qualificationSha,
           },
@@ -14268,7 +14366,7 @@ describe("ci workflow guards", () => {
     expect(smokeRunStep.run).not.toContain("OPENCLAW_CURRENT_PACKAGE_TGZ");
     expect(workflow.jobs["qa-smoke-ci-artifacts"]).toBeUndefined();
     expect(workflow.jobs["qa-smoke-ci"]).toBeUndefined();
-    expect(smokeProfileJob.needs).toEqual(["preflight"]);
+    expect(smokeProfileJob.needs).toEqual(["preflight", "qa-smoke-runtime"]);
     expect(smokeProfileJob.strategy.matrix).toBe(
       "${{ fromJson(needs.preflight.outputs.qa_smoke_ci_matrix) }}",
     );
