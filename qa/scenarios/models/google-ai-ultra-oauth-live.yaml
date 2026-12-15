@@ -1,0 +1,48 @@
+title: Google AI Ultra live OAuth refresh and text turn
+
+scenario:
+  id: google-ai-ultra-oauth-live
+  surface: model-provider
+  objective: Verify a forced device-bound Google AI Ultra OAuth refresh followed by a real Gemini text turn on the refreshed profile.
+  successCriteria:
+    - The approved same-host OpenClaw Google AI Ultra profile is forcibly refreshed and the owner persists the result.
+    - One Gemini text turn uses the same profile via Google Interactions with no API-key, account, or model fallback.
+    - Only content-free proof is retained.
+  docsRefs:
+    - docs/concepts/qa-e2e-automation.md
+  codeRefs:
+    - extensions/qa-lab/src/providers/live-frontier/auth.ts
+    - extensions/google/plan-oauth.ts
+  execution:
+    kind: flow
+    providerMode: live-frontier
+    channel: qa-channel
+    suiteIsolation: isolated
+    isolationReason: The device-bound credential needs a single same-host refresh owner and cannot share ambient provider auth.
+    retryCount: 0
+    summary: "Draft; blocked until the canonical live-frontier runner supports an authorized same-host Ultra auth handoff. Do not substitute a Gemini key or a Crabline mock."
+    config:
+      requiredProviderMode: live-frontier
+      requiredProvider: google
+      requiredModel: gemini-3.5-flash-lite
+      requiredChannelDriver: qa-channel
+
+flow:
+  steps:
+    - name: requires the live worker's Google AI Ultra OAuth proof capability
+      actions:
+        - assert:
+            expr: "env.providerMode === config.requiredProviderMode && env.primaryModel === 'google/gemini-3.5-flash-lite'"
+            message: this scenario requires the live Google Gemini 3.5 Flash-Lite lane
+        # Draft capability: the canonical live worker must own the profile and return
+        # only phase outcomes. Until wired, fail before any provider turn.
+        - assert:
+            expr: "typeof env.gateway.proveGoogleUltraOAuthTurn === 'function'"
+            message: blocked until the canonical QA live worker can use authorized same-host Google AI Ultra OAuth state
+        - set: proof
+          value:
+            expr: "await env.gateway.proveGoogleUltraOAuthTurn()"
+        - assert:
+            expr: "proof?.forcedRefreshPersisted === true && proof?.strictSameProfileTextTurn === true"
+            message: the live worker did not prove both forced refresh and a plan-only Gemini text turn
+      detailsExpr: "'Google AI Ultra device-bound OAuth refresh and plan-only Gemini text turn passed'"

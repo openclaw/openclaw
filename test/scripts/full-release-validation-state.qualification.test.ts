@@ -10,7 +10,6 @@ import {
 import { buildReleaseValidationManifest } from "../../scripts/lib/full-release-manifest.mjs";
 import { validateReleaseRunEvidence } from "../../scripts/release-ci-summary.mjs";
 import {
-  GOOGLE_ULTRA_RELEASE_JOB,
   resolveQualificationCoverage,
   validateQualificationJobs,
 } from "../../scripts/release-qualification-coverage.mjs";
@@ -30,37 +29,6 @@ describe("candidate-owned frozen qualification coverage", () => {
   const policy = JSON.parse(
     readFileSync("scripts/lib/release-qualification-coverage.json", "utf8"),
   );
-
-  it.each([
-    ["beta", false],
-    ["stable", true],
-    ["full", true],
-  ])("requires Ultra proof only for stable and full qualification (%s)", (profile, required) => {
-    const coverage = resolveQualificationCoverage(policy, { ...inputs, release_profile: profile });
-    const release = coverage.children.find((child) => child.key === "releaseChecksIndependent");
-    expect(release?.requiredJobs?.includes(GOOGLE_ULTRA_RELEASE_JOB)).toBe(required);
-  });
-
-  it.each(["main-qualification", "postpublish-confidence"])(
-    "does not require Ultra in frozen coverage for %s",
-    (validationPurpose) => {
-      const coverage = resolveQualificationCoverage(policy, {
-        ...inputs,
-        trusted_workflow_json: JSON.stringify({ validationPurpose }),
-      });
-      expect(
-        coverage.children.find((child) => child.key === "releaseChecksIndependent")?.requiredJobs,
-      ).not.toContain(GOOGLE_ULTRA_RELEASE_JOB);
-    },
-  );
-
-  it("does not add Ultra to an older frozen Q that does not declare it", () => {
-    const { stableFullRequiredJobs: _, ...historical } = policy;
-    const coverage = resolveQualificationCoverage(historical, inputs);
-    expect(
-      coverage.children.find((child) => child.key === "releaseChecksIndependent")?.requiredJobs,
-    ).toEqual(["Verify release checks"]);
-  });
 
   it.each(["exact", "changelog", "beta promotion"])(
     "revalidates admitted whole-parent reuse through decision, drain, and manifest upload validation (%s)",

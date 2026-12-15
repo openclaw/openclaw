@@ -15,7 +15,6 @@ import {
   validateReusableReleaseChild,
 } from "../../scripts/lib/full-release-child-reuse.mjs";
 import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-replay.mjs";
-import { GOOGLE_ULTRA_RELEASE_JOB } from "../../scripts/release-qualification-coverage.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -257,93 +256,6 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
-  it("needs actual Ultra success to reuse unfiltered stable release checks", async () => {
-    const data = await fixture("releaseChecksIndependent", {
-      ref: TARGET,
-      phase: "independent",
-      release_profile: "stable",
-      rerun_group: "all",
-    });
-    expect(await discoverReusableReleaseChild(data.request, data.deps)).not.toBeNull();
-    const upgradedRequest = { ...data.request, requiredJobs: [GOOGLE_ULTRA_RELEASE_JOB] };
-    expect(await discoverReusableReleaseChild(upgradedRequest, data.deps)).toBeNull();
-    const probe = data.receipt.jobs.find((job) => job.name === "resolve target")!;
-    const job = data.jobs[1]!;
-    probe.name = job.name = GOOGLE_ULTRA_RELEASE_JOB;
-    probe.conclusion = job.conclusion = "skipped";
-    data.receipt.jobs.sort(compareReleaseJobsByName);
-    for (const conclusion of ["skipped", "neutral", "success"]) {
-      probe.conclusion = job.conclusion = conclusion;
-      data.receipt.compositeJobsSha256 = jsonDigest({
-        effectiveRunAttempt: 1,
-        plannedRunAttempt: 1,
-        jobs: data.receipt.jobs,
-      });
-      await data.seal();
-      const reusable = await discoverReusableReleaseChild(upgradedRequest, data.deps);
-      expect(Boolean(reusable)).toBe(conclusion === "success");
-      if (conclusion === "skipped") {
-        const policyTargetVersion = "2026.9.23";
-        const waiverPolicy = [
-          {
-            targetVersion: policyTargetVersion,
-            targetSha: TARGET,
-            childRole: "releaseChecksIndependent",
-            jobName: GOOGLE_ULTRA_RELEASE_JOB,
-            reason: "Synthetic operator approval",
-          },
-        ];
-        const waived = await discoverReusableReleaseChild(
-          { ...upgradedRequest, policyTargetVersion },
-          {
-            ...data.deps,
-            async github(endpoint: string) {
-              if (
-                endpoint ===
-                "contents/scripts/lib/release-validation-waivers.json?ref=" +
-                  data.request.workflowSha
-              ) {
-                const bytes = Buffer.from(
-                  JSON.stringify({
-                    schema: "openclaw.release-validation-waivers/v1",
-                    waivers: waiverPolicy,
-                  }),
-                );
-                return {
-                  type: "file",
-                  path: "scripts/lib/release-validation-waivers.json",
-                  encoding: "base64",
-                  size: bytes.length,
-                  content: bytes.toString("base64"),
-                  sha: createHash("sha1")
-                    .update("blob " + bytes.length + "\0")
-                    .update(bytes)
-                    .digest("hex"),
-                };
-              }
-              return data.deps.github(endpoint);
-            },
-          },
-        );
-        expect(waived, data.deps.report.mock.calls.flat().join("\n")).not.toBeNull();
-      }
-    }
-  });
-
-  it("treats omitted and explicit publish purpose as equivalent only for release checks", async () => {
-    const data = await fixture("releaseChecksIndependent", {
-      ref: TARGET,
-      phase: "independent",
-      release_profile: "beta",
-      rerun_group: "all",
-    });
-    for (const validation_purpose of ["publish", "main-qualification", "postpublish-confidence"]) {
-      const request = { ...data.request, inputs: { ...data.request.inputs, validation_purpose } };
-      const reusable = await discoverReusableReleaseChild(request, data.deps);
-      expect(Boolean(reusable)).toBe(validation_purpose === "publish");
-    }
-  });
-
   it("does not reuse a successful stable client workflow without its required gate", async () => {
     const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
     expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();

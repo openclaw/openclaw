@@ -12,7 +12,6 @@ import {
   terminalPolicyPass,
   validateReleaseChildRunProvenance,
 } from "../full-release-validation-policy.mjs";
-import { validateQualificationJobs } from "../release-qualification-coverage.mjs";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZip,
@@ -26,7 +25,6 @@ import { execGhRead, execGhReadAsync } from "./plain-gh.mjs";
 import { isRecord } from "./record-shared.mjs";
 import {
   decodeReleaseValidationSource,
-  evaluateReleaseChildPolicy,
   isFailedReleaseJob,
   isWaived,
   readReleaseValidationWaiversAsync,
@@ -66,7 +64,7 @@ function canonical(value) {
   return JSON.stringify(canonicalizeJsonValue(value));
 }
 
-function normalizedInputs(inputs, role) {
+function normalizedInputs(inputs) {
   requireEvidence(
     isRecord(inputs) &&
       Object.values(inputs).every((value) =>
@@ -76,16 +74,7 @@ function normalizedInputs(inputs, role) {
   );
   return Object.fromEntries(
     Object.entries(inputs)
-      .filter(
-        ([key, value]) =>
-          key !== "dispatch_id" &&
-          value !== "" &&
-          !(
-            ["releaseChecksIndependent", "releaseChecksCandidate"].includes(role) &&
-            key === "validation_purpose" &&
-            value === "publish"
-          ),
-      )
+      .filter(([key, value]) => key !== "dispatch_id" && value !== "")
       .map(([key, value]) => [key, String(value)]),
   );
 }
@@ -105,7 +94,7 @@ function requestValue(request) {
       "stable client target_sha differs from the exact product source",
     );
   }
-  return { ...request, inputs: normalizedInputs(request.inputs, request.role), spec };
+  return { ...request, inputs: normalizedInputs(request.inputs), spec };
 }
 
 function githubFailureReason(error) {
@@ -346,7 +335,7 @@ function validateSelectionIdentity(selection, request) {
       selection.displayTitle === `${request.spec.displayName} ${origin(selection, request)}` &&
       selection.url ===
         `https://github.com/${request.repository}/actions/runs/${selection.runId}` &&
-      canonical(normalizedInputs(selection.inputs, request.role)) === canonical(request.inputs),
+      canonical(normalizedInputs(selection.inputs)) === canonical(request.inputs),
     "selection identity or dispatch inputs changed",
   );
 }
@@ -440,7 +429,7 @@ async function validateEvidence(selection, request, deps) {
       receipt.sourceParentAttempt === selection.sourceParentAttempt &&
       (receipt.workloadConclusion === "success" ||
         (request.policyTargetVersion && receipt.workloadConclusion === "failure")) &&
-      canonical(normalizedInputs(receipt.inputs, request.role)) === canonical(request.inputs),
+      canonical(normalizedInputs(receipt.inputs)) === canonical(request.inputs),
     "receipt target, origin, or exact dispatch inputs changed",
   );
   requireEvidence(
@@ -453,11 +442,7 @@ async function validateEvidence(selection, request, deps) {
   const currentJobs = await readAttemptJobs(deps, run, run.run_attempt);
   validatePublisher(currentJobs, receipt);
   const compositeJobs = receipt.jobs.slice();
-  if (
-    request.policyTargetVersion ||
-    request.role === "stableClientCompatibility" ||
-    request.requiredJobs?.length
-  ) {
+  if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
     const attempts = new Map([[run.run_attempt, currentJobs]]);
     for (const [index, job] of receipt.jobs.entries()) {
       if (!isFailedReleaseJob(job) || job.firstIncompleteStep) {
@@ -519,21 +504,6 @@ async function validateEvidence(selection, request, deps) {
       ),
       "workload does not pass recovery release policy",
     );
-    if (request.requiredJobs?.length) {
-      const { waivedJobNames } = evaluateReleaseChildPolicy({
-        child,
-        targetVersion: request.policyTargetVersion,
-        targetSha: request.targetSha,
-        waiverPolicy: request.waiverPolicy,
-        requiredJobs: request.requiredJobs,
-      });
-      validateQualificationJobs(
-        compositeJobs,
-        request.requiredJobs,
-        "Reusable release child",
-        waivedJobNames,
-      );
-    }
   }
   const parent = await deps.github(
     `actions/runs/${selection.sourceParentRunId}/attempts/${selection.sourceParentAttempt}`,

@@ -10,7 +10,6 @@ self-hosted-runner:
     - boat
     - boat-large
     - boat-xlarge
-    - openclaw-google-ultra-release
     # Blacksmith CI runners
     - blacksmith-2vcpu-ubuntu-2404
     - blacksmith-4vcpu-ubuntu-2404
@@ -35,9 +34,6 @@ paths:
   # GitHub enforces cache-mode with scoped tokens; the pinned parser predates it.
   # https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
   .github/workflows/android-release-e2e.yml:
-    ignore:
-      - '^unexpected key "cache-mode" for "job" section\.'
-  .github/workflows/google-ultra-release-reusable.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
   .github/workflows/ios-release-e2e.yml:

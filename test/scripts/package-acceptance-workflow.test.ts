@@ -3578,7 +3578,6 @@ function runFullReleaseChildDispatch(
     TARGET_CONTEXT_REF: "",
     TARGET_REF: "main",
     TARGET_SHA: "b".repeat(40),
-    VALIDATION_PURPOSE: "publish",
   };
   const stepEnv = Object.fromEntries(
     Object.keys({ ...job.env, ...step.env }).map((name) => {
@@ -5108,9 +5107,6 @@ function runReleaseChecksSummary(params: {
       WINDOWS_NODE_PRERELEASE_E2E_RESULT: "skipped",
       WINDOWS_NODE_MAIN_E2E_RESULT: "skipped",
       WINDOWS_NODE_SELECTED: String(params.windowsSelected ?? false),
-      GOOGLE_ULTRA_SELECTED: "false",
-      GOOGLE_ULTRA_RESULT: "skipped",
-      GOOGLE_ULTRA_RUNNER_CONFIGURED: "false",
       WINDOWS_NODE_STABLE_E2E_RESULT: "skipped",
       WORKFLOW_REF: params.workflowRef ?? "refs/heads/release/2026.7.1",
       ...params.resultOverrides,
@@ -9303,21 +9299,6 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(calls.filter(({ args }) => args[0] === "run" && args[1] === "cancel")).toHaveLength(0);
     expect(result.stdout).toContain("Dispatched");
   });
-
-  it.each(["publish", "main-qualification"])(
-    "carries the %s purpose to the independent Release Checks child",
-    (purpose) => {
-      const child = fullReleaseChild("release-checks");
-      const { calls, result } = runFullReleaseChildDispatch(child, {
-        VALIDATION_PURPOSE: purpose,
-        MOCK_GH_DISPATCH_OUTPUT: "https://github.com/openclaw/openclaw/actions/runs/101",
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(calls.find(({ args }) => args[0] === "workflow")?.args).toContain(
-        "validation_purpose=" + purpose,
-      );
-    },
-  );
 
   it.each([
     { exactTitleAt: 2, label: "inside the former window" },
