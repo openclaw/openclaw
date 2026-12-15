@@ -14,15 +14,16 @@ packaging or publish gate: npm preflight, prepack, `release-check`, and
 `main` (stable closeout or a normal PR) by appending missing releases in the supported
 upgrade window with `pnpm update:compat:gen --registry-release <version>`,
 repeating `--registry-release` only for missing versions. Keep recorded rows intact:
-regeneration can restore deliberately pruned aliases. Run `pnpm update:compat:check`
-against the built candidate to verify historical bridges and tag coverage. The generator downloads
+regeneration can restore deliberately pruned aliases. The generator downloads
 the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
 `--release '<unpacked-dir>=<verified-integrity>'`; both input modes may be mixed.
-Generation replaces the recorded set:
-keep empty entries, drop expired versions and their historical corrections, and
-never hand-edit recorded origins. Build the candidate with `pnpm build`, then run
+Generation appends; omission never retires a release. Keep empty entries. When a
+version leaves the supported window, separately run `pnpm update:compat:gen
+--expire-release <version>` (repeat the flag for each expired version) and remove
+its obsolete recorder corrections. Never hand-edit surviving origins.
+Build the candidate with `pnpm build`, then run
 `pnpm update:compat:check`: it validates every recorded bridge against that
 checkout's `dist` without modifying build output, then reports npm
 `latest`/`beta`/`extended-stable` coverage. Repeat the generation arguments with

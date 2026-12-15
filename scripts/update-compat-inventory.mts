@@ -185,14 +185,25 @@ async function runUpdateCompatibilityInventory(
     options: {
       release: { type: "string", multiple: true },
       "registry-release": { type: "string", multiple: true },
+      "expire-release": { type: "string", multiple: true },
       output: { type: "string", default: DEFAULT_OUTPUT },
       check: { type: "boolean", default: false },
     },
   });
   const output = path.resolve(values.output);
   let inventory: UpdateCompatibilityInventory;
-  if (values.release?.length || values["registry-release"]?.length) {
+  const expired = new Set(values["expire-release"]);
+  const appending = values.release?.length || values["registry-release"]?.length;
+  if (expired.size && (appending || values.check)) {
+    throw new Error("Use --expire-release separately from generation and --check");
+  }
+  if (appending || expired.size) {
     const recorded = fs.existsSync(output) ? readUpdateCompatibilityInventory(output).releases : [];
+    for (const version of expired) {
+      if (!recorded.some((row) => row.version === version)) {
+        throw new Error(`Cannot expire ${version}: release not recorded`);
+      }
+    }
     const rejectRecorded = (version: string) => {
       if (!values.check && recorded.some((release) => release.version === version)) {
         throw new Error(
@@ -236,7 +247,9 @@ async function runUpdateCompatibilityInventory(
     }
     inventory = parseUpdateCompatibilityInventory({
       schemaVersion: 1,
-      releases: values.check ? recorded : [...recorded, ...additions],
+      releases: values.check
+        ? recorded
+        : [...recorded.filter((row) => !expired.has(row.version)), ...additions],
     });
     const contents = `${JSON.stringify(inventory, null, 2)}\n`;
     if (values.check) {
@@ -251,7 +264,7 @@ async function runUpdateCompatibilityInventory(
     inventory = readUpdateCompatibilityInventory(output);
   } else {
     throw new Error(
-      "Usage: pnpm update:compat:gen (--release <unpacked-dir>=<npm-dist.integrity> | --registry-release <version>) [...] [--output <file>] or pnpm update:compat:check",
+      "Usage: pnpm update:compat:gen (--release <unpacked-dir>=<npm-dist.integrity> | --registry-release <version>) [...] [--output <file>] or pnpm update:compat:gen --expire-release <version> [...] or pnpm update:compat:check",
     );
   }
   if (values.check) {

@@ -1408,6 +1408,21 @@ describe("previous release update compatibility", () => {
     expect(replay.result.stderr).toContain("already recorded");
   });
 
+  it("retires only explicitly expired releases without regenerating surviving bridges", () => {
+    const output = writeWindowInventory(createTempDir("update-compat-expire-"));
+    const history = readUpdateCompatibilityInventory(output).releases;
+    const args = ["--output", output, "--expire-release", "2026.9.2"];
+    const { result, calls } = runInventoryCli(args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toEqual([]);
+    expect(readUpdateCompatibilityInventory(output).releases).toEqual([history[0], history[2]]);
+    const before = fsSync.readFileSync(output, "utf8");
+    const unknown = runInventoryCli([...args, "--expire-release", "2026.9.3"]);
+    expect(unknown.result.status).toBe(1);
+    expect(unknown.result.stderr).toContain("not recorded");
+    expect(fsSync.readFileSync(output, "utf8")).toBe(before);
+  });
+
   it("downloads, verifies, and records an exact registry release", async () => {
     const root = createTempDir("update-compat-registry-release-");
     const version = "2026.9.4";
