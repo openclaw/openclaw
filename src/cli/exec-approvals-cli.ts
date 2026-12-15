@@ -270,23 +270,9 @@ function escapeApprovalTextForTerminal(value: string): string {
 }
 
 function escapePendingApprovalSummary(entry: PendingApprovalCliEntry): string {
-  if (entry.kind !== "system-agent") {
-    return escapeApprovalTextForTerminal(entry.summary);
-  }
-  let escaped = "";
-  let offset = 0;
-  for (const match of entry.summary.matchAll(/"(?:\\.|[^"\\])*"/gsu)) {
-    try {
-      JSON.parse(match[0]);
-    } catch {
-      continue;
-    }
-    escaped +=
-      escapeApprovalTextForTerminal(entry.summary.slice(offset, match.index)) +
-      escapeApprovalReviewJson(match[0]);
-    offset = match.index + match[0].length;
-  }
-  return escaped + escapeApprovalTextForTerminal(entry.summary.slice(offset));
+  return entry.kind === "system-agent"
+    ? escapeApprovalReviewJson(entry.summary)
+    : escapeApprovalTextForTerminal(entry.summary);
 }
 
 const APPROVAL_ID_TERMINAL_SAFE_RE = /^[A-Za-z0-9._:][A-Za-z0-9._:-]{0,127}$/;

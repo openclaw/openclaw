@@ -353,10 +353,27 @@ describe("exec approvals pending and resolve CLI", () => {
         : [],
     );
     await runApprovalsCommand(["approvals", "pending"]);
-    expectOutput("system-agent:control: safe\\\\n\\u{1B}[31m\\u{D}\\u{202E}");
+    expectOutput("system-agent:control: safe\\n\\u001b[31m\\u000d\\u202e");
     for (const control of ["\u001b", "\r", "\u202E"]) {
       expect(runtimeOutput()).not.toContain(control);
     }
+  });
+
+  it("preserves command JSON after a quoted config target", async () => {
+    const command = "C:\\tools\\runner.exe";
+    const prefix = "set config mcp.servers['docs\"'].command to ";
+    const description = `${prefix}${JSON.stringify(command)}`;
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "openclaw.approval.list"
+        ? [pendingEntry("system-agent:quoted", { title: "OpenClaw change", description }, 1_000)]
+        : [],
+    );
+    await runWidePendingCommand();
+    const fullPrefix = `system-agent:quoted: OpenClaw change: ${prefix}`;
+    const full = runtimeLogs.find((line) => line.startsWith(fullPrefix));
+    expect(full).toBe(`${fullPrefix}${JSON.stringify(command)}`);
+    expect(JSON.parse(full!.slice(fullPrefix.length))).toBe(command);
+    expect(runtimeOutput().split(description)).toHaveLength(3);
   });
 
   it("preserves JSON values while escaping raw controls inside quoted strings", async () => {
@@ -377,12 +394,12 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(runtimeOutput()).not.toContain("\u202e");
   });
 
-  it("distinguishes literal escape text from raw controls outside review JSON", async () => {
+  it("preserves the Gateway's distinct encodings of literal text and controls", async () => {
     callGatewayFromCli.mockImplementation(async (method: string) =>
       method === "openclaw.approval.list"
         ? [
-            pendingEntry("system-agent:literal", { description: "literal \\u{1B}" }, 2_000),
-            pendingEntry("system-agent:raw", { description: "literal \u001b" }, 1_000),
+            pendingEntry("system-agent:literal", { description: "literal \\\\u{1B}" }, 2_000),
+            pendingEntry("system-agent:raw", { description: "literal \\u{1B}" }, 1_000),
           ]
         : [],
     );
