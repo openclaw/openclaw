@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>3D model preview</title>
+    <!-- share -->
+    <link rel="stylesheet" href="./viewer.css" />
+    <script type="module" src="./viewer.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <svg
+        width="26"
+        height="26"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 2 22 7v10l-10 5L2 17V7z M2 7l10 5 10-5 M12 12v10 M7 4.5l10 5" />
+      </svg>
+      <h1>Mesh preview</h1>
+      <small id="summary"></small>
+    </header>
+    <main>
+      <nav aria-label="Projection">
+        <button data-view="preview">3D</button>
+        <button data-view="front">Front</button>
+        <button data-view="side">Side</button>
+        <button data-view="top">Top</button>
+      </nav>
+      <section>
+        <img src="./preview.png" alt="3D preview" />
+        <canvas
+          hidden
+          tabindex="0"
+          aria-label="Orbit with arrow keys. Zoom with plus and minus. Home resets the view."
+        ></canvas>
+      </section>
+      <aside>
+        <span id="hint" role="status">Loading mesh…</span>
+        <div>
+          <button id="out" aria-label="Zoom out">−</button>
+          <button id="fit" aria-label="Fit model">Fit</button>
+          <button id="in" aria-label="Zoom in">+</button>
+        </div>
+      </aside>
+    </main>
+    <footer><strong id="dimensions"></strong><small>Model units · scale unspecified</small></footer>
+  </body>
+</html>
