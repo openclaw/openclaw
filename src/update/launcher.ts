@@ -149,8 +149,8 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
-  // Monotonic marks, as an age across a reload: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt = process.env.OPENCLAW_LAUNCHER_EXITED_AGO ? performance.now() - Number(process.env.OPENCLAW_LAUNCHER_EXITED_AGO) : undefined;
+  // Monotonic marks; a reload restores the exit relative to its own time origin: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt = process.env.OPENCLAW_LAUNCHER_EXITED_AGO ? -Number(process.env.OPENCLAW_LAUNCHER_EXITED_AGO) : undefined;
   delete process.env.OPENCLAW_LAUNCHER_EXITED_AGO;
   let trialStoppedAt;
   function forceKill() {

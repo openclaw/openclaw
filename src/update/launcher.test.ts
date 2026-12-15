@@ -500,7 +500,7 @@ describe("resident update launcher", () => {
         console.log('OLD');
         process.stdin.once('data', () => {
           const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
-          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid);\\n"));
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
           process.exit(0);
         });
       `,
@@ -512,7 +512,7 @@ describe("resident update launcher", () => {
       await output(run.child, '"phase":"committed"', run.stdout);
       expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
       const { outcome } = await readTrial(prefix);
-      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(150);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(450);
       expect(outcome?.downtimeMs).toBeLessThan(60_000);
     },
   );
