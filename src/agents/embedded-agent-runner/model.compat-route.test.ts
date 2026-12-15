@@ -165,6 +165,32 @@ describe("model route compatibility", () => {
   }
 
   it.each([
+    ["matching route", catalogRoute.baseUrl, undefined, { xhigh: null, max: "max" }],
+    ["changed route", customRoute.baseUrl, undefined, { xhigh: null }],
+    ["models-add", catalogRoute.baseUrl, "models-add", { xhigh: null }],
+  ] as const)(
+    "resolves configured thinking caps after a registry miss on %s",
+    async (_name, baseUrl, metadataSource, expected) => {
+      const config = providerConfig({ baseUrl }, [
+        { ...configuredModel, reasoning: true, metadataSource, thinkingLevelMap: { xhigh: null } },
+      ]);
+      const resolved = await resolveModelAsync(provider, configuredModel.id, undefined, config, {
+        ...createResolutionOptions(config, createThinkingFixture()),
+        ...createEmptyAgentDiscoveryStores(),
+        authProfileMode: "api_key",
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.modelRegistry.find(provider, configuredModel.id)).toBeUndefined();
+      expect(resolved.model?.api).toBe(catalogRoute.api);
+      expect(resolved.model?.baseUrl).toBe(baseUrl);
+      expect(resolved.model?.thinkingLevelMap).toEqual(expected);
+      expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe("high");
+      expect(clampThinkingLevel(resolved.model!, "max")).toBe("max" in expected ? "max" : "high");
+    },
+  );
+
+  it.each([
     { name: "inherited API", route: { baseUrl: customRoute.baseUrl } },
     { name: "inline API", route: customRoute },
     { name: "changed API", route: { ...catalogRoute, api: "openai-completions" as const } },

@@ -516,7 +516,7 @@ export function applyConfiguredProviderOverrides(params: {
       : undefined);
   const {
     contextWindowSource,
-    thinkingLevelMap: discoveredMap,
+    thinkingLevelMap: _discoveredMap,
     ...discoveredSizing
   } = discoveredModel ?? {};
   const matchingDiscovery =
@@ -576,10 +576,8 @@ export function applyConfiguredProviderOverrides(params: {
     catalogModel && modelTransportRoutesMatch(catalogModel, resolvedTransport)
       ? catalogModel
       : undefined;
-  let thinkingLevelMap = matchingDiscovery ? discoveredMap : undefined;
-  if (!discoveredModel) {
-    thinkingLevelMap = configuredModel?.thinkingLevelMap;
-  } else if (configuredModel?.metadataSource !== "models-add") {
+  let thinkingLevelMap = (discoveredModel ? matchingDiscovery : configuredModel)?.thinkingLevelMap;
+  if (configuredModel?.metadataSource !== "models-add") {
     const base =
       !params.staticCatalogModel && matchingDiscovery ? matchingDiscovery : matchingCatalog;
     const baseMap =
