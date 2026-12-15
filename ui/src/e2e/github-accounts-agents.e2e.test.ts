@@ -92,9 +92,9 @@ async function installGitHubAccounts(page: Page) {
 }
 
 suite.define(() => {
-  it("keeps a failed agent status clear of its account action on a phone", async () => {
+  it("keeps agent status messages clear of their account action on a phone", async () => {
     await suite.withPage(
-      { locale: "en-US", serviceWorkers: "block", viewport: { width: 390, height: 844 } },
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 320, height: 844 } },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.admin"],
@@ -110,42 +110,48 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "settings/profile");
         const match = { agentId: "pr-irrigator", selectedScope: "agent" };
         await gateway.waitForRequest("tools.github.status", { match });
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+        });
+        const row = page.locator(
+          '#settings-profile-github-connections [data-agent-id="pr-irrigator"]',
+        );
+        const accountAction = row.getByRole("button", {
+          name: "Give PR Irrigator its own GitHub account",
+        });
+        const expectStatusClear = async (label: string) => {
+          const notice = row.getByText(label, { exact: true });
+          await expect(notice).toBeVisible();
+          await expect(accountAction).toBeDisabled();
+          const layout = await notice.evaluate((element) => {
+            const settingsRow = element.closest(".settings-row")!;
+            const bounds = settingsRow.getBoundingClientRect();
+            const action = settingsRow.querySelector("button")!.getBoundingClientRect();
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            const lines = [...text.getClientRects()];
+            return {
+              clips: lines.some(({ left, right }) => left < bounds.left || right > bounds.right),
+              overlaps: lines.some(
+                ({ left, right, top, bottom }) =>
+                  left < action.right &&
+                  right > action.left &&
+                  top < action.bottom &&
+                  bottom > action.top,
+              ),
+            };
+          });
+          expect(layout).toEqual({ clips: false, overlaps: false });
+        };
+        await expectStatusClear("Loading account status…");
         await gateway.rejectDeferred(
           "tools.github.status",
           { code: "UNAVAILABLE", message: "Synthetic account status failure" },
           { match },
         );
-
-        const row = page.locator(
-          '#settings-profile-github-connections [data-agent-id="pr-irrigator"]',
-        );
-        const notice = row.getByText("Couldn’t load GitHub account status.", { exact: true });
-        await expect(notice).toBeVisible();
-        await expect(
-          row.getByRole("button", { name: "Give PR Irrigator its own GitHub account" }),
-        ).toBeDisabled();
-        await page.evaluate(async () => {
-          await document.fonts.ready;
-        });
-        const layout = await notice.evaluate((element) => {
-          const settingsRow = element.closest(".settings-row")!;
-          const bounds = settingsRow.getBoundingClientRect();
-          const action = settingsRow.querySelector("button")!.getBoundingClientRect();
-          const text = document.createRange();
-          text.selectNodeContents(element);
-          const lines = [...text.getClientRects()];
-          return {
-            clips: lines.some(({ left, right }) => left < bounds.left || right > bounds.right),
-            overlaps: lines.some(
-              ({ left, right, top, bottom }) =>
-                left < action.right &&
-                right > action.left &&
-                top < action.bottom &&
-                bottom > action.top,
-            ),
-          };
-        });
-        expect(layout).toEqual({ clips: false, overlaps: false });
+        await expectStatusClear("Couldn’t load GitHub account status.");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expectStatusClear("Couldn’t load GitHub account status.");
       },
     );
   });

@@ -1333,7 +1333,7 @@ textarea.settings-input {
   color: var(--text-strong);
 }
 
-[data-github-connection="agent"] .github-connection__status-failure {
+[data-github-connection="agent"] > .settings-row .settings-status > :last-child {
   white-space: normal;
   overflow-wrap: anywhere;
 }
