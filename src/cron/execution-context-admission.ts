@@ -258,7 +258,18 @@ export async function admitScheduledOccurrence(
             ? await admitScheduledRequesterGrant(
                 await captureRuntimeConfigAsyncReader()(),
                 run.agentId,
-                requester,
+                requester.kind === "profile"
+                  ? {
+                      ...requester,
+                      sessionKeys: [
+                        job.sourceConversation?.sessionKey,
+                        run.runSessionKey,
+                        job.scheduledToolPolicy?.mode === "account"
+                          ? job.scheduledToolPolicy.ownerSessionKey
+                          : undefined,
+                      ],
+                    }
+                  : requester,
               )
             : undefined;
         if (

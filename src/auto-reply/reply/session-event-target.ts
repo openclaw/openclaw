@@ -456,7 +456,9 @@ export async function prepareSessionEventTargetForHost(
         grant: await admitScheduledRequesterGrant(
           getSessionEventRuntimeConfig(),
           target.agentId,
-          scope.scheduledRequester.requester,
+          scope.scheduledRequester.requester.kind === "profile"
+            ? { ...scope.scheduledRequester.requester, sessionKeys: [target.sessionKey] }
+            : scope.scheduledRequester.requester,
         ).then(
           (admission) => admission?.grant,
           () => undefined,

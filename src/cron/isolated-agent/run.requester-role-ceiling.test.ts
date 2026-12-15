@@ -20,6 +20,11 @@ import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import { resolveCurrentProjectGrant } from "../../gateway/operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+  persistDevices,
+} from "../../gateway/operator-run-recovery.test-support.js";
+import {
   CREATOR,
   SESSION,
   createCronFixture,
@@ -29,6 +34,7 @@ import {
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import {
@@ -148,8 +154,13 @@ afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
 
-async function prepareConfig(namedRoles = true, memberRole: { sandbox?: "required" } = {}) {
+async function prepareConfig(
+  namedRoles = true,
+  memberRole: { sandbox?: "required" } = {},
+  channelOwner = false,
+) {
   const config = await prepareAuthorityConfig({
+    ...(channelOwner ? { commands: { ownerAllowFrom: [`discord:${CHANNEL_SENDER}`] } } : {}),
     ...(namedRoles
       ? {
           gateway: {
@@ -408,9 +419,36 @@ async function prepareJob(
   roles = true,
   payload?: CronStoredJob["payload"],
   memberRole?: { sandbox?: "required" },
+  owner: { recordedScopes?: string[]; channelOwner?: boolean; unpaired?: boolean } = {},
 ) {
-  const config = await prepareConfig(roles, memberRole);
+  const config = await prepareConfig(roles, memberRole, owner.channelOwner);
   const fixture = createCronFixture(undefined, config);
+  if (owner.channelOwner) {
+    linkUserChannelIdentity(member().id, CHANNEL_IDENTITY);
+  }
+  if (owner.recordedScopes) {
+    const signedIn = await createOperatorRecoveryFixture({
+      stateDir,
+      context: fixture.context,
+      config,
+      profileId: member().id,
+      scopes: owner.recordedScopes,
+      device: pairedOperator(),
+      sessionKey: MAIN_KEY,
+      sessionId: "member-main-session",
+      parentSessionKey: null,
+    });
+    await recordSessionOperatorSource({
+      agentId: "main",
+      sessionKey: MAIN_KEY,
+      storePath: signedIn.target.storePath,
+      authority: signedIn.sourceAuthority,
+      log: { warn: (message) => expect.fail(message) },
+    });
+    if (owner.unpaired) {
+      persistDevices(stateDir, [], "both");
+    }
+  }
   await fixture.context.ensureSessionRowProjection?.();
   const projection = await createSessionRowProjection({ cfg: config });
   await projection.ensureMaterialized();
@@ -523,6 +561,62 @@ it.each(["main", "isolated"] as const)(
     expect(row.history).toContain(refusal);
   },
 );
+
+const LIMITED_SCOPES = ["operator.read", "operator.write", "operator.sessions.write"];
+it.each([
+  { name: "last signed in here with admin access", target: "main", scopes: ["operator.admin"] },
+  {
+    name: "last signed in on this agent with admin access",
+    target: "isolated",
+    scopes: ["operator.admin"],
+  },
+] as const)(
+  "without named roles, a source-less job runs uncapped when its owner $name",
+  async ({ target, scopes }) => {
+    const row = await (
+      await prepareJob(target, "member", false, undefined, undefined, {
+        recordedScopes: [...scopes],
+      })
+    )();
+    console.log(`ROLE_CEILING_ROW recorded-admin ${target} ${JSON.stringify(row)}`);
+    expect(row).toMatchObject({ status: "ok", enabled: true });
+    expect(row.observed).toMatchObject(UNCAPPED_ROW);
+  },
+);
+
+it("without named roles, a source-less job is capped to the limited access its owner last signed in with", async () => {
+  const row = await (
+    await prepareJob("isolated", "member", false, undefined, undefined, {
+      recordedScopes: LIMITED_SCOPES,
+    })
+  )();
+  console.log(`ROLE_CEILING_ROW recorded-limited ${JSON.stringify(row)}`);
+  expect(row).toMatchObject({ status: "ok", enabled: true });
+  expect(row.observed?.["run client"]).toBe(NO_PERSON);
+  expect(row.observed?.["automations: get another person's job"]).toMatch(/^refused/);
+});
+
+it("without named roles, a source-less job runs as its owner when the owner is a configured channel owner", async () => {
+  const row = await (
+    await prepareJob("isolated", "member", false, undefined, undefined, { channelOwner: true })
+  )();
+  console.log(`ROLE_CEILING_ROW channel-owner ${JSON.stringify(row)}`);
+  expect(row).toMatchObject({ status: "ok", enabled: true });
+  expect(row.observed).toMatchObject(UNCAPPED_ROW);
+});
+
+it("a recorded owner source that no longer admits refuses instead of falling back", async () => {
+  const row = await (
+    await prepareJob("isolated", "member", false, undefined, undefined, {
+      recordedScopes: ["operator.admin"],
+      channelOwner: true,
+      unpaired: true,
+    })
+  )();
+  console.log(`ROLE_CEILING_ROW recorded-revoked ${JSON.stringify(row)}`);
+  expect(row).toMatchObject({ status: "error", enabled: true, observed: undefined });
+  expect(row.lastError).not.toContain("original Gateway access wasn’t saved");
+});
 
 it("a legacy channel creator's job runs with the access that sender gets now", async () => {
   const run = await prepareJob("isolated", "channel", true, undefined, { sandbox: "required" });

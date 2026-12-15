@@ -42,7 +42,10 @@ import {
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
-import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
+import {
+  listCanonicalUserChannelIdentities,
+  prepareUserChannelIdentityAuthority,
+} from "../state/user-channel-identity-operations.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { profileCatalogPath } from "../state/user-profile-identity.read.js";
 import {
@@ -67,6 +70,7 @@ import {
   isOpenClawIdBrowserDevice,
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
+import { resolveOpenClawIdOwnerProfile } from "./openclaw-id/owner-account.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
@@ -87,6 +91,7 @@ import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-reco
 import type { ScheduledRequesterCeiling } from "./scheduled-requester-ceiling.types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
+import { findRecordedProfileSource } from "./session-operator-source-lookup.js";
 import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
 
 export type OperatorAdmissionContext = Pick<
@@ -770,16 +775,24 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
+async function isGatewayOwnerProfile(config: OpenClawConfig, profileId: string) {
+  if ((await resolveOpenClawIdOwnerProfile().catch(() => null))?.profileId === profileId) {
+    return true;
+  }
+  const links = await listCanonicalUserChannelIdentities(profileId);
+  return links.some((link) => isChannelOwner(config, link.identity));
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
   requester:
     | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
-    | { kind: "profile"; profileId: string },
+    | { kind: "profile"; profileId: string; sessionKeys?: readonly (string | undefined)[] },
 ): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
   let enforced = false;
   try {
-    let facts: Extract<Facts, { kind: "person" | "recorded" }>;
+    let facts: Extract<Facts, { kind: "person" | "recorded" | "gateway" }>;
     if (requester.kind === "channel") {
       const { channel, accountId, senderId } = requester.requester;
       const sender = { channelId: channel, accountId, senderId };
@@ -810,11 +823,35 @@ export async function admitScheduledRequesterGrant(
       facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
     } else {
       const { profileId } = requester;
-      const subject = operatorRoleSubject(
-        captureResidentUserProfileAccess(profileId).readCurrentFacts(),
-      );
-      enforced = isOperatorRoleEnforcedFor(config, subject);
-      facts = { kind: "person", snapshot: { profileId }, agentId };
+      let current;
+      try {
+        current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+      } catch (error) {
+        if (error instanceof UserProfileNotFoundError) {
+          throw new OperatorRefusalError("requester-access-ended", { cause: error });
+        }
+        throw error;
+      }
+      enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      const recorded =
+        enforced || current.profileId === GATEWAY_OWNER_PROFILE_ID
+          ? undefined
+          : await findRecordedProfileSource({
+              agentId,
+              profileId: current.profileId,
+              sessionKeys: requester.sessionKeys ?? [],
+            });
+      if (recorded) {
+        facts = { kind: "gateway", snapshot: recorded, agentId };
+      } else if (
+        !enforced &&
+        current.profileId !== GATEWAY_OWNER_PROFILE_ID &&
+        (await isGatewayOwnerProfile(config, current.profileId))
+      ) {
+        return { grant: decideTurnGrant(["operator.admin"]) };
+      } else {
+        facts = { kind: "person", snapshot: { profileId }, agentId };
+      }
     }
     const admitted = decideOperatorAdmission(
       facts,
