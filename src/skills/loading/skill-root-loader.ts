@@ -219,7 +219,10 @@ export function loadSkillRootRecords(
     if (record) {
       if (
         candidate.fileName &&
-        loadedSkills.some(({ skill }) => skill.name === record.skill.name)
+        loadedSkills.some(
+          ({ skill }) =>
+            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+        )
       ) {
         return null;
       }

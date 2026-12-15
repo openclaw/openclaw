@@ -94,6 +94,22 @@ async function writeSkill(dir: string, content: string) {
   await fs.writeFile(path.join(dir, "SKILL.md"), content);
 }
 
+async function trackInstall(workspaceDir: string, skillDir: string) {
+  const slug = path.basename(skillDir);
+  await recordClawHubSkillInstall({
+    workspaceDir,
+    skillDir,
+    origin: {
+      version: 1,
+      registry: "https://clawhub.ai",
+      slug,
+      installedVersion: "1.0.0",
+      installedAt: 1,
+      ...(await readInstalledClawHubSkillFiles({ skillDir })),
+    },
+  });
+}
+
 async function fixture(content: string) {
   const root = await tempDirs.make("openclaw-skill-archive-");
   const workspaceDir = path.join(root, "workspace");
@@ -276,18 +292,7 @@ describe("skill archive install", () => {
       }
       const skillDir = result.targetDir;
       await expect(read(skillDir, marker)).resolves.toContain("Legacy Marker");
-      await recordClawHubSkillInstall({
-        workspaceDir,
-        skillDir,
-        origin: {
-          version: 1,
-          registry: "https://clawhub.ai",
-          slug,
-          installedVersion: "1.0.0",
-          installedAt: 1,
-          ...(await readInstalledClawHubSkillFiles({ skillDir })),
-        },
-      });
+      await trackInstall(workspaceDir, skillDir);
       const localDir = path.join(workspaceDir, "skills", "z-local");
       if (mode === "duplicate") {
         await writeSkill(localDir, skillFileContent("Legacy Marker"));
@@ -308,6 +313,24 @@ describe("skill archive install", () => {
       );
     },
   );
+
+  it.each([
+    ["legacy/child", "Child", ["Child"]],
+    ["legacy/examples/demo", "", ["Legacy"]],
+    ["skills/repo", "Repository", ["Legacy", "Repository"]],
+  ] as const)("discovers a tracked legacy skill with %s", async (relative, name, expected) => {
+    const workspaceDir = await tempDirs.make("openclaw-legacy-");
+    const dir = path.join(workspaceDir, "skills/legacy");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "skills.md"), skillFileContent("Legacy"));
+    await writeSkill(
+      path.join(workspaceDir, "skills", relative),
+      name ? skillFileContent(name) : "---\nname: demo\n---\n# Example",
+    );
+    await trackInstall(workspaceDir, dir);
+    const entries = loadWorkspaceSkills(workspaceDir, { workspaceOnly: true });
+    expect(entries.map(({ skill }) => skill.name)).toEqual(expected);
+  });
 
   it.each(["skills.md", "skill.md"])(
     "rejects flat-root %s with strict packed-root resolution",

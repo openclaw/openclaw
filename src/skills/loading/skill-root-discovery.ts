@@ -138,9 +138,12 @@ function createSkillDiscoveryBudget(maxCandidateDirs: number): SkillDiscoveryBud
   };
 }
 
-function inspectSkillFileCandidate(skillDir: string): { present: boolean; stat?: fs.Stats } {
+function inspectSkillFileCandidate(
+  skillDir: string,
+  fileName = "SKILL.md",
+): { present: boolean; stat?: fs.Stats } {
   try {
-    return { present: true, stat: fs.lstatSync(path.join(skillDir, "SKILL.md")) };
+    return { present: true, stat: fs.lstatSync(path.join(skillDir, fileName)) };
   } catch (error) {
     return { present: !isMissingPathError(error) };
   }
@@ -155,6 +158,7 @@ function containsDiscoverableSkill(
   opts: {
     maxCandidateDirs: number;
     skipTopLevelDirName?: string;
+    legacyMarker?: (dir: string) => string | undefined;
     includeRoot?: boolean;
     symlinkCandidates?: boolean;
   },
@@ -163,6 +167,9 @@ function containsDiscoverableSkill(
   const queue: Array<{ dir: string; depth: number }> = [{ dir, depth: 0 }];
   for (const candidate of queue) {
     if ((opts.includeRoot || candidate.depth > 0) && hasSkillFileCandidate(candidate.dir)) {
+      return true;
+    }
+    if (candidate.depth === 1 && opts.legacyMarker?.(candidate.dir)) {
       return true;
     }
     if (candidate.depth >= MAX_GROUPED_SKILL_SCAN_DEPTH) {
@@ -319,7 +326,11 @@ function resolveContainedSkillPath(params: {
   return null;
 }
 
-function resolveNestedSkillsRoot(dir: string, maxEntriesToScan: number): string {
+function resolveNestedSkillsRoot(
+  dir: string,
+  maxEntriesToScan: number,
+  legacyMarker: (dir: string) => string | undefined,
+): string {
   const nested = path.join(dir, "skills");
   try {
     if (!fs.statSync(nested).isDirectory()) {
@@ -335,6 +346,7 @@ function resolveNestedSkillsRoot(dir: string, maxEntriesToScan: number): string 
     containsDiscoverableSkill(dir, {
       maxCandidateDirs: scanLimit,
       skipTopLevelDirName: "skills",
+      legacyMarker,
       symlinkCandidates: true,
     })
   ) {
@@ -396,10 +408,26 @@ export function discoverSkillCandidates(params: {
       rootIsSkill: true,
     };
   }
+  let tracking: ReturnType<typeof readClawHubSkillsLockfileStatusSync> | undefined;
+  const legacyMarker = (dir: string) => {
+    if (
+      (params.source !== "openclaw-managed" && params.source !== "openclaw-workspace") ||
+      path.dirname(dir) !== rootDir
+    ) {
+      return undefined;
+    }
+    tracking ??= readClawHubSkillsLockfileStatusSync(path.dirname(rootDir));
+    const recorded =
+      tracking.kind === "found" && tracking.lock.skills[path.basename(dir)]?.skillFile?.path;
+    const marker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => name === recorded);
+    return marker && marker !== "SKILL.md" && inspectSkillFileCandidate(dir, marker).stat?.isFile()
+      ? marker
+      : undefined;
+  };
   const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
   const baseDir = rootIsContainer
     ? rootDir
-    : resolveNestedSkillsRoot(params.dir, params.limits.maxCandidatesPerRoot);
+    : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
   const resolveCandidateDirectory = (candidatePath: string, boundaryRealPath: string) => {
     if (!shouldEnforceConfiguredSkillRootContainment(params.source)) {
       return tryRealpath(candidatePath);
@@ -519,8 +547,7 @@ export function discoverSkillCandidates(params: {
   reportTruncatedScan(childDirScan);
 
   const skillCandidates: CandidateSkillDir[] = [];
-  const legacy = new Map<string, CandidateSkillDir>();
-  let tracking: ReturnType<typeof readClawHubSkillsLockfileStatusSync> | undefined;
+  const legacy: CandidateSkillDir[] = [];
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => ({
       skillDir: path.join(baseDir, name),
@@ -543,32 +570,21 @@ export function discoverSkillCandidates(params: {
       const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name, file?.stat);
       if (found) {
         skillCandidates.push(found);
-        if (legacy.size) {
-          legacy.delete(candidate.name.split("/", 1)[0]!);
-        }
       }
       continue;
     }
 
-    if (
-      (params.source === "openclaw-managed" || params.source === "openclaw-workspace") &&
-      path.dirname(candidate.skillDir) === rootDir
-    ) {
-      tracking ??= readClawHubSkillsLockfileStatusSync(path.dirname(rootDir));
-      const tracked =
-        tracking.kind === "found" && tracking.lock.skills[candidate.name]?.skillFile?.path;
-      const marker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => name === tracked);
-      if (marker && marker !== "SKILL.md") {
-        const found = readCandidate(
-          candidate.skillDir,
-          skillDirRealPath,
-          candidate.name,
-          undefined,
-          marker,
-        );
-        if (found) {
-          legacy.set(candidate.name, found);
-        }
+    const marker = legacyMarker(candidate.skillDir);
+    if (marker) {
+      const found = readCandidate(
+        candidate.skillDir,
+        skillDirRealPath,
+        candidate.name,
+        undefined,
+        marker,
+      );
+      if (found) {
+        legacy.push(found);
       }
     }
     const candidatePath = path.resolve(candidate.skillDir);
@@ -618,9 +634,7 @@ export function discoverSkillCandidates(params: {
   }
 
   const candidates = skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name));
-  for (const fallback of legacy.values()) {
-    candidates.push(fallback);
-  }
+  candidates.push(...legacy);
   return {
     candidates,
     rootIsSkill: false,
