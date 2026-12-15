@@ -80,7 +80,6 @@ class WearReplySpeakerTest {
       speaker.awaitWork()
 
       assertFalse(speaker.isSpeaking.value)
-      // Otherwise the system returns focus to the silent watch app and paused media never resumes.
       assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
     } finally {
       speaker.shutdownAndJoin()

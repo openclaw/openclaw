@@ -36,8 +36,6 @@ internal class WearAudioFocusController(
 
   @Volatile private var hasFocus = false
 
-  // The system keeps an interrupted request on its focus stack and hands focus back to it when
-  // the interrupting app finishes, so a request stays ours to abandon after a reported loss.
   @Volatile private var requestPending = false
 
   fun request(): Boolean {
@@ -45,7 +43,6 @@ internal class WearAudioFocusController(
     hasFocus =
       audioManager.requestAudioFocus(focusRequest) ==
       AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    // A denied retry leaves an earlier interrupted request in place.
     if (hasFocus) requestPending = true
     return hasFocus
   }
