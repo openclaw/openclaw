@@ -302,7 +302,7 @@ export async function handleGatewayRequest(
       : undefined;
   const attached = opts.methodRegistry ?? context.getGatewayMethodRegistry?.();
   const methodRegistry =
-    attached && (isCoreGatewayMethodClassified(req.method) || attached.getHandler(req.method))
+    attached?.getHandler(req.method) !== undefined
       ? attached
       : createRequestGatewayMethodRegistry(opts.extraHandlers, attached?.methodServices);
   using diffTiming =

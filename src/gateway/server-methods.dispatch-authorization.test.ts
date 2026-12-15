@@ -9,7 +9,6 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import { sendAuthorizationRequest as send } from "./server-methods.authorization.test-support.js";
-import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createLazyCoreHandlers } from "./server-methods/lazy-core-handlers.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 
@@ -93,13 +92,13 @@ describe("gateway method authorization", () => {
     });
   });
 
-  it("keeps excluded methods out of lazy dispatch until the service returns", async () => {
+  it("resolves a missing core handler only while its service is available", async () => {
     const method = "environments.create";
     const handler: GatewayRequestHandler = ({ respond }) => respond(true, { ok: true });
     const loadHandlers = vi.fn(async () => ({ [method]: handler }));
     const extraHandlers = createLazyCoreHandlers({ methods: [method], loadHandlers });
     for (const workerEnvironmentService of [false, true, false]) {
-      const methodRegistry = createRequestGatewayMethodRegistry(extraHandlers, {
+      const methodRegistry = createGatewayMethodRegistry([], undefined, {
         workerEnvironmentService,
         workerPlacementDispatchService: true,
       });
