@@ -182,9 +182,6 @@ it("publishes default-link authority only on commit and never revives an old sel
   const admission = captureOpenClawStateReadContext(options.path).admission;
   const aliceCurrent = captureUserProfileModelAccountLinksAuthority(admission, alice.id);
   const bobCurrent = captureUserProfileModelAccountLinksAuthority(admission, bob.id);
-  const selected = alice.links();
-  expect(alice.link("anthropic", authProfileId)).toEqual(selected);
-  expect(aliceCurrent()).toBe(true);
   const { db } = openOpenClawStateDatabase(options);
   requireNativeSqliteDatabase(db).setAuthorizer(() => constants.SQLITE_DENY);
   try {

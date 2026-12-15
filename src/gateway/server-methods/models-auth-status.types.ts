@@ -79,16 +79,21 @@ export type ModelProviderCapability = {
   loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];
 };
 
-export type ModelAuthStatusResult = {
-  ts: number;
-  providers: ModelAuthStatusProvider[];
-  personalReconnects?: {
+export type PersonalModelAccountStatus = {
+  profileId: string;
+  reconnect?: {
     provider: string;
     displayName: string;
     account?: string;
-    lastConnectedAt: number;
+    lastUsedAt?: number;
     type: ModelAuthStatusProfile["type"];
-  }[];
+  };
+};
+
+export type ModelAuthStatusResult = {
+  ts: number;
+  providers: ModelAuthStatusProvider[];
+  personalAccounts?: PersonalModelAccountStatus[];
   personalExpiryAt?: number;
   usageRefreshAt?: number;
   unavailable?: {

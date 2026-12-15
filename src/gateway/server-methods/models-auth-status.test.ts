@@ -21,6 +21,7 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { NON_ENV_SECRETREF_MARKER } from "../../secrets/provider-credential-values.js";
 import { resolveProviderAuthLookupMaps } from "../../secrets/provider-env-vars.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as userModelAccounts from "../../state/user-model-accounts.js";
 import { createChatRunState } from "../server-chat-state.js";
 import {
   createOpenAiCodexOauthHealthSummary,
@@ -430,6 +431,32 @@ describe("models.authStatus", () => {
     const recovered = await readAuthStatus();
     expect(recovered).not.toHaveProperty("unavailable");
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledOnce();
+  });
+
+  it("keeps prepared provider status when personal defaults are unreadable", async () => {
+    mockHealthProvider(createStaticApiKeyProvider("openai"));
+    const opts = createOptions({ agentId: "main" }, ["operator.read", "operator.write"]);
+    const client = opts.client!;
+    client.connect.role = "operator";
+    Object.assign(client, { connId: "actor", authenticatedUserProfile: { profileId: "alice" } });
+    Object.assign(opts.context, {
+      getClientConnIds: () => new Set(["actor"]),
+      modelAccountConnectService: { catalog: vi.fn() },
+    });
+    const links = vi
+      .spyOn(userModelAccounts, "listUserProfileAuthLinksAsync")
+      .mockRejectedValueOnce(new Error("Unreadable personal defaults"));
+    await handler(opts);
+    expect(links).toHaveBeenCalledWith("alice");
+    expectSuccess(
+      opts,
+      expect.objectContaining({
+        providers: [expect.objectContaining({ provider: "openai" })],
+      }),
+    );
+    const result = firstRespondCall(opts)?.[1];
+    expect(result).not.toHaveProperty("personalAccounts");
+    expect(result).not.toHaveProperty("personalExpiryAt");
   });
 
   it("keeps shared auth facts private across concurrent client scopes", async () => {
