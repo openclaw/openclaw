@@ -410,6 +410,46 @@ describe("runPostCorePluginConvergence", () => {
     },
   );
 
+  it("records a newly installed plugin disabled when its required config is missing", async () => {
+    const stateDir = makeTempDir();
+    const records: Records = {};
+    for (const pluginId of ["fresh", "existing"]) {
+      const installPath = writeManagedNpmPlugin({
+        stateDir,
+        packageName: `@fixture/${pluginId}`,
+        pluginId,
+        version: "1.0.0",
+      });
+      writeJson(path.join(installPath, "openclaw.plugin.json"), {
+        id: pluginId,
+        configSchema: {
+          type: "object",
+          required: ["token"],
+          properties: { token: { type: "string" } },
+        },
+      });
+      records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
+    }
+    mockRepairs(records, { repairedPluginIds: ["existing", "fresh"] });
+
+    const result = await converge(configured("fresh", "existing"), {
+      configPersistence: "caller",
+      baselineInstallRecords: { existing: records.existing },
+      env: {
+        OPENCLAW_STATE_DIR: stateDir,
+        ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+      },
+    });
+
+    expect(result.config.plugins?.entries).toEqual({
+      fresh: { enabled: false },
+      existing: { enabled: true },
+    });
+    expect(result.configChanges).toContain(
+      'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
+    );
+  });
+
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();
     const bundledRoot = tempDirs.make("openclaw-post-core-bundled-");
