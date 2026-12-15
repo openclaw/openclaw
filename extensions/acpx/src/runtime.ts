@@ -18,7 +18,7 @@ import {
   type AcpRuntimeTurnResult,
 } from "acpx/runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
-import { spawnProcess } from "openclaw/plugin-sdk/process-runtime";
+import { spawnRetainedProcess } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import {
   asOptionalRecord,
@@ -459,7 +459,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         {
           ...options,
           ...overrides,
-          launchProcess: spawnProcess,
+          launchProcess: spawnRetainedProcess,
           sessionStore: this.sessionStore,
           agentRegistry: this.scopedAgentRegistry,
           sessionPermissions: (context) => {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { spawnCommand, withCommandProcessScope } from "../exec-spawn.js";
+import { spawnRetainedProcess } from "../spawn-utils.js";
 import { runWithSpawnBrokerAdmission } from "./admission.js";
 import { runWithSpawnBroker } from "./context.js";
 import { serializeExecaError, type BrokerExecaResult } from "./execa-protocol.js";
@@ -287,6 +288,51 @@ describe("broker host scope settlement", () => {
     fixture.receive({ type: "closed", id: released.requestId });
     await released.waitForClose();
     await start(true);
+    fixture.worker.emit("disconnect");
+    await fixture.host.close();
+    expect(native.lostChildCleanup).toHaveBeenCalledTimes(512);
+  });
+
+  it("counts retained runtime launches against the MCP budget, not command headroom", async () => {
+    const fixture = brokerFixture();
+    const spawns = vi.spyOn(fixture.host, "spawn");
+    let pid = 45000;
+    const admit = async (child: ReturnType<SpawnBrokerHost["spawn"]>) => {
+      pid++;
+      fixture.receive({ type: "owned", id: child.requestId, pid });
+      fixture.receive({
+        type: "spawned",
+        id: child.requestId,
+        pid,
+        spawnfile: "synthetic-command",
+        spawnargs: ["synthetic-command"],
+        connected: false,
+        stdioLength: 3,
+      });
+      await child.ready();
+    };
+    const retained = () => {
+      runWithSpawnBroker(fixture.host, () =>
+        spawnRetainedProcess("synthetic-agent", [], { stdio: "ignore" }),
+      );
+      return spawns.mock.results.at(-1)!.value as ReturnType<SpawnBrokerHost["spawn"]>;
+    };
+    for (let index = 0; index < 384; index++) {
+      await admit(
+        runWithSpawnBrokerAdmission("mcp", () =>
+          fixture.host.spawn("synthetic-command", [], { stdio: "ignore" }),
+        ),
+      );
+    }
+    for (let index = 0; index < 64; index++) {
+      await admit(retained());
+    }
+    const refused = retained();
+    await expect(refused.ready()).rejects.toThrow(/retained child capacity/);
+    expect(refused.notStarted).toBe(true);
+    for (let index = 0; index < 64; index++) {
+      await admit(fixture.host.spawn("synthetic-command", [], { stdio: "ignore" }));
+    }
     fixture.worker.emit("disconnect");
     await fixture.host.close();
     expect(native.lostChildCleanup).toHaveBeenCalledTimes(512);

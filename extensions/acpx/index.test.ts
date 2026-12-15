@@ -12,7 +12,7 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { spawnProcess } from "openclaw/plugin-sdk/process-runtime";
+import { spawnRetainedProcess } from "openclaw/plugin-sdk/process-runtime";
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
@@ -466,7 +466,7 @@ export { sendReceipt };`,
         ],
       });
       expect(createAcpRuntime).toHaveBeenCalledWith(
-        expect.objectContaining({ ...pluginConfig, launchProcess: spawnProcess }),
+        expect.objectContaining({ ...pluginConfig, launchProcess: spawnRetainedProcess }),
       );
     },
   );
