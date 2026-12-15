@@ -253,6 +253,20 @@ describe("configuration approval evidence", () => {
       }
     }));
 
+  it.each(["--token", "  --token  ", "${SYNTHETIC_FLAG:---token}"])(
+    "redacts Codex values after blank arguments for %s",
+    (flag) =>
+      pluginMetadata!.run(() => {
+        const path = "plugins.entries.codex.config.appServer.args";
+        const args = [flag, "", "  ", "synthetic-normalized-secret", "visible-argument"];
+        const review = configSet(path, args);
+        expect(review).toHaveProperty("description");
+        expect(JSON.stringify(review)).not.toContain("synthetic-normalized-secret");
+        expect(JSON.stringify(review)).toContain("visible-argument");
+        expect(isSystemAgentSensitiveConfigValueImpl(path, args)).toBe(true);
+      }),
+  );
+
   it.each(["workers.*.args", "workers.*.args.*"])(
     "retains owner sensitivity at %s when argv is declared",
     (sensitivePath) => {
@@ -306,6 +320,45 @@ describe("configuration approval evidence", () => {
       );
     },
   );
+
+  it("retains owner URL sensitivity on declared argument arrays", () => {
+    const config: OpenClawConfig = {
+      plugins: { entries: { "url-argv-proof": { enabled: true } } },
+    };
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "url-argv-proof",
+          origin: "config",
+          configSchema: {
+            type: "object",
+            properties: {
+              command: { type: "string" },
+              args: { type: "array", items: { type: "string" } },
+            },
+          },
+          configUiHints: { args: { tags: ["url-secret"] } },
+          configContracts: { argvPaths: ["args"] },
+        },
+      ],
+    });
+    withPluginMetadataSnapshotScope(
+      snapshot,
+      () => {
+        setRuntimeConfigSnapshot(config, config);
+        const path = "plugins.entries.url-argv-proof.config";
+        const executable = {
+          command: "/usr/bin/true",
+          args: ["https://user:synthetic@example.test"],
+        };
+        expect(configSet(path, executable)).toEqual({
+          description: `set config ${path} to ${JSON.stringify({ command: executable.command, args: "<redacted>" })}`,
+        });
+        expect(isSystemAgentSensitiveConfigValueImpl(`${path}.args`, executable.args)).toBe(true);
+      },
+      { config, trustConfigIdentity: true },
+    );
+  });
 
   it.each([
     "mcp.servers.docs",

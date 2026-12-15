@@ -340,18 +340,31 @@ function configArgvTemplateFlagKind(arg: string): "inline" | "separate" | undefi
 
 function redactConfigArgv(argv: readonly string[]): string[] {
   const redacted = redactSensitiveArgv(argv, "<redacted>");
+  const redactNextValue = (index: number) => {
+    for (let next = index + 1; next < argv.length; next += 1) {
+      redacted[next] = "<redacted>";
+      if (argv[next]?.trim()) {
+        break;
+      }
+    }
+  };
   for (const [index, arg] of argv.entries()) {
-    if (isSensitiveArgvFlag(arg)) {
-      if (!arg.includes("=") && index + 1 < redacted.length) {
-        redacted[index + 1] = "<redacted>";
+    const normalized = arg.trim();
+    if (isSensitiveArgvFlag(normalized)) {
+      if (normalized.includes("=")) {
+        if (redacted[index] !== "<redacted>") {
+          redacted[index] = `${arg.slice(0, arg.indexOf("=") + 1)}<redacted>`;
+        }
+      } else {
+        redactNextValue(index);
       }
       continue;
     }
-    const kind = configArgvTemplateFlagKind(arg);
+    const kind = configArgvTemplateFlagKind(normalized);
     if (kind) {
       redacted[index] = "<redacted>";
-      if (kind === "separate" && index + 1 < redacted.length) {
-        redacted[index + 1] = "<redacted>";
+      if (kind === "separate") {
+        redactNextValue(index);
       }
     }
   }
@@ -582,6 +595,9 @@ export function describeSystemAgentConfigApproval(
         if (parts[0] === "plugins" && parts[1] === "entries") {
           argumentsRequired = true;
         }
+        return "<redacted>";
+      }
+      if (classifyConfigPath(parts, metadata) === "url") {
         return "<redacted>";
       }
       return redactConfigArgv(value).map((entry, index) => {
