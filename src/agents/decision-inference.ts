@@ -1,4 +1,3 @@
-import type { AgentProfileV2Requirements } from "agentprofiles";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -18,7 +17,6 @@ import type { DecisionProfileRoute } from "../decisions/provider-host.js";
 import type { ProviderDecisionOutcomeV2 } from "../decisions/provider-outcomes.js";
 import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../decisions/types-v2.js";
-import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import {
   assertProviderAuthAuthority,
   attachProviderAuthAuthority,
@@ -58,34 +56,6 @@ import {
   unwrapSecretSentinelsForProviderEgress,
   unwrapModelHeaderSentinelsForProviderEgress,
 } from "./provider-secret-egress.js";
-
-function supportsDecisionRoute(
-  route: NonNullable<AgentProfileV2Requirements["route"]>,
-  model: DecisionProviderContextV2["model"],
-  owners: PluginMetadataSnapshotOwnerMaps,
-): boolean {
-  const decision = model.inference?.decision;
-  // A provider may omit a prepared credential on its selected endpoint.
-  // Without a provider-confirmed kind, the host cannot attest to its use.
-  if (
-    !decision ||
-    route.credentialKinds !== undefined ||
-    (route.protocols && !route.protocols.includes(decision.protocol))
-  ) {
-    return false;
-  }
-  if (route.endpointClasses) {
-    const { endpointClass } = resolveProviderEndpoint(model.baseUrl, owners);
-    if (
-      endpointClass === "invalid" ||
-      endpointClass === "default" ||
-      !route.endpointClasses.includes(endpointClass)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 export async function executePreparedDecision(params: {
   provider: DecisionProviderV2;
@@ -346,8 +316,13 @@ export async function executePreparedDecision(params: {
       const reasoning = params.resolveReasoning({
         config: prepared.config,
         canonicalModelId: row.id,
-        supportsRoute: (requirements) =>
-          supportsDecisionRoute(requirements, model, prepared.metadataSnapshot.owners),
+        // Runtime auth may replace the catalog endpoint. Classify the final
+        // route only for a profile that actually requires an endpoint class.
+        route: decision && {
+          protocol: decision.protocol,
+          resolveEndpointClass: () =>
+            resolveProviderEndpoint(model.baseUrl, prepared.metadataSnapshot.owners).endpointClass,
+        },
         supportsReasoning: (value) => supportsDecisionInput(decision, batch, value),
       });
       const offered = structuredClone(batch);

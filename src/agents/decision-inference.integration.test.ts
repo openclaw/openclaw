@@ -150,6 +150,7 @@ it.each([
   "profile",
   "missing",
   "exchange",
+  "exchange-local",
   "exchange-bearer",
   "exchange-bearer-override",
   "legacy-exchange",
@@ -243,7 +244,10 @@ it.each([
             ? "async prepareRuntimeAuthV2(context) { trace.exchangeCalls = (trace.exchangeCalls ?? 0) + 1; trace.preparedApi=context.model.api; trace.preparedCapability=context.capability; trace.preparedModelKeys=Object.keys(context.model); await trace.exchange?.(); return " +
               JSON.stringify({
                 apiKey: "synthetic-exchanged-token",
-                baseUrl: "https://entitlement.fixture.invalid/v1",
+                baseUrl:
+                  authScope === "exchange-local"
+                    ? "https://entitlement.localhost/v1"
+                    : "https://entitlement.fixture.invalid/v1",
                 request: {
                   headers: { "x-fixture-entitlement": "synthetic-entitlement" },
                   auth: exchangedRequestAuth,
@@ -516,6 +520,25 @@ it.each([
           textBatch(),
           harness.decisionOptions(authScope === "profile" ? { agentId: "main" } : {}),
         );
+      if (authScope === "exchange-local") {
+        const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+        resolve.mockImplementationOnce(
+          decisionProfiles({ requirements: { route: { endpointClasses: ["custom"] } } }),
+        );
+        await expect(evaluateFixture()).rejects.toThrow(
+          "does not satisfy model profile fixture/decision requirements",
+        );
+        expect(trace.exchangeCalls).toBe(1);
+        expect(trace.calls).toBe(0);
+        expect(usageEvents).toEqual([]);
+        resolve.mockImplementationOnce(
+          decisionProfiles({ requirements: { route: { endpointClasses: ["local"] } } }),
+        );
+        await expect(evaluateFixture()).resolves.toMatchObject({ status: "ok" });
+        expect(trace.context?.model.baseUrl).toBe("https://entitlement.localhost/v1");
+        expect(trace.calls).toBe(1);
+        return;
+      }
       const outcome = await evaluateFixture();
       const rejectedRoute =
         authScope.startsWith("plugin-route-") && authScope !== "plugin-route-fresh";

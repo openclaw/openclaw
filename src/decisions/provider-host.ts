@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { AgentProfileV2Requirements } from "agentprofiles";
 import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
@@ -15,6 +14,7 @@ import type { PluginProviderRegistration } from "../plugins/provider-plugin.type
 import type { PluginRecord, PluginRegistry } from "../plugins/registry-types.js";
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { supportsDecisionRequirements, type DecisionRouteFacts } from "./capabilities.js";
 import {
   decisionBatchV1ToV2,
   decisionBatchV2ToV1,
@@ -44,7 +44,7 @@ type Outcome = DecisionOutcome | DecisionOutcomeV2;
 export type DecisionProfileRoute = {
   config: OpenClawConfig;
   canonicalModelId: string;
-  supportsRoute: (route: NonNullable<AgentProfileV2Requirements["route"]>) => boolean;
+  route?: DecisionRouteFacts;
   supportsReasoning: (reasoning: DecisionReasoning) => boolean;
 };
 
@@ -68,9 +68,8 @@ async function prepareDecisionReasoning(
         },
         {
           ...resolveModelProfileSelection(candidate.config, options.agentId),
-          supportsRequirements: ({ capabilities, route }) =>
-            !capabilities?.some((capability) => capability !== "decision") &&
-            (!route || candidate.supportsRoute(route)),
+          supportsRequirements: (requirements) =>
+            supportsDecisionRequirements(requirements, candidate.route),
         },
       );
       if (options.reasoning !== undefined) {
@@ -462,7 +461,6 @@ export class DecisionProviderHost {
                 resolveReasoning({
                   config,
                   canonicalModelId: splitTrailingAuthProfile(model).model,
-                  supportsRoute: () => false,
                   supportsReasoning: (reasoning) => reasoning === "auto",
                 });
                 facts.dispatched = true;
