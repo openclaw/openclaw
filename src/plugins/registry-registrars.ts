@@ -412,13 +412,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
           ? { verifyRead }
           : {}),
         ...(versioned ? { contextVersion: 2 as const } : {}),
-        names: normalized,
         optional,
         workspaceAccess:
           opts?.workspaceAccess ?? (typeof tool !== "function" && !versioned ? "execute" : true),
         ...(promptGuidance ? { promptGuidance } : {}),
         origin: record.origin,
       }),
+      names: normalized,
       declaredNames,
     });
   };

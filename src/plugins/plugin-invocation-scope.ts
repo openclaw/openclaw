@@ -51,6 +51,7 @@ export class PluginInvocationScope {
   private readonly parent?: PluginInvocationContext;
   private readonly registryByInstance?: ReadonlyMap<PluginInstanceHandle, PluginRegistry>;
   private released = false;
+  private resolvingToolFactory?: PluginInstanceHandle;
 
   constructor(
     readonly registry: PluginRegistry,
@@ -130,6 +131,22 @@ export class PluginInvocationScope {
     }
   }
 
+  resolveToolFactory<T>(instance: PluginInstanceHandle, resolve: () => T): T {
+    const previous = this.resolvingToolFactory;
+    this.resolvingToolFactory = instance;
+    let retain = true;
+    try {
+      const result = resolve();
+      retain = result != null;
+      return result;
+    } finally {
+      this.resolvingToolFactory = previous;
+      if (retain) {
+        this.retainInvocation(instance);
+      }
+    }
+  }
+
   lookup(instance: PluginInstanceHandle): PluginInvocationBinding | undefined {
     if (this.released) {
       return undefined;
@@ -143,7 +160,9 @@ export class PluginInvocationScope {
       };
       this.bindings.set(instance, binding);
     }
-    this.retainInvocation(instance);
+    if (this.resolvingToolFactory !== instance || instance.hasActiveCall) {
+      this.retainInvocation(instance);
+    }
     return binding;
   }
 
