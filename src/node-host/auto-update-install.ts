@@ -22,6 +22,7 @@ import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
+import { findPathKey } from "../infra/path-prepend.js";
 import { fetchRegistryPackageDocument } from "../infra/update-check-package-target.js";
 import { resolveUpdateRegistryTarget } from "../infra/update-check.js";
 import {
@@ -267,7 +268,7 @@ export async function prepareNodeRuntimeUpdate(params: {
                   npm: resolveNpmCommand([]),
                   node: process.execPath,
                   timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
-                  env,
+                  env: { ...env, PATH: env[findPathKey(env)] },
                 }),
               params.signal,
             );
@@ -282,8 +283,9 @@ export async function prepareNodeRuntimeUpdate(params: {
             assertCurrent();
             await renameStagedNpmPackageRoot(releaseRoot, packageRoot);
           } finally {
-            await fs.rm(staging, { recursive: true, force: true });
+            await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
+          assertCurrent();
           return prepared;
         }
         const runCommand: CommandRunner = async (argv, options) => {
