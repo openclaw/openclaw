@@ -179,7 +179,7 @@ export function buildMemoryFileInstructions({
     );
     if (canWrite) {
       lines.push(
-        "When asked to remember something, save it now. Read a memory file before you edit it, and write concrete updates, never placeholders.",
+        "When asked to remember something, write it to a memory file before confirming the save. Read a memory file before you edit it, and write concrete updates, never placeholders.",
         "Use memory/YYYY-MM-DD.md for daily notes and preference history, USER.md for current preferences, and MEMORY.md for durable facts and decisions. Periodically fold stable notes into those files and remove stale entries.",
       );
     }
