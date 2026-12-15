@@ -595,6 +595,7 @@ function ChatThreadContent(
                     showReasoning: false,
                     runActive: true,
                     activityRunId: workflow().runId,
+                    ...current().projection.toolDisclosures,
                     inlineCommands: input.props.inlineCommands,
                   }}
                 />

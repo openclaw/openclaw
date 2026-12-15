@@ -105,7 +105,11 @@ type LifecycleSessionShape = Pick<
 
 type PersistedLifecycleSessionShape = Pick<
   SessionEntry,
-  keyof LifecycleSessionShape | "status" | "lifecycleRunId" | "lifecycleRestartScope"
+  | keyof LifecycleSessionShape
+  | "status"
+  | "lifecycleRunId"
+  | "lifecycleRestartScope"
+  | "$backgroundTurn"
 >;
 
 type GatewaySessionLifecycleSnapshot = Partial<
@@ -280,15 +284,24 @@ export function derivePersistedSessionLifecyclePatch(params: {
     lastRunError: params.lastRunError,
   });
   const clientRunId = normalizeLifecycleRunId(params.event.clientRunId) ?? runId;
+  const moved = params.entry?.$backgroundTurn;
+  const settled = snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event);
   return {
     ...snapshot,
+    ...(settled &&
+    moved &&
+    moved.endedAt === undefined &&
+    snapshot.endedAt !== undefined &&
+    (moved.runId === runId || moved.runId === clientRunId)
+      ? { $backgroundTurn: { ...moved, endedAt: snapshot.endedAt } }
+      : {}),
     ...(phase === "start"
       ? {
           lifecycleRunId: runId,
           lifecycleRestartScope: resolveRestartResumeScope(),
           lastRunId: undefined,
         }
-      : snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event)
+      : settled
         ? { lifecycleRunId: undefined, lastRunId: clientRunId }
         : {}),
   };
@@ -418,23 +431,13 @@ export function projectSessionLifecyclePatch(
     return { patch: null };
   }
   const patch: Partial<PersistedLifecycleSessionShape> &
-    Pick<SessionEntry, "providerReview" | "resumeAfterRestart" | "$backgroundTurn"> =
+    Pick<SessionEntry, "providerReview" | "resumeAfterRestart"> =
     derivePersistedSessionLifecyclePatch({
       entry,
       event: params.event,
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
-  const moved = entry.$backgroundTurn;
-  if (
-    terminal &&
-    moved &&
-    moved.endedAt === undefined &&
-    patch.endedAt !== undefined &&
-    (moved.runId === eventRunId || moved.runId === eventClientRunId)
-  ) {
-    patch.$backgroundTurn = { ...moved, endedAt: patch.endedAt };
-  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }

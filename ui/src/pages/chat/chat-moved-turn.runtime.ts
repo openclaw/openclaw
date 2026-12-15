@@ -26,6 +26,7 @@ export function observeMovedTurn(
   const { sessionKey, sessionId } = source;
   const client = state.client;
   let dispose: (() => void) | undefined;
+  let clearSubscriptionError: (() => void) | undefined;
   const active = () => {
     const row = current() && parent();
     return row &&
@@ -60,6 +61,8 @@ export function observeMovedTurn(
   const stop = () => {
     dispose?.();
     dispose = undefined;
+    clearSubscriptionError?.();
+    clearSubscriptionError = undefined;
     if (state.backgroundWorkflow?.runId === runId) {
       state.backgroundWorkflow = undefined;
     }
@@ -73,6 +76,8 @@ export function observeMovedTurn(
     if (dispose) {
       return;
     }
+    clearSubscriptionError?.();
+    clearSubscriptionError = undefined;
     const controller = new AbortController();
     const host: ToolStreamHost = {
       sessionKey,
@@ -100,7 +105,15 @@ export function observeMovedTurn(
       }
     };
     const unsubscribe = chatRunPresentation(host).subscribe(publish);
-    const subscription = context.sessions.subscribeMessages(sessionKey, { agentId });
+    const subscription = context.sessions
+      .subscribeMessages(sessionKey, { agentId, signal: controller.signal })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && active()) {
+          stop();
+          clearSubscriptionError = state.setRecoverableChatError(formatUiError(error), error);
+        }
+        return undefined;
+      });
     const off = context.gateway.subscribeEvents((event) => {
       const payload = readLiveAgentEvent(event);
       if (
@@ -118,7 +131,7 @@ export function observeMovedTurn(
       unsubscribe();
       resetToolStream(host);
       void subscription
-        .then((key) => context.sessions.unsubscribeMessages(key))
+        .then((key) => key && context.sessions.unsubscribeMessages(key))
         .catch(() => undefined);
     };
     publish();

@@ -332,6 +332,14 @@ export function projectChatTranscript(
     props.showToolCalls && !props.waitingApproval && props.retryAt === undefined && !subagents.wait
       ? runningActivityGroupKey
       : undefined;
+  const toolDisclosures = {
+    isToolMessageExpanded: toolExpanded,
+    isToolMessageExplicitlyExpanded: (id: string) =>
+      getExplicitToolExpansion(expandedToolCards, id) === true,
+    onToggleToolMessageExpanded: toggleToolCardExpanded,
+    isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
+    onToggleToolExpanded: toggleToolCardExpanded,
+  };
   const messageDisclosures = {
     isUserMessageExpanded: (messageId: string) => expandedUserMessages.get(messageId) ?? false,
     onToggleUserMessageExpanded: (messageId: string) => {
@@ -373,16 +381,11 @@ export function projectChatTranscript(
       activityRunId,
       activityGroupKey,
       bubbleActivityGroupKey,
-      isToolMessageExpanded: toolExpanded,
-      isToolMessageExplicitlyExpanded: (id) =>
-        getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolCardExpanded,
+      ...toolDisclosures,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
-      isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolCardExpanded,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,
@@ -706,6 +709,7 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
+    toolDisclosures,
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }
       : {

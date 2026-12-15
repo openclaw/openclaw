@@ -160,8 +160,13 @@ describe("chat pane header state", () => {
   const workspaceSession = sessionRow();
 
   it("offers a move only to a viewer who can fork the running chat", () => {
-    const { pane, state } = createTestChatPane();
-    const row = sessionRow(state.sessionKey, { sessionId: "source" });
+    const row = sessionRow(undefined, { sessionId: "source" });
+    const { pane, state } = createTestChatPane({
+      client: createGatewayBrowserClientFixture({
+        request: (method) =>
+          method === "sessions.list" ? sessionsResult([row]) : { session: row },
+      }),
+    });
     state.currentSessionId = row.sessionId;
     state.chatRunId = "workflow";
     state.workflowSkillRun = { sessionKey: row.key, runId: "workflow" };
@@ -176,6 +181,11 @@ describe("chat pane header state", () => {
       hello: sessionMutationGatewayHello(["operator.read"]),
     });
     expect(move()).toBeUndefined();
+    pane.applyGatewaySnapshot({
+      ...pane.context.gateway.snapshot,
+      hello: sessionMutationGatewayHello(["operator.admin"]),
+    });
+    expect(move()).toBeTypeOf("function");
   });
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {

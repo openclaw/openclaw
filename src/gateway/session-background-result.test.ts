@@ -8,11 +8,31 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
+import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { bindWorkflowResult, saveWorkflowResult } from "./session-background-turn.js";
+import {
+  bindWorkflowResult,
+  hasBackgroundTurnOwner,
+  saveWorkflowResult,
+} from "./session-background-turn.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+
+it("releases the destination when restart recovery settles the interrupted workflow", () => {
+  const entry = {
+    sessionId: "source",
+    updatedAt: 10,
+    lifecycleRunId: "work",
+    $backgroundTurn: { runId: "work", sourceId: "source", key: "copy", sessionId: "next" },
+  };
+  const patch = derivePersistedSessionLifecyclePatch({
+    entry,
+    currentLifecycleGeneration: "recovery",
+    event: { runId: "work", ts: 40, data: { phase: "end", aborted: true, stopReason: "restart" } },
+  });
+  expect(hasBackgroundTurnOwner({ ...entry, ...patch })).toBe(false);
+});
 
 it.each(["done", "stopped"] as const)(
   "delivers a %s workflow once without making the original a child",
@@ -107,7 +127,13 @@ it.each(["done", "stopped"] as const)(
         },
       ]);
       await settle(runId, "complete");
-      await saveWorkflowResult(route, agentId, storePath, "complete");
+      expect(await messages()).toEqual(result);
+      const replay = saveWorkflowResult(route, agentId, storePath, "complete");
+      if (status === "stopped") {
+        await expect(replay).rejects.toThrow("conflicts with the admitted message");
+      } else {
+        await expect(replay).resolves.toMatchObject({ ok: true });
+      }
       expect(await messages()).toEqual(result);
       await upsertSessionEntryCore(target, { sessionId: "replacement", updatedAt: 300 });
       expect((await saveWorkflowResult(route, agentId, storePath, "complete")).ok).toBe(false);

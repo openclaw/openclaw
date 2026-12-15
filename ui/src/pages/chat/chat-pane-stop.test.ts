@@ -105,10 +105,12 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
         }
       : { aborted: true },
   );
+  const subscribeMessages = vi.fn(async () => ({ key: source.sessionKey, agentId: "main" }));
+  subscribeMessages.mockRejectedValueOnce(new Error("Subscription unavailable"));
   const { pane, state, emitGatewayEvent } = createTestChatPane({
     client: createTestGatewayClient(request),
     sessions: createSessionCapabilityFixture({
-      subscribeMessages: async () => ({ key: source.sessionKey, agentId: "main" }),
+      subscribeMessages,
       unsubscribeMessages: vi.fn(),
     }),
   });
@@ -123,6 +125,9 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     () => row,
   );
   onTestFinished(observer.stop);
+  await vi.waitFor(() => expect(state.backgroundWorkflow).toBeUndefined());
+  expect(state.chatError).toContain("Subscription unavailable");
+  observer.refresh();
   await vi.waitFor(() => expect(state.backgroundWorkflow?.startedAt).toBe(123));
   const usage = (runId: string, outputTokens: number) =>
     emitGatewayEvent("agent", {

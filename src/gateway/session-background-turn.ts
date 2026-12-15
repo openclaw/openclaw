@@ -108,15 +108,25 @@ export async function saveWorkflowResult(
 ) {
   const { appendAssistantMessageToSessionTranscript } =
     await import("../config/sessions/transcript.runtime.js");
-  return appendAssistantMessageToSessionTranscript({
+  const target = {
     sessionKey: destination.key,
     agentId,
     storePath,
     ...sessionEntryViewPrecondition(destination),
+    idempotencyKey: "workflow-result:" + destination.runId,
+    assertCurrent,
+  };
+  const saved = await appendAssistantMessageToSessionTranscript({
+    ...target,
     ...(typeof result === "string"
       ? { text: result }
       : { text: result.interrupted, stopReason: "aborted" as const }),
-    idempotencyKey: "workflow-result:" + destination.runId,
-    assertCurrent,
+  }).catch(() => undefined);
+  if (saved?.ok || saved?.code) {
+    return saved;
+  }
+  return appendAssistantMessageToSessionTranscript({
+    ...target,
+    text: "The workflow finished. Check the original chat for its outcome.",
   });
 }
