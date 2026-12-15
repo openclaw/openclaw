@@ -11,7 +11,15 @@ import type { TrustedSessionCreation } from "../session-creation-provenance.js";
 
 export type GatewayAgentRunTaskOwner = "plugin_subagent" | "native_subagent";
 
+export type OrchestratorWorker = Readonly<{
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+}>;
+
 export type TrustedAgentToolCaller = Readonly<{
+  orchestratorWorker?: OrchestratorWorker;
   agentId: string;
   sessionKey: string;
   runtimePolicySessionKey?: string;

@@ -130,11 +130,13 @@ export async function dispatchSessionsSendFollowup(
     !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" && options.ownChild)) &&
+      (replyContext.replyMode === "one-way" &&
+        (options.ownChild ||
+          (params.ownerRequest && replyContext.requester?.orchestratorWorker)))) &&
     sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
-          requesterTurnRunId: options.requesterTurnRunId,
+          requesterTurnRunId: params.ownerRequest ? undefined : options.requesterTurnRunId,
           withRequesterAuthority: options.withRequesterAuthority,
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,
@@ -142,6 +144,9 @@ export async function dispatchSessionsSendFollowup(
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
         })
       : undefined;
+  if (request && params.ownerRequest && replyContext.requester?.orchestratorWorker) {
+    request.workerRequester = instance;
+  }
   const assertCurrent = () => request?.custody.assertCurrent();
   const admission = registryTurn
     ? openChildFollowupAdmission(assertCurrent, params.assertDispatchCurrent)

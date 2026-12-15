@@ -28,6 +28,7 @@ export type FollowupRequesterAuthority = {
   run<T>(runId: string, run: () => Promise<T>): Promise<T>;
 };
 export type FollowupRequest = {
+  workerRequester?: import("../../admitted-run-context.js").OperationalRunInstanceRef;
   runId: string;
   requesterSessionKey: string;
   requesterSessionId: string;

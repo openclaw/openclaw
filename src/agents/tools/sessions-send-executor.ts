@@ -655,6 +655,18 @@ export async function executeSessionsSend(
         };
         const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const replyContext = prepareSessionsSendReplyContext({
+          orchestratorWorker:
+            communication.ownerRequest &&
+            timeoutSeconds === 0 &&
+            targetSessionEntry &&
+            !targetAcpMeta
+              ? {
+                  agentId: targetAgentId,
+                  sessionKey: resolvedKey,
+                  sessionId: targetSessionEntry.sessionId,
+                  lifecycleRevision: targetSessionEntry.lifecycleRevision,
+                }
+              : undefined,
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
           callerOwnsCompletion:

@@ -264,6 +264,30 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(sendParams).not.toHaveProperty("sessionKey");
   });
 
+  it("reports a silent worker to its waiting coordinator without replaying older text", async () => {
+    const deliverRequesterReply = vi.fn();
+    const targetSessionKey = "agent:main:dashboard:worker";
+    await runFlow({
+      requesterSessionKey: "agent:research:main",
+      requester: {
+        agentId: "research",
+        sessionKey: "agent:research:main",
+        orchestratorWorker: { agentId: "main", sessionKey: targetSessionKey, sessionId: "worker" },
+      },
+      targetSessionKey,
+      deliverRequesterReply,
+      reply: {
+        status: "ok",
+        terminalReply: { disposition: "silent" },
+        replyText: "stale visible result",
+      },
+    });
+    expect(deliverRequesterReply).toHaveBeenCalledExactlyOnceWith({
+      message: expect.stringContaining("without a visible answer"),
+    });
+    expectNoSend();
+  });
+
   it.each([
     { terminalReply: { disposition: "silent" as const }, replyText: "stale visible result" },
     {

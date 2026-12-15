@@ -29,6 +29,23 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sessions.followupCompl
   successors: new AsyncLocalStorage<FollowupSuccessor>(),
   executions: new Map<string, SessionFollowupCompletion<FollowupCompletionRequest>>(),
 }));
+export function hasPendingWorkerReply(instance: FollowupRequest["workerRequester"]): boolean {
+  if (!instance) {
+    return false;
+  }
+  for (const owner of state.executions.values()) {
+    const request = owner.request;
+    if (
+      "workerRequester" in request &&
+      request.workerRequester === instance &&
+      owner.accepted &&
+      !owner.signal.aborted
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 export function withFollowupRequest<T>(request: FollowupRequest, run: () => T): T {
   return state.requests.run(request, run);
 }

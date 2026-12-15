@@ -106,7 +106,9 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
+              agentToolCaller: params.requester?.orchestratorWorker
+                ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
+                : (params.requester ?? readRetainedRequesterToolCaller()),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
@@ -221,6 +223,7 @@ type SessionsSendReplyContext = Omit<
 >;
 
 export function prepareSessionsSendReplyContext(params: {
+  orchestratorWorker?: import("../../gateway/server-methods/client-types.js").OrchestratorWorker;
   callerOwnsCompletion: boolean;
   requesterIsSubagent: boolean;
   ownedTask: boolean;
@@ -245,6 +248,7 @@ export function prepareSessionsSendReplyContext(params: {
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
           runtimePolicySessionKey: caller.runtimePolicySessionKey,
+          ...(params.orchestratorWorker ? { orchestratorWorker: params.orchestratorWorker } : {}),
           requesterOrigin,
         }
       : undefined;
@@ -281,7 +285,7 @@ export function prepareSessionsSendReplyContext(params: {
     requesterDeliveryGeneration,
     replyMode: taskOwned
       ? undefined
-      : params.targetIsSubagent
+      : params.targetIsSubagent || requester?.orchestratorWorker
         ? "one-way"
         : params.sameSession
           ? "self"

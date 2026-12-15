@@ -165,7 +165,17 @@ When you ask the trusted coordinator directly, the worker sees the request text
 without an extra routing prompt. This applies to the opening assignment and
 follow-ups in a delegated top-level chat for the same owner. The transcript
 still records the sending agent. Delegated text is not personal approval and does
-not change tool permissions. Other agents and background turns still send
+not change tool permissions.
+
+When a trusted `sessions_send` starts a new worker turn without waiting for a
+reply, `delivery.status: "pending"` means the coordinator can use `sessions_yield`.
+The worker answers in its own chat. OpenClaw privately returns the result to
+the coordinator, even if the original owner turn has ended. That result can
+continue the same worker conversation without another owner message. It cannot
+start a new trusted chat or redirect the follow-up to another conversation.
+Access and the worker session are checked again. A silent worker returns a
+status notice, not a successful answer. Steering an active turn does not add
+a second completion. Other agents and unrelated background turns still send
 ordinary inter-session messages.
 
 For both top-level chats and child chats, stopping the coordinator cancels
@@ -641,7 +651,8 @@ to keep the receiver's configured budget; bound the CLI wait separately with
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-Only a send to your own child, or a self-send, can be `pending`. An inline reply has
+A send to your own child, a self-send, or a nonblocking [trusted worker request](#let-one-agent-start-sessions-as-you)
+can be `pending`. An inline reply has
 `delivery.status: "skipped"` and starts no additional requester turn.
 Neither field is a target-completion receipt.
 If the target accepts the message but the caller's role cannot observe the target's run

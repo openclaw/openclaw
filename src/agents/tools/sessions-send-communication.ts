@@ -24,6 +24,7 @@ import {
   type CommunicationApproval,
 } from "../../sessions/communication-admission.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
@@ -88,6 +89,25 @@ export async function prepareSessionsSendCommunication(params: {
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
+  const run = caller?.operationalRunInstance;
+  const continuation =
+    context && run && inputProvenance?.sourceTool === "sessions_send"
+      ? getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter.workerContinuation
+      : undefined;
+  if (continuation) {
+    const { worker } = continuation;
+    if (
+      worker.agentId !== params.target.agentId ||
+      worker.sessionKey !== params.target.sessionKey ||
+      worker.sessionId !== params.target.entry?.sessionId ||
+      worker.lifecycleRevision !== params.target.entry.lifecycleRevision
+    ) {
+      throw new SessionCommunicationDeniedError(
+        "This worker result can only continue its original conversation.",
+      );
+    }
+    continuation.assertCurrent();
+  }
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
   const currentPolicyConfig = () => context?.getRuntimeConfig() ?? readConfig();
@@ -469,7 +489,6 @@ export async function prepareSessionsSendCommunication(params: {
     for (const approval of plan().approvals.filter((item) => item.direction === "receive")) {
       await approve(approval);
     }
-    const run = caller?.operationalRunInstance;
     const worker = currentTarget.entry;
     const delegatedBy = worker?.createdActor?.delegatedBy;
     const grant =
@@ -498,6 +517,12 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
+            {
+              agentId: currentTarget.agentId,
+              sessionKey: currentTarget.sessionKey,
+              sessionId: worker.sessionId,
+              lifecycleRevision: worker.lifecycleRevision,
+            },
           )
         : undefined;
     const ownerRequest =
@@ -510,6 +535,11 @@ export async function prepareSessionsSendCommunication(params: {
         (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
         ? grant.commitGuard(run.runId, params.signal)
         : undefined;
+    if (continuation && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(
+        "This worker conversation no longer has an active delegation.",
+      );
+    }
     const dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
     const assertCurrent: SessionSourceAssertion = () => {
       ownerRequest?.();

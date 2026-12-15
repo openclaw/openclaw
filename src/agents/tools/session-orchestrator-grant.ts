@@ -15,6 +15,7 @@ export const asUserRefusal = operatorRefusalText(
 export function captureOrchestratorGrant(
   opts: SessionsSpawnToolOptions,
   gateway: GatewayRequestContext,
+  worker?: import("../../gateway/server-methods/client-types.js").OrchestratorWorker,
 ) {
   const agentId = opts.requesterAgentIdOverride;
   const sessionKey = opts.agentSessionKey;
@@ -30,7 +31,17 @@ export function captureOrchestratorGrant(
   }
   const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
   const target = source?.input.target;
-  const grant = source?.adapter.createSessionsAsUser;
+  const continuation = source?.adapter.workerContinuation;
+  const grant =
+    source?.adapter.createSessionsAsUser ??
+    (worker &&
+    continuation &&
+    worker.agentId === continuation.worker.agentId &&
+    worker.sessionKey === continuation.worker.sessionKey &&
+    worker.sessionId === continuation.worker.sessionId &&
+    worker.lifecycleRevision === continuation.worker.lifecycleRevision
+      ? continuation
+      : undefined);
   const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
   if (
     !source ||

@@ -620,6 +620,29 @@ export async function prepareAgentRunDispatch(
           }
         : undefined;
     capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
+    const caller = params.client?.internal?.agentToolCaller;
+    const worker = caller?.orchestratorWorker;
+    const owner = capturedOperator.authority;
+    if (
+      params.privateCompletion &&
+      activeRunAbort.entry &&
+      worker &&
+      caller?.assertCurrent &&
+      caller.sessionKey === params.resolvedSessionKey &&
+      caller.agentId === params.activeSessionAgentId &&
+      context?.isSessionOrchestrator?.(caller.agentId) &&
+      owner?.grant.owner &&
+      !owner.participationCeiling &&
+      params.inputProvenance?.kind === "inter_session" &&
+      params.inputProvenance.sourceTool === "subagent_announce" &&
+      params.inputProvenance.sourceSessionKey === worker.sessionKey
+    ) {
+      activeRunAbort.entry.adapter.workerContinuation = {
+        worker,
+        profileId: owner.profileId,
+        assertCurrent: caller.assertCurrent,
+      };
+    }
   } catch (error) {
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
   }

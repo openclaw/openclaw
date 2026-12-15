@@ -149,6 +149,139 @@ it.each([
   60_000,
 );
 
+it("continues a delegated worker conversation after the owner turn finishes", async () => {
+  const marker = "PROVENANCE_SOURCE_worker_continuation";
+  const coordinator = "agent:research:dashboard:worker-continuation";
+  const release = Promise.withResolvers<void>();
+  let worker: string | undefined;
+  let sent = false;
+  let followed = false;
+  let delivery: unknown;
+  let yieldRefusal: unknown;
+  let attemptedRedirect = false;
+  let redirect: unknown;
+  let attemptedNewRoot = false;
+  let newRoot: unknown;
+  const received: string[] = [];
+  const answers: string[] = [];
+  registerProofModelScript(marker, async ({ prompt, modelInput, tools, result, output }) => {
+    if (!tools.length) {
+      return { text: "Worker conversation" };
+    }
+    if (prompt.includes(`${marker}_FIRST`)) {
+      received.push(modelInput);
+      await release.promise;
+      return { text: `${marker}_DRAFT` };
+    }
+    if (prompt.includes(`${marker}_SECOND`)) {
+      received.push(modelInput);
+      return { text: `${marker}_FINAL` };
+    }
+    if (prompt.includes(`${marker}_FINAL`)) {
+      if (!attemptedRedirect) {
+        attemptedRedirect = true;
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: unrelated.key,
+              message: `${marker}_REDIRECT`,
+              mode: "followup",
+              timeoutSeconds: 0,
+            },
+          },
+        };
+      }
+      if (!attemptedNewRoot) {
+        redirect = result ?? { error: output };
+        attemptedNewRoot = true;
+        return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
+      }
+      newRoot = result ?? { error: output };
+      answers.push("final");
+      return { text: "Done" };
+    }
+    if (prompt.includes(`${marker}_DRAFT`)) {
+      if (followed) {
+        return { text: "Continuing" };
+      }
+      answers.push("draft");
+      followed = true;
+      return {
+        tool: {
+          name: "sessions_send",
+          args: {
+            sessionKey: worker,
+            message: `${marker}_SECOND`,
+            mode: "followup",
+            timeoutSeconds: 0,
+          },
+        },
+      };
+    }
+    if (!worker && typeof result?.sessionKey === "string") {
+      worker = result.sessionKey;
+    }
+    if (!worker) {
+      return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+    }
+    if (!sent) {
+      sent = true;
+      return {
+        tool: {
+          name: "sessions_send",
+          args: {
+            sessionKey: worker,
+            message: `${marker}_FIRST`,
+            mode: "followup",
+            timeoutSeconds: 0,
+          },
+        },
+      };
+    }
+    if (!delivery) {
+      delivery = result;
+      return {
+        tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the draft." } },
+      };
+    }
+    yieldRefusal = result;
+    return { text: "Waiting" };
+  });
+  const unrelated = await gateway.client.request<{ key: string }>("sessions.create", {
+    agentId: "main",
+  });
+  try {
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey: coordinator,
+      message: `${marker}_START`,
+      idempotencyKey: randomUUID(),
+    });
+    expect(await waitForProofRun(runId)).toMatchObject({ status: "ok" });
+  } finally {
+    release.resolve();
+  }
+  await expectProofIdle();
+  expect(delivery).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
+  expect(yieldRefusal).toBeUndefined();
+  expect(answers).toEqual(["draft", "final"]);
+  expect(redirect).toMatchObject({
+    error: expect.stringContaining("only continue its original conversation"),
+  });
+  expect(newRoot).toMatchObject({
+    error: expect.stringContaining("Ask for a child session using normal delegation rules"),
+  });
+  expect(newRoot).not.toHaveProperty("sessionKey");
+  expect(received).toHaveLength(2);
+  for (const input of received) {
+    expect(input).not.toContain("[Inter-session message]");
+  }
+  assert(worker);
+  const entry = loadSessionEntry({ agentId: "main", sessionKey: worker });
+  expect(entry?.parentSessionKey).toBeUndefined();
+  expect(entry?.permissionMode).toBe("read-only");
+}, 60000);
+
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,
 }) => {
@@ -187,7 +320,13 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         await steering.waitForAdmission(busy, signal);
         return { text: "Started" };
       }
-      if (["CHECK", "BRIEF", "UNRELATED", "GUIDANCE"].includes(step)) {
+      if (step === "BRIEF") {
+        return { text: `${marker}_RECEIPT` };
+      }
+      if (step === "RECEIPT") {
+        return { text: "Received" };
+      }
+      if (["CHECK", "UNRELATED", "GUIDANCE"].includes(step)) {
         return { text: "Worker ready" };
       }
       if (issued.has(step)) {
