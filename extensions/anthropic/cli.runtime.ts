@@ -27,12 +27,6 @@ const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
   prepareCredentialUse?: () => Promise<void>;
-  runBeforeAgentFinalize?: (stop: {
-    stopHookActive: boolean;
-    lastAssistantMessage?: string;
-    transcriptPath?: string;
-    cwd?: string;
-  }) => Promise<{ action: "continue" | "finalize" } | { action: "revise"; reason: string }>;
 };
 type ClaudeCliTurn = {
   context: ClaudeCliExecuteContext;

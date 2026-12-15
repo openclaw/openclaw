@@ -344,6 +344,12 @@ tool result, or with `"source_reply"` after a confirmed final `message` reply to
 current conversation when no sibling tool is still running. It suppresses subsequent
 reply text and drops the registration when the run closes.
 
+A runtime with its own "about to stop" event can let `before_agent_finalize` plugins
+check the draft answer by calling `ctx.runBeforeAgentFinalize(stop)`, which is absent
+when no plugin uses that hook. On `{ action: "revise", reason }`, give the model
+`reason` and let it answer again; otherwise let the answer stand. The runtime limits how
+often one answer is revised. Runtimes that never call it skip those plugins.
+
 A transport may optionally register `ctx.registerTurnStatus({ capture })` for a
 read-only assessment before the session watchdog recovers a silent model attempt.
 `capture()` returns an exact native input/generation-bound `{ isCurrent, assess }`

@@ -216,12 +216,7 @@ export type PreparedCliRunContext = {
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
-  runBeforeAgentFinalize?: (
-    stop: Pick<
-      import("../../plugins/hook-agent-finalize.types.js").PluginHookBeforeAgentFinalizeEvent,
-      "stopHookActive" | "lastAssistantMessage" | "transcriptPath" | "cwd"
-    >,
-  ) => Promise<{ action: "continue" | "finalize" } | { action: "revise"; reason: string }>;
+  runBeforeAgentFinalize?: import("../../plugins/cli-backend.types.js").CliBackendExecuteContext["runBeforeAgentFinalize"];
   promptForHooks?: string;
   /** The switch view this run's reseed was served; its reply records it. */
   contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;

@@ -13,8 +13,6 @@ import {
   SUCCESS_RESULT,
 } from "./cli-runner/execute-plugin.test-support.js";
 
-type Stop = { stopHookActive: boolean; lastAssistantMessage?: string };
-type Relay = (stop: Stop) => Promise<unknown>;
 const promptOf = (event: unknown) => (event as { payload: { prompt: string } }).payload.prompt;
 const finalizeHook = (reason: string) => ({
   hookName: "before_agent_finalize",
@@ -33,9 +31,11 @@ async function relayStop(
   context.executionTarget = {
     kind: "plugin",
     async *execute(execution) {
-      const relay = (execution as { runBeforeAgentFinalize?: Relay }).runBeforeAgentFinalize;
       decision = await scope(async () =>
-        relay?.({ stopHookActive: false, lastAssistantMessage: "Done." }),
+        execution.runBeforeAgentFinalize?.({
+          stopHookActive: false,
+          lastAssistantMessage: "Done.",
+        }),
       );
       yield SUCCESS_RESULT;
     },
