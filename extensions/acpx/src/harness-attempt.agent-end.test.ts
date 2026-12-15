@@ -5722,6 +5722,113 @@ describe("runAcpHarnessAttempt before_agent_finalize", () => {
     expect(agentEnd).toHaveBeenCalledOnce();
   });
 
+  it("keeps the reply after a native approval prompt was answered", async () => {
+    const input = makeInput();
+    const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
+    const waitForApproval = vi.fn(async () => ({
+      decision: "allow-once" as const,
+      terminalReason: "user" as const,
+    }));
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval, waitForApproval };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const decision = await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "read",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-read", title: "Read notes.md", kind: "read" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow once" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "tool-read",
+          kind: "read",
+          title: "Read notes.md",
+          text: "Read notes.md (completed)",
+          status: "completed",
+        });
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Use file 2.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const { beforeFinalize, agentEnd } = installFinalizeHook({
+      action: "revise",
+      reason: "Ask again.",
+    });
+
+    const result = await runAttempt(input);
+
+    expect(beforeFinalize).toHaveBeenCalledOnce();
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(waitForApproval).toHaveBeenCalledTimes(1);
+    expect(result.beforeAgentFinalizeRevisionReason).toBeUndefined();
+    expect(result.assistantTexts).toEqual(["Use file 2."]);
+    const committed = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+    expect(committed).toHaveLength(3);
+    expect(committed.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Use file 2." }],
+    });
+    expect(agentEnd).toHaveBeenCalledOnce();
+  });
+
+  it("still revises after an automatic permission decision", async () => {
+    const input = makeInput({ permissionMode: "full" });
+    const requestApproval = vi.fn();
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval };
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        const decision = await params.turn.onPermissionRequest(
+          {
+            sessionId: "native-session-1",
+            inferredKind: "read",
+            raw: {
+              sessionId: "native-session-1",
+              toolCall: { toolCallId: "tool-read", title: "Read notes.md", kind: "read" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow once" },
+                { optionId: "reject", kind: "reject_once", name: "Reject" },
+              ],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        expect(decision).toEqual({ outcome: "allow_once" });
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Draft answer.",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    installFinalizeHook({ action: "revise", reason: "Revise." });
+
+    const result = await runAttempt(input);
+
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(result.beforeAgentFinalizeRevisionReason).toBe("Revise.");
+  });
+
   const noEffects = {
     didSendViaMessagingTool: false,
     acceptedSessionSpawns: [],
