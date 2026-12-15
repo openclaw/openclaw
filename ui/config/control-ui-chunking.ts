@@ -32,7 +32,6 @@ const chatPresentationModules = new Set([
   "ui/src/lib/chat/tool-call-input.ts",
   "src/agents/tool-display-name.ts",
   "ui/src/i18n/locales/en-chat-details.ts",
-  "ui/src/pages/chat/components/chat-details-process-row.tsx",
   "ui/src/pages/chat/components/chat-environment-content.tsx",
 ]);
 
@@ -174,17 +173,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
-    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
-    case "ui/src/lib/editor-links.ts":
     case "ui/src/lib/sessions/session-menu-navigation.ts":
     case "src/config/required-worker-profile.ts":
-    case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
     case "ui/src/components/desktop/desktop-source.ts":
@@ -254,9 +250,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/phone-layout.ts":
     case "ui/src/lib/reactive/pending-focus.ts":
     case "ui/src/components/solid/menu-trigger.tsx":
-    case "ui/src/components/menu-shortcut-activation.ts":
     case "ui/src/components/solid/refresh-button.tsx":
-    case "ui/src/components/solid/radio-navigation.ts":
       return "navigation-helpers";
     case "packages/gateway-protocol/src/theme-builtins.ts":
     case "ui/src/pages/config/config-page.tsx":
@@ -404,6 +398,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/skills-shared.ts":
     case "ui/src/lib/skills-grouping.ts":
     case "ui/src/lib/skills/index.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skill-library.ts":
     case "ui/src/i18n/locales/en-skills-browser.ts":
     case "ui/src/pages/skills/skill-status.tsx":
