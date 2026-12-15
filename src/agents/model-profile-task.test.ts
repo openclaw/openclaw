@@ -158,7 +158,7 @@ describe("task-aware model profiles", () => {
     expectTypeOf(decision).not.toExtend<PreparedModelProfile>();
     expectTypeOf(decision).not.toExtend<PreparedTaskModelProfile<"speech-synthesis">>();
     expect(decision.behavior?.reasoning).toBe("off");
-    expect(Object.keys(decision.origins).sort()).toEqual([
+    expect(Object.keys(decision.origins).toSorted()).toEqual([
       "/behavior/decision/reasoning",
       "/behavior/decision/requirements/capabilities",
     ]);
