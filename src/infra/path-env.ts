@@ -99,10 +99,10 @@ function isolateGatewayCli(
   root: string,
 ) {
   try {
-    const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
-      cwd: tryProcessCwd(),
-      useCache: false,
-    });
+    const cwd = process.cwd();
+    const anchor = (dir: string) => (path.isAbsolute(dir) ? dir : `${cwd}/${dir}`);
+    const dirs = [...existingPathParts].map(anchor);
+    const cli = resolveExecutableFromPathEnv("openclaw", dirs, process.env, { useCache: false });
     if (!cli) {
       return undefined;
     }
@@ -124,9 +124,13 @@ function isolateGatewayCli(
 cli=${shellEscape(cli)}
 if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   PATH=${shellEscape(fallbackPath)}
-  cli=$(command -v openclaw) || exit 127
+  for dir in ${fallbackPath.split(path.delimiter).map(anchor).map(shellEscape).join(" ")}; do
+    cli="$dir/openclaw"
+    if [ -f "$cli" ] && [ -x "$cli" ]; then break; fi
+  done
+  [ -f "$cli" ] && [ -x "$cli" ] || exit 127
 fi
-${macosAppCliDispatch(root, process.env, existingPathParts)}
+${macosAppCliDispatch(root, process.env, dirs)}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });

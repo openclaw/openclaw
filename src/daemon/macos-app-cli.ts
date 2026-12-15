@@ -51,7 +51,7 @@ fi
 export function macosAppCliDispatch(
   root: string,
   env: NodeJS.ProcessEnv,
-  dirs: ReadonlySet<string>,
+  dirs: readonly string[],
 ) {
   const state = resolveGatewayStateDir(env);
   const bin = path.join(state, "bin");
@@ -64,7 +64,7 @@ export function macosAppCliDispatch(
 use_profile_cli() {
   if [ "$cli" -ef "$profile" ] && [ ! -L "$cli" ]; then return 0; fi
   [ "\${cli%/*}" -ef ${quote(path.dirname(process.execPath))} ] || return 1
-  for dir in ${[...dirs].map(quote).join(" ")}; do
+  for dir in ${dirs.map(quote).join(" ")}; do
     [ "$dir" -ef ${quote(bin)} ] && return 0
   done
   return 1

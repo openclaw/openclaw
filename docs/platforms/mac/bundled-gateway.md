@@ -54,9 +54,7 @@ from claiming the default. No configuration or Gateway state is moved or merged.
 For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
-Plugins that run `openclaw` by name use the build serving the Gateway, even
-while an update is pending or after a rollback. Terminal
-commands start with the bundled CLI. If the updater has configured that copy
+Terminal commands start with the bundled CLI. If the updater has configured that copy
 to forward commands, they also follow the selected release.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
@@ -157,13 +155,14 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
-New app-managed services add the profile’s CLI directory at the end of `PATH`
-so other tools keep their priority. Restarting or refreshing the saved service
-keeps any working `openclaw` command already on its `PATH`. The app adds its
-launcher only if the service cannot find the command. A temporary launcher
-keeps the app CLI on the serving build. If another `openclaw` sits beside
-the runtime, it also preserves your chosen CLI until you remove it. Other
-commands keep their usual search order.
+
+New app-managed background services append the profile’s CLI directory to
+`PATH` so other tools keep their priority. When a plugin runs `openclaw` by
+name through the verified app launcher, it uses the build serving the Gateway,
+even during an update or after rollback. The launcher takes priority over a
+competing `openclaw` beside the pinned runtime. If the service selects your
+own CLI instead, plugins use that command. Relative CLI directories are
+resolved from the service’s working directory.
 
 To repair an older service, **update OpenClaw.app first**. Reopen it with the
 affected profile and let it finish preparing the local Gateway. The app refreshes
