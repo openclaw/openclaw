@@ -1133,12 +1133,12 @@ fix_npm_prefix_if_needed() {
 publish_executable_wrapper() {
   local target="$1" target_dir="" temp="" backup=""
   target_dir="${target%/*}"
-  (umask 077; mkdir -p "$target_dir")
+  (umask 077; mkdir -p "$target_dir") || return 1
   temp="$(mktemp "${target_dir}/.openclaw-wrapper.XXXXXX")" || return 1
   TMPFILES+=("$temp")
 
-  printf '#!/usr/bin/env bash\nset -euo pipefail\nexec %q %q "$@"\n' "$2" "$3" > "$temp"
-  chmod +x "$temp"
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nexec %q %q "$@"\n' "$2" "$3" > "$temp" || return 1
+  chmod +x "$temp" || return 1
   if [[ -z "$WRAPPER_BACKUP_PATH" && ( -e "$target" || -L "$target" ) ]]; then
     backup="$(mktemp "${target}.backup.XXXXXX")" || return 1
     rm -f "$backup" || return 1
@@ -1263,7 +1263,7 @@ install_openclaw_from_git() {
       } > "$tools/.gitignore"
     fi
     local git_ref
-    git_ref="$(resolve_git_openclaw_ref)"
+    git_ref="$(resolve_git_openclaw_ref "")"
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1309,10 +1309,7 @@ install_openclaw_from_git() {
   run_pnpm -C "$repo_dir" build
   emit_json step name cli-build status ok
 
-  activate_git_checkout_cli "${PREFIX}/tools/node/bin/node" "$repo_dir"
-
-  publish_executable_wrapper "${PREFIX}/bin/openclaw" \
-    "${PREFIX}/tools/node/bin/node" "${repo_dir}/dist/entry.js"
+  activate_git_checkout_cli "${PREFIX}/tools/node/bin/node" "$repo_dir" "" "${PREFIX}/bin/openclaw"
   emit_json step name openclaw status ok method git
 }
 

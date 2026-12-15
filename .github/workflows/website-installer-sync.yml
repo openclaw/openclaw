@@ -9,6 +9,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -20,6 +21,7 @@ on:
       - scripts/install-policy.sh
       - scripts/build-installers.mjs
       - scripts/lib/standalone-installers.mjs
+      - src/daemon/launchd-system-probe.mjs
       - scripts/install.ps1
       - test/scripts/install-ps1-entrypoint.ps1
       - .github/workflows/website-installer-sync.yml
@@ -87,6 +89,7 @@ jobs:
                     "scripts/install-policy.sh",
                     "scripts/build-installers.mjs",
                     "scripts/lib/standalone-installers.mjs",
+                    "src/daemon/launchd-system-probe.mjs",
                     ".github/workflows/website-installer-sync.yml",
                   ],
                   windows: [
@@ -608,7 +611,7 @@ jobs:
           git diff --exit-code "$GITHUB_SHA" origin/main -- \
             scripts/install.sh scripts/install-cli.sh scripts/install.ps1 \
             scripts/install-policy.sh scripts/build-installers.mjs \
-            scripts/lib/standalone-installers.mjs \
+            scripts/lib/standalone-installers.mjs src/daemon/launchd-system-probe.mjs \
             .github/workflows/website-installer-sync.yml
 
       - name: Record validated website tree
