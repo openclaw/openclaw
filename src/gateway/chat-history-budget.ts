@@ -16,8 +16,9 @@ import {
   stringifyJsonWithUtf8Bytes,
 } from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
-import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { nativeReplySource, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
@@ -195,6 +196,50 @@ export function reportOmittedChatHistory(params: {
   return omittedCount;
 }
 
+function nativeReplyPrefix(snapshot: InFlightRunSnapshot, page: unknown[] | SerializedJsonArray) {
+  const receipts = snapshot[nativeReplySource];
+  if (!receipts || !snapshot.text) {
+    return undefined;
+  }
+  let end = 0;
+  const indices: number[] = [];
+  const rows = page instanceof SerializedJsonArray ? page.materialize() : page;
+  for (const [index, message] of rows.entries()) {
+    const row = asOptionalRecord(message);
+    const meta = asOptionalRecord(row?.["__openclaw"]);
+    if (
+      row?.role !== "assistant" ||
+      meta?.importedFrom !== "claude-cli" ||
+      typeof meta.externalId !== "string"
+    ) {
+      continue;
+    }
+    const receipt = receipts.get(meta.externalId);
+    if (
+      !receipt ||
+      receipt.cliSessionId !== meta.cliSessionId ||
+      receipt.end <= end ||
+      receipt.end > snapshot.text.length
+    ) {
+      continue;
+    }
+    const text = extractAssistantPhaseText(message);
+    if (text && snapshot.text.slice(end, receipt.end) === (end ? "\n\n" : "") + text) {
+      indices.push(index);
+      end = receipt.end;
+    }
+  }
+  return indices.length
+    ? {
+        wire: {
+          textFromMessage: indices.length === 1 ? indices[0] : indices,
+          text: snapshot.text.slice(end),
+        },
+        source: undefined,
+      }
+    : undefined;
+}
+
 function evictedPreamble(
   snapshot: InFlightRunSnapshot,
   retained: number,
@@ -258,9 +303,11 @@ export function boundInFlightRunSnapshotForChatHistory(
     boundedJson = json;
     return true;
   };
-  const retried = params.preambleSource
-    ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
-    : undefined;
+  const retried =
+    nativeReplyPrefix(params.snapshot, params.messages) ??
+    (params.preambleSource
+      ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
+      : undefined);
   const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
   if (retainIfWithinBudget(full)) {
     return reply();

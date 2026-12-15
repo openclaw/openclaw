@@ -264,7 +264,21 @@ export async function executeCliProcess(params: {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
-        onNativeReplyRejected: params.options?.onNativeReplyRejected,
+        onNativeReplyStreamed: (externalId, cliSessionId, end) => {
+          if (
+            params.events.emitLiveEvents &&
+            !params.toolTracking.shouldSuppressAssistantOutput()
+          ) {
+            (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
+              cliSessionId,
+              end,
+            });
+          }
+        },
+        onNativeReplyRejected: (externalId) => {
+          params.events.assistantSource.nativeReplies?.delete(externalId);
+          params.options?.onNativeReplyRejected?.(externalId);
+        },
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
