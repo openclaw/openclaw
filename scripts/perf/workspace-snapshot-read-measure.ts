@@ -1,25 +1,3 @@
-/**
- * Workspace snapshots, setup, publication, and deletion plans through their real owners.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-snapshot-read-measure.ts \
- *   --root <new-isolated-state-dir> --workspace <synthetic-workspace> \
- *   --checkout <baseline-or-candidate> --workload snapshot|setup|publication|deletion-plan|legacy-reset \
- *   --mode counts|timing|allocation --iterations 1000
- * Run five alternating A/B samples, retaining same-source A/A controls. The workspace
- * is read-only for snapshot; other workloads create their fixture under --root.
- * Setup reports the first full setup separately, then repeats unchanged setup;
- * publication uses unique files in a precreated directory. Fixture creation is
- * outside samples. Cold setup can spawn Git: process CPU excludes child CPU.
- * Legacy reset precreates distinct small workspaces with owned setup/attestation
- * files and a foreign claim. Each sample prepares and removes one workspace's
- * retired files; containment is checked before removal, outcomes after measurement.
- * Report reset isolation's wall/CPU cost explicitly, including any regression.
- * Acceptance: zero synchronous workspace observation calls on warm reads, unchanged
- * snapshots and no worker dispatch. Report async CPU/allocation cost separately;
- * setup/publication must remove synchronous host work. Report the isolation cost
- * in warm latency and total process CPU, plus worker dispatches/messages and main-thread
- * allocations separately; neither main heap sampling nor process CPU includes
- * child Git allocation/CPU. This is not whole-Gateway latency or throughput proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

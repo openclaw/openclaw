@@ -3,7 +3,6 @@ import type {
   PluginStateKeyedStore,
   SessionEntryCurrentCheck,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-// Browser plugin runtime state shared across lazy bundles and duplicate SDK module instances.
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";

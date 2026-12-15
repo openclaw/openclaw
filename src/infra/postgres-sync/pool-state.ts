@@ -30,7 +30,6 @@ export const postgresPoolState = resolveGlobalSingleton<PoolState>(
   }),
 );
 
-/** A failed service invalidates this SQL host; its existing task owner retires it. */
 export function recordPostgresPoolFailure(error: Error): void {
   if (!postgresPoolState.nextStep && !postgresPoolState.endpoints?.nextStep) {
     postgresPoolState.failure ??= error;
@@ -43,7 +42,6 @@ export function postgresPoolWorkerFailure(): Error | undefined {
 
 export function bindPostgresPool(endpoints: PostgresPoolEndpoints): void {
   if (postgresPoolState.endpoints) {
-    // Reused carriers keep their original hosts and the connections owned by them.
     if (postgresPoolState.endpoints === endpoints) {
       return;
     }
@@ -55,7 +53,6 @@ export function bindPostgresPool(endpoints: PostgresPoolEndpoints): void {
   postgresPoolState.endpoints = endpoints;
 }
 
-/** Executable cleanup calls this after SQL hosts and native backend-close settlement. */
 export async function closePostgresPool(): Promise<void> {
   const workers = postgresPoolState.workers;
   postgresPoolState.workers = undefined;

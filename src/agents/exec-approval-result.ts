@@ -11,12 +11,6 @@ const EXEC_METADATA_PREFIX_MAX_LENGTH = Math.max(
   ...EXEC_METADATA_PREFIXES.map(([, prefix]) => prefix.length),
 );
 
-// Approval-system-generated wrappers always start with either `gateway id=` or
-// `node=` inside the parenthesized metadata (see bash-tools.exec-host-gateway.ts,
-// bash-tools.exec-host-node.ts, and gateway/server-node-events.ts). Untrusted
-// command stdout that happens to start with "Exec denied (...)" or
-// "Exec finished (...)" should be rejected by the parser to prevent CWE-841
-// spoofed approval events from arbitrary tool output.
 const APPROVAL_METADATA_SOURCE_RE = /^(?:gateway\s+id=|node=)/i;
 
 function parseExecApprovalResultWithMetadata(
@@ -67,7 +61,6 @@ export function parseExecApprovalResultText(resultText: string) {
     return { kind: "other" as const, raw };
   }
 
-  // Only the fixed wrapper prefix is case-insensitive, never the command output.
   const normalizedPrefix = raw.slice(0, EXEC_METADATA_PREFIX_MAX_LENGTH).toLowerCase();
   for (const [kind, prefix, separator] of EXEC_METADATA_PREFIXES) {
     if (normalizedPrefix.startsWith(prefix)) {
@@ -108,6 +101,9 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
   }
   if (reason.includes("user-denied")) {
     return "Command did not run: an operator declined this execution approval.";
+  }
+  if (reason.includes("participant-allowlist-miss")) {
+    return "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.";
   }
   if (reason.includes("allowlist-miss") || reason === "approval-required") {
     return "Command did not run: approval is required.";

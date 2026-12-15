@@ -7,9 +7,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, expect, it, type TestContext } from "vitest";
 import {
-  formatBoundaryCheckSuccessSummary,
-  formatSlowCompileSummary,
-  formatSkippedCompileProgress,
   installCanaryArtifactCleanup,
   resolveCompileConcurrency,
   resolveCanaryArtifactPaths,
@@ -17,6 +14,7 @@ import {
   runNodeStepsWithConcurrency,
 } from "../../scripts/check-extension-package-tsc-boundary.mts";
 import {
+  fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
@@ -38,25 +36,7 @@ afterAll(async () => {
   await receipts.close();
 });
 
-async function fixturePidBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
-  const readPid = (error: unknown = new Error(`timeout waiting for pid in ${pidPath}`)) => {
-    const pid = fs.existsSync(pidPath) ? Number(fs.readFileSync(pidPath, "utf8")) : 0;
-    if (!Number.isInteger(pid) || pid <= 0) {
-      throw error;
-    }
-    return pid;
-  };
-  // The fixture writes the PID before its receipt; a separate output/exit can arrive first.
-  const settled = Promise.resolve(operation).then(
-    () => readPid(),
-    (error: unknown) => readPid(error),
-  );
-  return await Promise.race([receipts.waitFor(pidPath, "ready").then(() => readPid()), settled]);
-}
-
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
-  // Strict group cleanup can leave Darwin zombies awaiting the OS reaper. These foreign
-  // PIDs have no child handle; only the test lifetime bounds their final disappearance.
   while (isProcessAlive(pid)) {
     await delay(5, undefined, { signal }).catch((error: unknown) => {
       throw new Error(`process still alive: ${pid}`, { cause: error });
@@ -88,7 +68,6 @@ function descendantScript(childPidPath: string, atomic = false) {
     "import fs from 'node:fs';",
     "process.on('SIGTERM', () => {});",
     `const pidPath = ${JSON.stringify(childPidPath)};`,
-    // The signal test publishes atomically before its parent can observe the file.
     atomic
       ? "fs.writeFileSync(pidPath + '.tmp', String(process.pid)); fs.renameSync(pidPath + '.tmp', pidPath);"
       : "fs.writeFileSync(pidPath, String(process.pid));",
@@ -120,7 +99,7 @@ async function runningGroup(
     }
   });
   childPid = await withinTest(
-    fixturePidBeforeSettlement(path.join(root, "child.pid"), operation),
+    fixturePidBeforeSettlement(receipts, path.join(root, "child.pid"), operation),
     context.signal,
   );
   expect(isProcessAlive(childPid)).toBe(true);
@@ -128,7 +107,6 @@ async function runningGroup(
 }
 
 beforeEach(({ onTestFinished }) => {
-  // Register first so process cleanup runs before removing files still owned by a child.
   onTestFinished(tempRoots.cleanup);
 });
 
@@ -177,7 +155,6 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   })) {
     write(file, source);
   }
-  // Observe the real checker's preparation request; compilation and receipts remain native.
   write(
     "scripts/prepare-extension-package-boundary-artifacts.mts",
     `console.log("preparation request: " + (process.argv.find(arg => arg.startsWith("--extensions=")) ?? "full"));\n`,
@@ -272,7 +249,6 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
   const originalIndex = fs.readFileSync(path.join(root, "extensions/demo/index.ts"), "utf8");
   const external = tempRoots.make("openclaw-boundary-external-");
-  // Reading this file would fail diagnostics before the worker's final input admission.
   fs.writeFileSync(
     path.join(external, "outside.d.ts"),
     "export type Escaped = MissingBoundaryType;\n",
@@ -306,7 +282,6 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
       "extensions/demo/index.ts",
     );
     write("extensions/demo/index.ts", 'export type { Escaped } from "./escaped/outside.js";\n');
-    // The real worker must remove its prior success receipt and refuse publication.
     expectCompile(worker(), 1, "Declaration input escapes checkout");
     expect(fs.existsSync(inputReceipt)).toBe(false);
     write("extensions/demo/index.ts", originalIndex);
@@ -370,52 +345,6 @@ it("parses extension boundary compile concurrency strictly", () => {
   }
 });
 
-it("formats a success summary with counts and elapsed time", () => {
-  expect(
-    formatBoundaryCheckSuccessSummary({
-      mode: "all",
-      compileCount: 84,
-      skippedCompileCount: 13,
-      canaryCount: 12,
-      prepElapsedMs: 12_345,
-      compileElapsedMs: 54_321,
-      canaryElapsedMs: 6_789,
-      elapsedMs: 54_321,
-    }),
-  ).toBe(`extension package boundary check passed
-mode: all
-compiled plugins: 84
-skipped plugins: 13
-canary plugins: 12
-prep elapsed: 12345ms
-compile elapsed: 54321ms
-canary elapsed: 6789ms
-elapsed: 54321ms
-`);
-});
-
-it("formats skipped compile progress concisely", () => {
-  expect(formatSkippedCompileProgress({ skippedCount: 13, totalCount: 97 })).toBe(
-    "skipped 13 fresh plugin compiles before running 84 stale plugin checks\n",
-  );
-  expect(formatSkippedCompileProgress({ skippedCount: 97, totalCount: 97 })).toBe(
-    "skipped 97 fresh plugin compiles\n",
-  );
-});
-
-it("formats the slowest plugin compiles in descending order", () => {
-  expect(
-    formatSlowCompileSummary({
-      compileTimings: [
-        { extensionId: "quick", elapsedMs: 40 },
-        { extensionId: "slow", elapsedMs: 900 },
-        { extensionId: "medium", elapsedMs: 250 },
-      ],
-      limit: 2,
-    }),
-  ).toBe(["slowest plugin compiles:", "- slow: 900ms", "- medium: 250ms", ""].join("\n"));
-});
-
 it("keeps full failure output on the thrown error for canary detection", async () => {
   const failure = await failedStep(
     "demo-plugin",
@@ -476,7 +405,6 @@ it.skipIf(process.platform === "win32").for(["timeout", "sibling abort"])(
         () => (command = runNodeStepAsync("hung-step-group", ["--eval", script], 100)),
       );
     } else {
-      // Fail only after the child-alive assertion, not on a wall-clock race.
       const failAfterTestAckScript = [
         "const fs = require('node:fs');",
         `const ackPath = ${JSON.stringify(abortAckPath)};`,
@@ -516,7 +444,6 @@ it.skipIf(process.platform === "win32")(
     const script = parentScript(descendantScript(childPidPath, true));
     const runnerScript = [
       `import { runNodeStepAsync } from ${JSON.stringify(scriptUrl)};`,
-      // Exercise cold startup beyond the former two-second readiness deadline.
       "await new Promise((resolve) => setTimeout(resolve, 3100));",
       `try { await runNodeStepAsync('parent-signal-step-group', ['--eval', ${JSON.stringify(
         script,

@@ -8,6 +8,7 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   readProviderJsonResponse,
@@ -47,12 +48,11 @@ const groupNameCache = createStaleWhileRevalidateCache<string | undefined>({
   maxEntries: PROFILE_CACHE_MAX_ENTRIES,
   ttlMs: PROFILE_CACHE_TTL_MS,
 });
-// This cap bounds receipts and diagnostics: overflow after acceptance becomes no-retry partial
-// delivery, while rejected responses keep their status with prefix-only diagnostics.
 const LINE_PROVIDER_RESPONSE_MAX_BYTES = 16 * 1024;
 
 interface LineSendOpts {
   cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   channelAccessToken?: string;
   accountId?: string;
   mediaUrl?: string;
@@ -61,7 +61,6 @@ interface LineSendOpts {
   durationMs?: number;
   trackingId?: string;
   quoteToken?: string;
-  /** Revalidate immediately before every provider attempt, including retries. */
   authorize?: () => boolean | Promise<boolean>;
   assertDirectAdapterHandoff?: () => void;
 }
@@ -89,7 +88,6 @@ function resolveLineProviderMessageIds(
   });
   const messageId = messageIds[0];
   if (!messageId || messageIds.length !== sentMessages.length) {
-    // A successful LINE response means delivery was accepted even when its receipt is malformed.
     throw createChannelPartialDeliveryError(
       new Error(`LINE ${operation} response did not include a sent message id`),
       { messageIds, visibleReplySent: true },
@@ -104,12 +102,6 @@ function normalizeTarget(to: string): string {
     throw new Error("Recipient is required for LINE sends");
   }
 
-  // Real LINE chat ids are a capital C/U/R followed by 32 lowercase hex chars
-  // (33 chars total) and are case-sensitive — push returns HTTP 400 otherwise.
-  // Reject values that match the LINE id shape but lost their leading capital
-  // so the failure is surfaced as a permanent error (recovery moves the entry
-  // to failed/ immediately instead of silently retrying 5 times). Short test
-  // fixtures (e.g. "U123") are left alone. openclaw/openclaw#81628
   if (normalized.length >= 33 && !/^[CUR]/.test(normalized)) {
     throw new Error(
       `Recipient is not a valid LINE id (case-sensitive; expected leading capital C/U/R): ${truncateUtf16Safe(normalized, 4)}…`,
@@ -150,10 +142,6 @@ async function sendLineProviderMessages(
       assertDirectAdapterHandoff,
     );
   } catch (error) {
-    // LINE refuses the whole request for a quote token it no longer accepts and
-    // names no field in the answer, so a quoted reply would simply disappear.
-    // A 400 is LINE rejecting that request atomically, so nothing was delivered
-    // and offering the same messages without their quote cannot duplicate it.
     const unquoted =
       findLineHttpError(error)?.status === 400
         ? withoutLineQuoteTokens(request.messages)
@@ -184,7 +172,6 @@ async function postLineProviderMessages(
   const requestBody = JSON.stringify(request);
   if (authorize) {
     const authorized = authorize();
-    // A synchronous handoff check and the request must share one execution turn.
     if (!(typeof authorized === "boolean" ? authorized : await authorized)) {
       throw new Error("LINE send authorization denied");
     }
@@ -206,17 +193,12 @@ async function postLineProviderMessages(
     );
   });
 
-  // LINE answers a retried key with 409 and the accepted request's sent messages
-  // instead of delivering the batch a second time, so that conflict is the
-  // earlier attempt's success rather than a failure of this one.
   const acceptedRetryConflict = retryKey !== undefined && response.status === 409;
 
   if (!response.ok && !acceptedRetryConflict) {
     const body = await readResponseTextLimited(response, LINE_PROVIDER_RESPONSE_MAX_BYTES).catch(
       () => "",
     );
-    // A proxy or LINE-compatible endpoint can reflect the request's Authorization
-    // token in the error body; mask it before the error reaches logs or diagnostics.
     const redactedBody = redactToolPayloadText(body);
     throw new HTTPFetchError(`${response.status} - ${response.statusText}`, {
       status: response.status,
@@ -233,7 +215,6 @@ async function postLineProviderMessages(
       { maxBytes: LINE_PROVIDER_RESPONSE_MAX_BYTES },
     );
   } catch (error) {
-    // LINE accepted this exact request before its receipt became unreadable; retrying duplicates it.
     throw createChannelPartialDeliveryError(error, { messageIds: [], visibleReplySent: true });
   }
 }
@@ -242,8 +223,6 @@ function recordLineOutboundActivity(
   accountId: string,
   delivery: { messageIds: string[]; receipt?: LineSendResult["receipt"] },
 ): void {
-  // Every LINE send funnels through here, so this is where the ids a later quote
-  // can point at become known.
   recordLineSentMessages(accountId, delivery.messageIds);
   try {
     recordChannelActivity({
@@ -252,7 +231,6 @@ function recordLineOutboundActivity(
       direction: "outbound",
     });
   } catch (error) {
-    // Provider delivery is already final; retain its identity if local bookkeeping fails.
     throw createChannelPartialDeliveryError(error, {
       messageIds: delivery.messageIds,
       ...(delivery.receipt ? { receipt: delivery.receipt } : {}),
@@ -292,8 +270,6 @@ async function pushLineMessages(
   const normalizedMessages = applyLineQuoteToken(messages, opts.quoteToken).map(
     normalizeLineMessage,
   );
-  // One retry key per logical push: every attempt reuses it so LINE deduplicates
-  // an attempt that was accepted before its outcome reached us.
   const retryKey = randomUUID();
 
   const response = await runLinePushWithRetries(
@@ -340,18 +316,7 @@ export async function pushMessageLine(
 
   const mediaUrl = opts.mediaUrl?.trim();
   if (mediaUrl) {
-    messages.push(
-      await buildLineMediaMessage(
-        mediaUrl,
-        {
-          mediaKind: opts.mediaKind,
-          previewImageUrl: opts.previewImageUrl,
-          durationMs: opts.durationMs,
-          trackingId: opts.trackingId,
-        },
-        chatId,
-      ),
-    );
+    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
   }
 
   if (text?.trim()) {
@@ -457,10 +422,6 @@ function lineProfileCacheKey(
   return JSON.stringify([accountId, "profile", ...conversation, userId]);
 }
 
-// A group or room member who has not added the bot as a friend is invisible to
-// the plain profile endpoint, so the sender's conversation decides which one can
-// answer. Reading the wrong one returns 404 for exactly the people whose names
-// matter most in a group.
 function fetchLineMemberProfile(
   client: messagingApi.MessagingApiClient,
   userId: string,
@@ -480,8 +441,6 @@ export async function getUserProfile(
   opts: LineClientOpts & LineConversationScope,
 ): Promise<LineUserProfile | null> {
   try {
-    // Client construction resolves the canonical account for the cache key and
-    // can throw; an unresolvable name must never cost the inbound turn.
     const { account, token } = resolveLineMessagingAccount(opts);
     const cacheKey = lineProfileCacheKey(account.accountId, userId, opts);
     const load = async () => {
@@ -509,8 +468,6 @@ export async function getUserDisplayName(
   return profile?.displayName ?? userId;
 }
 
-// LINE never puts the group name in a webhook, and multi-person rooms have no
-// name endpoint at all, so only groups can be named and only by asking.
 export async function getLineGroupName(
   groupId: string,
   opts: LineClientOpts,

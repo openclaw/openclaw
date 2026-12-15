@@ -142,7 +142,7 @@ it.each([true, false])(
         await expectRetained();
       }
     } finally {
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
       await completion;
       await fixture.cleanup();
     }

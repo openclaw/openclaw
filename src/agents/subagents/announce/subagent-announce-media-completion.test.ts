@@ -1,4 +1,3 @@
-// Live generated-media completion retains requester authority after produced-byte delivery.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { callGateway as runtimeCallGateway } from "../../../gateway/call.js";
@@ -82,9 +81,8 @@ function expectNoExternalDelivery(
   expect(sendMessage).not.toHaveBeenCalled();
 }
 
-function createGatewayMock(response: Record<string, unknown> | Error = {}, onCall?: () => void) {
+function createGatewayMock(response: Record<string, unknown> | Error = {}) {
   return vi.fn(async (opts: Parameters<typeof runtimeCallGateway>[0]) => {
-    onCall?.();
     if (response instanceof Error) {
       throw response;
     }
@@ -255,7 +253,6 @@ describe("live generated-media completion", () => {
         ...params,
         ...(owner === "replaced" ? { currentRequesterSessionId: "replacement" } : {}),
       });
-      // A replacement session of the requester chat receives the media completion.
       const delivered = owner !== "retired";
       expect(result).toMatchObject(
         delivered

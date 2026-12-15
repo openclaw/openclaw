@@ -14,7 +14,6 @@ let fixtureImport: Promise<unknown> | undefined;
 
 afterEach(async () => {
   try {
-    // Join timed-out imports before draining owners or resetting their mocked hooks.
     await fixtureImport;
     await drainFixtureCleanup?.();
   } finally {
@@ -46,7 +45,6 @@ async function collectGatewayFixture(suite: FixtureSuite, signal: AbortSignal) {
     describe: vi.fn(),
     test: vi.fn(),
   }));
-  // Keep the real environment lifecycle; only server acquisition is controlled.
   vi.doMock("./server.e2e-ws-harness.js", () => ({ startGatewayServerHarness: start }));
   if (suite === "openresponses") {
     vi.doMock("./test-helpers.js", async () => ({
@@ -56,7 +54,6 @@ async function collectGatewayFixture(suite: FixtureSuite, signal: AbortSignal) {
     }));
   }
   const cleanup = async () => {
-    // Vitest's default stack order stops this phase on the first rejection.
     while (cleanupHooks.length) {
       await cleanupHooks.pop()!();
     }
@@ -126,7 +123,6 @@ test.for(fixtureSuites)(
       const home = process.env.HOME!;
       let cleanupSettled = false;
       const retainedState = () => [cleanupSettled, process.env.HOME, existsSync(home)];
-      // Enter teardown while startup is pending, as after a beforeAll timeout.
       cleanup = fixture
         .cleanup()
         .catch((error: unknown) => error)

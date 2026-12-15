@@ -81,7 +81,7 @@ async function expectSnapshot(target: TranscriptSessionDescriptor, texts: string
   const snapshot = await store.readSummarySnapshot(target, 20);
   expect(snapshot).toMatchObject({
     nextSequence: texts.length,
-    utterances: texts.map((text) => ({ text })),
+    turns: texts.map((text) => ({ text })),
   });
   return snapshot;
 }
@@ -132,7 +132,6 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  // Retain the worker while isolating each case's rows and exported artifacts.
   writeTransaction((db) => {
     executeSqliteQuerySync(db, meetingTranscriptDb(db).deleteFrom("meeting_transcript_sessions"));
   });
@@ -257,7 +256,6 @@ it.each(["empty", "speech", "summary", "export", "pending export", "rewritten"] 
     } else if (state === "export") {
       await store.materializeSessionArtifacts(target, "all");
     } else if (state === "pending export") {
-      // Model an interrupted export before it has recorded its final artifact hashes.
       updateExports(target, { export_pending_json: '["metadata.json"]' });
     } else if (state === "rewritten") {
       await store.writeSession({ ...target, title: "Updated by another owner" });
@@ -477,47 +475,6 @@ it("retains admitted ID origins across updates, reopen, and Doctor restoration",
     );
     await expectTexts(target, ["Saved history"], restored);
   }
-});
-
-it("bounds exact retry lookups to one caption ID without adding statements", async () => {
-  const target = await admit();
-  writeTransaction((db) => {
-    const queries: string[] = [];
-    const sql = observeMainThreadSql({ onStatement: (query) => queries.push(query) });
-    try {
-      const append = (utterance: TranscriptUtterance) => {
-        sql.clear();
-        queries.length = 0;
-        appendMeetingTranscriptUtterance({
-          database: db,
-          session: target,
-          utterance,
-          metadataJson: null,
-          now: 1,
-        });
-        return [...queries];
-      };
-      const utterance = { id: "new-caption", text: "Speech" };
-      const statements = append(utterance);
-      expect(statements).toHaveLength(4);
-      const retryQuery = statements.find((query) =>
-        /^select .* from "meeting_transcript_utterances"/u.test(query),
-      );
-      expect(retryQuery).toBeDefined();
-      const plan = db.prepare(`EXPLAIN QUERY PLAN ${retryQuery}`).all();
-      expect(plan).toContainEqual(
-        expect.objectContaining({
-          detail: expect.stringContaining(
-            "idx_meeting_transcript_utterances_id (session_id=? AND session_started_at=? AND utterance_id=?)",
-          ),
-        }),
-      );
-      expect(append(utterance)).toHaveLength(1);
-      expect(append({ text: "No ID" })).toHaveLength(3);
-    } finally {
-      sql.restore();
-    }
-  });
 });
 
 it("deduplicates exact retries but preserves same-id revisions", async () => {

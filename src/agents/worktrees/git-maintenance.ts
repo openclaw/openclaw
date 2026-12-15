@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { enqueueGitRefMutation, requireGitCommandOutput } from "../../infra/git-exec.js";
@@ -19,9 +21,14 @@ import {
 } from "../../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { cleanTemporaryPacks } from "./git-pack-cleanup.js";
-import { writeConsolidatedPack } from "./git-pack-consolidation.js";
+import {
+  GitPackResourceError,
+  runBoundedPackGit,
+  writeConsolidatedPack,
+} from "./git-pack-consolidation.js";
 import * as git from "./git.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
@@ -29,12 +36,11 @@ import type { ManagedWorktreeGcResult } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 const operation: GitProcessOperation = "worktree.maintenance";
 const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
-const PACK_BATCH_BYTES = 16 * 1024 * 1024 * 1024;
-// Index size bounds object metadata even when many tiny blobs compress well.
-const PACK_BATCH_INDEX_BYTES = 128 * 1024 * 1024;
+const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
-const PACK_BATCH_TIMEOUT_MS = WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS;
+const PACK_GROUPS = ["promisor", "ordinary"] as const;
 const PACK_RETIREMENT_BUDGET_MS = 250;
+const PACK_RETRY_DELAY_MS = 15 * 60_000;
 const OBJECT_REPAIR_TIMEOUT_MS = 5 * 60 * 1000;
 const OBJECT_REPAIR_BATCH_SIZE = 256;
 const OBJECT_REPAIR_MAX_OBJECTS = 4096;
@@ -43,9 +49,19 @@ type MaintenanceParams = {
   signal?: AbortSignal;
   commitGuard?: () => void;
   retryDeferred?: boolean;
+  automatic?: boolean;
   checkBacklog?: boolean;
   progress?: WorktreeGcProgress;
   checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
+};
+
+type PackGroup = (typeof PACK_GROUPS)[number];
+type Pack = { name: string; size: number; memoryBytes: number };
+type PackSchedule = {
+  at: number;
+  retirementPending: boolean;
+  skipped: Partial<Record<PackGroup, { key: string; retryable: boolean }>>;
+  retry?: { at: number; budget: number; reason: string; group: PackGroup; key: string };
 };
 
 async function repairWorktreeObjects(
@@ -90,12 +106,8 @@ async function repairWorktreeObjects(
   const start = Math.max(0, cursor ? worktrees.findIndex((tree) => tree.path > cursor) : 0);
   for (const worktree of [...worktrees.slice(start), ...worktrees.slice(0, start)]) {
     options();
-    // This is a scheduling position, never a healthy-object receipt. Record the
-    // attempt first so an interrupted or unreadable checkout cannot starve siblings.
     await writeConfigMachineStateAsync(cursorKey, worktree.path, { env });
     for (;;) {
-      // Include this index's resolve-undo objects, but not every linked index.
-      // Quiet suppresses healthy OIDs while preserving Git's missing-object output.
       const inventory = await git.requireGit(
         worktree.path,
         [
@@ -159,7 +171,6 @@ async function repairWorktreeObjects(
           );
         } catch {
           options();
-          // Remote diagnostics may include credentials; report the recovery action.
           throw new Error(
             `Could not fetch ${batch.length} missing worktree objects; check promisor remote access and retry`,
           );
@@ -184,6 +195,7 @@ async function maintainWorktreePacks(
   params: Pick<MaintenanceParams, "signal" | "commitGuard">,
   report: (before: number, after?: number) => Promise<void>,
   onlyIfBacklogged: boolean,
+  schedule: PackSchedule,
   startRun: GitOperationStarter,
 ): Promise<boolean> {
   const assertCurrent = () => {
@@ -205,7 +217,6 @@ async function maintainWorktreePacks(
     () => git.resolveGitMetadataPath(repoRoot, "objects/pack", options),
     params.signal,
   );
-  // Git rejects an empty pack directory; inspect only this shallow metadata directory.
   const readPacks = () =>
     fs.readdir(packDirectory).catch((error: unknown) => {
       if (isMissingPathError(error)) {
@@ -214,14 +225,12 @@ async function maintainWorktreePacks(
       throw error;
     });
   if ((await readPacks()).length === 0) {
-    // Packs arriving after this inventory can wait until the next maintenance pass.
     assertCurrent();
+    schedule.retry = undefined;
     await report(0, 0);
     return false;
   }
   const commonDir = await git.requireGitPath(repoRoot, ["rev-parse", "--git-common-dir"], options);
-  // Content writers acquire their slot before publishing refs; keep that order
-  // so maintenance cannot hold the ref queue while waiting for those writers.
   return await withContentGitSlot(async () => {
     const packs = await readPacks();
     assertCurrent();
@@ -239,6 +248,7 @@ async function maintainWorktreePacks(
       packs,
       options,
       onlyIfBacklogged,
+      schedule,
     );
     await report(before, after?.remaining ?? before);
     if (after && (after.remaining !== before || after.bytesWritten || after.bytesFreed)) {
@@ -259,6 +269,7 @@ async function consolidatePacks(
   names: string[],
   options: NonNullable<Parameters<typeof git.requireGit>[2]> & { startRun: GitOperationStarter },
   onlyIfBacklogged: boolean,
+  schedule: PackSchedule,
 ) {
   let bytesWritten = 0;
   let bytesFreed = 0;
@@ -274,37 +285,26 @@ async function consolidatePacks(
   let objectFormat: string | undefined;
   const verify = async (selected: string[]) => {
     objectFormat ??= await git.requireGit(repoRoot, ["rev-parse", "--show-object-format"], options);
-    const verifyDeadline = performance.now() + PACK_BATCH_TIMEOUT_MS;
+    const verifyDeadline = performance.now() + WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS;
     for (let offset = 0; offset < selected.length; offset += 128) {
       const timeoutMs = Math.ceil(verifyDeadline - performance.now());
       if (timeoutMs <= 0) {
         throw new Error("Git pack verification exceeded its thirty-minute budget");
       }
-      // Relative names and bounded argv also fit Windows' command-line limit.
-      await git.requireGit(
+      const result = await runBoundedPackGit(
         directory,
-        [
-          "-c",
-          "pack.threads=1",
-          "verify-pack",
-          `--object-format=${objectFormat}`,
-          ...selected.slice(offset, offset + 128),
-        ],
+        ["verify-pack", `--object-format=${objectFormat}`, ...selected.slice(offset, offset + 128)],
         {
           ...options,
           timeoutMs,
-          // Standalone verification checks this pack/index, without rediscovering
-          // the entire partial clone for every index-pack child. Git ignores a ceiling at cwd.
           env: { ...options.env, GIT_CEILING_DIRECTORIES: path.dirname(directory) },
         },
       );
+      requireGitCommandOutput("git verify-pack", result);
     }
   };
   const retire = async ({ hash, selected }: PackRetirement) => {
     let remaining: string[] = [];
-    // Copying every input object ignores refs, so verification and rewriting run
-    // beside fetch. Only retirement joins the ref queue: OpenClaw fetches read these
-    // packs, and Windows cannot unlink a pack another process has open.
     await enqueueGitRefMutation(
       repoRoot,
       commonDir,
@@ -313,8 +313,6 @@ async function consolidatePacks(
           repoRoot,
           { context, signal: options.signal, waitMs: 0, operation: "worktree.maintenance.retire" },
           async (lease) => {
-            // Leave valid duplicate packs for a later sweep rather than queue foreground
-            // preparation behind a large retirement. Finish each pack's sidecars together.
             const deadline = performance.now() + PACK_RETIREMENT_BUDGET_MS;
             for (let offset = 0; offset < selected.length; offset++) {
               const name = selected[offset]!;
@@ -323,8 +321,6 @@ async function consolidatePacks(
                 break;
               }
               const stem = path.join(directory, name.slice(0, -5));
-              // The union can already be one of the inputs. Never retire the output or
-              // a pack another Git writer has since pinned or marked as cruft.
               if (
                 name === `pack-${hash}.pack` ||
                 (await lstatIfExists(`${stem}.keep`)) ||
@@ -356,18 +352,30 @@ async function consolidatePacks(
   const present = new Set(names);
   if (
     pending &&
-    (!present.has(`pack-${pending.hash}.pack`) || !present.has(`pack-${pending.hash}.idx`))
+    (!present.has(`pack-${pending.hash}.pack`) ||
+      !present.has(`pack-${pending.hash}.idx`) ||
+      !(await verify([`pack-${pending.hash}.pack`]).then(
+        () => true,
+        (error: unknown) => {
+          if (!(error instanceof GitPackResourceError)) {
+            throw error;
+          }
+          log.warn(
+            `Cannot verify Git pack retirement in ${repoRoot}: ${error.message}. Inputs retained.`,
+          );
+          return false;
+        },
+      )))
   ) {
-    // Another Git compactor replaced this output. Its old input list no longer
-    // proves retirement safe; abandon it and select from the current inventory.
     options.beforeRun?.();
     await writeConfigMachineStateAsync(retirementKey, null, { env });
     pending = null;
   }
-  const packs: Array<{ name: string; size: number; indexBytes: number; promisor: boolean }> = [];
+  const groups: Record<PackGroup, Pack[]> = { promisor: [], ordinary: [] };
+  const packSet = (group: PackGroup) =>
+    createHash("sha256").update(JSON.stringify(groups[group])).digest("hex");
   if (!pending) {
     for (const name of names) {
-      // Git also publishes indexed loose-* packs; dot-temporary packs stay excluded.
       if (!/^(?:pack|loose)-[a-f0-9]+\.pack$/.test(name)) {
         continue;
       }
@@ -381,37 +389,50 @@ async function consolidatePacks(
       }
       options.beforeRun?.();
       const stat = await fs.stat(path.join(directory, name));
-      // Unlinking a shared inode frees no pack bytes; never rewrite it into private storage.
       if (stat.nlink > 1) {
         continue;
       }
       const index = await fs.stat(path.join(directory, `${stem}.idx`));
-      packs.push({
+      groups[present.has(`${stem}.promisor`) ? "promisor" : "ordinary"].push({
         name,
         size: stat.size,
-        indexBytes: index.size,
-        promisor: present.has(`${stem}.promisor`),
+        memoryBytes: stat.size + 32 * index.size,
       });
     }
-    // Half a batch of individually small inputs fits the existing byte/index
-    // budgets. Count each pack class separately; they must never be combined.
     if (
       onlyIfBacklogged &&
-      ![true, false].some(
-        (promisor) =>
-          packs.filter(
-            (pack) =>
-              pack.promisor === promisor &&
-              pack.size <= PACK_BATCH_BYTES / PACK_BATCH_COUNT &&
-              pack.indexBytes <= PACK_BATCH_INDEX_BYTES / PACK_BATCH_COUNT,
+      !PACK_GROUPS.some(
+        (group) =>
+          groups[group].filter(
+            (pack) => pack.memoryBytes <= PACK_BATCH_MEMORY_BYTES / PACK_BATCH_COUNT,
           ).length >=
           PACK_BATCH_COUNT / 2,
       )
     ) {
       return null;
     }
+    for (const group of PACK_GROUPS) {
+      groups[group].sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
+      const skipped = schedule.skipped[group];
+      if (!skipped) {
+        continue;
+      }
+      if (skipped.key === packSet(group)) {
+        groups[group] = [];
+      } else {
+        delete schedule.skipped[group];
+      }
+    }
+    if (
+      PACK_GROUPS.every((group) => groups[group].length === 0) &&
+      !present.has("multi-pack-index") &&
+      (!present.has("multi-pack-index.d") ||
+        !(await lstatIfExists(path.join(directory, "multi-pack-index.d/multi-pack-index-chain"))))
+    ) {
+      schedule.retry = undefined;
+      return null;
+    }
   }
-  // Invalidate optional MIDX lookup metadata without rebuilding the whole repo.
   await withProjectCheckoutLifecycle(
     repoRoot,
     { context, signal: options.signal, waitMs: 0, operation: "worktree.maintenance.index" },
@@ -423,58 +444,89 @@ async function consolidatePacks(
   );
   let retirementPending = false;
   if (pending) {
-    // Resume the admitted retirement, not geometric selection: its verified union
-    // can dominate the remaining inputs or put them over the next batch's limits.
-    await verify([`pack-${pending.hash}.pack`]);
     retirementPending = await retire(pending);
   } else {
-    packs.sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
-    for (const promisor of [true, false]) {
-      const candidates = packs.filter(
-        (pack) => pack.promisor === promisor && pack.indexBytes <= PACK_BATCH_INDEX_BYTES,
-      );
-      const start = candidates.findIndex(
-        (pack, i) =>
-          i > 0 &&
-          pack.size < 2 * candidates[i - 1]!.size &&
-          pack.size + candidates[i - 1]!.size <= PACK_BATCH_BYTES &&
-          pack.indexBytes + candidates[i - 1]!.indexBytes <= PACK_BATCH_INDEX_BYTES,
-      );
+    // A failure in the other group can replace the sole retry. Apply its budget first.
+    const due = schedule.retry?.group;
+    const order = due ? [due, ...PACK_GROUPS.filter((group) => group !== due)] : PACK_GROUPS;
+    for (const group of order) {
+      const retry = schedule.retry;
+      const budget = retry?.budget ?? PACK_BATCH_MEMORY_BYTES;
+      let overBudget = false;
       const batch = [];
-      let bytes = 0;
-      let indexBytes = 0;
-      // Fold the cheapest break first; a stable larger pack can wait for a later pass.
-      for (let i = start - 1; i >= 0 && i < candidates.length; i++) {
-        const pack = candidates[i]!;
-        if (
-          (i > start && pack.size >= 2 * candidates[i - 1]!.size) ||
-          bytes + pack.size > PACK_BATCH_BYTES ||
-          indexBytes + pack.indexBytes > PACK_BATCH_INDEX_BYTES ||
-          batch.length >= PACK_BATCH_COUNT
-        ) {
-          break;
+      let memoryBytes = 0;
+      let previousSize = 0;
+      for (const pack of groups[group]) {
+        if (pack.memoryBytes > budget) {
+          overBudget = true;
+          continue;
         }
-        batch.push(pack);
-        bytes += pack.size;
-        indexBytes += pack.indexBytes;
+        if (pack.size >= 2 * previousSize) {
+          if (batch.length >= 2) {
+            break;
+          }
+          batch.length = 0;
+          memoryBytes = 0;
+        }
+        previousSize = pack.size;
+        if (memoryBytes + pack.memoryBytes <= budget) {
+          batch.push(pack);
+          memoryBytes += pack.memoryBytes;
+          if (batch.length === PACK_BATCH_COUNT) {
+            break;
+          }
+        } else {
+          overBudget = true;
+          if (batch.length === 1 && pack.memoryBytes < memoryBytes) {
+            batch[0] = pack;
+            memoryBytes = pack.memoryBytes;
+          }
+        }
       }
       if (batch.length < 2) {
+        if (overBudget && (!retry || retry.key === packSet(group))) {
+          schedule.skipped[group] = { key: packSet(group), retryable: Boolean(retry) };
+          log.warn(
+            `Skipped Git pack consolidation in ${repoRoot}. No eligible ${group} fold fits the ${retry ? "reduced" : "256 MiB"} memory budget. Inputs retained.`,
+          );
+        }
+        schedule.retry = undefined;
         continue;
       }
       const selected = batch.map((pack) => pack.name);
-      // Validate only selected inputs. The streaming writer does not check source CRCs.
-      await verify(selected);
-      const hash = await writeConsolidatedPack(repoRoot, directory, selected, bytes, promisor, {
-        ...options,
-        timeoutMs: PACK_BATCH_TIMEOUT_MS,
-      });
+      const bytes = batch.reduce((total, pack) => total + pack.size, 0);
+      let hash: string | undefined;
+      try {
+        await verify(selected);
+        hash = await writeConsolidatedPack(
+          repoRoot,
+          directory,
+          selected,
+          bytes,
+          group === "promisor",
+          options,
+        );
+      } catch (error) {
+        if (error instanceof GitPackResourceError) {
+          const at = Date.now() + PACK_RETRY_DELAY_MS;
+          schedule.retry = {
+            at,
+            group,
+            key: packSet(group),
+            budget: Math.floor(memoryBytes * 0.75),
+            reason: `${error.message}. Inputs retained. Automatic retry after ${new Date(at).toISOString()} will look for a smaller batch.`,
+          };
+        }
+        throw error;
+      }
+      schedule.retry = undefined;
       if (!hash) {
+        schedule.skipped[group] = { key: packSet(group), retryable: true };
         continue;
       }
       if (!present.has(`pack-${hash}.pack`)) {
         bytesWritten += (await fs.stat(path.join(directory, `pack-${hash}.pack`))).size;
       }
-      // Record the verified replacement before retirement can yield, defer, or restart.
       options.beforeRun?.();
       await writeConfigMachineStateAsync(retirementKey, { hash, selected }, { env });
       retirementPending = await retire({ hash, selected });
@@ -492,10 +544,19 @@ async function consolidatePacks(
   };
 }
 
-export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
-  // Suspend failed tasks without letting graph failures stop bounded pack convergence.
+const SANDBOX_WRITABLE_SOURCE_DEFERRAL = {
+  writable:
+    "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+  "unmapped-bind":
+    "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+} as const;
+
+export function createWorktreeGitMaintenance(
+  env?: NodeJS.ProcessEnv,
+  getConfig: () => OpenClawConfig = getRuntimeConfig,
+) {
   const failed = new Map<string, "objects" | "packs" | "maintenance">();
-  const nextRunAt = new Map<string, { at: number; retirementPending: boolean }>();
+  const schedules = new Map<string, PackSchedule>();
   return async (params: MaintenanceParams): Promise<void> => {
     const progress = params.progress ?? new WorktreeGcProgress();
     const assertCurrent = () => {
@@ -514,6 +575,36 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
     });
     for (const repoRoot of new Set(records.map((record) => record.repoRoot))) {
       assertCurrent();
+      if (`${repoRoot}${path.sep}`.includes(`${path.sep}.openclaw${path.sep}tmp${path.sep}`)) {
+        continue;
+      }
+      try {
+        if (!(await git.worktreePathExists(repoRoot))) {
+          continue;
+        }
+      } catch (error) {
+        assertCurrent();
+        progress.error("git-maintenance", error, repoRoot);
+        continue;
+      }
+      if (params.automatic) {
+        const writable = await isSandboxWritableWorktreeSource(
+          { repoRoot },
+          getConfig(),
+          env ?? process.env,
+        );
+        if (writable) {
+          assertCurrent();
+          progress.record(
+            "git-maintenance",
+            "deferred",
+            SANDBOX_WRITABLE_SOURCE_DEFERRAL[writable],
+            repoRoot,
+          );
+          continue;
+        }
+        assertCurrent();
+      }
       const report = async (
         stage: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>["stage"],
         counts?: { packsBefore: number; packsAfter?: number },
@@ -538,8 +629,18 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
         await report("suspended");
         continue;
       }
+      const scheduled: PackSchedule = schedules.get(repoRoot) ?? {
+        at: 0,
+        retirementPending: false,
+        skipped: {},
+      };
+      if (!params.retryDeferred && scheduled.retry && Date.now() < scheduled.retry.at) {
+        progress.record("git-maintenance", "deferred", scheduled.retry.reason, repoRoot);
+        await report("throttled");
+        continue;
+      }
       const onlyIfBacklogged =
-        !params.retryDeferred && Date.now() < (nextRunAt.get(repoRoot)?.at ?? 0);
+        !params.retryDeferred && !scheduled.retry && Date.now() < scheduled.at;
       if (onlyIfBacklogged && !params.checkBacklog) {
         await report("throttled");
         continue;
@@ -547,7 +648,6 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
       const state: { stage: "objects" | "packs" | "maintenance" } = { stage: "packs" };
       const context = captureOpenClawStateWorkerContext({ env });
       try {
-        // Serialize pack writers across processes without excluding project preparation.
         await withOpenClawStateLeaseAsync(
           {
             scope: "projects.git-maintenance",
@@ -573,15 +673,19 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
               ownedParams.commitGuard();
               return await run();
             };
-            // A busy checkout leaves its hourly slot available for the next sweep.
-            const scheduled = nextRunAt.get(repoRoot) ?? { at: 0, retirementPending: false };
             if (!onlyIfBacklogged) {
               scheduled.at = Date.now() + 60 * 60_000;
             }
-            nextRunAt.set(repoRoot, scheduled);
+            if (params.retryDeferred) {
+              scheduled.retry = undefined;
+              for (const group of PACK_GROUPS) {
+                if (scheduled.skipped[group]?.retryable) {
+                  delete scheduled.skipped[group];
+                }
+              }
+            }
+            schedules.set(repoRoot, scheduled);
             await report(state.stage);
-            // Snapshot failures describe graph availability, not pack integrity.
-            // Verify bounded pack inputs before expiry; never gate them on full fsck.
             scheduled.retirementPending = await maintainWorktreePacks(
               repoRoot,
               env ?? process.env,
@@ -595,6 +699,7 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
                 await report(state.stage, { packsBefore: before, packsAfter: after });
               },
               onlyIfBacklogged && !scheduled.retirementPending,
+              scheduled,
               startRun,
             );
             if (onlyIfBacklogged) {
@@ -627,7 +732,6 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
                 )?.[1];
               }
             }
-            // Only an explicit repair pass may fetch. Pack progress is already published.
             if (params.retryDeferred && remote) {
               await withContentGitSlot(
                 () => repairWorktreeObjects(repoRoot, remote, ownedParams, startRun, env),
@@ -660,10 +764,8 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
         );
       } catch (error) {
         assertCurrent();
-        // Busy or lost maintenance ownership says nothing about repository health. The
-        // lease reports its loss even when that loss killed the running Git child.
         if (error instanceof OpenClawStateLeaseError) {
-          nextRunAt.delete(repoRoot);
+          scheduled.at = 0;
           log.warn(`worktree Git maintenance deferred for ${repoRoot}: ${error.message}`);
           progress.record(
             "git-maintenance",
@@ -674,6 +776,13 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
             repoRoot,
           );
           await report("throttled");
+          continue;
+        }
+        if (error instanceof GitPackResourceError && scheduled.retry) {
+          const { reason } = scheduled.retry;
+          progress.record("git-maintenance", "deferred", reason, repoRoot);
+          await report("throttled");
+          log.warn(`Git pack maintenance deferred for ${repoRoot}. ${reason}`);
           continue;
         }
         failed.set(repoRoot, state.stage);

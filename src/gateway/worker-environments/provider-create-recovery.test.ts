@@ -25,7 +25,6 @@ describe("worker creation source recovery", () => {
     releaseCatalog = (await prepareUserProfileCatalogForTest()).release;
   };
   beforeEach(async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     await prepareCatalog();
     support.testState.releaseTurnOwners.push(() => releaseCatalog());
   });
@@ -417,7 +416,7 @@ describe("worker creation source recovery", () => {
           context: caller.context,
           assertCurrent: () => {},
         }),
-      ).rejects.toThrow("Restart recovery could not admit this input. Start a new user turn.");
+      ).rejects.toThrow("The sign-in it was started with is no longer valid.");
     } finally {
       held.release();
     }
@@ -427,7 +426,6 @@ describe("worker creation source recovery", () => {
     expect(destroy).not.toHaveBeenCalled();
     expect(support.testState.bootstrapWorker).toHaveBeenCalledOnce();
     const environment = expectDefined(support.testState.store.list()[0], "admitted allocation");
-    // Explicit release remains authoritative after the original person grant is gone.
     await service.destroy(environment.environmentId);
     expect(destroy).toHaveBeenCalledOnce();
     expect(destroy.mock.calls[0]?.[0]).toMatchObject({ leaseId: "lease-live-revoked" });

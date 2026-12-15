@@ -28,7 +28,6 @@ function normalizeOutputFileName(value?: string): string {
   return DEFAULT_OUTPUT_FILE_NAME;
 }
 
-/** Transcodes arbitrary audio input into mono Opus using a scoped temp workspace. */
 export async function transcodeAudioBufferToOpus(params: {
   audioBuffer: Buffer;
   inputExtension?: string;
@@ -39,7 +38,6 @@ export async function transcodeAudioBufferToOpus(params: {
   sampleRateHz?: number;
   bitrate?: string;
   channels?: number;
-  /** Maximum output duration passed to ffmpeg's `-t` option. */
   maxDurationSeconds?: number;
 }): Promise<Buffer> {
   const maxDurationSeconds = params.maxDurationSeconds;
@@ -104,7 +102,6 @@ export async function transcodeAudioBufferToOpus(params: {
   );
 }
 
-/** Outcome for lightweight container transcodes that may be unsupported or intentionally skipped. */
 type AudioContainerTranscodeOutcome =
   | { ok: true; buffer: Buffer }
   | {
@@ -118,7 +115,6 @@ type AudioContainerTranscodeOutcome =
       detail?: string;
     };
 
-/** Transcodes known audio container pairs, currently using macOS afconvert recipes where needed. */
 export async function transcodeAudioBuffer(params: {
   audioBuffer: Buffer;
   sourceExtension: string;
@@ -140,7 +136,6 @@ export async function transcodeAudioBuffer(params: {
     return { ok: false, reason: "platform-unsupported" };
   }
 
-  // afconvert is macOS-only and writes native Messages-compatible voice containers.
   const tmp = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "tts-transcode-",
@@ -149,7 +144,6 @@ export async function transcodeAudioBuffer(params: {
     const inPath = await tmp.store.write(`in.${source}`, params.audioBuffer, { durable: false });
     const outPath = tmp.path(`out.${target}`);
     const failure = await runAfconvert(
-      // Opus-in-CAF matches native Messages voice memo attachments.
       ["-f", "caff", "-d", "opus@24000", "-c", "1", inPath, outPath],
       params.timeoutMs ?? 5000,
     );

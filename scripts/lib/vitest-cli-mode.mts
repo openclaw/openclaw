@@ -1,4 +1,3 @@
-// Shared CLI classification for the test launcher and config execution hooks.
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
 const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--attachmentsDir",
@@ -59,7 +58,6 @@ const VITEST_DOTTED_OPTIONS_WITH_VALUE_PREFIXES = [
 ];
 
 export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): boolean {
-  // MRI treats an empty inline value like a separated option, not a supplied value.
   const token = arg.replace(/[=]$/u, "");
   if (
     !arg.startsWith("-") ||
@@ -74,7 +72,6 @@ export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): bool
     /([a-z])-([a-z])/gu,
     (_, a: string, b: string) => a + b.toUpperCase(),
   );
-  // Positive booleans own literal true/false; negations never own an operand.
   return (
     nextArg === "true" ||
     nextArg === "false" ||
@@ -96,7 +93,6 @@ export const VITEST_SUBCOMMANDS = new Set([
 function* vitestPositionals(argv: string[]) {
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
-    // CAC stores the native separator tail in options["--"], not in file filters.
     if (arg === "--") {
       break;
     }
@@ -121,7 +117,6 @@ export function collectVitestFileFilters(argv: string[]): string[] {
   return values[0] && VITEST_SUBCOMMANDS.has(values[0]) ? values.slice(1) : values;
 }
 
-/** Replace native OR/substring filters without dropping option values or the separator tail. */
 export function replaceVitestFileFilters(argv: string[], files: string[]): string[] {
   const indices = [...vitestPositionals(argv)];
   if (indices[0] !== undefined && VITEST_SUBCOMMANDS.has(argv[indices[0]]!)) {

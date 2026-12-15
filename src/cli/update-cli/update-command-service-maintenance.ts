@@ -1,4 +1,3 @@
-// Managed service identity, shutdown, and recovery shared by update and Doctor.
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV, isGatewayServiceEnv } from "../../daemon/constants.js";
@@ -68,7 +67,6 @@ import {
 } from "./update-command-windows-task.js";
 
 export { withGatewayRuntimeArtifactPublication } from "./update-command-service-publication.js";
-// Doctor primes this module before package replacement and reuses it during restoration.
 export { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 export type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 export { UpdateCommandAbort } from "./update-command-windows-task.js";
@@ -79,7 +77,6 @@ const UNINSPECTED = { stopped: false, inspected: false, runtimeInspected: false,
 export type UpdateCommandRecoveryState = {
   windowsTaskAutoStartRecovery?: WindowsTaskAutoStartRecovery;
   ledgerHandoffOwned?: boolean;
-  /** Local completion evidence only; never grants access to migrated canonical state. */
   ledgerHandoffCompleted?: boolean;
   triageTarget: import("./update-command-triage.js").UpdateTriageTarget;
 };
@@ -154,7 +151,6 @@ async function maybeSuspendWindowsTaskAutoStartForUpdate(params: {
 function unavailableServiceState(
   verdict: Extract<ManagedGatewayUpdateVerdict, { kind: "unavailable" }>,
 ): PreManagedServiceStop {
-  // Unverified records supply diagnostics, never selectors or later native authority.
   return {
     ...UNINSPECTED,
     serviceMutationAllowed: false,
@@ -201,7 +197,6 @@ async function stopManagedServiceBeforeMutableUpdate(
   params: ManagedServiceStopParams,
   assertNative?: () => void,
 ): Promise<PreManagedServiceStop> {
-  // Retain the original live owner across daemon awaits; history is not authority.
   const { updateRun, recordPhase } = params;
   const executorFence = updateRun?.executorFence;
   const assertExecutor = () => {
@@ -230,7 +225,6 @@ async function stopManagedServiceBeforeMutableUpdate(
       warn,
     });
   };
-  // A helper retaining Gateway ancestry requires a verified live handoff and run ID.
   const resolveAncestryBlock = async (state: GatewayServiceState) => {
     delete inspected.serviceMembershipSourceAbsent;
     const block = gatewayMaintenanceBlock(state, params.root, "stop", () => {
@@ -248,10 +242,6 @@ async function stopManagedServiceBeforeMutableUpdate(
     return { blockMessage: block.message, blockFailureFacts: block.failureFacts };
   };
   assertCurrent();
-  // Preparation must keep using the manager route admitted during inspection.
-  // Re-reading through process.env can select a different raw systemd route
-  // (for example after the service snapshot fills in an explicit unit/profile),
-  // which invalidates the retained native binding before activation.
   const serviceEnv = params.expectedService?.serviceEnv ?? process.env;
   const serviceMutationSkipMessage =
     resolveGatewayServiceManagementBlockMessageForUpdate(serviceEnv);
@@ -263,9 +253,6 @@ async function stopManagedServiceBeforeMutableUpdate(
   try {
     const inspectedService = resolveGatewayService();
     service = inspectedService;
-    // Stable 2026.9.2/2026.9.3 handoffs predate serviceManagerUid. Their stopped
-    // native unit can already be collected when candidate validation reinspects it,
-    // so retain the installed updater's account as the native manager boundary.
     const legacyStoppedManagerUid =
       process.platform === "linux" &&
       params.expectedService?.stopped === true &&
@@ -346,6 +333,7 @@ async function stopManagedServiceBeforeMutableUpdate(
     revalidateManagedGatewayServiceAfterUpdate({
       root: params.root,
       state: serviceState,
+      updateInstallKind: params.updateInstallKind,
       preManagedServiceStop: params.expectedService,
       allowInstallRootChange:
         params.allowInstallRootChange ?? params.updateInstallKind === "package",
@@ -353,7 +341,6 @@ async function stopManagedServiceBeforeMutableUpdate(
   );
   assertCurrent();
   if (params.phase) {
-    // Admission pins the definition; post-update ownership permits authorized refresh.
     assertGatewayServiceAdmissionUnchanged(params.expectedService, serviceUpdateVerdict);
   }
   if (serviceUpdateVerdict.kind === "unavailable") {
@@ -399,8 +386,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         )
       : undefined;
   assertCurrent();
-  // Pure inventory inspection supplies no handoff callback. Execution supplies it
-  // only after complete target admission, before online candidate validation.
   if (params.shouldRestart && serviceState.running && params.handoffFromGateway) {
     const block = gatewayMaintenanceBlock(serviceState, params.root, "handoff");
     if (block) {
@@ -431,19 +416,21 @@ async function stopManagedServiceBeforeMutableUpdate(
         timeoutMs: params.timeoutMs,
       }),
       assertCurrent: (phase) => {
-        // Recovery can hand off after Doctor migrates canonical state. Retain live
-        // executor authority without reopening that state through the old runtime.
         params.assertCurrent?.(phase);
         assertExecutor();
       },
     });
-  // A loaded LaunchAgent can be between KeepAlive respawns. Other supervisors
-  // need the handoff marker to distinguish that transition from operator-stopped state.
+  const retainIdleRegistration =
+    params.retainNativeIdentity &&
+    serviceUpdateVerdict.kind === "owned" &&
+    !serviceUpdateVerdict.requiresInstallRootRefresh &&
+    serviceState.runtime?.subState === "idle";
   const supervisorMayRespawn =
     params.shouldRestart &&
     serviceState.loadState.status === "loaded" &&
     (process.platform === "darwin"
-      ? (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
+      ? !retainIdleRegistration &&
+        (await service.isEnabled?.({ env: serviceState.env, timeoutMs: params.timeoutMs })) === true
       : process.env.OPENCLAW_UPDATE_RUN_HANDOFF === "1");
   assertCurrent();
   if (
@@ -480,8 +467,6 @@ async function stopManagedServiceBeforeMutableUpdate(
   const windowsTaskAutoStartRecovery = await suspendTask();
   let stoppedAtMs: number | undefined;
   try {
-    // Ownership inspection and native preparation await work. Recheck the exact
-    // launcher before stopping so a replacement service cannot inherit authority.
     const readCurrentService = async (env: NodeJS.ProcessEnv) => {
       const state = await readGatewayServiceStateForUpdate(service, env, params.timeoutMs, {
         managerUid: inspected.serviceManagerUid,
@@ -490,6 +475,7 @@ async function stopManagedServiceBeforeMutableUpdate(
       const verdict = await revalidateManagedGatewayServiceAfterUpdate({
         state,
         root: params.root,
+        updateInstallKind: params.updateInstallKind,
         preManagedServiceStop: inspected,
         allowInstallRootChange: params.allowInstallRootChange,
       });
@@ -528,7 +514,6 @@ async function stopManagedServiceBeforeMutableUpdate(
       }
       const refreshed = await prepareSystemdMaintenance(currentState, true);
       if (refreshed.kind === "refreshed") {
-        // Policy refresh preserves the launcher; retain admitted installation drift.
         currentState = await readCurrentService(currentState.env);
       }
     }
@@ -590,7 +575,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         if (!service.isEnabled) {
           throw new Error("Gateway native autostart policy could not be verified before stopping.");
         }
-        // Windows owns its temporary disable and restoration through task recovery.
         inspected.serviceAutoStartEnabled = await service.isEnabled({
           env: currentState.env,
           timeoutMs: params.timeoutMs,
@@ -611,7 +595,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         ...(updateRun
           ? { updateHandoff: { root: params.handoffRoot ?? params.root, runId: updateRun.runId } }
           : {}),
-        // Native stop may unload the service before a later port check fails.
         onMutation: () => {
           recordUpdateGatewayStop(stoppedAtMs);
           params.onStopped?.({ ...inspected, stopped: true, stoppedAtMs });
@@ -628,7 +611,6 @@ async function stopManagedServiceBeforeMutableUpdate(
         reinspect: async () => {
           currentState = await readCurrentService(currentState.env);
           await assertAncestry(currentState);
-          // The stop record names the process that is stopped, not the one that exited.
           inspected.servicePid = currentState.runtime?.pid;
           inspected.serviceControlGroup = currentState.runtime?.systemd?.controlGroup;
           return currentState;
@@ -648,7 +630,6 @@ async function stopManagedServiceBeforeMutableUpdate(
     } catch (cause) {
       const failures = [err, cause];
       try {
-        // Lost authority forbids restoration, but this private recovery still needs settlement.
         await windowsTaskAutoStartRecovery?.complete(false);
       } catch (settlementError) {
         failures.push(settlementError);
@@ -693,7 +674,6 @@ export async function mutableUpdateGatewayServiceBlock(params: {
   const inheritedPid = isGatewayServiceEnv(process.env)
     ? parseStrictPositiveInteger(process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV] ?? "")
     : undefined;
-  // Another service's stopped state cannot authorize replacing the caller's Gateway.
   const block =
     (inheritedPid && (ancestry.pids.has(inheritedPid) || isPidAlive(inheritedPid))
       ? gatewayServiceMembershipBlock(

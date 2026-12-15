@@ -28,8 +28,8 @@ extension ChatTranscriptRow {
             if role == "assistant" {
                 guard first.workPhase != "commentary" || first.isForwardedTurnBoundary,
                       !last.stoppedForToolUse,
-                      group.contains(where: { ChatMessageVisibleText.hasVisibleText(in: $0) ||
-                              $0.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+                      group.contains(where: { $0.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: $0) ||
+                              $0.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                       }),
                       !group.contains(where: { $0.workRunID.map(activeRunIDs.contains) == true }),
                       !(isTrailing && runWorking && (activeRunIDs.isEmpty || first.workRunID == nil))
@@ -70,8 +70,8 @@ extension ChatTranscriptRow {
             return (first.steerTargetRunID ?? first.workRunID) == (next.steerTargetRunID ?? next.workRunID)
         }
         func kind(_ message: OpenClawChatMessage) -> String {
-            message.workPhase ?? (ChatMessageVisibleText.hasVisibleText(in: message) ||
-                message.content.contains { $0.isInlineAttachment || $0.preview?.inlineWidgetPath != nil }
+            message.workPhase ?? (message.hasRecommendation || ChatMessageVisibleText.hasVisibleText(in: message) ||
+                message.content.contains { $0.isInlineAttachment || $0.preview?.isInlinePreview == true }
                 ? "reply" : "activity")
         }
         return first.workRunID == next.workRunID && kind(first) == kind(next)
@@ -159,8 +159,7 @@ struct ChatMessageTimestampPresentation: Equatable {
     }
 }
 
-/// Reply footer (web chat-message-timestamp-view.tsx:105-148,262-330): the relative time stays visible;
-/// run duration, exact time, tokens, cost, context and model open from a tap on the time.
+/// Opens exact time, duration and usage from the visible reply footer.
 struct ChatMessageFooter: View {
     let metadata: ChatMessageMetadata?
     let usage: ChatMessageUsagePresentation?

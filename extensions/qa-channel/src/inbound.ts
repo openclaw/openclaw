@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import {
-  buildChannelInboundEventContext,
-  createChannelInboundEnvelopeBuilderAsync,
+  formatAgentEnvelope,
   formatInboundMediaUnavailableText,
+  resolveEnvelopeFormatOptions,
   toInboundMediaFactsWithMetadata,
   type ChannelInboundTurnPlan,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -130,7 +130,6 @@ export async function handleQaInbound(params: {
   account: ResolvedQaChannelAccount;
   config: CoreConfig;
   message: QaBusMessage;
-  buildContext?: typeof buildChannelInboundEventContext;
   channelRuntime?: PluginRuntime["channel"];
   turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
   onFollowupQueued?: () => void;
@@ -159,8 +158,6 @@ export async function handleQaInbound(params: {
   let previewStopped = false;
   let lastDurableText = "";
   let lastDurableToolCalls: QaBusToolCall[] = [];
-  // Partials run concurrently with delivery callbacks. Keep edits, deletion,
-  // and durable delivery in one queue without poisoning it after an error.
   const withPreviewLock = createAsyncLock();
 
   const write = async (text: string) => {
@@ -208,8 +205,6 @@ export async function handleQaInbound(params: {
     if (!text.trim() && mediaUrls.length === 0) {
       return;
     }
-    // Media loading can yield while new tools start. Record only the trace that
-    // accompanies this successful durable send, never later or failed work.
     const durableToolCalls = [...toolCalls];
     const message = {
       cfg: config,
@@ -241,21 +236,15 @@ export async function handleQaInbound(params: {
       return withPreviewLock(clear);
     },
     deliver: (text: string, kind: string, isError?: boolean, mediaUrls: string[] = []) => {
-      // Stop queued partials at final admission, not after an awaited send.
-      // Durable callbacks may still contain several final chunks or attachments.
       if (kind === "final") {
         previewStopped = true;
       }
       return withPreviewLock(async () => {
         if (mediaUrls.length > 0 || isError === true) {
-          // Preview edits cannot add attachments or a typed failure marker.
-          // Both need a durable send even when the text matches earlier output.
           await clear();
           await sendDurable(text, isError, mediaUrls);
           return;
         }
-        // Core may close a streamed block with an identical final payload.
-        // The block is already durable, so posting the final again duplicates the reply.
         if (
           kind === "final" &&
           text === lastDurableText &&
@@ -266,7 +255,6 @@ export async function handleQaInbound(params: {
         }
         if (kind === "final" && messageId && toolCalls.length === 0) {
           await write(text);
-          // The edited message is now durable; preview cleanup no longer owns it.
           messageId = null;
           currentText = "";
           lastDurableText = text;
@@ -289,10 +277,6 @@ export async function handleQaInbound(params: {
     baseSessionKey: route.sessionKey,
     threadId: inbound.threadId,
     parentSessionKey: isGroup ? route.sessionKey : undefined,
-  });
-  const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({
-    cfg: params.config,
-    route: { agentId: route.agentId, sessionKey: threadKeys.sessionKey },
   });
   const wasMentioned = isGroup
     ? channelRuntime.mentions.matchesMentionPatterns(
@@ -364,13 +348,21 @@ export async function handleQaInbound(params: {
         notice: `[${unavailableCount} QA attachment${unavailableCount === 1 ? "" : "s"} unavailable]`,
       })
     : inbound.text;
-  const body = buildEnvelope({
+  const previousTimestamp = await channelRuntime.session.readSessionUpdatedAtAsync({
+    storePath: channelRuntime.session.resolveStorePath(config.session?.store, {
+      agentId: route.agentId,
+    }),
+    sessionKey: threadKeys.sessionKey,
+  });
+  const body = formatAgentEnvelope({
     channel: params.channelLabel,
     from: inbound.senderName || inbound.senderId,
     timestamp: inbound.timestamp,
+    previousTimestamp,
+    envelope: resolveEnvelopeFormatOptions(config),
     body: bodyForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = channelRuntime.inbound.buildContext({
     channel: params.channelId,
     accountId: route.accountId ?? params.account.accountId,
     messageId: inbound.id,
@@ -439,8 +431,6 @@ export async function handleQaInbound(params: {
       ? {
           ...turnAdoptionLifecycle,
           onAbandoned: () => {
-            // Queue policy publishes its terminal disposition before abandonment.
-            // Preserve genuine admission failures for retry, not intentional drops.
             if (!queueDisposition) {
               return turnAdoptionLifecycle.onAbandoned?.();
             }
@@ -477,7 +467,6 @@ export async function handleQaInbound(params: {
     replyOptions: {
       onFollowupQueueDisposition: (disposition) => {
         queueDisposition = disposition;
-        // A policy discard never executes, so no delivery scope will settle it.
         queuedDelivery.resolve(false);
       },
       queuedDeliveryCorrelations: [
@@ -526,11 +515,7 @@ export async function handleQaInbound(params: {
       return;
     }
     const { dispatchResult } = result;
-    // Followup admission returns before delivery. Keep preview and completion
-    // ownership until the queue reports its terminal delivery, including retries.
     if (dispatchResult.deferredToActiveRun === "followup") {
-      // Intake may continue only after core confirms followup admission, not
-      // its earlier onDeferred notification. Delivery still owns this handler.
       params.onFollowupQueued?.();
       const delivered = await queuedDelivery.promise;
       if (!delivered && !queueDisposition) {
@@ -538,8 +523,6 @@ export async function handleQaInbound(params: {
       }
     }
     if (queueDisposition) {
-      // A terminal policy drop consumes transport custody after queued cleanup,
-      // even when its status notice failed. It must never execute after restart.
       await turnAdoptionLifecycle?.onAdopted();
     } else if (dispatchResult.deferredToActiveRun === "followup") {
       return;
@@ -554,8 +537,6 @@ export async function handleQaInbound(params: {
           tool.failedBeforeSend +
           tool.failedAfterSend >
         0;
-      // A recovered final owns success; early onError callbacks do not. Failed
-      // progress can recover through a final, while unresolved delivery stays incomplete.
       if (
         receipt.hasPendingDelivery ||
         (failedFinal &&
@@ -569,7 +550,6 @@ export async function handleQaInbound(params: {
     dispatchFailed = true;
     throw error;
   } finally {
-    // Completion requires cleanup; a prior dispatch rejection still owns failure.
     if (dispatchFailed) {
       await clearPreview();
     } else {

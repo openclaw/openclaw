@@ -32,7 +32,6 @@ const sections: Array<{ kind: Kind; key: string; icon: IconName }> = [
   { kind: "automation", key: "automations", icon: "clock" },
 ];
 
-/** Navigation is local presentation over the exact reviewed archive. It never edits the package. */
 export function TemplateReviewCard(props: {
   review: TemplateReviewData;
   byline?: string;
@@ -184,7 +183,7 @@ export function TemplateReviewCard(props: {
             <div class="template-creator__contents">
               <For each={sections}>
                 {(section) => (
-                  <Show when={section.kind === "file" || entries(section.kind).length > 0}>
+                  <Show when={entries(section.kind).length > 0}>
                     <button
                       type="button"
                       class="row template-package-row template-creator__row"
@@ -198,7 +197,7 @@ export function TemplateReviewCard(props: {
                         <small>
                           {entries(section.kind)
                             .map((item) => item.label)
-                            .join(", ") || t("templatesDraft.emptyContents")}
+                            .join(", ")}
                         </small>
                       </span>
                       <span class="template-package-count template-creator__count">

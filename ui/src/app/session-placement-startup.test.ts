@@ -18,6 +18,7 @@ import {
   createPlacementStartupHarness,
   readStartupRecovery,
   startupCalls,
+  startupMethods,
   startupRequest,
   createStartupPlacement,
   flushStartupMicrotasks,
@@ -321,12 +322,15 @@ describe("application session placement startup", () => {
   });
 
   it.each([{ kind: "device", deviceId: "test-device" }] as const)(
-    "retains $kind targeting through lazy and loaded progress, sending only after active",
+    "retains $kind targeting and queues once during startup progress",
     async (target) => {
       const dispatch = createDeferred<{ placement: ReturnType<typeof createStartupPlacement> }>();
+      const send = createDeferred<{ messageSeq: number }>();
       const request = startupRequest({
         "sessions.dispatch": () => dispatch.promise,
-        "chat.send": () => Promise.resolve({ messageSeq: 7 }),
+        "sessions.describe": () =>
+          Promise.resolve({ session: { placement: createStartupPlacement("requested", 1) } }),
+        "chat.send": () => send.promise,
       });
       const { key, startup, input, client, sessions, state, chatSubmissions } =
         createPlacementStartupHarness(request);
@@ -340,7 +344,7 @@ describe("application session placement startup", () => {
       });
       expect(published).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => {
-        expect(startupCalls(request, "sessions.dispatch")).toHaveLength(1);
+        expect(startupCalls(request, "chat.send")).toHaveLength(1);
       });
       const publishedBeforePlacementChanges = published.mock.calls.length;
 
@@ -355,15 +359,16 @@ describe("application session placement startup", () => {
           placement: createStartupPlacement(phase, generation),
         } as GatewaySessionRow;
         expect(startup.get(key)).toMatchObject({
-          phase,
+          phase: "sending",
           targetKind: target.kind,
         });
-        expect(startupCalls(request, "chat.send")).toHaveLength(0);
+        expect(startupCalls(request, "chat.send")).toHaveLength(1);
       }
       expect(published).toHaveBeenCalledTimes(publishedBeforePlacementChanges);
-      expect(request).not.toHaveBeenCalledWith("sessions.describe", expect.anything());
+      expect(startupCalls(request, "sessions.describe")).toHaveLength(1);
 
       dispatch.resolve({ placement: createStartupPlacement("active", 5) });
+      send.resolve({ messageSeq: 7 });
       await vi.waitFor(() => {
         expect(request).toHaveBeenCalledWith(
           "chat.send",
@@ -378,8 +383,8 @@ describe("application session placement startup", () => {
           },
           expect.anything(),
         );
+        expect(startup.get(key)).toBeNull();
       });
-      expect(startup.get(key)).toBeNull();
       expect(chatSubmissions.readInitial(key, client)).toMatchObject({
         pendingRunId: "message-stable",
         message: {
@@ -590,11 +595,11 @@ describe("application session placement startup", () => {
           error: "cloud profile was removed",
         }),
       );
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(startupMethods(request)).toEqual(["sessions.dispatch", "sessions.describe"]);
       reloaded.retry(key);
       reloaded.retry(key);
       await vi.waitFor(() => expect(dispatches).toBe(2));
-      expect(request).toHaveBeenLastCalledWith("sessions.dispatch", {
+      expect(startupCalls(request, "sessions.dispatch").at(-1)?.[1]).toEqual({
         key,
         agentId: input.recovery.agentId,
         ...wire,
@@ -771,12 +776,12 @@ describe("application session placement startup", () => {
           return dispatch.promise;
         }
         if (method === "sessions.describe") {
-          return Promise.resolve({
+          return dispatch.promise.then(() => ({
             session: {
-              sessionId: "session-cloud-startup",
+              sessionId: "physical-startup-session",
               placement: createStartupPlacement("active", 2),
             },
-          });
+          }));
         }
         if (method === "sessions.delete") {
           return Promise.resolve({ ok: true, deleted: true });
@@ -821,13 +826,13 @@ describe("application session placement startup", () => {
           key,
           agentId: input.recovery.agentId,
           archived: true,
-          expectedSessionId: "session-cloud-startup",
+          expectedSessionId: "physical-startup-session",
         });
         expect(request).toHaveBeenCalledWith("sessions.delete", {
           key,
           agentId: input.recovery.agentId,
           deleteTranscript: true,
-          expectedSessionId: "session-cloud-startup",
+          expectedSessionId: "physical-startup-session",
           archivedOnly: true,
         });
         expect(startup.hasPendingTurn(key)).toBe(false);

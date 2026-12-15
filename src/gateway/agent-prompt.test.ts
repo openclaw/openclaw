@@ -19,7 +19,6 @@ const history = (past: string, current: string) =>
   `[Chat messages since your last reply - for context]\n${past}\n\n[Current message - respond to this]\n${current}`;
 
 it.each([
-  ["empty conversation", [], ""],
   [
     "mixed content without history",
     [

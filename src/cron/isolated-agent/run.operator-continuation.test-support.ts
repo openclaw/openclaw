@@ -8,13 +8,13 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import type { GatewaySchedulerClock } from "../../infra/gateway-scheduler.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
 import type { CronServiceDeps } from "../service/state.js";
 import { runCronSessionTurn } from "../session-run.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import type { runCronIsolatedAgentTurn } from "./run.js";
 
-/** The fixture uses the same session and detached execution owners as the Gateway. */
 export function createOperatorContinuationService(params: {
   config: OpenClawConfig;
   stateDir: string;
@@ -45,6 +45,8 @@ export function createOperatorContinuationService(params: {
           "explicit continuation session target",
         ),
       }),
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg: params.config, job, agentId: "main", trigger: "cron" }),
     runIsolatedAgentJob: (request) =>
       params.runIsolated({
         ...request,
@@ -87,7 +89,6 @@ export const publication: SessionGitHubPublicationPublished = {
   publisher: { source: "agent-override", accountId: 42, login: "roboclaw-bot" },
 };
 
-/** Synthetic GitHub response; the test retains authorization and effect assertions. */
 export function publicationCommandResult(merged: boolean) {
   return {
     code: 0,

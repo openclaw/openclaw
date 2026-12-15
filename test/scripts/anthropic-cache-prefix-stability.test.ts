@@ -97,7 +97,6 @@ it("allows breakpoint advancement, not retention changes or disappearance", () =
 it("normalizes Anthropic text shorthand without hiding retained text changes", () => {
   const snapshot = (content: string | Array<{ text: string; type: string }>) =>
     anthropic([{ role: "user", content }]);
-  // The release gate sorts provider JSON keys before taking this snapshot.
   const before = snapshot([{ text: "retained text", type: "text" }]);
   const shorthand = snapshot("retained text");
   stable(before, shorthand).not.toThrow();
@@ -132,8 +131,6 @@ it("rejects a changed earlier breakpoint even when the last one is unchanged", (
 });
 
 it("compares a warm Responses continuation and its cold replay as the same prefix", () => {
-  // Warm continuation inherits stored output items with their envelopes; cold replay
-  // of the same turn omits IDs the store cannot verify (#200163). Only envelopes differ.
   const warm = [
     { role: "user", content: "private synthetic question" },
     { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "ciphertext" },
@@ -180,7 +177,6 @@ it("compares a warm Responses continuation and its cold replay as the same prefi
       },
     ),
   ).not.toThrow();
-  // Token-bearing fields still count: changed ciphertext is a prefix change.
   const changed = cold.with(1, {
     type: "reasoning",
     summary: [],
@@ -189,7 +185,6 @@ it("compares a warm Responses continuation and its cold replay as the same prefi
   expect(() =>
     assertStableProviderPrefix(snapshot(warm), snapshot(changed), { label: "changed ciphertext" }),
   ).toThrow(/history\[1\]/);
-  // The projection strips envelopes only: call IDs, arguments and content still count.
   for (const [index, item, label] of [
     [
       2,

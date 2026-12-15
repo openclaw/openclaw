@@ -1,105 +1,121 @@
-import { isDeepStrictEqual } from "node:util";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import {
-  captureOpenAIResponsesCompaction,
-  requestPreparedOpenAIResponsesCompaction,
-  usesNativeOpenAICodexResponsesBackend,
-} from "@openclaw/ai/transports";
-import type { AssistantHistoryMessage, Context, Model } from "@openclaw/llm-core";
-import { extractSummaryText } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
+import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
+import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
+import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
+import type { ContextEngine } from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { decideContextPressure } from "../../context-pressure.js";
-import type { StreamFn } from "../../runtime/index.js";
-import { getRawSessionAppendMessageAsync } from "../../session-raw-append-message.js";
+import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
-  agentSessionRunProviderCompaction,
+  deferBoundaryMaintenanceOnce,
+  isEngineCompactionDeclined,
+} from "../../context-pressure.js";
+import {
+  isIdleSummaryDisabled,
+  matchesIdleCompactionHistory,
+  readsForeignIdleSummary,
+  resolveIdleCompactionSource,
+} from "../../prompt-cache-idle-compaction.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+  type PromptCacheIdleCompaction,
+} from "../../prompt-cache-keep-warm-candidates.js";
+import type { StreamFn } from "../../runtime/index.js";
+import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
+import {
   agentSessionRunWarmCompaction,
+  agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
-import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
-import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "../../sessions/session-manager-view-types.js";
 import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
-import { sanitizeTranscriptMessage } from "../../transcript-sanitize.js";
-import { makeZeroUsageSnapshot, normalizeUsage } from "../../usage.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
-import { compactWithSafetyTimeout } from "../compaction-safety-timeout.js";
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
-import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
+import { getProviderPromptState } from "../provider-prompt-state.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import {
-  estimateLlmBoundaryTokenPressure,
+  estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
 } from "./preemptive-compaction.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 
-/**
- * How the request boundary compacts: the native ChatGPT checkpoint, or a warm text
- * summary sent as the session's next request plus one summarize instruction.
- */
-export type RequestBoundaryCompaction = "native-checkpoint" | "text";
-
-/**
- * The boundary compacts sessions whose summary may come from the session's own
- * model and history. Context engines, registered providers, a separate
- * compaction model and memory-flush runs keep their own compaction owners.
- */
-export function requestBoundaryOwnsCompaction(params: {
-  config?: OpenClawConfig;
-  compactionEnabled: boolean;
-  contextEngineOwnsCompaction?: boolean;
-  operation?: string;
-  trigger?: string;
-}): boolean {
-  return (
-    params.compactionEnabled &&
-    !params.contextEngineOwnsCompaction &&
-    !params.config?.agents?.defaults?.compaction?.model?.trim() &&
-    !params.config?.agents?.defaults?.compaction?.provider &&
-    params.operation !== "settled-tool-finalization" &&
-    params.trigger !== "memory"
-  );
-}
-
-/** Capability, not provider identity, selects the native checkpoint variant. */
-export function resolveRequestBoundaryCompaction(
-  params: Parameters<typeof requestBoundaryOwnsCompaction>[0] & {
-    model: Pick<Model, "api" | "provider" | "baseUrl">;
-    extraParams: Record<string, unknown>;
-    compactionReplayEnabled: boolean;
-  },
-): RequestBoundaryCompaction | undefined {
-  if (!requestBoundaryOwnsCompaction(params)) {
-    return undefined;
-  }
-  return params.compactionReplayEnabled &&
-    params.extraParams.responsesCompactEndpoint !== false &&
-    params.extraParams.responsesServerCompaction !== false &&
-    usesNativeOpenAICodexResponsesBackend(params.model)
-    ? "native-checkpoint"
-    : "text";
-}
-
-/** One attempt-local boundary, called only after the normal prompt projections have settled. */
-export function createRequestBoundaryCompaction(params: {
-  variant: RequestBoundaryCompaction;
+export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
-  config?: OpenClawConfig;
+  runId?: string;
+  contextTokenBudget: number;
+  isToolBoundarySafe?: () => boolean;
+  compactionRequested: () => boolean;
+  onRequested: () => void;
+}) {
+  return async (
+    _streamFn: unknown,
+    model: Model,
+    context: Context,
+    _options?: unknown,
+    requestAnchor?: MeasuredRequestContext,
+    fixedTokenPressure?: FixedRequestTokenPressure,
+  ): Promise<void> => {
+    if (
+      params.compactionRequested() &&
+      !isEngineCompactionDeclined(params.runId) &&
+      params.session.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
+        ?.role === "toolResult" &&
+      params.session.agent.state.pendingToolCalls.size === 0 &&
+      params.isToolBoundarySafe?.()
+    ) {
+      params.onRequested();
+      throw new RequestBoundaryCompactedSignal();
+    }
+    const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
+      context,
+      model,
+      previousRequest: requestAnchor,
+      fixedTokenPressure,
+    });
+    const window = model.contextWindow ?? params.contextTokenBudget;
+    if (estimatedPromptTokens > window) {
+      throw new Error(
+        `Context overflow: prompt is too long: ${estimatedPromptTokens} tokens > ` +
+          `${window} maximum (context engine view refused before sending)`,
+      );
+    }
+  };
+}
+
+export function createRequestBoundaryCompaction(params: {
+  session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  engineRequest?: {
+    owner: Pick<ContextEngine, "info">;
+    compactionRequested: () => boolean;
+    onRequested: () => void;
+  };
+  maxOutputTokens?: number;
   runId?: string;
-  /** Soft fallbacks and text commits may stop only where the tool batch can continue. */
   isToolBoundarySafe?: () => boolean;
+  /**
+   * The request history is a switch view of the branch: the warm request lacks history the
+   * cut would replace, so only the full-source cold summary may commit.
+   */
+  projectedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
-  /** Receives the precheck request that ends this attempt for the run's recovery. */
-  onPrecheck: (request: MidTurnPrecheckRequest) => void;
+  onCompacted: () => void;
+  beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -112,21 +128,35 @@ export function createRequestBoundaryCompaction(params: {
   >;
   postCompaction?: Omit<Parameters<typeof runPostCompactionSideEffects>[0], "assertActive">;
 }): (
-  streamFn: StreamFn,
+  streamFn: (
+    ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
+  ) => ReturnType<StreamFn>,
   model: Model,
   context: Context,
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
-) => Promise<AssistantHistoryMessage | undefined> {
+  assembledView?: ReturnType<typeof captureSessionModelContextView>,
+) => Promise<void> {
   let failed = false;
-  return async (streamFn, model, context, options, requestAnchor, fixedTokenPressure) => {
+  const engineBoundary =
+    params.engineRequest &&
+    createEngineRequestedCompactionBoundary({ ...params, ...params.engineRequest });
+  return async (
+    streamFn,
+    model,
+    context,
+    options,
+    requestAnchor,
+    fixedTokenPressure,
+    assembledView,
+  ) => {
+    if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
+      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+    }
     if (params.session.isCompacting) {
       return undefined;
     }
-    const native =
-      params.variant === "native-checkpoint" && usesNativeOpenAICodexResponsesBackend(model);
-    const label = native ? "ChatGPT V2" : "Warm request";
     const requestOptions = { ...options, authProfileId: params.authProfileId };
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
@@ -137,31 +167,31 @@ export function createRequestBoundaryCompaction(params: {
       fixedTokenPressure,
       contextTokenBudget: params.contextTokenBudget,
       reserveTokens: params.reserveTokens,
-      replay: {
-        model,
-        sessionId: requestOptions.sessionId,
-      },
+      model,
     };
-    // A matching measured predecessor prices the unchanged prefix once, as the
-    // mid-turn precheck this boundary replaces does. Without one, keep the
-    // conservative preflight estimate, which honors persisted session usage.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
-    const outgoing = preflight
-      ? (preflight.compactionReplay ?? preflight)
-      : resolveProjectedRequestPressure({ ...budget, context, previousRequest: requestAnchor });
-    // The boundary sends the complete window plus its summary request. It starts at
-    // the client threshold ratio, capped by the reserve-based prompt budget, so every
-    // route compacts at the same occupancy and the summary request keeps headroom.
+    const outgoing = resolveProjectedRequestPressure({
+      ...budget,
+      context,
+      previousRequest: requestAnchor,
+    });
+    const priceTextReplay =
+      !requestAnchor &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            route: model,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
+    const maintenance = preflight ?? outgoing;
     const contextTokens = Math.min(
       params.contextTokenBudget,
       model.contextWindow ?? params.contextTokenBudget,
@@ -173,138 +203,38 @@ export function createRequestBoundaryCompaction(params: {
         resolveCompactionThreshold({ contextWindowTokens: contextTokens, reserveTokensFloor: 0 }),
       ),
     );
-    if (outgoing.estimatedPromptTokens < softTriggerTokens) {
-      return undefined;
-    }
-    const fallback = (reason: string) => {
-      // The V2 trigger must not move the client's compaction threshold, and a
-      // soft fallback waits for a boundary where the tool batch can continue. The
-      // text variant replaces the client threshold, so its maintenance is due.
-      const maintenanceDue = !native || outgoing.route !== "fits";
-      const pressure = decideContextPressure({
-        estimatedPromptTokens: outgoing.estimatedPromptTokens,
-        windowTokens: model.contextWindow ?? params.contextTokenBudget,
-        maintenanceDue,
-        boundarySafe: maintenanceDue && (params.isToolBoundarySafe?.() ?? false),
-        runId: params.runId,
-      });
-      if (!pressure) {
-        return undefined;
-      }
-      log.warn(`${label} compaction unavailable; falling back to client compaction: ${reason}`);
-      const request: MidTurnPrecheckRequest = {
-        ...outgoing,
-        pressure,
-        // V2 exhausted this boundary. Route to the existing durable client compactor.
-        route: "compact_only",
-      };
-      params.onPrecheck(request);
-      throw new MidTurnPrecheckSignal(request);
-    };
-    if (outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget)) {
-      return fallback("the outgoing request exceeds the model context window");
-    }
-    if (failed) {
-      return fallback(`an earlier ${label} attempt in this run failed`);
-    }
-    if (params.session.agent.state.pendingToolCalls.size > 0) {
-      return fallback("tool calls are still pending");
-    }
-    if (!native) {
-      // A commit ends this attempt so its retry starts from the compacted transcript.
-      // The shared pressure owner allows that only at a settled tool boundary and
-      // not after this run declined maintenance that could not reduce context.
-      const pressure = decideContextPressure({
-        estimatedPromptTokens: outgoing.estimatedPromptTokens,
-        windowTokens: model.contextWindow ?? params.contextTokenBudget,
-        maintenanceDue: true,
-        boundarySafe: params.isToolBoundarySafe?.() ?? false,
-        runId: params.runId,
-      });
-      if (pressure !== "maintenance") {
-        return undefined;
-      }
-      const hooks =
-        params.hookContext || params.postCompaction
-          ? await import("../compaction-hooks.js")
-          : undefined;
-      if (params.hookContext) {
-        await hooks!.runCompactionHooks({
-          ...params.hookContext,
-          assertActive,
-          phase: "before",
-          metrics: {
-            messageCountOriginal: context.messages.length,
-            messageCountBefore: context.messages.length,
-            tokenCountOriginal: outgoing.estimatedPromptTokens,
-            tokenCountBefore: outgoing.estimatedPromptTokens,
-          },
+    const conservativeInputTokens = Math.max(
+      outgoing.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
+    );
+    const { agentId, sessionKey } = params.postCompaction ?? {};
+    const idleKey =
+      agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
+    const finishCompaction = async (
+      compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
+      idle?: PromptCacheIdleCompaction,
+    ) => {
+      if (idle) {
+        if (idleKey) {
+          promptCacheKeepWarmState.held.discard(idleKey, idle);
+        }
+        log.info("Idle compaction applied", {
+          precomputed: true,
+          sessionKey: params.postCompaction?.sessionKey,
+          tokensBefore: compacted.result.tokensBefore,
+          tokensAfter: compacted.tokensAfter,
+          summaryAgeMs: Date.now() - idle.endedAt,
         });
       }
-      let failure = "compaction did not complete";
-      const compacted = await params.session[agentSessionRunWarmCompaction](
-        async (instructions, signal) => {
-          try {
-            const response = await compactWithSafetyTimeout(
-              (timeoutSignal) =>
-                // The unchanged request plus one instruction reads the warm prompt cache;
-                // the instruction is never replayed, so it takes no cache checkpoint.
-                consumeAgentCoreStream(
-                  streamFn(
-                    model,
-                    {
-                      ...context,
-                      messages: [
-                        ...context.messages,
-                        {
-                          role: "user",
-                          content: [{ type: "text", text: instructions }],
-                          timestamp: Date.now(),
-                          cacheCheckpoint: false,
-                        },
-                      ],
-                    },
-                    { ...requestOptions, signal: timeoutSignal },
-                  ),
-                ),
-              params.timeoutMs,
-              {
-                abortSignal: requestOptions.signal
-                  ? AbortSignal.any([signal, requestOptions.signal])
-                  : signal,
-              },
-            );
-            recordSessionModelUsage(params.session.sessionManager, response.usage);
-            const summary =
-              response.stopReason === "stop" &&
-              !response.content.some((block) => block.type === "toolCall")
-                ? extractSummaryText(response)
-                : undefined;
-            if (summary === undefined) {
-              throw new Error(
-                `the reply ended with ${response.stopReason} and no usable summary${
-                  response.errorMessage ? `: ${response.errorMessage}` : ""
-                }`,
-              );
-            }
-            return summary;
-          } catch (error) {
-            failure = formatErrorMessage(error);
-            throw error;
-          }
-        },
-        Boolean(params.hookContext),
-      );
-      assertActive();
-      if (!compacted) {
-        failed = true;
-        return fallback(failure);
-      }
       if (params.postCompaction) {
-        await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
+        const { runPostCompactionSideEffects } = await import("../compaction-hooks.js");
+        await runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
       }
       if (params.hookContext) {
-        await hooks!.runCompactionHooks({
+        const { runCompactionHooks } = await import("../compaction-hooks.js");
+        await runCompactionHooks({
           ...params.hookContext,
           assertActive,
           phase: "after",
@@ -317,52 +247,22 @@ export function createRequestBoundaryCompaction(params: {
           sessionFile: params.session.sessionFile ?? "",
         });
       }
-      // The loop still holds the uncompacted context. Stop at this settled boundary;
-      // the run continues from the compacted transcript without compacting again.
-      const request: MidTurnPrecheckRequest = {
-        ...outgoing,
-        pressure: "maintenance",
-        route: "compact_only",
-      };
-      params.onPrecheck(request);
-      throw new MidTurnPrecheckSignal(request);
-    }
-    const manager = params.session.sessionManager;
-    const coveredLeaf = manager.getLeafId();
-    let committed = false;
-    let persistenceStarted = false;
-    let providerSignal: AbortSignal | undefined;
-    try {
-      // V2 retains source-authored user text and any prior complete window.
-      // Reject known persistence incompatibilities before spending a model call.
-      for (const message of context.messages) {
-        if (
-          message.role === "user" &&
-          !message.synthetic &&
-          !message.operatorMessage &&
-          !message.runtimeContextCarrier &&
-          !message.runtimeContext
-        ) {
-          const prepared = sanitizeTranscriptMessage(message);
-          if (prepared.role !== "user" || !isDeepStrictEqual(prepared.content, message.content)) {
-            throw new Error("ChatGPT V2 retained input requires transcript normalization");
-          }
-        } else if (message.role === "assistant" && message.providerReplay) {
-          const prepared = sanitizeTranscriptMessage(message);
-          if (
-            prepared.role !== "assistant" ||
-            !isDeepStrictEqual(prepared.providerReplay, message.providerReplay)
-          ) {
-            throw new Error("ChatGPT V2 prior checkpoint requires transcript normalization");
-          }
-        }
+      if (params.runId && !idle) {
+        getProviderPromptState(params.runId).persistentReasoning?.recordCompaction(
+          context.messages,
+        );
       }
-      const hooks =
-        params.hookContext || params.postCompaction
-          ? await import("../compaction-hooks.js")
-          : undefined;
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    };
+    const compact = async (
+      summary: WarmCheckpointSummary | undefined,
+      idle?: PromptCacheIdleCompaction,
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
-        await hooks!.runCompactionHooks({
+        const { runCompactionHooks } = await import("../compaction-hooks.js");
+        await runCompactionHooks({
           ...params.hookContext,
           assertActive,
           phase: "before",
@@ -374,177 +274,227 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
+      const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
+        timeoutMs: params.timeoutMs,
+        hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
+        ...(idle ? { precomputed: idle } : {}),
+      });
       assertActive();
-      if (manager.getLeafId() !== coveredLeaf) {
-        throw new Error("Session transcript changed before ChatGPT V2 compaction");
+      if (!compacted) {
+        return compactionError;
       }
-      return await params.session[agentSessionRunProviderCompaction](
-        async (signal, reportCommit) => {
-          providerSignal = signal;
-          const compacted = await compactWithSafetyTimeout(
-            (timeoutSignal) =>
-              requestPreparedOpenAIResponsesCompaction(
-                streamFn,
-                model,
-                context,
-                { ...requestOptions, signal: timeoutSignal },
-                "v2",
-                {
-                  maxTokens: outgoing.promptBudgetBeforeReserve,
-                  estimateTokens: (output, outputTokens) => {
-                    const checkpoint: AssistantHistoryMessage = {
-                      role: "assistant",
-                      content: [],
-                      api: model.api,
-                      provider: model.provider,
-                      model: model.id,
-                      stopReason: "stop",
-                      usage: makeZeroUsageSnapshot(),
-                      timestamp: 0,
-                    };
-                    const item = output.at(-1);
-                    if (!item || item.type !== "compaction") {
-                      throw new Error("ChatGPT V2 replay window is missing its checkpoint");
-                    }
-                    captureOpenAIResponsesCompaction(
-                      checkpoint,
-                      item,
-                      "retained-users",
-                      model,
-                      undefined,
-                      output,
-                      outputTokens,
-                    );
-                    return estimateLlmBoundaryTokenPressure({
-                      messages: [checkpoint],
-                      systemPrompt: context.systemPrompt,
-                      prompt: "",
-                      toolSchemaTokens: fixedTokenPressure
-                        ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-                        : estimateToolSchemaTokenPressure(context.tools),
-                      replay: { model },
-                    });
-                  },
-                },
-              ),
-            params.timeoutMs,
-            {
-              abortSignal: requestOptions.signal
-                ? AbortSignal.any([signal, requestOptions.signal])
-                : signal,
-            },
+      await finishCompaction(compacted, idle);
+      return undefined;
+    };
+    const manager = params.session.sessionManager;
+    const idle = idleKey
+      ? promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget())
+      : undefined;
+    if (idleKey && idle) {
+      const requestView = captureSessionModelContextView(manager);
+      const isAssembledHistoryCurrent = () =>
+        assembledView?.isCurrent(manager, (id) => {
+          const entry = manager[sessionManagerReadTranscriptEntry](id);
+          return entry?.type === "custom" &&
+            (entry.customType === "openclaw.system-prompt" ||
+              entry.customType === "openclaw.cache-ttl")
+            ? entry.parentId
+            : undefined;
+        });
+      let source: Awaited<ReturnType<typeof resolveIdleCompactionSource>>;
+      const matchesHistory = () =>
+        matchesIdleCompactionHistory(
+          idle,
+          source,
+          manager,
+          manager[sessionManagerReadTranscriptBranch](),
+        );
+      const discard = () => {
+        promptCacheKeepWarmState.held.discard(idleKey, idle);
+      };
+      const checkRequest = () => {
+        assertActive();
+        if (!requestView.isCurrent(manager) || isAssembledHistoryCurrent() === false) {
+          if (!matchesHistory()) {
+            discard();
+          }
+          params.onCompacted();
+          throw new RequestBoundaryCompactedSignal();
+        }
+      };
+      const readSourceAndCheckRequest = async (justReloaded = false) => {
+        const lookup = resolveIdleCompactionSource(idle, manager, requestOptions.signal);
+        if (lookup instanceof Promise) {
+          source = await lookup;
+          checkRequest();
+        } else {
+          source = lookup;
+        }
+        if (
+          (lookup instanceof Promise || (!justReloaded && !matchesHistory())) &&
+          manager.getSessionTarget()
+        ) {
+          await manager.reloadPersistedTranscriptAsync(requestOptions.signal);
+        }
+        checkRequest();
+      };
+      const reconcile = async () => {
+        await manager.reloadPersistedTranscriptAsync(requestOptions.signal);
+        if (idle.pendingAppend) {
+          assertActive();
+          const recovered = await params.session[agentSessionRecoverPreparedCompaction](
+            idle,
+            Boolean(params.hookContext),
+            requestOptions.signal,
           );
           assertActive();
-          signal.throwIfAborted();
-          const usage = normalizeUsage(compacted.usage);
-          recordSessionModelUsage(
-            manager,
-            compacted.modelUsage ?? {
-              ...makeZeroUsageSnapshot(),
-              input: usage?.input ?? 0,
-              output: usage?.output ?? 0,
-              cacheRead: usage?.cacheRead ?? 0,
-              cacheWrite: usage?.cacheWrite ?? 0,
-              totalTokens: usage?.total ?? 0,
-            },
-          );
-          // A separate, empty assistant owns the exact covered prefix, including the
-          // pending user and settled tool outputs. Reusing an earlier assistant would
-          // replay its already-covered suffix after the returned complete window.
-          const checkpoint: AssistantHistoryMessage = {
-            role: "assistant",
-            content: [],
-            api: compacted.model.api,
-            provider: compacted.model.provider,
-            model: compacted.model.id,
-            stopReason: "stop",
-            usage: makeZeroUsageSnapshot(),
-            timestamp: Date.now(),
-          };
-          captureOpenAIResponsesCompaction(
-            checkpoint,
-            compacted.item,
-            "retained-users",
-            compacted.model,
-            compacted.replayMetadata,
-            compacted.output,
-            compacted.usage.output_tokens,
-          );
-          const tokensAfter = estimateLlmBoundaryTokenPressure({
-            messages: [checkpoint],
-            systemPrompt: context.systemPrompt,
-            prompt: "",
-            toolSchemaTokens: fixedTokenPressure
-              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-              : estimateToolSchemaTokenPressure(context.tools),
-            replay: {
-              model,
-              sessionId: requestOptions.sessionId,
-            },
-          });
-          if (tokensAfter > outgoing.promptBudgetBeforeReserve) {
-            throw new Error("ChatGPT V2 checkpoint exceeds the next request budget");
+          if (recovered) {
+            await finishCompaction(recovered, idle);
           }
-          const prepared = sanitizeTranscriptMessage(checkpoint);
-          if (
-            prepared.role !== "assistant" ||
-            !isDeepStrictEqual(prepared.providerReplay, checkpoint.providerReplay)
-          ) {
-            throw new Error("ChatGPT V2 checkpoint requires transcript normalization");
-          }
-          const assertCommitCurrent = () => {
-            assertActive();
-            signal.throwIfAborted();
-          };
-          await params.withTranscriptWrite(() =>
-            withSessionManagerWriteAssertion(manager, assertCommitCurrent, async () => {
-              assertCommitCurrent();
-              if (manager.getLeafId() !== coveredLeaf) {
-                throw new Error("Session transcript changed during ChatGPT V2 compaction");
-              }
-              // A failure after append begins may have committed. Never client-compact
-              // an uncertain checkpoint; the session writer owns its reconciliation.
-              persistenceStarted = true;
-              const entryId = await getRawSessionAppendMessageAsync(manager)(prepared);
-              if (!entryId) {
-                throw new Error("ChatGPT V2 checkpoint was not persisted");
-              }
-              committed = true;
-              params.session.agent.state.messages.push(prepared);
-              reportCommit(compacted.usage.input_tokens, tokensAfter);
-            }),
-          );
-          if (params.postCompaction) {
-            await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
-          }
-          if (params.hookContext) {
-            await hooks!.runCompactionHooks({
-              ...params.hookContext,
-              assertActive,
-              phase: "after",
-              messageCountAfter: compacted.output.length,
-              tokensAfter,
-              compactedCount: context.messages.length,
-              tokensBefore: compacted.usage.input_tokens,
-              sessionFile: params.session.sessionFile ?? "",
-            });
-          }
-          return prepared;
-        },
-        Boolean(params.hookContext),
-      );
-    } catch (error) {
-      assertActive();
-      providerSignal?.throwIfAborted();
-      if (
-        committed ||
-        persistenceStarted ||
-        error instanceof SessionTranscriptMessageCommittedError
-      ) {
-        throw error;
+        }
+        await readSourceAndCheckRequest(true);
+        if (!matchesHistory()) {
+          discard();
+        }
+      };
+      if (idle.applicationAttempted) {
+        await reconcile();
       }
-      failed = true;
-      return fallback(`request failed: ${formatErrorMessage(error)}`);
+      const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
+      const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
+      const ineligible =
+        otherModel ||
+        params.authProfileId !== idle.route.authProfileId ||
+        disabled ||
+        params.isToolBoundarySafe?.() !== true;
+      if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
+        await readSourceAndCheckRequest();
+      }
+      const stale = ineligible || !matchesHistory();
+      if (stale || Date.now() <= idle.expiresAt) {
+        checkRequest();
+        // Another model's summary stays for its switch view unless settings turned idle
+        // summaries off.
+        const readable =
+          otherModel &&
+          !disabled &&
+          (await readsForeignIdleSummary(idle, manager, requestOptions.signal));
+        assertActive();
+        if (!readable) {
+          discard();
+          log.debug(
+            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
+          );
+        }
+      } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
+        idle.applicationAttempted = true;
+        await compact(undefined, idle);
+        await reconcile();
+      }
     }
+    if (conservativeInputTokens < softTriggerTokens) {
+      return undefined;
+    }
+    const maxOutputTokens = resolveCompletionTokenReservation(
+      model,
+      options?.thinkingBudgets
+        ? model.maxTokens
+        : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
+      options?.reasoning,
+    );
+    if (
+      !failed &&
+      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+        "toolResult" &&
+      params.session.agent.state.pendingToolCalls.size === 0 &&
+      params.isToolBoundarySafe?.() === true &&
+      maxOutputTokens > 0 &&
+      conservativeInputTokens + maxOutputTokens <= contextTokens &&
+      deferBoundaryMaintenanceOnce(params.runId)
+    ) {
+      return undefined;
+    }
+    const overWindow =
+      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
+    if (params.session.agent.state.pendingToolCalls.size > 0) {
+      return undefined;
+    }
+    const continueWithoutCompaction = (compactionError?: Error) => {
+      if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
+        throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
+      }
+      return undefined;
+    };
+    if (failed) {
+      return continueWithoutCompaction();
+    }
+    if (!overWindow && params.isToolBoundarySafe?.() !== true) {
+      return undefined;
+    }
+    // The warm request may differ only outside the cached prefix. Where the protocol keeps
+    // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+    const memoryCheckpoint = params.beforeBoundaryCompaction;
+    await runCompactionMemoryCheckpoint({
+      ...(memoryCheckpoint
+        ? {
+            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
+          }
+        : {}),
+      assertActive,
+    });
+    const summaryOptions = isToolChoiceCacheNeutral(model.api)
+      ? { ...requestOptions, toolChoice: "none" as const }
+      : requestOptions;
+    const compactionError = await compact(
+      overWindow || params.projectedHistory
+        ? undefined
+        : async (instructions, signal, onProgress) => {
+            if (
+              outgoing.estimatedPromptTokens +
+                Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
+                maxOutputTokens >
+              (model.contextWindow ?? params.contextTokenBudget)
+            ) {
+              throw new Error("the request, instruction and output exceed the context window");
+            }
+            const response = await consumeAgentCoreStream(
+              streamFn(
+                model,
+                {
+                  ...context,
+                  messages: [
+                    ...context.messages,
+                    {
+                      role: "user",
+                      content: [{ type: "text", text: instructions }],
+                      timestamp: Date.now(),
+                      cacheCheckpoint: false,
+                    },
+                  ],
+                },
+                {
+                  ...summaryOptions,
+                  signal: requestOptions.signal
+                    ? AbortSignal.any([signal, requestOptions.signal])
+                    : signal,
+                },
+                requestAnchor,
+              ),
+              undefined,
+              onProgress,
+            );
+            recordSessionModelUsage(params.session.sessionManager, response.usage);
+            return response;
+          },
+    );
+    failed = true;
+    log.warn("Request-boundary compaction committed nothing; continuing without it");
+    return continueWithoutCompaction(compactionError);
   };
 }

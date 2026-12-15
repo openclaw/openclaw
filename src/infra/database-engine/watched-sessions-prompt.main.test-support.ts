@@ -26,7 +26,6 @@ import {
   withEngineStoreAdmission,
 } from "./admission-scope.js";
 
-// The restriction checks threadId, so a Worker would silently bypass this proof.
 async function probeMain({ stateDir }: { stateDir: string }) {
   process.env.OPENCLAW_STATE_DIR = stateDir;
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
@@ -42,7 +41,6 @@ async function probeMain({ stateDir }: { stateDir: string }) {
     assert.equal(threadId, 0);
     installDatabaseProcessRole("gateway");
     await installGatewayDatabaseEngine();
-    // Gateway startup publishes config and its store resolver before session producers run.
     const config = await captureRuntimeConfigAsyncReader()();
     publishSystemEventStoreConfig(config);
     const sessionKey = "agent:main:telegram:group:watched";
@@ -58,7 +56,6 @@ async function probeMain({ stateDir }: { stateDir: string }) {
     }));
 
     statements.subscribe(observe);
-    // A real admitted query proves the observer sees host SQL before counting the async path.
     const postgres = isPostgresSqlConnection(stores.state) ? stores.state : stores.agent;
     assert.ok(isPostgresSqlConnection(postgres));
     const probe = postgres.prepare("SELECT 7 AS value");

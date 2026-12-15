@@ -7,7 +7,6 @@ import {
   startControlUiE2eServer,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
-import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import {
   compactCronJobFixture,
   createCronJob,
@@ -100,13 +99,14 @@ suite.define(() => {
         });
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.admin"],
-          methodResponses: { "device.pair.list": { paired: [], pending: [] } },
+          methodResponses: {
+            "device.pair.list": { paired: [], pending: [] },
+            "node.list": { nodes: [] },
+          },
         });
         try {
-          await page.goto(suite.server.baseUrl + "new");
-          await navigationDrawerToggle(page).click();
-          await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
-          await page.locator('[data-value="command:pair-mobile"]').click();
+          await page.goto(suite.server.baseUrl + "settings/devices");
+          await page.getByRole("button", { name: "Connect a device", exact: true }).click();
           const dialog = page.getByRole("dialog", { name: "Connect a device" });
           await dialog.locator('[aria-busy="true"]').waitFor();
           for (const failed of [false, true]) {

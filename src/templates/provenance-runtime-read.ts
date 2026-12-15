@@ -34,7 +34,6 @@ type TemplateInstallSchemaVersionReadOptions = OpenClawStateDatabaseOptions & {
   artifactPreservingReadOnly?: boolean;
 };
 
-// Config preparation publishes legacy ownership reads.
 const snapshotsByPath = new Map<string, TemplateInstallSchemaVersionSnapshot>();
 export const templateSchemaVersionNotifications = { onChanged: () => {} };
 const handedOffFacts = resolveGlobalSingleton(
@@ -115,7 +114,6 @@ function resolveSnapshotPath(options: OpenClawStateDatabaseOptions): string {
   return options.database?.path ?? resolveDatabasePath(options);
 }
 
-/** Discovery workers consume the host's prepared facts, including failed or missing preparation. */
 export function captureTemplateInstallSchemaVersionFacts(
   options: OpenClawStateDatabaseOptions = {},
 ) {
@@ -149,7 +147,6 @@ export function captureTemplateInstallSchemaVersionFacts(
   };
 }
 
-/** Includes late plugin imports, whose config preparers run immediately on registration. */
 export function withTemplateInstallSchemaVersionFacts<T>(
   facts: ReturnType<typeof captureTemplateInstallSchemaVersionFacts>,
   operation: () => Promise<T>,
@@ -247,7 +244,6 @@ export async function prepareTemplateInstallSchemaVersions(
     path,
     publish: () => {
       const current = snapshotsByPath.get(path);
-      // Lifecycle changes and newer preparation supersede the staged read.
       if (current !== previous) {
         return;
       }

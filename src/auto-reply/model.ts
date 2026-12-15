@@ -3,7 +3,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
-import { removeDirectiveSpan } from "./reply/directive-parsing.js";
+import { removeDirectiveSpan, type DirectiveRemoval } from "./reply/directive-parsing.js";
 
 export type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 
@@ -16,7 +16,6 @@ const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})`;
-// Captures 2/3 are runtime-first; 4/5 are scope-first so duplicates stay unconsumed.
 const MODEL_TRAILING_OPTIONS_PATTERN = String.raw`(?:(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(\s+${MODEL_SCOPE_OPTION_PATTERN})(?:\s+(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN}))?)?`;
 const MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN = new RegExp(
   String.raw`(?<!\S)\/model(?=$|\s|:)\s*:?\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
@@ -40,10 +39,13 @@ const ADDITIONAL_MODEL_SCOPE_PATTERN = new RegExp(
   "i",
 );
 
-/** Extract and remove a `/model` directive, including optional auth profile/runtime hints. */
 export function extractModelDirective(
   body?: string,
-  options?: { aliases?: string[]; isKnownInlineModel?: (raw: string) => boolean },
+  options?: {
+    aliases?: string[];
+    isKnownInlineModel?: (raw: string) => boolean;
+    onRemove?: DirectiveRemoval;
+  },
 ): {
   cleaned: string;
   rawModel?: string;
@@ -66,7 +68,6 @@ export function extractModelDirective(
   const quotedProfileOffset = modelReference?.indexOf('@"') ?? -1;
   const quotedProfile =
     quotedProfileOffset >= 0 ? modelReference?.slice(quotedProfileOffset + 1) : undefined;
-  // Commands ignore case, but JSON string escapes are case-sensitive.
   if (
     (quotedModel !== undefined && !QUOTED_ATOM_RE.test(quotedModel)) ||
     (quotedProfile !== undefined && !QUOTED_ATOM_RE.test(quotedProfile)) ||
@@ -130,7 +131,6 @@ export function extractModelDirective(
   const scopeConflict = match
     ? ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(match.index + match[0].length))
     : false;
-  // A bare word in prose is ambiguous; explicit syntax retains command validation.
   if (
     modelMatch &&
     rawModel &&
@@ -149,6 +149,9 @@ export function extractModelDirective(
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
 
+  if (match && options?.onRemove) {
+    removeDirectiveSpan(body, match.index, match.index + match[0].length, options.onRemove);
+  }
   return {
     cleaned,
     rawModel,

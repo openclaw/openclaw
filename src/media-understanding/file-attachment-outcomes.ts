@@ -4,11 +4,7 @@ import type {
   DocumentExtractedImage,
   DocumentExtractionMetadata,
 } from "../plugins/document-extractor-types.js";
-import { wrapExternalContent } from "../security/external-content.js";
 
-// Reject inputs with trailing junk after the type/subtype to defend against
-// callers that compare the original string elsewhere; permit the standard
-// `;param=value` parameter tail (RFC 9110 §8.3) and discard it.
 const MIME_TYPE = String.raw`([a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)`;
 const HTTP_TOKEN = String.raw`[a-z0-9!#$%&'*+.^_\x60|~-]+`;
 const HTTP_QUOTED_STRING = String.raw`"(?:[\t !#-\[\]-~]|\\[\t -~])*"`;
@@ -17,8 +13,6 @@ const MIME_TYPE_WITH_OPTIONAL_PARAMS = new RegExp(
   String.raw`^${MIME_TYPE}(?:${MIME_PARAMETER})*$`,
   "i",
 );
-// Longest real-world registered types (OOXML) are ~73 chars; anything past
-// this bound is hostile or junk metadata, not a MIME the model should see.
 const MARKER_MIME_MAX_CHARS = 100;
 
 export function sanitizeMimeType(value?: string): string | undefined {
@@ -30,15 +24,11 @@ export function sanitizeMimeType(value?: string): string | undefined {
   return match?.[1]?.toLowerCase();
 }
 
-// Last line of defense for marker copy: only a strict, bounded MIME token may
-// be interpolated into model-visible text; anything else drops the clause.
 function markerSafeMime(value?: string): string | undefined {
   const mime = sanitizeMimeType(value);
   return mime && mime.length <= MARKER_MIME_MAX_CHARS ? mime : undefined;
 }
 
-// Every document attachment yields a visible outcome or a typed intentional non-outcome.
-// New gates require a union variant so the renderer must handle them.
 export type FileAttachmentOutcome =
   | {
       kind: "extracted";
@@ -52,16 +42,10 @@ export type FileAttachmentOutcome =
       metadata?: DocumentExtractionMetadata;
     }
   | { kind: "no-extractable-text"; metadata?: DocumentExtractionMetadata }
-  // localPath is set only after a root-approved cache read. The reply runtime
-  // separately decides whether its final tool surface can reveal that path.
   | { kind: "unsupported-format"; mime?: string; localPath?: string }
-  // Operator-pinned allowlist rejection: policy, not capability — the marker
-  // must not claim PDF/text support the active configuration disables.
   | { kind: "policy-rejected"; mime?: string }
   | { kind: "read-failure" }
   | { kind: "url-sources-disabled" }
-  // Routed to the image/audio/video stages, which own the outcome from there.
-  // Delivery is not verified here; delivery-derived claims are a tracked follow-up.
   | { kind: "claimed-elsewhere" };
 
 export function resolveFileExtractionOutcome(extraction: {
@@ -80,13 +64,6 @@ export function resolveFileExtractionOutcome(extraction: {
     : { kind: "no-extractable-text", ...metadata };
 }
 
-function wrapUntrustedAttachmentContent(content: string): string {
-  return wrapExternalContent(content, { source: "unknown", includeWarning: false });
-}
-
-// Absolute host paths from the managed media store only; bounded to a positive
-// alphabet that cannot carry prompt markup or executable shell syntax. Letters
-// and digits of any script pass so ordinary non-Latin filenames keep working.
 const MARKER_LOCAL_PATH_MAX_CHARS = 300;
 const POSIX_ABSOLUTE_PATH = /^\//;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:\\/;
@@ -125,10 +102,7 @@ export function renderFileAttachmentOutcome(
 ): string | null {
   switch (outcome.kind) {
     case "extracted":
-      return [
-        renderDocumentTruncationNotice(outcome.metadata),
-        wrapUntrustedAttachmentContent(outcome.text),
-      ]
+      return [renderDocumentTruncationNotice(outcome.metadata), outcome.text]
         .filter(Boolean)
         .join("\n");
     case "rendered-to-images":
@@ -150,18 +124,14 @@ export function renderFileAttachmentOutcome(
           : (options?.selfServeLocalPath ?? outcome.localPath),
         typeof options?.selfServeLocalPath === "string",
       );
-      // Modern OOXML files unzip to XML; legacy OLE formats (msword, x-cfb) do
-      // not, and a wrong hint sends the agent down a dead extraction path.
       const formatHint = outcome.mime?.startsWith("application/vnd.openxmlformats-officedocument")
         ? " (this Office file is a zip archive containing XML)"
         : "";
-      // Wording is deliberate: without the explicit "read it yourself, don't
-      // ask the user" directive, models punt back to the sender.
       return localPath
         ? [
-            `[${formatClause} The approved local file path follows as external attachment metadata. Its text is not extracted automatically. Read the file yourself with your tools before answering${formatHint}; do not ask the user to paste the contents.]`,
-            wrapUntrustedAttachmentContent(localPath),
-          ].join("")
+            `[${formatClause} The approved local file path is on the next line. Its text is not extracted automatically. Read the file yourself with your tools before answering${formatHint}; do not ask the user to paste the contents.]`,
+            localPath,
+          ].join("\n")
         : `[${formatClause} PDF and plain-text attachments can be read.]`;
     }
     case "policy-rejected": {

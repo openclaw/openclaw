@@ -26,7 +26,6 @@ const HOST = "studio-k7x2q.example.test";
 const now = Math.floor(Date.now() / 1000);
 const YEAR = 365 * 86400;
 
-// One claw: owner R, K_gw, and two generations of K_srv (binding_seq 4 retired, 5 current).
 async function world() {
   const root = await deriveRootSigner(generateKitSecret());
   const root_pub = formatEd25519PublicKey(root.publicKey);
@@ -83,7 +82,6 @@ async function world() {
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-// The client sequence: pin check, then freshness.
 async function gate(
   w: World,
   binding: SignedStatement<"ServerBinding">,
@@ -124,7 +122,6 @@ describe("assessFreshness", () => {
     const w = await world();
     const b = await w.binding(4, w.oldSrv);
     const honest = await gate(w, b, { snapshot: await w.snapshot(9, 4) });
-    // A stolen K_gw signs a snapshot claiming binding 99.
     const inflated = await gate(
       w,
       b,
@@ -133,7 +130,6 @@ describe("assessFreshness", () => {
     );
     expect([inflated.ok, inflated.code]).toEqual([false, "snapshot_ahead"]);
     expect(inflated.state).toEqual(honest.state);
-    // The honest binding still dials afterwards.
     const again = await gate(
       w,
       b,
@@ -261,7 +257,6 @@ describe("assessFreshness", () => {
   it("restarts snapshot order at a re-bind to a new K_gw and keeps the binding high-water", async () => {
     const w = await world();
     const old = await w.binding(4, w.oldSrv);
-    // Whoever held the retired K_gw signed far ahead before the re-bind.
     const inflated = await gate(w, old, { snapshot: await w.snapshot(1_000, 4) });
     expect(inflated).toMatchObject({ ok: true, fresh: true });
     const kgw2 = await generateEd25519Signer();
@@ -279,7 +274,6 @@ describe("assessFreshness", () => {
       binding_seq: 5,
       k_gw: formatEd25519PublicKey(kgw2.publicKey),
     });
-    // Ordered among the new K_gw's snapshots from here.
     const replay = await gate(
       w,
       rebound,
@@ -287,7 +281,6 @@ describe("assessFreshness", () => {
       { stored: honest.state, policy: "report" },
     );
     expect(replay.gap).toBe("snapshot_replayed");
-    // The retired binding and its key's snapshots stay refused.
     const retired = await gate(
       w,
       old,
@@ -301,7 +294,6 @@ describe("assessFreshness", () => {
   it("a retired key's snapshot claiming the next binding cannot hold the new key's order", async () => {
     const w = await world();
     const old = await w.binding(4, w.oldSrv);
-    // The old K_gw claims binding 5 before the owner re-binds: refused, but the high-water is kept.
     const claim = await gate(w, old, { snapshot: await w.snapshot(1_000, 5) });
     expect(claim).toMatchObject({ ok: false, code: "snapshot_ahead" });
     expect(claim.state?.snapshot).toBeNull();
@@ -324,7 +316,6 @@ describe("assessFreshness", () => {
       seq: 10,
       k_gw: formatEd25519PublicKey(kgw2.publicKey),
     });
-    // Discovery replays the new key's older snapshot.
     const replay = await gate(
       w,
       rebound,
@@ -341,7 +332,6 @@ describe("assessFreshness", () => {
       snapshot: { seq: 0, issued_at: 0, binding_seq: 4 },
     });
     expect(clampFreshnessState(null, 4)).toBeNull();
-    // A keyed marker's binding_seq was verified, even above a pin that did not advance.
     const keyed = {
       claw_id: "c",
       snapshot: { ...legacy.snapshot, binding_seq: 5, k_gw: "ed25519:x" },
@@ -351,12 +341,10 @@ describe("assessFreshness", () => {
 
   it("a retired key's inflated order in a legacy marker never blocks the replacement key", async () => {
     const w = await world();
-    // Saved before per-key order: the old K_gw signed an inflated seq under binding 4.
     const legacy = {
       claw_id: w.pin.claw_id!,
       snapshot: { seq: 1_000_000, issued_at: now - 60, binding_seq: 4 },
     };
-    // The J1 re-bind: binding 5 names a new K_gw, which signs its first snapshot at seq 9.
     const replacement = await generateEd25519Signer();
     const r = await gate(
       w,

@@ -1,8 +1,3 @@
-// Measure the pairing snapshot phase used by fresh token issuance, not the whole mutation.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/device-token-snapshot-measure.ts
-//   --output <new-directory> --devices 65 --iterations 2000 --pairs 5
-// All/one use the real snapshot owner with the former/new selector on identical persisted rows.
-// Timing and allocation are separate passes; pair order alternates. No Gateway or live state.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";

@@ -17,7 +17,10 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -27,13 +30,20 @@ import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
+import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
@@ -96,12 +106,13 @@ function expectDenied(response: Parameters<RespondFn>, message: string) {
 }
 
 afterEach(() => {
+  pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
 });
 
 async function withModelTurn(
-  source: "control-ui-admin" | "channel-owner",
+  source: "operator" | "channel-owner",
   run: (identity: AgentRuntimeIdentity) => Promise<void>,
 ) {
   const runId = "automation-policy-model";
@@ -176,6 +187,7 @@ function createPolicyFixture(storePath: string) {
   };
 
   return {
+    context,
     scheduler,
     cron,
     readJobs: () => loadCronStore(storePath),
@@ -218,7 +230,7 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
 }
 
 describe("Gateway automation policy", () => {
-  it.each(["control-ui-admin", "channel-owner"] as const)(
+  it.each(["operator", "channel-owner"] as const)(
     "keeps %s model calls scoped and preserves ordinary updates",
     async (source) => {
       await withCron(async ({ cron, tool, invoke, readJobs }) => {
@@ -262,6 +274,84 @@ describe("Gateway automation policy", () => {
       });
     },
   );
+
+  it("never stores an authored inference binding from any entry point", async () => {
+    const authored = {
+      version: 1,
+      provider: "openai",
+      profileId: "openai:existing",
+      authorizationId: "a".repeat(64),
+      authRequirement: "api-key",
+      source: "user",
+    };
+    await withCron(async ({ cron, tool, invoke, readJobs }) => {
+      expect(
+        (await invoke("cron.add", { ...jobInput, name: "rpc add", inferenceBinding: authored }))[0],
+      ).toBe(false);
+      const pluginCron = expectDefined(
+        createPluginServiceCronGetter({
+          getCron: () => cron,
+          lease: createPluginRuntimeCapabilityLease("fixture plugin"),
+          isStopping: () => false,
+          pluginId: "fixture-plugin",
+        })(),
+        "plugin service cron",
+      );
+      const pluginInput = {
+        ...jobInput,
+        name: "plugin add",
+        description: "plugin add",
+        schedule: { kind: "cron", expr: "0 * * * *" },
+        inferenceBinding: authored,
+      };
+      await pluginCron.add(pluginInput);
+      const plugin = expectDefined(
+        (await readJobs()).jobs.find((job) => job.name === "plugin add"),
+        "plugin job",
+      );
+      const ids = [plugin.id];
+      const reminder = await cron.add({
+        ...jobInput,
+        name: "reminder",
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Remember" },
+      });
+      ids.push(reminder.id);
+      for (const [id, patch] of [
+        [plugin.id, { description: "rpc edit" }],
+        [reminder.id, { payload: { kind: "agentTurn", model: "openai/gpt-4.1" } }],
+      ] as const) {
+        expect(
+          (await invoke("cron.update", { id, patch: { ...patch, inferenceBinding: authored } }))[0],
+        ).toBe(false);
+      }
+      const pluginPatch = { description: "plugin edit", inferenceBinding: authored };
+      await pluginCron.update(plugin.id, pluginPatch);
+      setRuntimeConfigSnapshot(managed);
+      await withModelTurn("operator", async (identity) => {
+        const automation = tool(identity);
+        await expect(
+          automation.execute("tool-add", {
+            action: "add",
+            job: { ...jobInput, name: "tool add", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+        await expect(
+          automation.execute("tool-update", {
+            action: "update",
+            jobId: plugin.id,
+            job: { description: "tool edit", inferenceBinding: authored },
+          }),
+        ).rejects.toThrow();
+      });
+      const { jobs } = await readJobs();
+      expect(jobs.map((job) => job.id)).toEqual(expect.arrayContaining(ids));
+      for (const job of jobs) {
+        expect(job, job.name).not.toHaveProperty("inferenceBinding");
+        expect(resolveCronLegacyPinnedProfileId(job, "openai")).toBeUndefined();
+      }
+    });
+  });
 
   it.each(["operator.cron", "operator.write"])(
     "allows %s to manage only the current conversation's jobs without a management policy",
@@ -346,9 +436,8 @@ describe("Gateway automation policy", () => {
       await withCron(async ({ cron, invoke, readJobs }) => {
         const job = await cron.add(command ? commandJob : jobInput);
         const before = await readJobs();
-        // Keep admin grants to prove command policy independently of caller-scope filtering.
         setRuntimeConfigSnapshot(commandRestricted);
-        await withModelTurn("control-ui-admin", async (identity) => {
+        await withModelTurn("operator", async (identity) => {
           const grant = expectDefined(
             bindCronManagementGrant(identity.operationalRunInstance.runId),
             "management grant",
@@ -370,8 +459,7 @@ describe("Gateway automation policy", () => {
       const job = await cron.add(commandJob);
       const before = await readJobs();
       setRuntimeConfigSnapshot(commandRestricted);
-      await withModelTurn("control-ui-admin", async (identity) => {
-        // The tool resolves the stored kind before sending a typed RPC payload.
+      await withModelTurn("operator", async (identity) => {
         await expect(
           tool(identity).execute("kindless", {
             action: "update",
@@ -388,7 +476,7 @@ describe("Gateway automation policy", () => {
     await withCron(async ({ cron, tool, invoke, readJobs, commandRunner }) => {
       const job = await cron.add(commandJob);
       setRuntimeConfigSnapshot(commandRestricted);
-      await withModelTurn("control-ui-admin", async (identity) => {
+      await withModelTurn("operator", async (identity) => {
         const create = await invoke("cron.add", commandJob, identity, ["operator.admin"]);
         expectDenied(create, "command automations");
         await expect(
@@ -420,7 +508,7 @@ describe("Gateway automation policy", () => {
     "constructs tools using the %s",
     async (_name, config, startup, commandAllowed, managementAllowed) => {
       setRuntimeConfigSnapshot(startup);
-      await withModelTurn("control-ui-admin", async (identity) => {
+      await withModelTurn("operator", async (identity) => {
         const automation = createCronTool({ config, runId: identity.operationalRunInstance.runId });
         expect(
           Value.Check(automation.parameters, {
@@ -437,7 +525,145 @@ describe("Gateway automation policy", () => {
   );
 });
 
-it("allows only the current human owner or admin to edit and transfer an automation", async () => {
+it("refuses enabled host command creation for a sandbox-required role without saving a job", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      const commandScopes: GatewayOperatorRoleDefinition["scopes"] = [
+        "operator.read",
+        "operator.write",
+        "operator.admin",
+      ];
+      for (const role of ["write", "view"] as const) {
+        expectDefined(cfg.gateway?.roles?.definitions?.[role], "command role").scopes =
+          commandScopes;
+      }
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+      const { cron, context, readJobs } = fixture;
+      try {
+        for (const role of ["write", "view"] as const) {
+          const profileId = expectDefined(
+            roleClient(role, `command-create-${role}`).authenticatedUserProfile,
+            "command creator",
+          ).profileId;
+          const { client } = await recoveryFixture(state.stateDir, profileId, {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            scopes: commandScopes,
+          });
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          using device = {
+            ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+            [Symbol.dispose]() {
+              this.release();
+            },
+          };
+          for (const enabled of [true, undefined, false]) {
+            const before = await readJobs();
+            const input: Record<string, unknown> = {
+              ...commandJob,
+              enabled,
+              ...(enabled === false ? { declarationKey: `paused-command-${role}` } : {}),
+            };
+            if (enabled === undefined) {
+              delete input.enabled;
+            }
+            const creation = dispatchGatewayRequestInProcess("cron.add", input, {
+              client,
+              context,
+              hasCurrentClientAuthority: device.isCurrent,
+            });
+            if (role === "write" && enabled !== false) {
+              await expect(creation).rejects.toMatchObject({
+                code: "INVALID_REQUEST",
+                message: expect.stringContaining("your role requires a sandbox"),
+                details: { mutationAccepted: false },
+              });
+              expect(await readJobs()).toEqual(before);
+            } else {
+              await expect(creation).resolves.toMatchObject(
+                enabled === false ? { created: true, job: { enabled: false } } : { enabled: true },
+              );
+              if (enabled === false) {
+                delete input.enabled;
+                await expect(
+                  dispatchGatewayRequestInProcess("cron.add", input, {
+                    client,
+                    context,
+                    hasCurrentClientAuthority: device.isCurrent,
+                  }),
+                ).resolves.toMatchObject({ created: false, job: { enabled: false } });
+              }
+              expect((await readJobs()).jobs).toHaveLength(before.jobs.length + 1);
+            }
+          }
+        }
+        expect(fixture.commandRunner).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        await fixture.scheduler.stop();
+      }
+    },
+  );
+});
+
+it("finishes an admitted cron retarget after role access changes and refuses the next retarget", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const client = roleClient("write", "retarget-writer");
+      const profileId = expectDefined(client.authenticatedUserProfile, "writer").profileId;
+      const { cron, invoke, readJobs, scheduler } = createPolicyFixture(
+        state.path("cron", "jobs.json"),
+      );
+      try {
+        const job = await cron.add(jobInput, {
+          createdActor: { type: "human", source: "profile", id: profileId },
+        });
+        const update = cron.updateWithPrecondition.bind(cron);
+        vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
+          setRuntimeConfigSnapshot(rolePolicyConfig(["other"]));
+          return update(...args);
+        });
+        const first = await invoke(
+          "cron.update",
+          { id: job.id, patch: { sessionKey: "agent:main:admitted-target" } },
+          undefined,
+          undefined,
+          client,
+        );
+        expect(first[0], first[2]?.message).toBe(true);
+        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
+          "agent:main:admitted-target",
+        );
+        const next = await invoke(
+          "cron.update",
+          { id: job.id, patch: { sessionKey: "agent:main:next-target" } },
+          undefined,
+          undefined,
+          client,
+        );
+        expect(next[0]).toBe(false);
+        expect((await readJobs()).jobs.find((entry) => entry.id === job.id)?.sessionKey).toBe(
+          "agent:main:admitted-target",
+        );
+      } finally {
+        cron.stop();
+        await scheduler.stop();
+      }
+    },
+  );
+});
+
+it.each([true, false])("transfers an automation without changing enabled=%s", async (enabled) => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
@@ -452,13 +678,17 @@ it("allows only the current human owner or admin to edit and transfer an automat
       const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
       const { cron, invoke } = fixture;
       try {
-        const job = await cron.add(jobInput, {
-          createdActor: { type: "human", source: "profile", id: aliceId },
-        });
+        const job = await cron.add(
+          { ...jobInput, enabled },
+          {
+            createdActor: { type: "human", source: "profile", id: aliceId },
+          },
+        );
         expect(job.ownerProfileId).toBe(aliceId);
         const update = (client: GatewayClient, patch: Record<string, unknown>) =>
           invoke("cron.update", { id: job.id, patch }, undefined, undefined, client);
-        expect((await update(alice, { description: "owned edit" }))[0]).toBe(true);
+        const edited = await update(alice, { description: "owned edit" });
+        expect(edited[0], edited[2]?.message).toBe(true);
         expect(
           (await invoke("cron.update", { id: job.id, patch: { description: "admin edit" } }))[0],
         ).toBe(true);
@@ -468,18 +698,94 @@ it("allows only the current human owner or admin to edit and transfer an automat
           await update(alice, { ownerProfileId: "missing-profile" }),
           "existing human owner",
         );
+        const prior = await cron.readJob(job.id);
         expect((await update(alice, { ownerProfileId: bobId }))[0]).toBe(true);
+        if (enabled) {
+          const offered = await cron.readJob(job.id);
+          expect(offered).toMatchObject({
+            ownerProfileId: aliceId,
+            pendingOwnerProfileId: bobId,
+            enabled: true,
+          });
+          expect(offered?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
+          expect(offered?.operatorSource).toEqual(prior?.operatorSource);
+          const revision = resolveCronJobConfigRevision(offered!);
+          expectDenied(await update(bob, { name: "Not the owner yet" }), "Automation not found");
+          expectDenied(await update(bob, { ownerProfileId: bobId }), "Automation not found");
+          expectDenied(
+            await invoke(
+              "cron.update",
+              {
+                id: job.id,
+                expectedConfigRevision: revision,
+                patch: {
+                  ownerProfileId: bobId,
+                  payload: { kind: "agentTurn", message: "Unreviewed" },
+                },
+              },
+              undefined,
+              undefined,
+              bob,
+            ),
+            "Automation not found",
+          );
+          const email = "automation-bob@example.test";
+          const recipient: GatewayClient = {
+            ...bob,
+            connId: "transfer-recipient",
+            authenticatedUserId: email,
+            authPolicy: captureGatewayAuthPolicy(cfg, {
+              role: "operator",
+              authMethod: "trusted-proxy",
+              verifiedIdentity: email,
+            }),
+            internal: {
+              ...bob.internal,
+              authenticatedOperator: true,
+              authenticatedControlUi: true,
+              operatorAccessAuthority: null,
+            },
+          };
+          using device = {
+            release: captureGatewayDeviceRevocation(
+              fixture.context,
+              { role: "operator" },
+              () => true,
+            ),
+            [Symbol.dispose]() {
+              this.release.release();
+            },
+          };
+          const accept = () =>
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, expectedConfigRevision: revision, patch: { ownerProfileId: bobId } },
+              {
+                client: recipient,
+                context: fixture.context,
+                hasCurrentClientAuthority: device.release.isCurrent,
+              },
+            );
+          expect((await update(alice, { ownerProfileId: aliceId }))[0]).toBe(true);
+          await expect(accept()).rejects.toThrow(/not found/i);
+          expect((await update(alice, { ownerProfileId: bobId }))[0]).toBe(true);
+          await expect(accept()).resolves.toMatchObject({ ownerProfileId: bobId, enabled: true });
+          const saved = (await fixture.readJobs()).jobs.find((j) => j.id === job.id);
+          expect(saved?.state.nextRunAtMs).toBe(prior?.state.nextRunAtMs);
+          expect(saved?.operatorSource?.source.snapshot.profileId).toBe(bobId);
+          expect(saved?.useTransferredOwnerAccount).toBe(true);
+          expect(saved?.ownerTransferPending).toBeUndefined();
+          expect(saved?.pendingOwnerProfileId).toBeUndefined();
+        } else {
+          expect((await fixture.readJobs()).jobs.find((j) => j.id === job.id)).toMatchObject({
+            ownerProfileId: bobId,
+            enabled: false,
+            ownerTransferPending: true,
+          });
+        }
         expect(cron.getJob(job.id)).toMatchObject({
           ownerProfileId: bobId,
-          enabled: false,
-          createdActor: { id: aliceId },
-        });
-        expect(
-          (await fixture.readJobs()).jobs.find((stored) => stored.id === job.id),
-        ).toMatchObject({
-          ownerProfileId: bobId,
-          enabled: false,
-          runtimeAuthorityRecoveryRequired: true,
+          enabled,
           createdActor: { id: aliceId },
         });
         expectDenied(await update(alice, { description: "former owner" }), "Automation not found");

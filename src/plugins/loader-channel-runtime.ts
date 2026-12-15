@@ -23,10 +23,6 @@ import type { OpenClawPluginModule, PluginLogger } from "./types.js";
 
 type PluginRegistryBuilder = ReturnType<typeof createPluginRegistry>;
 
-/**
- * Handles the setup-entry channel path.
- * Returns true when the candidate is complete (loaded, disabled, or failed).
- */
 export function loadSetupRuntimeChannelCandidate(params: {
   mod: OpenClawPluginModule | null;
   manifestRecord: PluginManifestRecord;
@@ -48,7 +44,6 @@ export function loadSetupRuntimeChannelCandidate(params: {
   if (!registrationPlan.loadSetupEntry || !manifestRecord.setupSource) {
     return false;
   }
-  // Registration rollback can restore record fields, so read them only when reporting.
   const recordSetupFailure = (
     error: unknown,
     phase: "load" | "register",

@@ -1,36 +1,3 @@
-/**
- * Responses retention/prefix owner benchmark: 200-turn conversations, ~4 KiB new
- * text per turn, assistant calls + tool results, prepared before measurement.
- * Run separate timing and allocation processes, alternating baseline/candidate:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-continuation.ts \
- *     --flow commit --conversations 10 [--allocation] [--module <path>]
- * For long mixed history use --initial-turns 120 --frozen (600+ items, images/reasoning).
- * Accept exact byte-budget parity and CPU/allocation reductions beyond A/A spread;
- * use at least five alternating samples per side, timing and allocation separately.
- * Repeat with --flow prefix or --flow resolve. Defaults to the working-tree owner. For a baseline:
- *   git show <base>:packages/ai/src/transports/openai-responses-continuation.ts \
- *     > /path/to/baseline.ts
- * Pass that file to --module; the loader replaces the original owner URL so
- * relative imports stay intact. Dependencies must match both revisions.
- * Commit flow uses real claim/commit across each conversation, then cleanup.
- * Explicit previous_response_id isolates commit from history comparison; it is not a
- * Gateway or model-turn latency measurement. Prefix flow hashes full prefixes.
- * Resolve flow measures the continuation decision with cloned replay history;
- * --reuse-input --frozen carries conversion-owned immutable identities forward;
- * --image-every 0 isolates text/tool history (default: one mutable image per 25 turns).
- * Preparation, commit accounting, and wire encoding are outside that window.
- * Allocation sampling includes collected objects. Its CPU is diagnostic only.
- * Retained-heap flow: --flow retention --sessions 20 --messages 2000 [--snapshot <path>].
- * Run fresh processes for each base/candidate arm, N=1/10/20 and 200/2000 items.
- * It holds independent frozen histories with 16 KiB tool results and rebuilt images,
- * resolves once per session, reports heapUsed after full GC, then releases histories.
- * --snapshot writes the live heap under the supplied path; count nodes/edges outside
- * this process. --retention-gc --trace-gc-nvp is a separate major-marking diagnostic.
- * Ten tiny disposable histories warm the owner before the empty-heap measurement.
- * Measured histories resolve once each; ordinary heap runs exclude GC instrumentation.
- * --retained-sampling reports objEquiv allocation before/after terminal full GC.
- * Combine it with --snapshot for allocation-traced survivor inspection.
- */
 import assert from "node:assert/strict";
 import { createHash, hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -52,6 +19,7 @@ import type {
 } from "../../packages/ai/src/transports/openai-responses-continuation.js";
 import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
 import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
@@ -230,7 +198,6 @@ if (values.flow === "retention") {
     writeHeapSnapshot(resolve(values.snapshot));
   }
   sampling?.disconnect();
-  // Keep the source graphs live through GC/snapshot, then test WeakMap key release.
   assert.equal(
     held.reduce((sum, entry) => sum + (entry.state.lastRequest.input?.length ?? 0), 0),
     sessions * messages,
@@ -307,7 +274,6 @@ const fixtures = Array.from({ length: turns + initialTurns }, (_, index) => {
     });
   }
   if (values.frozen) {
-    // Conversion reuses text/tool/reasoning items, but rebuilds image publications.
     for (const item of history) {
       if (
         !(
@@ -419,12 +385,7 @@ const expectedHash = lastHash;
 globalThis.gc();
 const inspector = new Session();
 if (values.allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32_768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32_768);
 }
 const gc = new GCProfiler();
 gc.start();

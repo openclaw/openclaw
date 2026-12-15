@@ -3,11 +3,8 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  buildModelAliasIndex,
-  resolveDefaultModelForAgent,
-  resolveModelRefFromString,
-} from "./model-selection.js";
+import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
+import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
 import { resolveUtilityModelRefForAgent } from "./utility-model.js";
 
@@ -23,15 +20,16 @@ export type SimpleCompletionSelectionParams = {
 };
 
 export function resolveSimpleCompletionSelectionRequest(
-  params: SimpleCompletionSelectionParams,
-): { selection: AgentSimpleCompletionSelection; shorthandModelId?: string } | null {
+  params: Omit<SimpleCompletionSelectionParams, "agentDir">,
+): {
+  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
+  shorthandModelId?: string;
+} | null {
   const fallbackRef = resolveDefaultModelForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
     manifestPlugins: params.manifestPlugins,
   });
-  // Utility routing derives a provider-declared small model when unset and
-  // optional routing treats an empty utilityModel as "use the primary" (disabled).
   const modelRef =
     params.modelRef?.trim() ||
     (params.useUtilityModel
@@ -54,19 +52,12 @@ export function resolveSimpleCompletionSelectionRequest(
       ? undefined
       : resolveNativeModelPrimary(params.cfg, params.agentId));
   const split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    defaultProvider: fallbackRef?.provider ?? DEFAULT_PROVIDER,
-    manifestPlugins: params.manifestPlugins,
-  });
   const resolved = split
-    ? resolveModelRefFromString({
+    ? resolveModelRefWithConfiguredAliases({
         cfg: params.cfg,
         agentId: params.agentId,
         raw: split.model,
         defaultProvider: fallbackRef?.provider ?? DEFAULT_PROVIDER,
-        aliasIndex,
         manifestPlugins: params.manifestPlugins,
       })
     : null;
@@ -83,7 +74,6 @@ export function resolveSimpleCompletionSelectionRequest(
       provider,
       modelId,
       profileId: split?.profile || undefined,
-      agentDir: params.agentDir?.trim() || resolveAgentDir(params.cfg, params.agentId),
     },
     ...(split && !split.model.includes("/") ? { shorthandModelId: split.model } : {}),
   };
@@ -92,5 +82,11 @@ export function resolveSimpleCompletionSelectionRequest(
 export function resolveSimpleCompletionSelectionForAgent(
   params: SimpleCompletionSelectionParams,
 ): AgentSimpleCompletionSelection | null {
-  return resolveSimpleCompletionSelectionRequest(params)?.selection ?? null;
+  const request = resolveSimpleCompletionSelectionRequest(params);
+  return request
+    ? {
+        ...request.selection,
+        agentDir: params.agentDir?.trim() || resolveAgentDir(params.cfg, params.agentId),
+      }
+    : null;
 }

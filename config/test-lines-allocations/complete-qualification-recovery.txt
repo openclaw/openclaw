@@ -1,3 +1,0 @@
-# Focused receipt-recovery transport, trust-boundary, and consumer regressions.
-# Reuses existing admission/child validators; no frozen matrix reconstruction.
-1898

@@ -17,6 +17,7 @@ import {
   loadDeviceAuthTokenReadOnly,
   loadOriginDeviceTokenReadOnly,
 } from "../infra/device-auth-store.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { publicKeyRawBase64UrlFromEd25519Pem } from "../infra/ed25519-signature.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -72,7 +73,6 @@ export type GatewayProbeServerSummary = {
 export type GatewayProbeResult = {
   ok: boolean;
   startupPhase?: string;
-  /** Set only after a Gateway hello or a correlated protocol response. */
   gatewayReached?: true;
   url: string;
   connectLatencyMs: number | null;
@@ -125,8 +125,6 @@ function hasProbeAuth(auth: GatewayProbeAuth | undefined): boolean {
 }
 
 function shouldShortCircuitDeviceRequiredProbe(cacheKey: string, nowMs: number): boolean {
-  // Repeated unauthenticated probes can trigger pairing/device-required closes.
-  // Short-circuit briefly so status checks do not spam the gateway.
   const entry = deviceRequiredProbeCache.get(cacheKey);
   if (!entry) {
     return false;
@@ -174,7 +172,6 @@ function makeDeviceRequiredShortCircuitResult(url: string): GatewayProbeResult {
     url,
     connectLatencyMs: null,
     error: formatProbeCloseError(close),
-    // This cached diagnostic does not prove the current listener still speaks Gateway.
     close,
     auth: emptyProbeAuth(),
     server: emptyProbeServer(),
@@ -219,13 +216,10 @@ export function resolveProbeAuthSummary(params: {
 
 export async function probeGateway(opts: {
   url: string;
-  /** Keep remote credentials separate from the local Gateway's pairing state. */
   originScopedDeviceAuth?: boolean;
-  /** The selected target came from configuration, not a CLI/environment URL override. */
   configuredRemote?: boolean;
   sshTunnel?: GatewayClientOptions["sshTunnel"];
   preparedSshTunnel?: GatewayClientOptions["preparedSshTunnel"];
-  /** Disable persisted device auth when the transport does not identify a stable Gateway origin. */
   suppressStoredDeviceAuth?: boolean;
   auth?: GatewayProbeAuth;
   config?: OpenClawConfig;
@@ -249,7 +243,6 @@ export async function probeGateway(opts: {
   let authMetadataPresent = false;
 
   const detailLevel = opts.includeDetails === false ? "none" : (opts.detailLevel ?? "full");
-  // Saved pins belong to the exact configured endpoint, not an overridden probe URL.
   const tlsFingerprint =
     opts.tlsFingerprint ||
     (opts.url.trim() === opts.config?.gateway?.remote?.url?.trim()
@@ -276,8 +269,6 @@ export async function probeGateway(opts: {
         return null;
       }
       const loopback = isLoopbackHost(new URL(opts.url).hostname);
-      // Only the selected, owned SSH route or a pinned TLS endpoint can bind a
-      // forwarded address. Old URL-only tokens cannot establish that binding.
       if (remote && loopback && !route.bound && !hasProbeAuth(opts.auth)) {
         return null;
       }
@@ -286,11 +277,7 @@ export async function probeGateway(opts: {
       if (!identity) {
         return null;
       }
-      // Keep probes non-mutating: only attach a device identity when this CLI
-      // already has a cached operator device token. Fresh diagnostics should not
-      // create a read-only pairing baseline that later blocks admin commands.
       const lookup = { deviceId: identity.deviceId, role: "operator", env: opts.env };
-      // A retired tunnel's origin token must not displace the local client's token.
       let cachedOperatorToken =
         !remote && loopback ? await loadDeviceAuthTokenReadOnly(lookup) : null;
       if (cachedOperatorToken) {
@@ -313,18 +300,18 @@ export async function probeGateway(opts: {
             paired?.publicKey !== publicKeyRawBase64UrlFromEd25519Pem(identity.publicKeyPem) ||
             !issuedToken ||
             issuedToken.revokedAtMs ||
-            !verifyPairingToken(cachedOperatorToken.token.trim(), issuedToken.token)
+            !verifyPairingToken(
+              cachedOperatorToken.token.trim(),
+              deviceAuthTokenForWire(issuedToken),
+            )
           ) {
             return null;
           }
-          // Pin local issuance evidence; a later cache read could select another Gateway's token.
           preparedDeviceAuth = cachedOperatorToken;
         }
       }
       return cachedOperatorToken ? identity : null;
     } catch {
-      // Read-only or restricted environments should still be able to run
-      // token/password-auth detail probes without mutating identity state.
       return null;
     }
   })();
@@ -454,7 +441,6 @@ export async function probeGateway(opts: {
       env: opts.env,
       scopes: [READ_SCOPE],
       clientName: GATEWAY_CLIENT_NAMES.CLI,
-      clientVersion: "dev",
       mode: GATEWAY_CLIENT_MODES.PROBE,
       sharedStateMode: "read-only",
       instanceId,
@@ -468,8 +454,6 @@ export async function probeGateway(opts: {
         close = { code, reason };
         gatewayReached ||= isGatewayProtocolResponseError(info?.connectError);
         if (connectLatencyMs == null) {
-          // Preserve the transport boundary: request-level handshake failures
-          // still prove the listener was reachable once the socket opened.
           if (info?.transportValidated === true) {
             connectLatencyMs = Math.round(monotonicNow() - startedAt);
           }
@@ -504,8 +488,6 @@ export async function probeGateway(opts: {
             });
             return;
           }
-          // Once the gateway has accepted the session, a slow follow-up RPC should no longer
-          // downgrade the probe to "unreachable". Give detail fetching its own budget.
           armProbeTimer(() => {
             settleProbe({
               ok: false,

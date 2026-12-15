@@ -1,11 +1,11 @@
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import { clearBoundaryMaintenance } from "../../context-pressure.js";
 import { createContextEngineLogicalTurnLease } from "../../harness/context-engine-logical-turn.js";
 import { beginContextEngineLogicalTurn } from "../../harness/context-engine-turn-begin.js";
 import type { AgentHarness } from "../../harness/types.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 
-/** Selects the admitted harness host and settles prior context work before beginning its turn. */
 export async function admitEmbeddedContextEngine(
   input: Pick<PreparedEmbeddedRunInput, "runParams" | "agentDir" | "workspaceDir">,
   harness: Pick<AgentHarness, "id" | "contextEngineHostCapabilities">,
@@ -36,6 +36,9 @@ export async function admitEmbeddedContextEngine(
       { config: params.config },
     ));
   try {
+    contextEngineLogicalTurnLease.onDispose("boundary-maintenance-deferral", async () => {
+      clearBoundaryMaintenance(params.runId);
+    });
     const effective = await beginContextEngineLogicalTurn({
       lease: contextEngineLogicalTurnLease,
       host: {

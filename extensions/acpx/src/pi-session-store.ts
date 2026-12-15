@@ -54,13 +54,8 @@ type PiFileCandidateCacheEntry = {
   candidates: Promise<PiFileCandidate[]>;
 };
 
-// Pi owns session-file mutation. The bounded cache resumes append-only metadata
-// scans, avoiding a full reread every time an active transcript grows.
 const summaryCache = new Map<string, CachedSummary>();
 const threadFileCache = new Map<string, string>();
-// Candidate snapshots are valid for one session-root/ACP-root identity for 32s, just beyond stable
-// polling. Root changes or expiry re-walk; rejected scans are removed so transient I/O recovers.
-// Keeping this bounded avoids rescanning every file each poll without retaining obsolete stores.
 const piFileCandidateCache = new Map<string, PiFileCandidateCacheEntry>();
 
 function threadCacheKey(storeRoot: string, threadId: string): string {
@@ -248,7 +243,6 @@ function processSummaryLine(state: PiSummaryScanState, line: Buffer): void {
     return;
   }
   if (entry.type === "session_info") {
-    // Latest metadata wins, including an explicit empty-name clear.
     state.name = readBoundedString(entry.name, 1_000);
   } else if (
     !state.firstMessage &&
@@ -319,8 +313,6 @@ async function readPiSessionSummary(
   let summary: PiSessionSummary | undefined;
   let scanState: PiSummaryScanState;
   try {
-    // Pi appends active sessions. An in-place rewrite that also grows may leave
-    // this read-only catalog stale until eviction; full reads still verify identity.
     const resumable =
       cached?.identity === candidate.identity && cached.size < candidate.size ? cached : undefined;
     scanState = resumable
@@ -331,8 +323,6 @@ async function readPiSessionSummary(
           invalid: false,
         };
     await scanSummaryAppend(candidate, resumable?.size ?? 0, scanState);
-    // A complete final record is valid without a newline. Project it from a
-    // clone so later appends can still finish the cached pending line once.
     const projectedState = { ...scanState };
     if (!projectedState.discarding && projectedState.pending.length > 0) {
       processSummaryLine(projectedState, projectedState.pending);
@@ -362,8 +352,6 @@ async function readPiSessionSummary(
       };
     }
   } catch {
-    // Permissions and concurrent file replacement are retryable. Preserve the
-    // last good index instead of poisoning future append scans.
     return cached?.summary;
   }
   cacheSummary(candidate.file, { ...candidate, summary, scanState });
@@ -387,13 +375,16 @@ async function* scanPiSummaries(candidates: PiFileCandidate[]) {
     const { results } = await runTasksWithConcurrency({
       tasks: candidates
         .slice(index, index + SUMMARY_SCAN_BATCH_SIZE)
-        .map((candidate) => () => readPiSessionSummary(candidate)),
+        .map((candidate) => async () => ({
+          candidate,
+          summary: await readPiSessionSummary(candidate),
+        })),
       limit: IO_CONCURRENCY,
       throwOnError: true,
     });
-    for (const summary of results) {
+    for (const { summary, candidate } of results) {
       if (summary) {
-        yield summary;
+        yield { summary, candidate };
       }
     }
   }
@@ -401,8 +392,19 @@ async function* scanPiSummaries(candidates: PiFileCandidate[]) {
 
 export async function listPiSummaryPage(
   env: NodeJS.ProcessEnv,
-  params: { offset: number; limit: number; searchTerm?: string },
+  params: {
+    offset: number;
+    limit: number;
+    searchTerm?: string;
+    exportSource?: { threadId: string; sourceHomeId?: string };
+  },
 ): Promise<{ summaries: PiSessionSummary[]; hasMore: boolean }> {
+  if (params.exportSource) {
+    const { threadId, sourceHomeId } = params.exportSource;
+    const candidate = sourceHomeId && (await resolvePiExportCandidate(threadId, env, sourceHomeId));
+    const summary = candidate && (await readPiSessionSummary(candidate));
+    return { summaries: summary && summary.threadId === threadId ? [summary] : [], hasMore: false };
+  }
   const candidates = await piFileCandidates(env);
   const activeFiles = new Set(candidates.map((candidate) => candidate.file));
   for (const file of summaryCache.keys()) {
@@ -413,7 +415,7 @@ export async function listPiSummaryPage(
   const target = params.offset + params.limit + 1;
   const matches: PiSessionSummary[] = [];
   const needle = params.searchTerm?.toLocaleLowerCase().normalize("NFC");
-  for await (const summary of scanPiSummaries(candidates)) {
+  for await (const { summary } of scanPiSummaries(candidates)) {
     if (summaryMatches(summary, needle)) {
       matches.push(summary);
       if (matches.length >= target) {
@@ -431,7 +433,7 @@ async function findPiSummary(
   threadId: string,
   env: NodeJS.ProcessEnv,
 ): Promise<PiSessionSummary | undefined> {
-  for await (const summary of scanPiSummaries(await piFileCandidates(env))) {
+  for await (const { summary } of scanPiSummaries(await piFileCandidates(env))) {
     if (summary.threadId === threadId) {
       return summary;
     }
@@ -461,21 +463,34 @@ export async function readPiSessionFileBaseline(
   }
 }
 
-// One authoritative candidate snapshot serves every selected thread in this poll.
-// Discarding the native discovery generation also retires its file-origin mapping.
 const exportFilesByDiscovery = new WeakMap<
   PiFileCandidate[],
-  Promise<Map<string, string | null>>
+  Promise<Map<string, PiFileCandidate | null>>
 >();
 async function scanExportFiles(candidates: PiFileCandidate[]) {
   if (candidates.length >= MAX_DISCOVERY_FILES) {
     throw new Error("Pi session discovery is incomplete");
   }
-  const files = new Map<string, string | null>();
-  for await (const summary of scanPiSummaries(candidates)) {
-    files.set(summary.threadId, files.has(summary.threadId) ? null : summary.file);
+  const files = new Map<string, PiFileCandidate | null>();
+  for await (const { summary, candidate } of scanPiSummaries(candidates)) {
+    files.set(summary.threadId, files.has(summary.threadId) ? null : candidate);
   }
   return files;
+}
+
+async function resolvePiExportCandidate(
+  threadId: string,
+  env: NodeJS.ProcessEnv,
+  sourceHomeId: string,
+): Promise<PiFileCandidate | undefined> {
+  const candidates = await piFileCandidates(env);
+  let files = exportFilesByDiscovery.get(candidates);
+  if (!files) {
+    files = scanExportFiles(candidates);
+    exportFilesByDiscovery.set(candidates, files);
+  }
+  const selected = (await files).get(threadId);
+  return selected && sha256Hex(selected.file) === sourceHomeId ? selected : undefined;
 }
 
 export async function readPiSessionById(
@@ -488,19 +503,10 @@ export async function readPiSessionById(
   if (sourceHomeId === undefined) {
     file = threadFileCache.get(cacheKey) ?? (await findPiSummary(threadId, env))?.file;
   } else {
-    // Legacy publication IDs omit the backing file. Refuse duplicate IDs and
-    // store changes even when the normal interactive cache has selected a winner.
-    const candidates = await piFileCandidates(env);
-    let files = exportFilesByDiscovery.get(candidates);
-    if (!files) {
-      files = scanExportFiles(candidates);
-      exportFilesByDiscovery.set(candidates, files);
-    }
-    const selected = (await files).get(threadId);
-    if (!selected || sha256Hex(selected) !== sourceHomeId) {
+    file = (await resolvePiExportCandidate(threadId, env, sourceHomeId))?.file;
+    if (!file) {
       throw new Error("Pi source selection changed or is ambiguous");
     }
-    file = selected;
   }
   if (!file) {
     throw new Error("Pi session was not found");
@@ -519,7 +525,6 @@ export async function readPiSessionById(
     }
     return entries;
   } catch (error) {
-    // A replaced or pruned file fails this request; a later catalog scan rediscovers it.
     threadFileCache.delete(cacheKey);
     if (error instanceof RangeError) {
       throw error;

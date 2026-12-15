@@ -1,16 +1,13 @@
 import type { AgentHarnessAttemptTimeout } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import type {
-  AgentMessage,
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexSystemPromptReport } from "./attempt-context.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 
 export function collectTerminalAssistantText(result: EmbeddedRunAttemptResult): string {
   return result.assistantTexts.join("\n\n").trim();
 }
 
-/** Reports the owner's deadline without guessing whether native work finished. */
 export function buildCodexAppServerPromptTimeoutOutcome(
   timeout: AgentHarnessAttemptTimeout | undefined,
 ): EmbeddedRunAttemptResult["promptTimeoutOutcome"] {
@@ -53,7 +50,7 @@ export function resolveCodexAppServerReplayBlockedReason(
 }
 
 export function buildCodexTurnStartFailureResult(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   message: string;
   promptError?: unknown;
   messagesSnapshot: AgentMessage[];

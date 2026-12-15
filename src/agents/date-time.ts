@@ -1,19 +1,17 @@
-/**
- * Normalizes timestamps and formats user-facing dates/times for agent prompts.
- */
 import { execFileSync } from "node:child_process";
 import { resolveDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveReportedTimeZone } from "../infra/format-time/format-datetime.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 
 type ResolvedTimeFormat = "12" | "24";
 
 let cachedTimeFormat: ResolvedTimeFormat | undefined;
-// Retain only the latest timezone formatter for each prompt format.
 let dateStampFormatter: { timeZone: string; formatter: Intl.DateTimeFormat } | undefined;
 let userTimeFormatter:
   | { timeZone: string; format: ResolvedTimeFormat; formatter: Intl.DateTimeFormat }
   | undefined;
 
-/** Resolve a valid IANA timezone from config, host preferences, or UTC. */
 export function resolveUserTimezone(configured?: string): string {
   const trimmed = configured?.trim();
   if (trimmed) {
@@ -26,7 +24,6 @@ export function resolveUserTimezone(configured?: string): string {
   return host?.trim() || "UTC";
 }
 
-/** Resolve 12/24-hour display preference, detecting the host for `auto`. */
 export function resolveUserTimeFormat(preference?: "auto" | "12" | "24"): ResolvedTimeFormat {
   if (preference === "12" || preference === "24") {
     return preference;
@@ -52,7 +49,6 @@ function getDateStampFormatter(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
-/** Format a stable YYYY-MM-DD stamp in the requested timezone. */
 export function formatDateStamp(nowMs: number, timeZone: string): string {
   const timestampMs = resolveDateTimestampMs(nowMs);
   const date = new Date(timestampMs);
@@ -63,21 +59,34 @@ export function formatDateStamp(nowMs: number, timeZone: string): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Build current turn context using the configured timezone or the canonical host fallback. */
+export const TEMPORAL_CONTEXT_HEADING = "## Temporal Context";
+
+export function readSenderArrival(message?: PersistedUserTurnMessage) {
+  const timezone = resolveReportedTimeZone(
+    asOptionalRecord(message?.["__openclaw"]?.transport)?.senderTimeZone,
+  );
+  return timezone && message ? { timezone, timestamp: message.timestamp } : undefined;
+}
+
 export function buildTemporalContextText(params: {
   configuredTimezone?: string;
   sessionStatusAvailable: boolean;
+  userMessage?: PersistedUserTurnMessage;
 }): string {
-  const userTimezone = resolveUserTimezone(params.configuredTimezone);
+  const arrival = readSenderArrival(params.userMessage);
+  const userTimezone = arrival?.timezone ?? resolveUserTimezone(params.configuredTimezone);
+  const clock = arrival ? "live session clock" : "exact current time";
   return [
-    "## Temporal Context",
-    `Current date: ${formatDateStamp(Date.now(), userTimezone)}`,
+    TEMPORAL_CONTEXT_HEADING,
+    `Current date: ${formatDateStamp(arrival?.timestamp ?? Date.now(), userTimezone)}`,
     `Time zone: ${userTimezone}`,
-    ...(params.sessionStatusAvailable ? ["For the exact current time, use `session_status`."] : []),
+    ...(arrival
+      ? ["This is the sender's date at message arrival. Interpret relative dates from this day."]
+      : []),
+    ...(params.sessionStatusAvailable ? [`For the ${clock}, use \`session_status\`.`] : []),
   ].join("\n");
 }
 
-/** Normalize Date, second, millisecond, or parseable string timestamps. */
 function normalizeTimestamp(
   raw: unknown,
 ): { timestampMs: number; timestampUtc: string } | undefined {
@@ -118,7 +127,6 @@ function normalizeTimestamp(
   }
 }
 
-/** Add normalized timestamp fields without overwriting valid existing values. */
 export function withNormalizedTimestamp<T extends Record<string, unknown>>(
   value: T,
   rawTimestamp: unknown,
@@ -161,11 +169,8 @@ function detectSystemTimeFormat(): boolean {
         return result.startsWith("H");
       }
     }
-  } catch {
-    // Missing OS preferences and failed probes use the portable Intl fallback.
-  }
+  } catch {}
 
-  // Read the declared cycle; localized hour digits need not contain ASCII "13".
   const formatter = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
   return formatter.resolvedOptions().hour12 === false;
 }
@@ -177,7 +182,6 @@ function ordinalSuffix(day: number): string {
   return ["th", "st", "nd", "rd"][day % 10] ?? "th";
 }
 
-/** Format the prompt-facing localized time string with weekday and date. */
 export function formatUserTime(
   date: Date,
   timeZone: string,

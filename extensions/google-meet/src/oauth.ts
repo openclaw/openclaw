@@ -127,8 +127,6 @@ async function executeGoogleTokenRequest(body: URLSearchParams) {
       if (!refreshing) {
         throw cause;
       }
-      // Google documents the refresh grant as reusable: an HTML error page or unreadable body is
-      // no rejection, so status alone decides, and a lost success body equals a lost response.
       if (!response.ok) {
         throw createOAuthRefreshResponseError(
           "Google Meet OAuth refresh",
@@ -289,34 +287,21 @@ export async function resolveGoogleMeetAccessToken(params: {
   };
 }
 
-function isLocalCallbackListenerError(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  return (
-    error.message.includes("EADDRINUSE") ||
-    error.message.includes("port") ||
-    error.message.includes("listen")
-  );
-}
-
 export async function waitForGoogleMeetAuthCode(params: {
   state: string;
   manual: boolean;
+  interactive: boolean;
   timeoutMs: number;
   authUrl: string;
-  promptInput: (message: string) => Promise<string>;
+  promptInput: (message: string, signal?: AbortSignal) => Promise<string>;
   writeLine: (message: string) => void;
 }): Promise<string> {
-  // A paste that does not answer this sign-in asks again.
-  async function readManualGoogleMeetAuthCode(): Promise<string> {
+  async function readManualGoogleMeetAuthCode(signal?: AbortSignal): Promise<string> {
     for (;;) {
-      const input = await params.promptInput("Paste the full redirect URL here: ");
+      const input = await params.promptInput("Paste the full redirect URL here: ", signal);
       try {
-        return parseOAuthAuthorizationInput(input, {
-          state: params.state,
-          signInUrl: params.authUrl,
-        }).code;
+        parseOAuthAuthorizationInput(input, { state: params.state, signInUrl: params.authUrl });
+        return input;
       } catch (error) {
         params.writeLine(formatErrorMessage(error));
       }
@@ -324,23 +309,18 @@ export async function waitForGoogleMeetAuthCode(params: {
   }
   params.writeLine(`Open this URL in your browser:\n\n${params.authUrl}\n`);
   if (params.manual) {
-    return await readManualGoogleMeetAuthCode();
+    return parseOAuthAuthorizationInput(await readManualGoogleMeetAuthCode(), {
+      state: params.state,
+    }).code;
   }
-  try {
-    const callback = await waitForLocalOAuthCallback({
-      expectedState: params.state,
-      timeoutMs: params.timeoutMs,
-      port: 8085,
-      callbackPath: "/oauth2callback",
-      redirectUri: GOOGLE_MEET_REDIRECT_URI,
-      successTitle: "Google Meet authorization received",
-    });
-    return callback.code;
-  } catch (error) {
-    if (!isLocalCallbackListenerError(error)) {
-      throw error;
-    }
-    params.writeLine("Local callback server failed. Switching to manual mode...");
-    return await readManualGoogleMeetAuthCode();
-  }
+  const callback = await waitForLocalOAuthCallback({
+    expectedState: params.state,
+    timeoutMs: params.timeoutMs,
+    port: 8085,
+    callbackPath: "/oauth2callback",
+    redirectUri: GOOGLE_MEET_REDIRECT_URI,
+    successTitle: "Google Meet authorization received",
+    ...(params.interactive ? { paste: readManualGoogleMeetAuthCode } : {}),
+  });
+  return callback.code;
 }

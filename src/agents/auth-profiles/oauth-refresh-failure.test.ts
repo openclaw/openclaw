@@ -2,7 +2,10 @@ import { expect, it } from "vitest";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { FailoverError } from "../failover-error.js";
-import { createOAuthRefreshCredential as credential } from "./credential-fixtures.test-support.js";
+import {
+  createOAuthRefreshCredential as credential,
+  dpopCredential,
+} from "./credential-fixtures.test-support.js";
 import {
   buildAuthProfileUnusableHint,
   buildOAuthRefreshFailureLoginCommand,
@@ -71,6 +74,22 @@ it("redacts stored, attempted, overlapping and token-shaped secrets before publi
     expect(message.match(/\[redacted\]/g)?.length).toBe(10);
   }
   expect(error).toMatchObject({ ...presentation, summary: "refresh rejected [redacted]" });
+});
+
+it("redacts the device private key and serialized JWK from refresh errors", () => {
+  const error = new OAuthManagerRefreshError({
+    credential: credential({ dpop: dpopCredential }),
+    profileId: refreshProfileId,
+    refreshedStore: { version: 1, profiles: {} },
+    cause: new Error(
+      `refresh rejected ${JSON.stringify(dpopCredential.jwk)} ${dpopCredential.jwk.d}`,
+    ),
+  });
+  for (const message of [error.message, formatErrorMessage(error.cause), JSON.stringify(error)]) {
+    expect(message).not.toContain(dpopCredential.jwk.d);
+    expect(message).not.toContain("test-x");
+    expect(message).toContain("refresh rejected");
+  }
 });
 
 it.each([

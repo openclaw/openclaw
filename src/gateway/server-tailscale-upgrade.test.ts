@@ -121,7 +121,6 @@ describe("managed Tailscale upgrade", () => {
       expect(previousOrigin?.origin).toBe("https://fixture.tailnet.ts.net");
       process.kill(original.pid, "SIGTERM");
 
-      // Observe a real worker/CLI exit and replacement, including the recovery backoff.
       await vi.waitFor(async () => expect(await readClaims()).toHaveLength(2), {
         timeout: 5_000,
       });

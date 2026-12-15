@@ -53,13 +53,7 @@ function stoppedGatewayGuidance(reason: string, env: NodeJS.ProcessEnv): string 
   return `Gateway service remains stopped: ${reason}. After resolving this, start it with \`${formatCliCommand("openclaw gateway start", env)}\`, then check \`${formatCliCommand("openclaw gateway status --deep", env)}\`.`;
 }
 
-/**
- * Check a recorded data-at-risk mark against the state on disk. Consistent: record the
- * receipt on the repair run and return undefined. Otherwise return the refusal to report;
- * nothing is changed.
- */
 export async function verifyRecordedDataAtRisk(params: {
-  /** Newest first; one verification settles them all. */
   marks: readonly RecordedDataAtRisk[];
   repairRunId: string;
   config?: OpenClawConfig;
@@ -67,9 +61,7 @@ export async function verifyRecordedDataAtRisk(params: {
   json: boolean;
   phase: UpdateFinalizationPhase;
   timeoutMs: number;
-  /** Before Doctor runs: what Doctor's maintenance settles is deferred to it. */
   beforeMaintenance?: true;
-  /** After this run's Doctor maintenance held exclusive state ownership. */
   writersExcluded?: true;
 }): Promise<string | undefined> {
   const { env, phase, marks } = params;
@@ -94,7 +86,6 @@ export async function verifyRecordedDataAtRisk(params: {
         config: params.config,
         timeoutMs: params.timeoutMs,
       }),
-      // After Doctor, its maintenance may already have parked and restored the Gateway.
       outcome: `${params.beforeMaintenance ? "Repair left the Gateway as it was." : "Repair did not start or restart the Gateway after this check."} ${formatDataAtRiskNextSteps(verification, env)}`,
     });
   }
@@ -115,12 +106,10 @@ export async function verifyRecordedDataAtRisk(params: {
   return undefined;
 }
 
-/** Whether recent history holds a data-at-risk mark no run has verified. */
 export function hasUnverifiedDataAtRisk(): boolean {
   return listUnverifiedDataAtRisk(listUpdateRuns({ limit: 100 })).length > 0;
 }
 
-/** Verify every unverified mark in recent history for a repair or finalization run. */
 export async function verifyUnverifiedDataAtRisk(
   params: Omit<Parameters<typeof verifyRecordedDataAtRisk>[0], "marks" | "env">,
 ): Promise<string | undefined> {
@@ -134,10 +123,6 @@ export async function verifyUnverifiedDataAtRisk(
     : undefined;
 }
 
-/**
- * Before Doctor may park and restart the Gateway, refuse an inconsistent recorded mark so
- * nothing changes; an unfinished migration is left for Doctor and checked again after it.
- */
 export async function refuseUnverifiedDataAtRiskBeforeMaintenance(
   lifecycle: Pick<UpdateFinalizationLifecycle, "run" | "budget">,
   repairRunId: string,
@@ -176,7 +161,6 @@ export async function restoreRepairGateway(params: {
 }> {
   const { env, phase, originalRunId } = params;
   const runIds = [originalRunId, params.repairRunId];
-  // A mark stays on its run; a receipt from this or an earlier repair resolves it.
   const risk = () =>
     findUnverifiedDataAtRisk(
       getUpdateRun(originalRunId, { env }),
@@ -273,7 +257,6 @@ export async function restoreRepairGateway(params: {
         beforeMutation,
       });
     }
-    // Keep startup evidence independent of readiness failures and later stopped snapshots.
     recordUpdateRunStep(
       params.repairRunId,
       {
@@ -319,8 +302,6 @@ export async function restoreRepairGateway(params: {
     if (hasCommandProcessCleanupError(error) || risk()) {
       throw error;
     }
-    // An unmanaged service (for example a non-default state dir) is not this
-    // repair's to start; name the next step instead of failing the repair.
     if (error instanceof GatewayServiceUpdateOwnershipError) {
       return { restart: false, warning: stoppedGatewayGuidance(error.message, env) };
     }

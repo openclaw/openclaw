@@ -1,15 +1,14 @@
-/**
- * Input resolution, path extraction, and display for the apply_patch envelope grammar.
- * Used by pre-execution policy hooks that only need destination paths, not the
- * full strict patch parser.
- */
 import path from "node:path";
+import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 import { relativePathEscapesRoot } from "../infra/path-guards.js";
-import { preserveAtPrefixedRelativePath, resolvePathFromInput } from "./path-policy.js";
+import {
+  literalAtPathCandidate,
+  preserveAtPrefixedRelativePath,
+  resolvePathFromInput,
+} from "./path-policy.js";
 import { normalizeFileReferencePrefix, resolveSandboxInputPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 
-/** Raw targets from the apply_patch envelope grammar. */
 type ApplyPatchTarget = {
   kind: "add" | "delete" | "move" | "update";
   path: string;
@@ -44,7 +43,6 @@ function readMarkerPath(line: string | undefined, marker: string): string | unde
   return candidate?.startsWith(marker) ? candidate.slice(marker.length) : undefined;
 }
 
-/** Walk the executor-compatible envelope grammar without resolving its paths. */
 function extractApplyPatchTargets(input: unknown): ApplyPatchTarget[] {
   const text = readPatchText(input);
   if (!text) {
@@ -104,26 +102,24 @@ export function toDisplayPath(resolved: string, cwd: string): string {
   return relative;
 }
 
-// Policy hooks accept malformed envelopes; the executor owns strict validation.
-// Target scanning still follows its header/body rules and keeps first-seen order.
 export type ApplyPatchPathExtractionOptions = {
-  /** Tool execution cwd. Defaults to process.cwd(), matching createApplyPatchTool. */
   cwd?: string;
-  /** Run cancellation propagated to remote path disambiguation. */
+  remoteCwd?: boolean;
   signal?: AbortSignal;
-  /** Sandbox bridge used by apply_patch execution, when the tool runs in a sandbox. */
   sandbox?: {
     root: string;
     bridge: SandboxFsBridge;
   };
 };
 
-/** Resolve a patch input through the same literal-@ policy used by execution. */
 export async function resolveApplyPatchInputPath(
   raw: string,
   options: ApplyPatchPathExtractionOptions = {},
 ): Promise<string> {
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
+  if (options.remoteCwd && !options.sandbox) {
+    return normalizeFileReferencePrefix(raw);
+  }
   const preserved = await preserveAtPrefixedRelativePath(
     raw,
     cwd,
@@ -166,11 +162,41 @@ function normalizePatchPath(
   }
 }
 
-/** Resolve distinct target paths without admitting or executing the patch. */
+function remotePatchTargetPaths(input: unknown, cwd: string): string[] {
+  const syntax = path.posix.isAbsolute(cwd) ? path.posix : path.win32;
+  if (!syntax.isAbsolute(cwd) || syntax.parse(cwd).root === "\\") {
+    return [];
+  }
+  const paths = new Set<string>();
+  for (const { path: raw } of extractApplyPatchTargets(input)) {
+    const referenced = normalizeFileReferencePrefix(raw);
+    const literal = literalAtPathCandidate(raw);
+    for (const candidate of [referenced, literal]) {
+      if (
+        !candidate ||
+        candidate === "~" ||
+        candidate.startsWith("~/") ||
+        candidate.startsWith("~\\")
+      ) {
+        continue;
+      }
+      const targetSyntax = isWindowsDrivePath(candidate) ? path.win32 : syntax;
+      if (targetSyntax === path.win32 && targetSyntax.parse(candidate).root.endsWith(":")) {
+        continue;
+      }
+      paths.add(targetSyntax.resolve(cwd, candidate));
+    }
+  }
+  return [...paths];
+}
+
 export function extractApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
 ): string[] {
+  if (options.remoteCwd && !options.sandbox) {
+    return options.cwd ? remotePatchTargetPaths(input, options.cwd) : [];
+  }
   const paths = new Set<string>();
   for (const target of extractApplyPatchTargets(input)) {
     const normalized = normalizePatchPath(target.path, options);
@@ -181,11 +207,13 @@ export function extractApplyPatchTargetPaths(
   return [...paths];
 }
 
-/** Derive policy-visible paths using the asynchronous resolver used by execution. */
 export async function extractResolvedApplyPatchTargetPaths(
   input: unknown,
   options: ApplyPatchPathExtractionOptions = {},
 ): Promise<string[]> {
+  if (options.remoteCwd && !options.sandbox) {
+    return options.cwd ? remotePatchTargetPaths(input, options.cwd) : [];
+  }
   const paths = new Set<string>();
   const cwd = options.cwd ?? options.sandbox?.root ?? process.cwd();
   for (const target of extractApplyPatchTargets(input)) {
@@ -202,7 +230,6 @@ export async function extractResolvedApplyPatchTargetPaths(
       }
     } catch {
       options.signal?.throwIfAborted();
-      // Derived paths are best-effort metadata; execution remains authoritative.
     }
   }
   return [...paths];

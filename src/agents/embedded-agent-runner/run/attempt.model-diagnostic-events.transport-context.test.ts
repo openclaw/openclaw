@@ -118,7 +118,6 @@ describe("model stream transport context", () => {
       }
       expect(seen).toEqual(expected);
       expect(sourceReturn).toHaveBeenCalledTimes(close === "return" ? 2 : 0);
-      // Diagnostic throws deliberately leave cleanup with the provider.
       expect(sourceThrow).not.toHaveBeenCalled();
       expect(getModelTransportContext()).toBeUndefined();
       expect(callerContext.getStore()).toBeUndefined();

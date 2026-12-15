@@ -49,7 +49,7 @@ describe("authenticated Talk permission parity", () => {
   const client = sharingPolicyClient({ deviceId: "parity-caller", scopes: ["operator.admin"] });
 
   function createRunner(
-    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]> = {},
+    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]>,
   ) {
     return createTalkClientAgentConsultRunner({
       config,
@@ -57,7 +57,7 @@ describe("authenticated Talk permission parity", () => {
       context: {
         logGateway: createSubsystemLogger("test/talk-permission-parity"),
       },
-      authority: resolveTalkAgentConsultAuthority(client.connect.scopes, client),
+      authority: resolveTalkAgentConsultAuthority(client),
       getVoiceSessionId: () => voiceSessionId,
       initialItems: [],
       ...overrides,
@@ -112,7 +112,10 @@ describe("authenticated Talk permission parity", () => {
   beforeAll(async () => {
     state = await createOpenClawTestState({ label: "voice-permission-parity", applyEnv: true });
     config = {
-      agents: { entries: { main: { workspace: state.workspaceDir } } },
+      agents: {
+        defaults: { model: "anthropic/claude-opus-4-6" },
+        entries: { main: { workspace: state.workspaceDir } },
+      },
       plugins: { enabled: false },
       tools: { exec: { host: "gateway", mode: "full" } },
     };
@@ -170,13 +173,17 @@ describe("authenticated Talk permission parity", () => {
         cwd,
         sessionRoot: cwd,
         permissionMode: "guarded",
-        execOverrides: { host: "node", node: "session-node", nodeCwd: "/node/task" },
+        execSession: expect.objectContaining({
+          execHost: "node",
+          execNode: "session-node",
+          execCwd: "/node/task",
+        }),
       });
       return { payloads: [{ text: "Prepared." }], meta: {} };
     });
     const runner = createRunner({
       config: cfg,
-      authority: resolveTalkAgentConsultAuthority(ownerClient.connect.scopes, ownerClient),
+      authority: resolveTalkAgentConsultAuthority(ownerClient),
     });
     expect(
       await runner.runArgs({
@@ -213,7 +220,6 @@ describe("authenticated Talk permission parity", () => {
       const [tool] = host.capabilities.bindToolSurface([execTool(params.runId)]);
       assert(tool, "Missing admitted tool");
       try {
-        // Revocation is an owner event, not a model parameter or a mock policy answer.
         invalidateGatewayDeviceRevocation(context, "parity-caller", "operator");
         const result = await tool.execute("admitted-call", {
           command: "printf effect > revoked-effect",
@@ -243,16 +249,12 @@ describe("authenticated Talk permission parity", () => {
     let pendingCurrent = true;
     const { source, retained } = await retainSource(() => pendingCurrent);
     try {
-      // Provider creation has not committed a logical voice owner yet. A tentative
-      // credential change must still fence this request, not only committed revocation.
       pendingCurrent = false;
       expect(source.isCurrent()).toBe(false);
       expect(() => retained.accept()).toThrow("no longer current for admission");
       pendingCurrent = true;
       retained.accept();
       pendingCurrent = false;
-      // Once the logical call commits, accepted work retains committed source
-      // custody independently of a later retired request or audio transport.
       expect(source.isCurrent()).toBe(true);
     } finally {
       retained.release();

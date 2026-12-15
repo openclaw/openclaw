@@ -10,7 +10,9 @@ import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.te
 
 const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
 
-export function reuseBaselineFixture<T extends object>(create: (root: string) => T) {
+export function reuseBaselineFixture<T extends object>(
+  create: (root: string) => T,
+): () => Readonly<T> {
   const dirs = useAutoCleanupTempDirTracker(afterAll);
   const root = dirs.make("openclaw-pr-baseline-");
   const pristine = dirs.make("openclaw-pr-baseline-pristine-");
@@ -20,8 +22,6 @@ export function reuseBaselineFixture<T extends object>(create: (root: string) =>
       context = create(root);
       copyTreeCloseOnExec(root, pristine);
     }
-    // Captured JavaScript state must stay read-only after setup. Registered
-    // worktrees and evidence bind absolute paths, so restore the whole private root.
     rmSync(root, { recursive: true, force: true });
     copyTreeCloseOnExec(pristine, root);
     return context;
@@ -42,7 +42,6 @@ export function failRestore(root: string, env: NodeJS.ProcessEnv) {
   return { OPENCLAW_PR_GIT: path };
 }
 
-// Sign the exact requested bytes in a separate object store, never by splicing a signature.
 export function signBaselineRequest(
   f: ReturnType<typeof createBaselineFixture>,
   requestArgs: string[],
@@ -123,13 +122,12 @@ export function signBaselineRequest(
   };
 }
 
-// This fixture owns a real canonical wrapper, registered PR checkout, signing key,
-// local Git remote, and credential-free GitHub adapter. No owner entry is mocked.
 export function createBaselineFixture(
   root: string,
   productCount = 16,
   incomingSeverity: "IMPORTANT" | "BLOCKER" = "IMPORTANT",
   seedRepository?: (repo: string) => void,
+  reviewMode: "correction" | "ready" | "incoming" = "correction",
 ) {
   const repo = join(root, "repo");
   const home = join(root, "home");
@@ -137,7 +135,6 @@ export function createBaselineFixture(
   for (const dir of [repo, home, bin]) {
     mkdirSync(dir);
   }
-  // Baseline operations require these at preflight but must not run builds or searches.
   for (const command of ["rg", "pnpm"]) {
     writeFileSync(
       join(bin, command),
@@ -299,6 +296,10 @@ if (args[0] === 'api' && args[1] === 'user') {
     area: product[0]!,
     fix: "Repair behavior",
   });
+  if (reviewMode !== "correction") {
+    review.recommendation = "READY FOR /prepare-pr";
+    review.findings = [];
+  }
   writeLocal("review.json", JSON.stringify(review));
   const run = (command: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(join(repo, "scripts/pr"), [command, "42", ...args], {
@@ -311,9 +312,16 @@ if (args[0] === 'api' && args[1] === 'user') {
     expect(result.status, result.stdout + result.stderr).toBe(0);
     return result;
   };
-  pass("prepare-correction-init");
-  writeProduct(worktree, product, "corrected\n");
-  commit(worktree, "fix: fixture correction");
+  if (reviewMode === "incoming") {
+    writeLocal("review-context.env", `MERGE_BASE=${base}\n`);
+    pass("review-validate-artifacts");
+  } else {
+    pass(reviewMode === "ready" ? "prepare-init" : "prepare-correction-init");
+  }
+  if (reviewMode === "correction") {
+    writeProduct(worktree, product, "corrected\n");
+    commit(worktree, "fix: fixture correction");
+  }
   const approve = () => {
     pass("prepare-correction-review-init");
     const file = local("correction-review.json");
@@ -325,7 +333,9 @@ if (args[0] === 'api' && args[1] === 'user') {
       "Verified the corrected fixture behavior.";
     writeFileSync(file, JSON.stringify(candidateReview));
   };
-  approve();
+  if (reviewMode === "correction") {
+    approve();
+  }
   const advanceMain = (label: string, changed = product) => {
     writeProduct(repo, changed, `${label}\n`);
     commit(repo, `test: ${label}`);

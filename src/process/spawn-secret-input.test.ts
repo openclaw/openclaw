@@ -4,8 +4,6 @@ import { fstatSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "./spawn-secret-input.js";
 
-// Models a Windows overlapped pipe: writes complete once the pipe buffers them,
-// while end()'s shutdown flush waits for a read the child may never perform.
 class ControlledSecretStream extends EventEmitter {
   private writeCallback: ((error?: Error | null) => void) | undefined;
   written: Buffer | undefined;
@@ -115,7 +113,6 @@ function expectDescriptorReleased(fd: number, original: ReturnType<typeof fstatS
     expect(error).toMatchObject({ code: "EBADF" });
     return;
   }
-  // Other Vitest workers can reuse the number after close; identity owns the pipe.
   expect([current.dev, current.ino]).not.toEqual([original.dev, original.ino]);
 }
 
@@ -179,7 +176,6 @@ describe.runIf(process.platform === "win32")("Windows secret input pipes", () =>
   });
 
   it("keeps accepted bytes readable after closing the writer", async () => {
-    // Larger than the pipe buffer, so delivery spans partial writes before close.
     const data = Buffer.alloc(1024 * 1024, "s");
     using test = spawnSecret(
       `

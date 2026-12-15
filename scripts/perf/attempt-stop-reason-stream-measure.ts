@@ -1,14 +1,3 @@
-/**
- * Stop-reason stream continuation workload (Node, no network or credentials).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-stop-reason-stream-measure.ts
- *   --mode timing --turns 128 --events 1000
- * Repeat with --mode allocation; use five alternating base/candidate pairs.
- * --owner selects a source snapshot whose relative imports still resolve.
- * Eight concurrent streams alternate text/tool deltas and verify result identity.
- * Acceptance: reduce allocation per 1,000 events without a material CPU regression.
- * Allocation passes include collected objects; only untraced passes supply CPU.
- * This isolates the decorator, not whole-Gateway latency or provider throughput.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -17,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { AssistantMessage, AssistantMessageEvent, Model } from "@openclaw/llm-core/types";
 import type { StreamFn } from "../../src/agents/runtime/index.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -107,12 +97,7 @@ await run(Math.min(turns, 16));
 global.gc();
 const inspector = values.mode === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const hostLoadBefore = loadavg();
 const start = process.threadCpuUsage();

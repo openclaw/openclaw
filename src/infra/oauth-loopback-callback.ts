@@ -1,16 +1,16 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { oauthErrorHtml, renderOAuthPage } from "../shared/oauth-page.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { closeHttpServers } from "./http-server-lifecycle.js";
 import { OAUTH_PAGE_CSP } from "./oauth-page-csp.js";
 
-type OAuthLoopbackCallbackResult =
+export type OAuthLoopbackCallbackResult =
   | { type: "authorization_code"; code: string; state: string; parameters: URLSearchParams }
   | { type: "oauth_error"; error: string; errorDescription?: string };
 
 export type OAuthLoopbackCallbackServer = {
-  /** Bound redirect; differs from the requested one only when it asked for port 0. */
   redirectUrl: string;
   waitForCallback: () => Promise<OAuthLoopbackCallbackResult>;
   complete: (response: RenderedResponse & { status: number }) => Promise<void>;
@@ -108,7 +108,6 @@ function prepareResponse(
   response.setHeader("Access-Control-Max-Age", "600");
 }
 
-/** Binds the authoritative loopback redirect before returning, then waits separately. */
 export async function startOAuthLoopbackCallbackServer(params: {
   redirectUrl: string | URL;
   expectedState: string;
@@ -120,10 +119,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
   resolveCorsOrigin?: CorsOriginResolver;
   renderSuccess?: () => RenderedResponse;
   renderError?: (message: string) => RenderedResponse;
-  /**
-   * When set, a provider refusal (`error=`) keeps the listener open so the user can go back
-   * and allow access; the refusal is reported here instead of settling the wait.
-   */
   onRefusal?: (error: string) => void;
 }): Promise<OAuthLoopbackCallbackServer> {
   const redirectUrl = new URL(params.redirectUrl);
@@ -160,7 +155,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
         params.signal,
         () => new Error("OAuth callback cancelled"),
       );
-  // URL parsing bounds the port; 0 asks the first bind for a free one.
   let port = redirectUrl.port ? Number(redirectUrl.port) : 80;
   const callbackPath = redirectUrl.pathname || "/";
   const { createServer } = await import("node:http");
@@ -193,7 +187,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
   const settleResult = (result: OAuthLoopbackCallbackResult, response: ServerResponse) => {
     received = true;
     if (params.deferResponse) {
-      // Admission consumes the callback, but cancellation owns the socket until verification ends.
       pendingResponse = response;
       response.once("close", () => {
         if (!response.writableFinished) {
@@ -334,7 +327,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
     throw new Error("OAuth callback cancelled");
   }
   try {
-    // A partial localhost bind lets browsers choose an unserved family, so fail as one unit.
     for (const address of addresses) {
       const server = createServer(handleRequest);
       servers.push(server);
@@ -347,7 +339,6 @@ export async function startOAuthLoopbackCallbackServer(params: {
         if (!bound || typeof bound === "string") {
           throw new Error("OAuth callback failed to bind a TCP port");
         }
-        // Later loopback families must serve the same redirect as the first bind.
         port = bound.port;
         redirectUrl.port = String(port);
       }
@@ -378,4 +369,45 @@ export async function startOAuthLoopbackCallbackServer(params: {
       await close();
     },
   };
+}
+
+export async function waitForOAuthRedirect(params: {
+  server: Pick<OAuthLoopbackCallbackServer, "waitForCallback"> | undefined;
+  paste: ((signal: AbortSignal) => Promise<string>) | undefined;
+  expectedState: string;
+  signInUrl?: string;
+  signal?: AbortSignal;
+}): Promise<OAuthLoopbackCallbackResult> {
+  params.signal?.throwIfAborted();
+  const pasteAbort = new AbortController();
+  const pasteSignal = params.signal
+    ? AbortSignal.any([params.signal, pasteAbort.signal])
+    : pasteAbort.signal;
+  const pasted = params.paste?.(pasteSignal).then((input): OAuthLoopbackCallbackResult => {
+    const { code } = parseOAuthAuthorizationInput(input, {
+      state: params.expectedState,
+      ...(params.signInUrl ? { signInUrl: params.signInUrl } : {}),
+    });
+    const value = input
+      .trim()
+      .replace(/^(["'`“‘])([\s\S]*)["'`”’]$/u, "$2")
+      .trim();
+    const parameters = URL.parse(value)?.searchParams ?? new URLSearchParams(value.split("#")[0]);
+    return { type: "authorization_code", code, state: params.expectedState, parameters };
+  });
+  const listened = params.server?.waitForCallback();
+  void pasted?.catch(() => undefined);
+  void listened?.catch(() => undefined);
+  const answers = [
+    ...(pasted ? [pasted] : []),
+    ...(listened ? [pasted ? listened.catch(() => new Promise<never>(() => {})) : listened] : []),
+  ];
+  if (answers.length === 0) {
+    throw new Error("Sign-in needs a loopback listener or a paste prompt");
+  }
+  try {
+    return await racePromiseWithAbortSignal(Promise.race(answers), params.signal);
+  } finally {
+    pasteAbort.abort();
+  }
 }

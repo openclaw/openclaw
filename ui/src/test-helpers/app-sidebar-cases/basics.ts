@@ -9,11 +9,13 @@ import {
 } from "../../lib/sessions/route-navigation.ts";
 import {
   createGateway,
+  createGatewayHarness,
   createSessions,
   createSessionsHarness,
   mountSidebar,
   TWO_AGENTS,
 } from "../app-sidebar.ts";
+import { sidebarGatewayHello } from "../gateway-methods.ts";
 import { agentList, sessionList } from "./compact.test-support.ts";
 import { settleRoster } from "./roster.test-support.ts";
 import "../../components/app-sidebar.tsx";
@@ -88,6 +90,20 @@ it("honors deployment policy and existing Community dismissals", async () => {
   }
 });
 
+it("explains why a read-only connection cannot create a session", async () => {
+  const { gateway, publish } = createGatewayHarness({} as GatewayBrowserClient);
+  const hello = sidebarGatewayHello();
+  publish({ hello: { ...hello, auth: { role: "operator", scopes: ["operator.read"] } } });
+  const { sidebar, find } = await mountAgentSidebar(undefined, undefined, gateway);
+  sidebar.connected = true;
+  await sidebar.updateComplete;
+  const link = find(".sidebar-session-toolbar .sidebar-new-session")!;
+  expect(link.getAttribute("aria-disabled")).toBe("true");
+  expect(link.closest("openclaw-tooltip")?.content).toBe(
+    "You don’t have permission to create a session.",
+  );
+});
+
 it.each(["chip", "roster"] as const)(
   "opens new-session links directly in %s mode without intercepting browser gestures",
   async (mode) => {
@@ -107,12 +123,10 @@ it.each(["chip", "roster"] as const)(
     await sidebar.updateComplete;
     await settleRoster(sidebar);
 
-    // New session lives in the Sessions panel header, beside Filter & sort.
     const newSessionLink = find<HTMLAnchorElement>(".sidebar-session-toolbar .sidebar-new-session");
     expect(findAll(".sidebar-new-session")).toHaveLength(1);
     expect(find(".sidebar-rail .sidebar-new-session")).toBeNull();
     expect(find(".sidebar-brand__collapse")).toBeNull();
-    // With its panel closed, the Sessions item reopens it.
     sidebar.navigationCollapsed = true;
     await sidebar.updateComplete;
     find<HTMLButtonElement>('[data-navigation-view="sessions"]')?.click();
@@ -271,7 +285,6 @@ it("switches the Skills owner without opening an agent conversation", async () =
   sidebar.connected = true;
   sidebar.onNavigate = onNavigate;
   await sidebar.updateComplete;
-  // Skills opens the Customize list; the agent menu belongs to Sessions.
   sidebar.navigationView = "sessions";
   sidebar.invalidate();
   await sidebar.updateComplete;
@@ -362,7 +375,6 @@ it("keeps the sessions list flat for the selected agent and flags other-agent un
   expect(findAll(".sidebar-recent-session")).toHaveLength(0);
   expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
 
-  // Retire Main before admitting cached Research, then deliver a stale Main result.
   context.agentSelection.set("research");
   await sidebar.updateComplete;
   harness.publishList(researchSnapshot);
@@ -409,7 +421,9 @@ it("treats the global key as the main session under global scope", async () => {
   await settleRoster(sidebar);
 
   expect(find('[data-session-key="global"]')).toBeNull();
-  expect(find('[data-session-key="agent:main:side-quest"]')).toBeNull();
+  expect(
+    find('[data-agent-group="main"] [data-session-key="agent:main:side-quest"]'),
+  ).not.toBeNull();
   expect(find('[data-agent-group="main"] .sidebar-agent-roster__row')).not.toBeNull();
 });
 

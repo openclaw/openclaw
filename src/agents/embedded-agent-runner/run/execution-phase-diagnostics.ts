@@ -12,7 +12,6 @@ type ExecutionPhaseParams = Pick<
   "onExecutionPhase" | "onSessionIdChanged" | "runId" | "sessionId" | "sessionKey"
 >;
 
-/** Tracks session rotation so diagnostics keep the current identity after compaction. */
 export function withExecutionPhaseDiagnostics<T extends ExecutionPhaseParams>(
   params: T,
 ): T & { onExecutionPhase: ExecutionPhaseCallback; onSessionIdChanged: SessionIdChangedCallback } {

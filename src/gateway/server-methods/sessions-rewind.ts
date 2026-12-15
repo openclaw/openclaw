@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSessionsBranchesListParams,
@@ -161,6 +165,10 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const includeAttachmentWarnings = hasGatewayClientCap(
+    client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+  );
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -243,7 +251,6 @@ async function mutatePreparedSessionAtMessage({
     canonicalKey: initial.canonicalKey,
     sessionId: initialSessionId,
     agentId: requestedAgentId,
-    defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
     signal: options.signal,
   });
   let blockedByActiveRun = false;
@@ -260,8 +267,6 @@ async function mutatePreparedSessionAtMessage({
     prepare: async () => {
       const current = await loadCurrent();
       const projectActiveRun = createSessionMessageCutRunProjector(context.resolveGatewayContext);
-      // A message cut cannot disturb its source or invalidate queued work on failure.
-      // Reject live work before transcript mutation instead of interrupting it.
       blockedByActiveRun =
         !terminalSettled ||
         isCompetingSessionControllerWorkActive(
@@ -290,8 +295,6 @@ async function mutatePreparedSessionAtMessage({
       });
     },
     run: async () => {
-      // A queued sharing mutation can revoke participation without rotating the source identity.
-      // Revalidate under the shared lifecycle fence before delegating or writing history.
       assertMutationCurrent();
       if (blockedByActiveRun) {
         reject(
@@ -436,8 +439,6 @@ async function mutatePreparedSessionAtMessage({
         return;
       }
       if (upstreamFork?.status === "created") {
-        // Canonical fork lineage stays upstream. Linked sessions intentionally do not enter
-        // the local branch graph; branch listing/switching remains rejected for them above.
         respond(
           true,
           {
@@ -613,23 +614,52 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
-        const editorAttachments =
-          action === "switch"
-            ? []
-            : [
-                ...("editorAttachments" in committedResult
-                  ? (committedResult.editorAttachments ?? [])
-                  : []),
-                ...(await resolveEditorMediaAttachments(
-                  "editorMediaRefs" in committedResult
-                    ? committedResult.editorMediaRefs
-                    : undefined,
-                )),
-              ];
+        const editorPayload = {
+          ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
+          ...("editorText" in committedResult && committedResult.editorText
+            ? { editorText: committedResult.editorText }
+            : {}),
+        };
+        const inline =
+          "editorAttachments" in committedResult ? committedResult.editorAttachments : undefined;
+        const refs =
+          "editorMediaRefs" in committedResult ? committedResult.editorMediaRefs : undefined;
+        let incomplete =
+          "editorAttachmentsIncomplete" in committedResult &&
+          committedResult.editorAttachmentsIncomplete;
+        let attachments = inline ?? [];
+        if (action !== "switch" && (attachments.length || refs?.length)) {
+          const envelopeBytes = Buffer.byteLength(
+            JSON.stringify({
+              type: "res",
+              id: options.req.id,
+              ok: true,
+              payload: {
+                ...editorPayload,
+                editorAttachments: [],
+                ...(includeAttachmentWarnings ? { editorAttachmentsIncomplete: true } : {}),
+              },
+            }),
+          );
+          const editor = await resolveEditorMediaAttachments(refs, attachments, {
+            client: client?.connect.client,
+            isBrowser: Boolean(client?.browserOrigin),
+            acceptsWarnings: includeAttachmentWarnings,
+            envelopeBytes,
+            acceptsInlineVideo:
+              !memory &&
+              includeAttachmentWarnings &&
+              hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
+              ),
+          });
+          attachments = editor.attachments;
+          incomplete ||= editor.incomplete;
+        }
         if (action !== "fork") {
-          // The committed cut retires captured inputs while the mutation still fences claims.
           if (queuedWork) {
-            cancelCapturedSessionControllerSource(queuedWork);
+            cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
         } else {
           await recordSessionCreated(cfg, {
@@ -643,11 +673,11 @@ async function mutatePreparedSessionAtMessage({
           action === "switch"
             ? {}
             : {
-                ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
-                ...("editorText" in committedResult && committedResult.editorText
-                  ? { editorText: committedResult.editorText }
+                ...editorPayload,
+                ...(attachments.length > 0 ? { editorAttachments: attachments } : {}),
+                ...(incomplete && includeAttachmentWarnings
+                  ? { editorAttachmentsIncomplete: true }
                   : {}),
-                ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
               },
           undefined,
         );
@@ -676,7 +706,6 @@ async function mutatePreparedSessionAtMessage({
       };
       if (memory) {
         const assertCurrent = readGatewayRequestMutationAuthority(options).assertLifetimeCurrent;
-        // The mutation consumed the old instance authority; publication uses live recipient policy.
         const actor = await memory.actor.storage!.acquire(committedResult.key, {
           assertCurrent,
           assertReadable: assertCurrent,

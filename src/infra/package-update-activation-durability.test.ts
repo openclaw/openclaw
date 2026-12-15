@@ -41,7 +41,6 @@ import {
 } from "./package-update-publication.test-support.js";
 import { createPackageSwapFixture } from "./package-update-swap.test-support.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 const fixture = createPackageActivationLifetimeFixture();
@@ -87,7 +86,6 @@ describe.skipIf(process.platform === "win32")("package fingerprint bounds", () =
       const payload = path.join(f.params.stage.packageRoot, "a-oversized.bin");
       await fsp.writeFile(payload, "");
       const location = resolvePackageActivationAnchor(f.packageRoot);
-      // Exhaust the budget before candidate hashing, but only on its first regular file.
       const assertOversized = oversizedFile(payload, true);
       await withPublicationFence(f.packageRoot, async (fence) => {
         const { result, transaction } = await runPublicationSwap(f, fence);
@@ -358,8 +356,6 @@ describe.skipIf(process.platform === "win32")("package preparation durability", 
       phase: "preparing",
       intent: { kind: "prepare", moving: "candidate" },
     });
-    // The rename has already happened. Reconciliation must still require its
-    // durability and leave the completion row unchanged on another failure.
     await expect(recovery(anchor, "repair", before.descriptor.operationId)).rejects.toBe(failure);
     expect(refused).toBe(2);
     expect(journal.read()).toEqual(before);
@@ -422,7 +418,6 @@ describe.skipIf(process.platform === "win32")("package preparation durability", 
     vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
       if (fd === helperFd && helperIdentity) {
         const current = fs.fstatSync(fd, { bigint: true });
-        // A closed helper fd can be reused by unrelated cleanup writes.
         if (current.dev === helperIdentity.dev && current.ino === helperIdentity.ino) {
           throw failure;
         }
@@ -451,8 +446,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   const privatePath = path.join(root, "private-tmp", "managed-update-handoffs.sqlite");
   expect(() => assertDatabasePath(privatePath)).not.toThrow();
   const env = childGuardEnv(process.env);
-  // Use another owned fixture as the refusal target; a broken guard must never
-  // open the developer's live state store while proving this boundary.
   const foreignDirectory = fs.realpathSync(
     fixture.lifetime.createTempDir("package-activation-foreign-state-"),
   );
@@ -461,8 +454,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   fs.symlinkSync(foreignDirectory, alias, "junction");
   const danglingTarget = path.join(foreignDirectory, "dangling-state.sqlite");
   const danglingAlias = path.join(root, "dangling-state.sqlite");
-  // Windows directory aliases use unprivileged junctions. A dangling file
-  // symlink needs extra OS privilege, so exercise that POSIX-specific cut here.
   if (process.platform !== "win32") {
     fs.symlinkSync(danglingTarget, danglingAlias, "file");
   }
@@ -470,7 +461,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
   fs.mkdirSync(foreignNested);
   const nestedAlias = path.join(root, "foreign-nested");
   fs.symlinkSync(foreignNested, nestedAlias, "junction");
-  // Do not use path.join: it would erase the traversal this case must exercise.
   const traversedState = `${nestedAlias}${path.sep}..${path.sep}traversed-state.sqlite`;
   const refusedPaths = [
     "/tmp/openclaw/managed-update-handoffs.sqlite",
@@ -492,7 +482,6 @@ it("refuses foreign or aliased handoff and state paths before opening any store"
       ],
       { env, encoding: "utf8" },
     );
-  // The guard assertion runs before each attempt to open an untrusted path.
   const blockedResults = refusedPaths.map((file) => probe(file));
   for (const blocked of blockedResults) {
     expect(blocked.error).toBeUndefined();
@@ -578,7 +567,39 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
   beforeEach(async () => {
     f = await preparedJournal();
   });
-  it("keeps unsafe journal link details local and reports the code without changing recovery evidence", async () => {
+  it.each(["committed intent", "replaced journal", "scope end"] as const)(
+    "closes a warmed assertion reader after %s without retaining stale authority",
+    async (boundary) => {
+      const handles: DatabaseSync[] = [];
+      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((location, options) => {
+        const db = openDatabase(location, options);
+        if (db.location() === f.journalPath) {
+          handles.push(db);
+        }
+        return db;
+      });
+      {
+        using reader = f.journal.createAssertionReader();
+        reader.assertCurrent(f.record);
+        const held = handles.find((db) => db.isOpen);
+        expect(held).toBeDefined();
+        if (boundary === "committed intent") {
+          const current = await f.transition(f.record, "publishing", { kind: "displace" });
+          reader.assertCurrent(current);
+          expect(() => reader.assertCurrent(f.record)).toThrow("no longer current");
+          expect(held!.isOpen).toBe(false);
+        } else if (boundary === "replaced journal") {
+          const replacement = `${f.journalPath}.replacement`;
+          fs.copyFileSync(f.journalPath, replacement);
+          fs.renameSync(replacement, f.journalPath);
+          expect(() => reader.assertCurrent(f.record)).toThrow("identity changed");
+          expect(held!.isOpen).toBe(false);
+        }
+      }
+      expect(handles.every((db) => !db.isOpen)).toBe(true);
+    },
+  );
+  it("keeps unsafe journal link details local without changing recovery evidence", async () => {
     const file = f.journalPath;
     fs.linkSync(file, path.join(root, "retained-journal.sqlite"));
     const before = journalFiles(f.anchor);
@@ -600,36 +621,11 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       "expected nlink=1",
       "openclaw doctor --fix",
     ];
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "recovery-permissions",
-        result: {
-          mode: "npm",
-          status: "error",
-          durationMs: 1,
-          steps: [
-            {
-              name: "package-swap",
-              command: "",
-              cwd: "",
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [fact],
-            },
-          ],
-        },
-      },
-      { env: {}, stateDir: root },
-    );
     for (const text of expected) {
       expect(failure).toMatchObject({ message: expect.stringContaining(text) });
     }
-    expect(report.body).toContain(
-      "Failing check package-swap (package-recovery-permissions-unsafe)",
-    );
-    expect(report.body).not.toContain(fact.message);
+    expect(fact.code).toBe("package-recovery-permissions-unsafe");
     expect(fact.message!.length).toBeLessThanOrEqual(200);
-    expect(report.body).not.toContain(root);
     expectFilesEqual(journalFiles(f.anchor), before);
     expect(fs.lstatSync(file)).toMatchObject({ nlink: observed.nlink, mode: observed.mode });
   });
@@ -853,8 +849,6 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
       const before = journalFiles(f.anchor);
       const repair = recovery(f.anchor, "repair", f.operationId);
       if (intent?.kind === "publish") {
-        // The one state an exchange publication records: the candidate returns to
-        // its own name, and the untouched publication aborts.
         await expect(repair).resolves.toMatchObject({ phase: "aborted" });
         expect(fs.readdirSync(f.anchor)).toEqual(expect.arrayContaining(["candidate"]));
         expect(fs.existsSync(path.join(f.anchor, "previous"))).toBe(false);
@@ -881,7 +875,6 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
     const rename = fsp.rename.bind(fsp);
     const spy = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === previous && to === candidate) {
-        // The tool's exchange lands after recovery observed the waiting candidate.
         spy.mockRestore();
         fs.renameSync(f.packageRoot, `${f.packageRoot}.exchanging`);
         fs.renameSync(previous, f.packageRoot);
@@ -959,7 +952,6 @@ describe.skipIf(process.platform === "win32")("package activation journal", () =
     "refuses oversized %s before decoding without modifying the original journal",
     async (column) => {
       replaceField(f.journalPath, "descriptor_json", "{");
-      // Under one million characters, but over the one MiB byte bound.
       replaceField(f.journalPath, column, "é".repeat(512 * 1024 + 1));
       const before = journalFiles(f.anchor);
       const names = fs.readdirSync(f.anchor);

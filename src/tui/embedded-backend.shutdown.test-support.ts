@@ -114,7 +114,6 @@ export function registerEmbeddedBackendShutdownTests({
           expect(stopped).not.toHaveBeenCalled();
         }
         expect(isEmbeddedMode()).toBe(true);
-        // Abort does not settle maintenance or release embedded runtime ownership.
         pending.resolve({
           payloads: expired ? [] : [{ text: "done" }],
           meta: expired ? { aborted: true } : {},

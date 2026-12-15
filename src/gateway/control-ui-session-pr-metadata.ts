@@ -53,10 +53,6 @@ function metadataKey(
   ]);
 }
 
-/**
- * Passive rows reuse state chips an active viewer already verified; they never start a lookup.
- * One credential scope per host and state-chip fields only keep sidebar pushes small.
- */
 export function withCachedPullRequestStates(
   tasks: readonly ControlUiSessionTaskPullRequest[],
   read: { target: { githubHost?: string }; assertCurrent: () => void },
@@ -88,14 +84,12 @@ export function withCachedPullRequestStates(
   });
 }
 
-/** One GitHub metadata read per credential/repository/number, across task and branch views. */
 export async function readSessionPullRequestMetadata(
   target: Pick<ControlUiSessionPullRequest, "owner" | "repo" | "number">,
   read: Read,
   load: (read: Read) => Promise<ControlUiSessionPullRequest>,
   options: {
     refresh?: boolean;
-    /** A bound workspace must not reuse metadata admitted for another association. */
     bindingIdentity?: string;
     signal?: AbortSignal;
     expected?: string;
@@ -116,7 +110,6 @@ export async function readSessionPullRequestMetadata(
     (entry.failed || matches) &&
     (entry.failed || !options.refresh || entry.startedAt + 10_000 > now);
   if (!entry || !reusable) {
-    // Pending metadata belongs to its prepared observation; older completions retain their own entry.
     entry = {
       access: createGitHubReadGroup(),
       expiresAt: 0,
@@ -181,7 +174,6 @@ function pullRequestMetadataSignature(
   return JSON.stringify([pull.state, pull.title, pull.headSha]);
 }
 
-/** Display enrichment retains matching prior details when quota ends after a proven list read. */
 export async function readSessionPullRequestDisplay(
   pullRequests: readonly ControlUiSessionPullRequest[],
   read: Read,
@@ -282,9 +274,6 @@ type PullRequestChipInput = Pick<
   "number" | "author" | "owner" | "repo" | "title" | "url" | "state" | "headSha"
 >;
 
-// Sub-fetch degradation: quota errors abort the whole refresh (so the caller
-// serves stale chips with the rate-limit flag); anything else just drops the
-// optional field the sub-fetch would have filled.
 function rethrowRateLimit(error: unknown): undefined {
   if (error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429) {
     throw error;
@@ -292,10 +281,6 @@ function rethrowRateLimit(error: unknown): undefined {
   return undefined;
 }
 
-/**
- * The facts a chip carries without spending quota on per-PR detail calls. The
- * rate-limited path renders exactly this, so both callers share one shape.
- */
 export function stateOnlyPullRequestChip(
   item: PullRequestChipInput,
   branch: string,
@@ -322,8 +307,6 @@ export async function finishPullRequest(
   preparedDetails?: unknown,
 ): Promise<ControlUiSessionPullRequest> {
   const chip = stateOnlyPullRequestChip(item, branch);
-  // Merged/closed chips render state only; diff counts and CI rollup are
-  // live-work signals, so spend GitHub quota on open PRs alone.
   if (item.state !== "open" && item.state !== "draft") {
     return chip;
   }
@@ -350,7 +333,6 @@ export async function finishPullRequest(
   };
 }
 
-/** Read the accepted original identity, without treating its observed commit as a head lock. */
 export async function loadBoundSessionPullRequest(
   binding: SessionGitHubPullRequestBinding,
   read: Read,
@@ -401,7 +383,6 @@ export async function loadBoundSessionPullRequest(
       try {
         return await finishPullRequest(item, binding.head.branch, transport, details);
       } catch (error) {
-        // The identity is verified; quota exhaustion only withholds counts and checks.
         if (error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429) {
           options.onRetainedFailure(error);
           return stateOnlyPullRequestChip(item, binding.head.branch);

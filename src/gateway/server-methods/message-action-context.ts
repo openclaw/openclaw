@@ -8,6 +8,7 @@ import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { scheduledDiscordReadAccount } from "../../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -25,7 +26,6 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { captureAgentRuntimeTurnAssertion } from "./agent-runtime-authority.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 
-/** Redeem host-only message authority from a trusted local agent runtime. */
 export function resolveAgentRuntimeMessageActionAuthorization(
   client: GatewayClient | null,
 ): MessageActionAuthorization | undefined {
@@ -42,7 +42,6 @@ export function resolveAgentRuntimeMessageActionAuthorization(
     : undefined;
 }
 
-/** Resolve the admitted config only while the matching bound action is dispatched. */
 export function resolveAgentRuntimeMessageActionConfig(
   client: GatewayClient | null,
 ): OpenClawConfig | undefined {
@@ -56,13 +55,12 @@ export type MessageActionCallerAuthority = {
   authorize: () => boolean;
 };
 
-/** Retain the live caller and scheduled source through this action's requests. */
 export function createMessageActionRuntimeAuthority(
   params: Pick<
     Parameters<GatewayRequestHandlers["message.action"]>[0],
     "client" | "sessionMutationCommitGuard"
   > & {
-    request: Pick<MessageActionParams, "action" | "accountId" | "params">;
+    request: Pick<MessageActionParams, "action" | "accountId" | "params"> & { channel?: string };
     authorization?: MessageActionAuthorization;
     assertClientUploadAllowed?: () => void;
   },
@@ -128,6 +126,12 @@ export function createMessageActionRuntimeAuthority(
     routeAccountId:
       normalizeOptionalString(params.request.accountId) ??
       normalizeOptionalString(params.request.params.accountId) ??
+      scheduledDiscordReadAccount(
+        params.authorization?.scheduled,
+        params.request.action,
+        params.request.channel,
+        params.request.params,
+      ) ??
       (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined),
     assertDirectAdapterHandoff,
   };
@@ -153,8 +157,6 @@ export function resolveTrustedMessageActionToolContext(params: {
       messageActionConfig?: OpenClawConfig;
     } & ReturnType<typeof selectMessageActionRequesterIdentity>)
   | { ok: false; error: ReturnType<typeof errorShape> } {
-  // Current-turn metadata can relax channel read policy. It must come from the
-  // signed host-issued turn context, never from message.action request fields.
   const identity = params.client?.internal?.agentRuntimeIdentity;
   const messageActionContext = identity?.messageActionContext;
   if (!identity || !messageActionContext) {

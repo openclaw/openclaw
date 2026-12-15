@@ -39,6 +39,10 @@ import {
   OPENAI_CHAT_LATEST_COST,
 } from "./model-catalog-config.js";
 import {
+  resolveModelProfileClasses,
+  prepareModelProfileExtraParams,
+} from "./model-profile-policy.js";
+import {
   buildOpenAIUnknownModelHint,
   OPENAI_CHAT_LATEST_MODEL_ID,
   OPENAI_DAYBREAK_MODEL_IDS,
@@ -47,6 +51,7 @@ import {
   OPENAI_GPT_56_MODEL_ID,
   OPENAI_GPT_56_SOL_MODEL_ID,
   OPENAI_GPT_56_VARIANT_MODEL_IDS,
+  OPENAI_GPT_6_ASTRA_MODEL_ID,
   OPENAI_GPT_6_MODEL_IDS,
   OPENAI_PROVIDER_MODERN_MODEL_IDS,
   isOpenAIPlatformOnlyRouteModelId,
@@ -89,7 +94,6 @@ function shouldUseOpenAIResponsesTransport(params: {
   return isPlatformEndpoint;
 }
 
-/** Authored Completions is a current transport contract; only catalog defaults are upgraded. */
 function resolveAuthoredOpenAICompletionsRoute(params: {
   provider: string;
   modelId?: string;
@@ -105,8 +109,6 @@ function resolveAuthoredOpenAICompletionsRoute(params: {
     if (normalizeOpenAIModelRouteId(model.id) !== modelId) {
       continue;
     }
-    // Match config normalization: the first row stays authoritative while
-    // later duplicate rows fill fields the first row omitted.
     modelConfig = modelConfig ? { ...model, ...modelConfig } : model;
   }
   const effectiveApi =
@@ -142,9 +144,6 @@ function shouldResolveDynamicModelThroughCodex(ctx: ProviderResolveDynamicModelC
   ) {
     return false;
   }
-  // The auth planner owns profile ordering and projects the selected physical
-  // route into providerConfig before materialization. Until then, only a
-  // one-route model contract may choose a transport.
   if (isOpenAIPlatformOnlyRouteModelId(ctx.modelId)) {
     return false;
   }
@@ -185,7 +184,6 @@ const OPENAI_GPT_FORWARD_COMPAT_CASES = [
 function resolveOpenAIGptForwardCompatModel(ctx: ProviderResolveDynamicModelContext) {
   const trimmedModelId = ctx.modelId.trim();
   const modelId = normalizeLowercaseStringOrEmpty(trimmedModelId);
-  // Listings hide pre-GPT-5 families; refs selected in config or a session still resolve.
   if (OPENAI_PRE_GPT5_MODEL_ID_PATTERN.test(modelId)) {
     return {
       ...buildOpenAIUncataloguedModel(trimmedModelId, resolveOpenAIDefaultBaseUrl()),
@@ -202,8 +200,6 @@ function resolveOpenAIGptForwardCompatModel(ctx: ProviderResolveDynamicModelCont
       return exactModel;
     }
   }
-  // Known rows own capability metadata even before discovery. Only an exact registry row
-  // may override compat; an older family template cannot choose this model's Code Mode tier.
   const catalogModel = OPENAI_MANIFEST_PROVIDER.models.find(
     ({ id }) => id === (modelId === OPENAI_GPT_56_MODEL_ID ? OPENAI_GPT_56_SOL_MODEL_ID : modelId),
   );
@@ -278,6 +274,8 @@ export function buildOpenAIProvider(): ProviderPlugin {
   const responsesHooks = buildOpenAIResponsesProviderHooks({ transport: "sse" });
   return {
     ...providerDefinition,
+    resolveModelProfileClasses,
+    prepareModelProfileExtraParams,
     ...buildOpenAIProviderCatalog(),
     resolveDynamicModel: (ctx) =>
       shouldResolveDynamicModelThroughCodex(ctx)
@@ -292,16 +290,28 @@ export function buildOpenAIProvider(): ProviderPlugin {
       if (authoredCompletionsRoute) {
         return { ...ctx.model, ...authoredCompletionsRoute };
       }
+      let normalized: ProviderRuntimeModel | undefined;
       if (shouldUseCodexResponsesHooks(ctx.model)) {
-        return codexHooks.normalizeResolvedModel?.(ctx);
+        normalized = codexHooks.normalizeResolvedModel?.(ctx) ?? undefined;
+      } else {
+        normalized = shouldUseOpenAIResponsesTransport({
+          ...ctx.model,
+          modelId: ctx.modelId,
+          config: ctx.config,
+        })
+          ? { ...ctx.model, api: "openai-responses" }
+          : ctx.model;
       }
-      return shouldUseOpenAIResponsesTransport({
-        ...ctx.model,
-        modelId: ctx.modelId,
-        config: ctx.config,
-      })
-        ? { ...ctx.model, api: "openai-responses" }
-        : ctx.model;
+      const model = normalized ?? ctx.model;
+      if (
+        model.id === OPENAI_GPT_6_ASTRA_MODEL_ID &&
+        model.input?.includes("image") &&
+        ((model.api === "openai-chatgpt-responses" && isOpenAICodexBaseUrl(model.baseUrl)) ||
+          (model.api === "openai-responses" && isOpenAIApiBaseUrl(model.baseUrl)))
+      ) {
+        return { ...model, imageTokenProfile: "openai-astra-patches" };
+      }
+      return normalized;
     },
     normalizeTransport: (ctx) => {
       const authoredCompletionsRoute = resolveAuthoredOpenAICompletionsRoute(ctx);
@@ -325,7 +335,6 @@ export function buildOpenAIProvider(): ProviderPlugin {
           ...ctx.extraParams,
           transport: "sse",
           store: false,
-          responsesServerCompaction: false,
         };
       }
       const providerConfig = ctx.config?.models?.providers?.[PROVIDER_ID];

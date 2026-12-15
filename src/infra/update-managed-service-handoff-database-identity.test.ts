@@ -35,8 +35,6 @@ afterEach(() => {
 });
 
 function fixture() {
-  // Opening SQLite retains an identity descriptor that prevents Windows parent renames.
-  // These diagnostics need only a private file identity, not an admitted connection.
   fs.mkdirSync(directory, { mode: 0o700 });
   fs.writeFileSync(databasePath, "original", { mode: 0o600 });
   return captureManagedUpdateLeaseDatabaseIdentity(databasePath);
@@ -111,7 +109,6 @@ it.each([false, true])(
     );
     if (retainsOrdinaryAlias) {
       const ordinaryRealpath = fs.realpathSync;
-      // Windows S4U can retain a short TEMP spelling while native Root expands it.
       vi.spyOn(fs, "realpathSync").mockImplementation((...args) => {
         const resolved = ordinaryRealpath(...args);
         return args[0] === alias && typeof resolved === "string" ? alias : resolved;
@@ -119,7 +116,6 @@ it.each([false, true])(
       fs.realpathSync.native = ordinaryRealpath.native;
     }
     const acquireLock = fileLocks.acquireFileLockSyncWithRetry;
-    // Keep genuine self-contention deterministic without waiting for the retry budget.
     vi.spyOn(fileLocks, "acquireFileLockSyncWithRetry").mockImplementation((file, options) =>
       acquireLock(file, { ...options, timeoutMs: 0 }),
     );
@@ -170,8 +166,6 @@ it("preserves a bound ordinary-path receipt when native resolution expands its p
   initial(true, () => undefined);
   const alias = aliasedPath();
   const ordinaryRealpath = fs.realpathSync;
-  // Windows ordinary realpath can retain an 8.3 spelling. Keep the genuine
-  // native resolver and Root; only model that already-recorded path spelling.
   vi.spyOn(fs, "realpathSync").mockImplementation((...args) => {
     const resolved = ordinaryRealpath(...args);
     return args[0] === alias && typeof resolved === "string" ? alias : resolved;
@@ -181,7 +175,6 @@ it("preserves a bound ordinary-path receipt when native resolution expands its p
   expect(identity.databasePath).toBe(alias);
   const pinned = await prepareManagedHandoffLeaseDatabase(alias, identity);
   const canonical = await prepareManagedHandoffLeaseDatabase(databasePath);
-  // A pinned alias must inherit this call chain's writer as well as original acquisition.
   canonical(true, () => pinned(true, () => undefined));
   expect(captureManagedUpdateLeaseDatabaseIdentity(alias)).toEqual(identity);
   expect(fs.existsSync(databasePath + ".lock")).toBe(false);
@@ -237,7 +230,6 @@ describe("older writer contention", () => {
           : { originalUpdateKey: root }),
       };
       const store = await prepareManagedHandoffLeaseStore(options);
-      // Published writers hold SQLite directly and never participate in the new file mutex.
       using holder = new DatabaseSync(databasePath);
       holder.exec("BEGIN IMMEDIATE");
       const failure = captureError(() => store.acquire(root, "candidate", { kind: "update" }));

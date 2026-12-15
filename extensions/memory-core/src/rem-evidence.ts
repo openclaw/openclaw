@@ -505,7 +505,6 @@ function coalesceGroundedRemItems<T extends GroundedRemPreviewItem>(
   for (const item of items) {
     const key = keyFor(item.text);
     const existing = byText.get(key);
-    // Equal claims share text, not identity; preserve sources before output caps and rendering.
     byText.set(
       key,
       existing ? { ...existing, refs: uniqueStrings([...existing.refs, ...item.refs]) } : item,
@@ -756,7 +755,6 @@ export function previewGroundedRemForFile(params: {
   const visibleReflections = reflections.slice(0, reflectionLimit);
 
   const renderItem = (item: GroundedRemPreviewItem, prefix: string) => {
-    // Citation display stays bounded; deletion lineage keeps every contributing ref.
     const refs = item.refs.slice(0, 3);
     const line = `${prefix} ${item.text} [${refs.join(", ")}]`;
     return params.formatItem?.(line, item.refs) ?? line;
@@ -815,4 +813,3 @@ export async function previewGroundedRemMarkdown(params: {
     files: previews,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+import { getAllByRole, getByRole } from "@solidjs/testing-library";
 import { createMemo, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeStallingStream } from "../../../../../src/infra/http-body.test-support.js";
@@ -7,6 +8,7 @@ import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-norma
 import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-fixtures.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
@@ -96,7 +98,7 @@ function unmountAttachments(target: HTMLElement) {
 
 function drawReactive(
   content: () => AssistantAttachmentItem[],
-  options: AttachmentTestProps["options"] = {},
+  options: AttachmentTestProps["options"],
   onOpenSidebar?: AttachmentTestProps["onOpenSidebar"],
 ) {
   const update = () => draw(content(), { ...options, mediaOwner: update }, onOpenSidebar);
@@ -129,31 +131,9 @@ const subscribers = new Set<() => void>();
 
 function stubAttachmentIntersection(): () => Promise<void> {
   const callbacks: Array<() => void> = [];
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      private readonly targets = new Set<Element>();
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-      observe(target: Element) {
-        this.targets.add(target);
-        callbacks.push(() => {
-          if (this.targets.has(target)) {
-            // SAFETY: The viewport owner reads only target and isIntersecting.
-            this.callback(
-              [{ target, isIntersecting: true } as IntersectionObserverEntry],
-              this as unknown as IntersectionObserver,
-            );
-          }
-        });
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-    },
-  );
+  stubManualIntersectionObserver((_, notify) => {
+    callbacks.push(() => notify(true));
+  });
   return async () => {
     await vi.waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
     callbacks.shift()?.();
@@ -296,6 +276,31 @@ describe("attachment sidebar source ownership", () => {
 
     expect(container.querySelector("openclaw-chat-svg-attachment")).not.toBeNull();
     expect(imageNode()).toBeNull();
+  });
+
+  it("names Retry for each unavailable SVG without naming other attachment retries", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ available: false, retryable: true })),
+    );
+    draw([
+      svgAttachment("/workspace/chart.svg", "chart.svg"),
+      svgAttachment("/workspace/map.svg", "map.svg"),
+      makeAttachment("/workspace/notes.txt", "notes.txt", "text/plain"),
+    ]);
+
+    const retryButtons = () => getAllByRole(container, "button", { name: /^Retry(?: |$)/u });
+    await waitForSolid(() => expect(retryButtons()).toHaveLength(3));
+    expect(
+      ["Retry chart.svg", "Retry map.svg", "Retry"].map((name) =>
+        getByRole(container, "button", { name }),
+      ),
+    ).toEqual(retryButtons());
+    expect(retryButtons().map((button) => button.textContent?.trim())).toEqual([
+      "Retry",
+      "Retry",
+      "Retry",
+    ]);
   });
 
   it("does not let an SVG-shaped label override a document MIME type", () => {
@@ -545,9 +550,8 @@ describe("attachment sidebar source ownership", () => {
     ["video", "demo.webm", "video/webm", "openclaw-chat-video-player", "transcode"],
   ] as const)(
     "renders %s attachment %s with inline playback",
-    (kind, label, mimeType, player, requestedPlayback) => {
+    (kind, label, mimeType, player, playback) => {
       const source = `https://example.com/${label}`;
-      const playback = requestedPlayback ?? "native";
       const onOpenSidebar = vi.fn();
       draw([makeAttachment(source, label, mimeType, { kind, playback })], {}, onOpenSidebar);
 
@@ -576,7 +580,7 @@ describe("attachment sidebar source ownership", () => {
       code: "unsupported-format",
       label: "settings.toml",
       reason:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
     },
     {
       code: "file-too-large",
@@ -586,7 +590,8 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "invalid-reference",
       label: "Media not attached",
-      reason: "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+      reason:
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
     },
   ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
     draw(

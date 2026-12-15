@@ -2,8 +2,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  GatewayErrorDetailCodes,
   missingScopeErrorShape,
-  type SessionsPatchManyResult,
   type SessionsPatchManyParams,
   type SessionsPatchParams,
   validateSessionsAssignOwnerParams,
@@ -34,7 +34,10 @@ import {
 } from "../session-identity-projection.js";
 import { loadSessionLifecycleRuntime } from "../session-lifecycle-runtime-loader.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
+import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { prepareSessionRowSharing, withReadySessionRows } from "../session-row-prepared-read.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
@@ -50,9 +53,13 @@ import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { SessionPatchTargetIdentity } from "./session-unread-ack.js";
+import { admitArchiveUndo } from "./sessions-patch-archive-undo.js";
 import { startSessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { executeSessionPatchMutations } from "./sessions-patch-engine.js";
 import { createCommitGuard } from "./sessions-patch-errors.js";
+import { patchPersonalSessionPins } from "./sessions-patch-personal-pins.js";
+import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
+import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -121,6 +128,18 @@ function createSessionPatchHandler(
         patch = singlePatch;
         targets = [singlePatch];
       }
+      const archive = admitArchiveUndo(options, patch, targets);
+      if (!archive.ok) {
+        respond(false, undefined, archive.error);
+        return;
+      }
+      if (archive.caller) {
+        delete patch.requestArchiveUndo;
+        delete patch.archiveUndoToken;
+      }
+      if (patch.pinned !== undefined && !usesLegacySessionPins(client)) {
+        return await patchPersonalSessionPins(options, targets, patch, request.many);
+      }
       const assertCurrent = () => {
         requestAuthority.assertCurrent();
         if (!request.many) {
@@ -145,6 +164,9 @@ function createSessionPatchHandler(
         context,
         signal,
         diagnostics,
+        archiveUndo: archive.caller,
+        participationOnly: sessionMutationAuthorization?.participationCeiling !== undefined,
+        deferredSelfSnooze: request.many ? undefined : getDeferredSelfSnoozeChat(request.params),
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
@@ -156,6 +178,9 @@ function createSessionPatchHandler(
           ...target,
           commitGuard: createCommitGuard(target.key.trim(), () => {
             assertCurrent();
+            if (archive.caller?.token) {
+              archive.caller.assertCurrent();
+            }
             if (request.many) {
               sessionMutationAuthorization?.assertTargetCurrent({
                 sessionKey: target.key.trim(),
@@ -171,54 +196,88 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        if (archive.caller) {
+          assertCurrent();
+          archive.caller.assertCurrent();
+        }
         diagnostics?.scope("response");
-        const outcomes: SessionsPatchManyResult["outcomes"] = executed.outcomes.map(
-          (outcome, index) => {
-            const target = targets[index]!;
-            const identity = {
-              key: target.key,
-              ...(target.agentId ? { agentId: target.agentId } : {}),
-            };
-            return outcome.ok
-              ? { ok: true, ...identity }
-              : { ok: false, ...identity, error: outcome.error };
-          },
-        );
-        respond(true, { outcomes }, undefined);
+        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
         return;
       }
       const outcome = executed.outcomes[0]!;
       if (!outcome.ok) {
+        const conflict = outcome.archivedLabelConflict;
+        const projection = conflict && getSessionRowProjection(context);
+        if (conflict && projection) {
+          const { targetAgentId: agentId, storePath } = executed.preparedByIndex[0]!;
+          const queries = conflict.keys.map((key) => ({ key, agentId, storePath }));
+          const ready = await withReadySessionRows(
+            projection,
+            () => queries,
+            () => true,
+            { metadataOnly: true },
+          ).catch(() => false);
+          if (
+            ready &&
+            !signal?.aborted &&
+            !client?.invalidated &&
+            !client?.connectionSignal?.aborted &&
+            getSessionRowProjection(context) === projection
+          ) {
+            const sharing = prepareSessionRowSharing(projection.getPolicyConfig(), client);
+            if (
+              queries.some((query) => {
+                const current = projection.sharingTargetState(query);
+                return (
+                  current.status === "ready" &&
+                  current.target.canonicalKey === query.key &&
+                  !current.target.entry.incognito &&
+                  current.target.entry.archivedAt !== undefined &&
+                  current.target.entry.label === conflict.label &&
+                  sharing.canReadTarget(current.target)
+                );
+              })
+            ) {
+              respond(false, undefined, {
+                ...outcome.error,
+                details: { code: GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE },
+              });
+              return;
+            }
+          }
+        }
         respond(false, undefined, outcome.error);
         return;
       }
       const prepared = executed.preparedByIndex[0]!;
       diagnostics?.scope("response");
-      const catalog = await executed.catalogs.available(prepared.targetAgentId);
+      const { targetAgentId: agentId, canonicalKey: sessionKey } = prepared;
+      const catalog = await executed.catalogs.available(agentId);
       const [acpMeta] = await readAcpSessionMetaForEntries({
         cfg: executed.cfg,
-        entries: [
-          {
-            agentId: prepared.targetAgentId,
-            sessionKey: prepared.canonicalKey,
-            entry: outcome.entry,
-          },
-        ],
+        entries: [{ agentId, sessionKey, entry: outcome.entry }],
       });
       assertCurrent();
+      archive.caller?.assertCurrent();
+      const result = projectSessionPatchResult({
+        ...prepared,
+        cfg: executed.cfg,
+        preparedAcpMeta: acpMeta ?? null,
+        entry: {
+          ...outcome.entry,
+          fastMode: prepareSessionFastModePresentation(client)(outcome.entry.fastMode),
+        },
+        modelCatalog: catalog?.entries,
+        modelCatalogRouteVariants: catalog?.routeVariants,
+      });
+      if (!usesLegacySessionPins(client)) {
+        delete result.entry.pinnedAt;
+      }
       respond(
         true,
-        projectSessionPatchResult({
-          ...prepared,
-          cfg: executed.cfg,
-          preparedAcpMeta: acpMeta ?? null,
-          entry: {
-            ...outcome.entry,
-            fastMode: prepareSessionFastModePresentation(client)(outcome.entry.fastMode),
-          },
-          modelCatalog: catalog?.entries,
-          modelCatalogRouteVariants: catalog?.routeVariants,
-        }),
+        outcome.archiveUndoToken
+          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
+          : result,
         undefined,
       );
     } finally {
@@ -479,6 +538,10 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               {
                 owner,
                 assignedBy,
+                ...(target.entry.owner?.actor.type === owner.type &&
+                target.entry.owner.actor.id === owner.id
+                  ? { assignedAt: target.entry.owner.assignedAt }
+                  : {}),
                 expectedSessionId,
                 expectedEntry: {
                   ...sharingExpectedEntry(target),
@@ -605,13 +668,12 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsResetParams, "sessions.reset", respond)) {
       return;
     }
-    const p = params;
-    const key = requireSessionKey(p.key, respond);
+    const key = requireSessionKey(params.key, respond);
     if (!key) {
       return;
     }
 
-    const reason = p.reason === "new" ? "new" : "reset";
+    const reason = params.reason === "new" ? "new" : "reset";
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
     const captured = await prepareGatewayOperatorRunAuthority({
       client,
@@ -628,7 +690,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
         getCurrentSessionAccessCap: () => operatorSessionCap(client, context.getRuntimeConfig()),
         key,
-        ...(p.agentId ? { agentId: p.agentId } : {}),
+        ...(params.agentId ? { agentId: params.agentId } : {}),
         reason,
         commandSource: "gateway:sessions.reset",
         creation: resolveOperatorSessionCreation(client),
@@ -642,7 +704,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         armSessionDiffBaselineCapture: true,
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
-        expectedSessionId: p.expectedSessionId,
+        expectedSessionId: params.expectedSessionId,
       });
       if (!result.ok) {
         respond(false, undefined, result.error);

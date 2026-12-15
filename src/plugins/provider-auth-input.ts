@@ -13,13 +13,11 @@ import type { WizardPrompter } from "../wizard/prompts.js";
 import { resolveSecretInputModeForEnvSelection } from "./provider-auth-mode.js";
 import type { SecretInputMode } from "./provider-auth-types.js";
 
-/** Keeps secret resolution out of synchronous provider setup metadata imports. */
 export const promptSecretRefForSetup: typeof import("./provider-auth-ref.js").promptSecretRefForSetup =
   async (...args) => (await import("./provider-auth-ref.js")).promptSecretRefForSetup(...args);
 
 const DEFAULT_KEY_PREVIEW = { head: 4, tail: 4 };
 
-/** Normalizes pasted API-key input, including shell assignment forms. */
 export function normalizeApiKeyInput(raw: string): string {
   const trimmed = normalizeStringifiedOptionalString(raw) ?? "";
   if (!trimmed) {
@@ -46,7 +44,6 @@ export function normalizeApiKeyInput(raw: string): string {
   return normalizeSecretInput(unquoted);
 }
 
-/** Validates required API-key input for setup prompts. */
 export const validateApiKeyInput = (value: string) => {
   const normalized = normalizeApiKeyInput(value);
   if (!normalized) {
@@ -58,7 +55,6 @@ export const validateApiKeyInput = (value: string) => {
   return undefined;
 };
 
-/** Formats a redacted API-key preview for setup confirmation prompts. */
 export function formatApiKeyPreview(
   raw: string,
   opts: { head?: number; tail?: number } = {},
@@ -80,7 +76,6 @@ export function formatApiKeyPreview(
   return `${sliceUtf16Safe(trimmed, 0, head)}…${sliceUtf16Safe(trimmed, -tail)}`;
 }
 
-/** Resolves an API key from CLI options first, then environment or prompt fallback. */
 export async function ensureApiKeyFromOptionEnvOrPrompt(
   params: Parameters<typeof ensureApiKeyFromEnvOrPrompt>[0] & {
     token: string | undefined;
@@ -116,7 +111,6 @@ export async function ensureApiKeyFromOptionEnvOrPrompt(
   return await ensureApiKeyFromEnvOrPrompt(params);
 }
 
-/** Resolves an API key from environment or interactive prompt and records the chosen secret mode. */
 export async function ensureApiKeyFromEnvOrPrompt(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -143,8 +137,6 @@ export async function ensureApiKeyFromEnvOrPrompt(params: {
     },
   ] = await Promise.all([import("../agents/model-auth-env.js"), import("./provider-auth-ref.js")]);
   const env = params.env ?? process.env;
-  // Setup must resolve the same trusted workspace/provider descriptors as
-  // runtime; dropping the staged config silently changes credential ownership.
   const envKey = resolveEnvApiKey(params.provider, env, {
     config: params.config,
     workspaceDir:

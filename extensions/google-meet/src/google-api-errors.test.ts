@@ -1,4 +1,3 @@
-// Google Meet tests cover bounded Google API error handling.
 import { describe, expect, it, vi } from "vitest";
 import { cancelTrackedTextResponse } from "../../test-support/streaming-error-response.js";
 import { fetchGoogleMeetSpace } from "./meet-api.js";

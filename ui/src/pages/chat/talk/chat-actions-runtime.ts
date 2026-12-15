@@ -5,13 +5,13 @@ import { formatUiError, formatUiExternalText } from "../../../lib/format-error.t
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
 import { discoverRealtimeTalkCameras, RealtimeTalkSelectedMicrophoneError } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
 
-/** Where a new caption starts: after the newest saved message, or first in an empty chat. */
 function latestSavedMessageId(messages: readonly unknown[]): string | null | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const id = persistedMessageEntryId(messages[index]);
@@ -143,6 +143,7 @@ type RealtimeTalkStart = {
   split?: SplitTalkOptions;
   playback: GatewaySpeechPlayback;
   autoEnableCamera: boolean;
+  talkChimes?: TalkChimePreferences;
   itemPrefix: string;
   orderOffset: number;
   stopRealtimeTalk: typeof stopChatRealtimeTalk;
@@ -166,6 +167,7 @@ export async function startChatRealtimeSession(
     split,
     playback,
     autoEnableCamera,
+    talkChimes,
     itemPrefix,
     orderOffset,
     startRealtimeTalk,
@@ -207,6 +209,7 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
+      onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
       onStatus: forCurrentSession((status, detail) => {
         state.realtimeTalk.update({
           realtimeTalkStatus: status,
@@ -224,9 +227,6 @@ export async function startChatRealtimeSession(
         if (status === "error") {
           voiceController?.failed(session);
         }
-        // Remembered camera intent waits for "listening": capability is reported
-        // before transport start, and acquiring the camera while microphone
-        // startup can still fail would prompt for a call that never happens.
         if (
           status === "listening" &&
           state.realtimeTalk.snapshot.realtimeTalkVideoCapable &&
@@ -318,7 +318,7 @@ export async function startChatRealtimeSession(
           transport: replacementTransport,
         }
       : {},
-    { inputDeviceId, videoDeviceId, split, playback },
+    { inputDeviceId, videoDeviceId, split, playback, talkChimes },
   );
   state.realtimeTalk.update({
     realtimeTalkSession: session,
@@ -341,8 +341,6 @@ export async function startChatRealtimeSession(
     });
     if (error instanceof RealtimeTalkSelectedMicrophoneError) {
       const retry = async () => {
-        // This exact failed attempt owns consent. Stop/dismiss/route teardown or
-        // another start revokes it; consume synchronously before any async work.
         if (state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault !== retry) {
           return;
         }

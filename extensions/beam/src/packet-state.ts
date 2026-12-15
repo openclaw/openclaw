@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BeamHandoff, BeamStoredSession } from "./types.js";
 
-/** V1 control fields and host identities never enter a portable representation. */
 export function snapshotBytes(
   row: Pick<
     BeamStoredSession,
@@ -22,16 +21,21 @@ export function snapshotBytes(
       version: 2,
       beamId: row.beamId,
       source: row.source,
-      title: row.title,
+      title: row.title.toWellFormed(),
       updatedAt: row.updatedAt,
       completed: row.completed,
       ...(row.truncated ? { truncated: true } : {}),
       ...(row.sourceModel
-        ? { sourceModel: { provider: row.sourceModel.provider, model: row.sourceModel.model } }
+        ? {
+            sourceModel: {
+              provider: row.sourceModel.provider,
+              model: row.sourceModel.model.toWellFormed(),
+            },
+          }
         : {}),
       items: row.items.map(({ type, text, speaker }) => ({
         type,
-        text,
+        text: text.toWellFormed(),
         ...(speaker ? { speaker } : {}),
       })),
     })
@@ -46,13 +50,8 @@ export function snapshotRevision(
   row: Pick<BeamHandoff, "revision" | "publicationId">,
   digest: string,
 ): string {
-  // Existing rows have no revision until their next accepted write. The tag still
-  // names their exact representation and, where available, their original generation.
-  return `"${
-    row.revision ??
-    createHash("sha256")
-      .update(row.publicationId ?? "legacy")
-      .update(digest)
-      .digest("hex")
-  }"`;
+  const tag = createHash("sha256")
+    .update(JSON.stringify([row.publicationId ?? null, row.revision ?? null, digest]))
+    .digest("hex");
+  return `"${tag}"`;
 }

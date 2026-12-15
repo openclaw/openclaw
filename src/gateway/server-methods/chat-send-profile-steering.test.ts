@@ -42,7 +42,7 @@ function activeOperation(fixture: Fixture) {
   return operation;
 }
 
-function backend(runId: string, toolAuthorityFingerprint: string, cancel = vi.fn()) {
+function backend(runId: string, toolAuthorityFingerprint: string, cancel: () => void) {
   return { kind: "embedded" as const, runId, toolAuthorityFingerprint, cancel };
 }
 

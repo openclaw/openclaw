@@ -1,10 +1,3 @@
-/**
- * Ordered before_tool_call policy chain.
- *
- * Ordering is behavior: loop admission, owner probes,
- * trusted policies, approvals, normal hooks, and final owner approval must
- * remain in this sequence.
- */
 import { isDeepStrictEqual } from "node:util";
 import { freezeDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { buildAgentHookContextExecRequestFields } from "../plugins/hook-agent-context.js";
@@ -37,17 +30,18 @@ import type {
   HookContext,
   HookOutcome,
 } from "./agent-tools.before-tool-call.types.js";
+import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
   "Tool call blocked because before_tool_call hook failed";
 
-/** Keep receipt routing private without widening observable hook outcomes. */
 function markPrivateDecision(
   outcome: HookOutcome,
   marker: "genericDecision" | "ownerDecision",
@@ -70,16 +64,24 @@ export function hasBeforeToolCallPolicy(): boolean {
   );
 }
 
-export async function runBeforeToolCallHook(args: {
+export function runBeforeToolCallHook(args: {
   toolName: string;
   params: unknown;
   toolKind?: PluginHookToolKind;
   toolInputKind?: PluginHookToolInputKind;
   toolCallId?: string;
+  attemptId?: string;
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
 }): Promise<HookOutcome> {
+  return runBeforeToolCallHookForRun(args);
+}
+
+export async function runBeforeToolCallHookForRun(
+  args: Parameters<typeof runBeforeToolCallHook>[0],
+  nativeRun?: OperationalRunInstanceRef,
+): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
   const params = args.params;
   if (args.ctx?.awaitSessionDiffBaseline) {
@@ -99,6 +101,7 @@ export async function runBeforeToolCallHook(args: {
       args.ctx?.cwd || args.ctx?.sandbox
         ? {
             ...(args.ctx.cwd ? { cwd: args.ctx.cwd } : {}),
+            ...(args.ctx.remoteCwd ? { remoteCwd: true } : {}),
             ...(args.ctx.sandbox ? { sandbox: args.ctx.sandbox } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
           }
@@ -128,8 +131,6 @@ export async function runBeforeToolCallHook(args: {
       ...buildAgentHookContextExecRequestFields(),
     });
     const toolContext = buildToolContext(toolIdentity);
-    // Policies form a mutation chain. Reconcile each decision against the prior
-    // alias pair so an explicit blank rewrite remains fail-closed.
     let trustedPolicyParams = normalizedParams;
     const trustedPolicyResult = shouldRunTrustedPolicies
       ? await runTrustedToolPolicies(
@@ -234,6 +235,11 @@ export async function runBeforeToolCallHook(args: {
         : policyAdjustedParams;
       const hookEventParams = isPlainObject(hookParamsValue) ? hookParamsValue : {};
       const callerIdentity = getGatewayToolCallerIdentity();
+      const run = nativeRun ?? callerIdentity?.operationalRunInstance;
+      if (policyAdjustedToolContext.requester?.senderIsOwner && hasMixedCliInput(run)) {
+        const { senderIsOwner: _opener, ...requester } = policyAdjustedToolContext.requester;
+        policyAdjustedToolContext.requester = requester;
+      }
       const receipt =
         callerIdentity?.executionIdentityToken && callerIdentity.receiptAuthority
           ? {
@@ -251,6 +257,7 @@ export async function runBeforeToolCallHook(args: {
           ...policyAdjustedToolIdentity,
           ...(args.ctx?.runId && { runId: args.ctx.runId }),
           ...(args.toolCallId && { toolCallId: args.toolCallId }),
+          ...(args.attemptId && { attemptId: args.attemptId }),
           ...(policyAdjustedDerivedToolParams.derivedPaths
             ? { derivedPaths: policyAdjustedDerivedToolParams.derivedPaths }
             : {}),

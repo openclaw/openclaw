@@ -21,6 +21,7 @@ full behavior and rationale of each numbered check, follow the links under
     - Windows AppContainer child-pipe support. With libuv older than 1.53.0, child commands fail promptly instead of hanging. Run OpenClaw outside the AppContainer or use a Node build with libuv 1.53.0 or newer.
     - Problem-only skill and plugin notes; healthy inventory stays in `openclaw skills check` and `openclaw plugins list`.
     - Runtime tool schema checks report failing MCP servers and continue with the remaining checks. If subprocess cleanup cannot be confirmed, Doctor retains the server findings and adds a cleanup diagnostic; inspect or stop the affected MCP processes before rerunning Doctor.
+    - If a plugin's data or settings upgrade is unfinished, Doctor reports why its tool schemas were not inspected and shows the upgrade guidance rather than reporting a registration failure.
     - During updates, Doctor defers MCP connections and records each enabled server with a follow-up command. Core tool schemas are still checked. Run `openclaw doctor --lint --only core/doctor/runtime-tool-schemas` after the update to inspect MCP tools.
 
   </Accordion>
@@ -31,6 +32,7 @@ full behavior and rationale of each numbered check, follow the links under
     - Talk config migration from legacy flat `talk.*` fields into `talk.provider` + `talk.providers.<provider>`.
     - Browser migration checks for legacy Chrome extension configs and Chrome MCP readiness, with explicit commands for native-bootstrap inspection and repair.
     - OpenCode provider override warnings (`models.providers.opencode` / `opencode-zen` / `opencode-go`).
+    - Deprecated model warnings: a configured model ref whose catalog row is `deprecated` with a `statusReason` gets one warning with the reason and the config paths. Doctor never rewrites the ref.
     - Legacy OpenAI Codex provider/profile migration (`openai-codex` → `openai`) and shadowing warnings for stale `models.providers.openai-codex`.
     - OAuth TLS prerequisites check for OpenAI Codex OAuth profiles.
     - Plugin/tool allowlist warnings when `plugins.allow` is restrictive but tool policy still asks for wildcard or plugin-owned tools.
@@ -52,7 +54,7 @@ full behavior and rationale of each numbered check, follow the links under
     - Warnings for SQLite databases on confirmed network filesystems, including NFS, SMB, and SSHFS. Doctor recommends a local disk; this diagnostic does not move data, change journaling, or block updates. Unknown filesystems and cross-VM mounts are not identified as network storage.
     - On NFS, open files can delay removal of temporary SQLite snapshot directories. Busy or nonempty removal after snapshot retirement produces warnings and retains cleanup for later. A verified backup remains usable; Doctor and Gateway preflight still surface permission, I/O, retirement, identity, content, and integrity failures. Candidate update checks log temporary cleanup failures separately, preserving the check's result or original error. If a reported temporary directory remains after OpenClaw exits, remove it once no process holds its files open.
     - Config file permission checks (chmod 600) when running locally.
-    - Model auth health: checks OAuth expiry, can refresh expiring tokens, and reports auth-profile cooldown/disabled states.
+    - Model auth health: automatically renewable OAuth stays healthy despite access-token expiry. Finite refresh grants warn within 24 hours of ending and require you to sign in again by the displayed date. OAuth without automatic refresh and static tokens retain access-token expiry checks. Doctor also reports permanent refresh failures and auth-profile cooldown/disabled states.
     - Claude CLI discovery uses the Anthropic plugin's executable resolver, including native installations in `~/.local/bin`. During updates, a Doctor child can inherit the Gateway service's narrower `PATH`; Doctor reports the discovered binary's location when it is outside that path. A missing binary still produces installation guidance.
 
   </Accordion>

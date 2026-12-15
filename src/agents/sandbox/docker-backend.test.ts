@@ -42,8 +42,6 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   execContainer: mocks.execContainer,
 }));
 
-// These fixtures exercise ordinary engine execution; persistent transport ownership
-// has its own protocol and real-container boundary proof.
 // mock-isolation: Ordinary-engine fixtures must not discover or bind a real persistent Docker transport.
 vi.mock("./docker-persistent-target.js", () => ({
   captureDockerPersistentTarget: async () => undefined,
@@ -438,7 +436,6 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
       cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
     }),
   );
-  // Discovery can become unavailable after admission; the prepared target still works.
   mocks.validateSandboxContainerEngineTarget.mockRejectedValue(new Error("discovery unavailable"));
   mocks.execContainerRaw.mockResolvedValueOnce(rawResult());
   await expect(backend.runShellCommand({ script: "true" })).resolves.toMatchObject({ code: 0 });
@@ -459,7 +456,11 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   );
   expect(execSpec.argv.slice(0, 6)).toEqual(["podman", ...podmanTarget.globalArgs, "exec"]);
   expect(execSpec.stdinMode).toBe("pipe-closed");
-  expect(execSpec.argv.at(-1)).toBe('mkdir -p -- "$TMPDIR" || exit; true');
+  expect(execSpec.argv.slice(-2)).toEqual([
+    "-lc",
+    'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+  ]);
+  expect(execSpec.env?.OPENCLAW_EXEC_SCRIPT).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
   await finalize(backend, execSpec.finalizeToken);
 });
@@ -490,8 +491,19 @@ it.skipIf(process.platform === "win32").each(["docker", "podman"] as const)(
       usePty: false,
     });
     try {
+      const staged = Object.fromEntries(
+        fs
+          .readFileSync(envFile(spec), "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
       const child = spawnSync("/bin/sh", ["-c", spec.argv.at(-1)!], {
-        env: { PATH: "/usr/bin:/bin", ...backend.env },
+        env: {
+          PATH: "/usr/bin:/bin",
+          ...staged,
+          OPENCLAW_EXEC_SCRIPT: spec.env?.OPENCLAW_EXEC_SCRIPT,
+        },
         encoding: "utf8",
       });
       expect(child.stderr).toBe("");
@@ -533,12 +545,10 @@ it.skipIf(process.platform === "win32").each([
     const launcher = path.join(hostBin, "container/git");
     fs.writeFileSync(launcher, translate(fs.readFileSync(launcher, "utf8")));
     mocks.execContainerRaw.mockImplementationOnce(async (_engine, args) => {
-      // Translate the read-only resource mount into this transport fixture's host path.
       const resolved = spawnSync("/bin/sh", ["-c", translate(args[5])], {
         encoding: "buffer",
         env: { ...process.env, PATH: requestedPath ?? process.env.PATH },
       });
-      // The prepared script need not be executable (Docker's /tmp is noexec).
       fs.chmodSync(path.join(preparedBin, "git"), 0o644);
       return { code: resolved.status, stdout: resolved.stdout, stderr: resolved.stderr };
     });
@@ -568,6 +578,7 @@ it.skipIf(process.platform === "win32").each([
         env: {
           PATH: "/usr/bin:/bin",
           ...staged,
+          OPENCLAW_EXEC_SCRIPT: spec.env?.OPENCLAW_EXEC_SCRIPT,
           OPENCLAW_PREPEND_PATH: translate(staged.OPENCLAW_PREPEND_PATH!),
           ...(workspaceAccess === "ro" ? { TMPDIR: temporaryDir } : {}),
         },
@@ -632,6 +643,7 @@ process.stdout.write(JSON.stringify({
   userBus: process.env.DBUS_SESSION_BUS_ADDRESS,
   preload: process.env.LD_PRELOAD ?? null,
   allocator: process.env.MALLOC_CONF ?? null,
+  script: process.env.OPENCLAW_EXEC_SCRIPT ?? null,
   selected: process.env[${JSON.stringify(host === "ghe.example.test" ? "GH_ENTERPRISE_TOKEN" : "GH_TOKEN")}] === "synthetic-after-preparation",
   cleared: !process.env.GITHUB_TOKEN && !process.env.GITHUB_ENTERPRISE_TOKEN && !process.env[${JSON.stringify(host === "ghe.example.test" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN")}],
   staged: fs.readFileSync(args[args.indexOf("--env-file") + 1], "utf8"),
@@ -700,12 +712,24 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
       expect(delivered.args.at(-1)).toBe(
-        'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; mkdir -p -- "$TMPDIR" || exit; printf \'%s\' \'$HOME space "quotes" ${HOME}\'',
+        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+      );
+      expect(delivered.script).toMatch(
+        /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,
+      );
+      expect(delivered.script).toEqual(
+        expect.stringContaining(
+          "mkdir -p -- \"$TMPDIR\" || exit; printf '%s' '$HOME space \"quotes\" ${HOME}'",
+        ),
       );
       expect(delivered.args.slice(delivered.args.indexOf("--env-file") + 2, -4)).toEqual(
-        ["GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "GITHUB_ENTERPRISE_TOKEN"].flatMap(
-          (name) => ["--env", name],
-        ),
+        [
+          "GH_TOKEN",
+          "GH_ENTERPRISE_TOKEN",
+          "GITHUB_TOKEN",
+          "GITHUB_ENTERPRISE_TOKEN",
+          "OPENCLAW_EXEC_SCRIPT",
+        ].flatMap((name) => ["--env", name]),
       );
       assertStaged(delivered.staged, {
         CONFIGURED_VALUE: "configured-value",

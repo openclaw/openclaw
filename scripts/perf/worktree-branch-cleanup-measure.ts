@@ -1,19 +1,3 @@
-/**
- * Real Git + managed branch cleanup, entirely synthetic and offline.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-branch-cleanup-measure.ts \
- *   --output <new-directory> [--smoke] [--samples 5]
- *
- * Acceptance: remove exactly 615 orphan managed heads, retain all 1,598 linked
- * worktrees and every ordinary ref, and leave zero candidates on the next sweep.
- * Five populated dry-run A/A controls precede five populated/apply/cleaned triples.
- * Setup and verification are untimed. Measurements cover wall, process CPU (all
- * Node threads), main V8 allocation, and native Git CPU. The cleanup is new work;
- * its cost is reported, not presented as a speedup over doing nothing.
- *
- * This owner reads Git metadata and the worktree registry. Empty-tree checkouts
- * intentionally omit unrelated 62k-file payloads and 35-GiB agent transcripts.
- * No filesystem-throughput or publication-fetch latency improvement is claimed.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -225,7 +209,6 @@ async function measure(label: string, dryRun: boolean, expectedRemoved: number) 
   console.log(JSON.stringify(measurement));
 }
 try {
-  // Warm long-lived state/Git worker startup before A/A controls.
   await prune(true);
   for (let index = 0; index < 5; index++) {
     await measure(`control-${index}`, true, 0);

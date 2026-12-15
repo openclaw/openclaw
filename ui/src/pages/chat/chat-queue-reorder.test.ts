@@ -115,7 +115,6 @@ it.each(["ordered", "equal-time", "write-failure"] as const)(
     );
     const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
     let writes = 0;
-    // A per-row writer would leave a partial permutation after the first write.
     vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
       if (++writes > 1 || scenario === "write-failure") {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -174,7 +173,6 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
 });
 
 it("rejects a two-row batch instead of committing a mixed permutation when one row went stale", () => {
-  // Simulate a second tab writing between the original read and the CAS commit.
   const { host, unsubscribe } = queueHost([{}, {}, {}]);
   unsubscribe();
 

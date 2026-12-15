@@ -6,6 +6,7 @@ import {
 } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createEmbeddedRunProgressController } from "../../agents/embedded-agent-runner/run/progress-controller.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
 import { resolveAttemptWorkspaceSandbox } from "../../agents/workspace-sandbox.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -69,14 +70,25 @@ export function runEventFixture(
   run: (state: OpenClawTestState) => Promise<void>,
 ) {
   const work = withOpenClawTestState({ label, env: { OPENCLAW_TEST_FAST: "0" } }, run);
-  // Cancellation must settle the state owner even when the test body times out.
   onTestFinished(async () => {
     await Promise.allSettled([work]);
   });
   return work;
 }
 
-/** Admits an event turn and opens its real managed tool host; only the model is synthetic. */
+export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
+  return buildEmbeddedAttemptToolRunContext({
+    ...params,
+    fastMode: createEmbeddedRunProgressController({
+      attempt: params,
+      startedAtMs: Date.now(),
+      noteLaneTaskProgress: () => {},
+    }).resolveAttemptFastModeParam(),
+    model:
+      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
+  });
+}
+
 export async function openEventToolHost(
   params: RunEmbeddedAgentParams,
   label: string,
@@ -117,11 +129,7 @@ export async function openEventToolHost(
     host.capabilities.createToolSurface,
     "managed tool surface",
   );
-  const toolRunContext = buildEmbeddedAttemptToolRunContext({
-    ...params,
-    model:
-      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
-  });
+  const toolRunContext = buildEventToolRunContext(params);
   const construction = resolveEmbeddedAttemptToolConstructionPlan({
     toolsAllow: toolRunContext.runtimeToolAllowlist,
   });

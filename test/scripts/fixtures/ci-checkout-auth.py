@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
         if mode == "qa-tag":
             checked(git, "-c", "user.name=Checkout Fixture", "-c", "user.email=fixture@example.invalid",
                     "tag", "-a", "v2026.9.1", "-m", "release", cwd=source)
-    if mode in ("historical", "base"):
+    if mode in ("historical", "base", "public-history"):
         (source / "payload.txt").write_text("current checkout\n")
         checked(git, "add", "payload.txt", cwd=source)
         checked(git, "-c", "user.name=Checkout Fixture", "-c", "user.email=fixture@example.invalid",
@@ -120,7 +120,8 @@ with tempfile.TemporaryDirectory(prefix="checkout-auth-") as directory:
                 return
             if kova:
                 kova_methods.append(self.command)
-            if not authenticated:
+            # Public repository reads must work after checkout removes its token.
+            if not authenticated and not (mode == "public-history" and checkout_complete.exists()):
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="checkout fixture"')
                 self.send_header("Content-Length", "0")
@@ -218,6 +219,55 @@ fixture_owner.backoff = fixture_backoff
             raise SystemExit(0)
         checked(git, "init", str(workspace))
         checked(git, "remote", "add", "origin", remote, cwd=workspace)
+        if mode == "public-history":
+            options = json.loads(sys.argv[3])
+            auth = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{remote}.extraHeader",
+                    "GIT_CONFIG_VALUE_0": f"Authorization: Basic {encoded}"}
+            arguments = [git, "-c", "protocol.version=2", "fetch", "--no-tags", "--prune"]
+            if options.get("filter"):
+                arguments.append("--filter=" + options["filter"])
+            depth = int(options.get("fetch-depth", 1))
+            if depth > 0:
+                arguments.append("--depth=" + str(depth))
+            checked(*arguments, "origin", "+refs/heads/*:refs/remotes/origin/*",
+                    "+refs/tags/*:refs/tags/*", cwd=workspace, extra=auth)
+            checked(git, "checkout", "--detach", revision, cwd=workspace, extra=auth)
+            checkout_complete.touch()
+            assert checked(git, "rev-parse", "HEAD", cwd=workspace) == revision
+            assert (workspace / "payload.txt").read_text() == "current checkout\n"
+            shallow = checked(git, "rev-parse", "--is-shallow-repository", cwd=workspace)
+            checked(git, "merge-base", "--is-ancestor", historical_revision, revision, cwd=workspace)
+            old_blob = checked(git, "rev-parse", historical_revision + ":payload.txt", cwd=workspace)
+            missing = checked(git, "rev-list", "--objects", "--missing=print", revision, cwd=workspace)
+            requests_before_verifier = len(requests)
+            reader = root / "verifier"
+            checked(git, "worktree", "add", "--detach", str(reader), revision, cwd=workspace)
+            assert (reader / ".github/actions/setup-node-env/action.yml").read_text() == "name: fixture\n"
+            checked(git, "worktree", "remove", str(reader), cwd=workspace)
+            verifier_fetched = len(requests) != requests_before_verifier
+            historical_text = checked(git, "show", historical_revision + ":payload.txt", cwd=workspace)
+            assert historical_text == "checkout must hydrate this promised blob"
+            (source / "payload.txt").write_text("newer main\n")
+            checked(git, "add", "payload.txt", cwd=source)
+            checked(git, "-c", "user.name=Checkout Fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-m", "main advanced", cwd=source)
+            checked(git, "push", str(bare), "main", cwd=source)
+            checked(git, "fetch", "--no-tags", "origin",
+                    "refs/heads/main:refs/remotes/origin/main", cwd=workspace)
+            main_blob = checked(git, "rev-parse", "HEAD:payload.txt", cwd=source)
+            main_missing = checked(git, "rev-list", "--objects", "--missing=print",
+                                   "origin/main", cwd=workspace)
+            checked(git, "merge-base", "--is-ancestor", revision, "origin/main", cwd=workspace)
+            config = (workspace / ".git/config").read_text()
+            assert token not in config and encoded not in config and "extraheader" not in config.lower()
+            print(json.dumps({"mode": mode, "shallow": shallow == "true",
+                              "missingHistoricalBlob": "?" + old_blob in missing,
+                              "verifierFetched": verifier_fetched,
+                              "historicalReadSucceeded": True,
+                              "nextMainBlobOmitted": "?" + main_blob in main_missing,
+                              "postCheckoutRequests": requests[requests_before_verifier:],
+                              "credentialPersisted": False}))
+            raise SystemExit(0)
         if mode.startswith("qa-"):
             # Reproduce checkout@v7's complete authenticated ref snapshot, then
             # remove its credential scope before executing the actual validator.

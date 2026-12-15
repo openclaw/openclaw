@@ -42,7 +42,6 @@ describe("MascotAnimator", () => {
   });
 
   it("cancels stale gestures when the mood changes", () => {
-    // Change mood before idle's queued hello wave at +0.9s.
     using _ = vi.spyOn(Date, "now").mockReturnValue(9);
     const animator = new MascotAnimator();
     animator.poseAt(0);
@@ -50,7 +49,6 @@ describe("MascotAnimator", () => {
 
     for (let frame = 3; frame <= 4 * 30; frame += 1) {
       const pose = animator.poseAt(frame / 30);
-      // A stale wave exceeds thinking's base loop and claw snap (-8°).
       expect(pose.rightClawDegrees).toBeGreaterThan(-15);
     }
   });

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -12,16 +13,22 @@ import {
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
-// First run: the agent has no model, only an available local one (like a running llama.cpp).
-// One browser sign-in must end in a chat that answers, with every screen telling the truth.
 let fixture: Awaited<ReturnType<typeof startProviderBrowserLoginFixture>>;
+const listingRequested = createDeferred();
+const releaseListing = createDeferred();
 const browserArgs: string[] = [];
 const suite = createControlUiE2eSuite({
   name: "First browser sign-in selects a model and starts a chat",
   startServerBeforeBrowser: true,
   browserLaunchOptions: { args: browserArgs },
   async startServer() {
-    fixture = await startProviderBrowserLoginFixture({ firstRun: true });
+    fixture = await startProviderBrowserLoginFixture({
+      firstRun: true,
+      beforeModelListing: () => {
+        listingRequested.resolve();
+        return releaseListing.promise;
+      },
+    });
     browserArgs.push(
       `--host-resolver-rules=MAP files.proxy.test:443 127.0.0.1:${fixture.edgePort}`,
       "--no-proxy-server",
@@ -38,14 +45,15 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("sets the agent primary, offers the signed-in model, and the starter chat answers", async () => {
+  it("sets the agent primary, offers the signed-in model, and the starter chat answers", async ({
+    signal,
+  }) => {
     const loginLabel = "Fixture browser sign-in";
     const modelName = "Signed-in fixture model";
     const primary = async () => {
       const config: OpenClawConfig = JSON.parse(
         await fs.readFile(fixture.instance.configPath, "utf8"),
       );
-      // The agent's own model wins over defaults, as the Gateway routes it.
       const entries = config.agents?.entries as Record<string, { model?: unknown }> | undefined;
       const model = entries?.main?.model ?? config.agents?.defaults?.model;
       return typeof model === "string"
@@ -75,7 +83,6 @@ suite.define(() => {
         expect(approved.code, approved.stderr).toBe(0);
         await waitForControlUiGatewayReady(page);
 
-        // The available local model is listed, but it is not the agent's choice.
         const listed = await fixture.instance.cli([
           "gateway",
           "call",
@@ -98,17 +105,32 @@ suite.define(() => {
         const providerPage = await popup;
         await providerPage.getByRole("button", { name: "Approve sign-in" }).click();
 
-        // The ready dialog offers the signed-in provider's models; choosing picks its first one (#203379).
-        await modal.getByRole("heading", { name: `${loginLabel} is ready`, exact: true }).waitFor();
+        try {
+          await withinTest(listingRequested.promise, signal);
+          const pendingListing = await fixture.instance.cli([
+            "gateway",
+            "call",
+            "models.list",
+            "--json",
+            "--params",
+            JSON.stringify({ agentId: "main", provider: loginProvider, refresh: true }),
+          ]);
+          expect(pendingListing.code, pendingListing.stderr).toBe(0);
+          expect(JSON.parse(pendingListing.stdout).pendingProviders).toContain(loginProvider);
+        } finally {
+          releaseListing.resolve();
+        }
+
+        await modal
+          .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
+          .waitFor();
+        expect(await primary()).toBe(`${loginProvider}/ready@${loginProvider}:default`);
         await modal.getByRole("button", { name: "Choose a model", exact: true }).click();
         const starter = modal.getByRole("button", {
           name: `Start a new chat with ${modelName}`,
           exact: true,
         });
         await starter.waitFor({ timeout: 1_000 });
-        // Selected with the account that just signed in.
-        expect(await primary()).toBe(`${loginProvider}/ready@${loginProvider}:default`);
-
         await starter.click();
         await page.waitForURL(/\/chat/u);
         const composer = page.locator("textarea").first();

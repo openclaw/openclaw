@@ -3,7 +3,6 @@ import type { SessionPatch, SessionPatchResult } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 
-/** Translate a committed patch receipt into the row fields its write confirmed. */
 export function projectSessionPatchRowFields(
   patch: SessionPatch,
   result: SessionPatchResult,
@@ -51,6 +50,7 @@ export function projectSessionPatchRowFields(
     "icon",
     "color",
     "category",
+    "snoozedUntil",
     "boardPresentation",
     "boardFace",
   ] as const) {
@@ -59,7 +59,7 @@ export function projectSessionPatchRowFields(
     }
   }
   if (patch.pinned !== undefined || patch.unread === false) {
-    const pin = { pinned: entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
+    const pin = { pinned: entry.pinned ?? entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
     const read = {
       unread: deriveSessionUnread(entry),
       lastReadAt: entry.lastReadAt,

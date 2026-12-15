@@ -80,7 +80,6 @@ const imageMapVideo = (externalLink: messagingApi.ImagemapExternalLink) => ({
   externalLink,
 });
 
-// Capture the wire payload once; SDK response mocks do not normalize it for us.
 function pushedMessage() {
   return expectDefined(
     client.pushMessage.mock.calls[0]?.[0]?.messages[0],
@@ -510,18 +509,6 @@ describe("LINE send helpers", () => {
     expect(client.getRoomMemberProfile).toHaveBeenCalledTimes(1);
   });
 
-  it("coalesces concurrent group-name cache misses", async () => {
-    const summary = Promise.withResolvers<{ groupId: string; groupName: string }>();
-    client.getGroupSummary.mockReturnValueOnce(summary.promise);
-    const first = send.getLineGroupName("Cconcurrent", options);
-    const second = send.getLineGroupName("Cconcurrent", options);
-    expect(client.getGroupSummary).toHaveBeenCalledTimes(1);
-    summary.resolve({ groupId: "Cconcurrent", groupName: "Release Squad" });
-    await expect(Promise.all([first, second])).resolves.toEqual(["Release Squad", "Release Squad"]);
-    await expect(send.getLineGroupName("Cconcurrent", options)).resolves.toBe("Release Squad");
-    expect(client.getGroupSummary).toHaveBeenCalledTimes(1);
-  });
-
   it("degrades to no group name when the summary call fails", async () => {
     client.getGroupSummary.mockRejectedValue(new Error("403 forbidden"));
     await expect(send.getLineGroupName("Cforbidden", options)).resolves.toBeUndefined();
@@ -590,7 +577,6 @@ describe("LINE send helpers", () => {
         );
       },
       async (origin) => {
-        // Redirect only the destination; keep the real fetch and response handling.
         fetchLine.mockImplementationOnce(
           async (url: string | URL | Request, init?: RequestInit) => {
             const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;

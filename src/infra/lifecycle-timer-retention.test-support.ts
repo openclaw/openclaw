@@ -35,21 +35,12 @@ function unexpected(): never {
 function sweeperFixture() {
   const sweeper = createSubagentRegistrySweeper({
     runs: new Map(),
-    resumedRuns: new Set(),
     clearPendingLifecycleError: unexpected,
-    clearPendingLifecycleTimeout: unexpected,
     sweepPendingLifecycle: unexpected,
     completeSubagentRunWithRecovery: unexpected,
     startSubagentAnnounceCleanupFlow: unexpected,
-    completeCleanupBookkeeping: unexpected,
     resumeRequesterSettleWake: unexpected,
     resumePendingRequesterSettlements: unexpected,
-    isCleanupOwnerCurrent: unexpected,
-    isTerminalTailActive: unexpected,
-    sessionEffectsHostCurrent: unexpected,
-    shouldSuppressSessionEffects: unexpected,
-    shouldEmitEndedHookForRun: unexpected,
-    emitSubagentEndedHookForRun: unexpected,
     callGateway: unexpected,
     cleanupCollectorLaunchResources: unexpected,
     runContextEngineSubagentEnded: unexpected,
@@ -65,7 +56,6 @@ function sweeperFixture() {
 
 function schedulerFixture() {
   const scheduler = new GatewayScheduler();
-  // Scheduled work owns this context intentionally, independently of the host wake.
   const owner = context.run({ authority: "pending-job" }, () => {
     const retained = context.getStore();
     assert.ok(retained);

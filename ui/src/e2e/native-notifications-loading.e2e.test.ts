@@ -2,6 +2,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { waitForControlUiInitialRoster } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 type NotificationProof = {
@@ -64,15 +65,12 @@ suite.define(() => {
               });
             });
           }
+          const createdRun = { key: "agent:main:notification-onboarding", runId: "first-reply" };
           const gateway = await installMockGateway(page, {
-            // Observe gesture-free native startup before Playwright readiness evaluation.
             awaitInitialRoster: native ? false : undefined,
             historyMessages: [],
             methodResponses: {
-              "sessions.create": {
-                key: "agent:main:notification-onboarding",
-                initialRun: { status: "idle" },
-              },
+              "sessions.create": { ...createdRun, runStarted: true },
             },
           });
           await page.goto(`${suite.server.baseUrl}${route}`);
@@ -82,8 +80,6 @@ suite.define(() => {
               : ".agent-chat__composer-combobox textarea",
           );
           if (native) {
-            // A warm composer can render before native startup. Playwright evaluate
-            // grants activation, so observe through CDP before any page interaction.
             const protocol = await context.newCDPSession(page);
             try {
               await expect
@@ -128,17 +124,31 @@ suite.define(() => {
           );
           expect(request.params).toMatchObject({ message: "Check notification startup." });
           if (native) {
-            const messages = await page.evaluate(
-              () =>
-                (window as typeof window & { notificationProof: NotificationProof[] })
-                  .notificationProof,
-            );
-            expect(messages).toContainEqual({ type: "status", event: null, userActivation: false });
-            expect(messages).toContainEqual({
-              type: "request-permission",
-              event: background ? "keydown" : "click",
-              userActivation: true,
-            });
+            const permissionRequests = () =>
+              page.evaluate(() =>
+                (
+                  window as typeof window & { notificationProof: NotificationProof[] }
+                ).notificationProof.filter((message) => message.type === "request-permission"),
+              );
+            if (background) {
+              expect(await permissionRequests()).toEqual([
+                { type: "request-permission", event: "keydown", userActivation: true },
+              ]);
+            } else {
+              const params = requireRecord(request.params);
+              const sessionKey =
+                route === "new" ? createdRun.key : requireString(params.sessionKey, "session key");
+              const runId =
+                route === "new" ? createdRun.runId : requireString(params.idempotencyKey, "run id");
+              await gateway.emitChatFinal({
+                sessionKey,
+                runId: "other-run",
+                text: "Another reply.",
+              });
+              expect(await permissionRequests()).toHaveLength(0);
+              await gateway.emitChatFinal({ sessionKey, runId, text: "First reply finished." });
+              await expect.poll(permissionRequests).toHaveLength(1);
+            }
           }
           expect(notificationModules).toHaveLength(native ? 1 : 0);
           expect(errors).toEqual([]);
@@ -174,7 +184,6 @@ suite.define(() => {
         await composer.fill("Prepare a garden plan in the background.");
         await composer.press("Control+Shift+Enter");
         await gateway.waitForRequest("agent.wait");
-        // Dismiss the creation notice before releasing the separate completion notice.
         await page.getByRole("button", { name: "Dismiss", exact: true }).click();
         await expect.poll(() => page.locator(".app-toast").count()).toBe(0);
         await composer.fill("Keep this unsent draft in the current tab.");
@@ -188,7 +197,6 @@ suite.define(() => {
         await action.click({ button: "right" });
         expect(new URL(page.url()).pathname).toBe("/new");
         expect(await action.isVisible()).toBe(true);
-        // Escape on a focused toast dismisses it; close the context menu from outside.
         await action.blur();
         await page.keyboard.press("Escape");
         for (const activation of [
@@ -237,7 +245,6 @@ suite.define(() => {
         const pending = page.getByRole("button", { name: "Sending test…", exact: true });
         await expect.poll(() => pending.isDisabled()).toBe(true);
         await page.locator('a[href="/settings/appearance"]').first().click();
-        // The title can advance while Solid still retains the old body.
         const themes = page.locator(".settings-theme-card").first();
         await themes.waitFor();
         await expect.poll(() => pending.count()).toBe(0);

@@ -217,7 +217,6 @@ describe("runReplyAgent media path normalization", () => {
     op.setPhase("running");
     await op.bindToolAuthoritySnapshotAsync(prepareReplyToolAuthority(followupRun));
     expect(op.acceptedSteeredInboundAudio).toBe(false);
-    // An answer sent before this steer must not count as answering it.
     op.markSourceReplyDelivered();
     acceptSteer();
 
@@ -316,7 +315,6 @@ describe("runReplyAgent media path normalization", () => {
   it.each([true, false])(
     "keeps the prepared global owner in executeAgentTurn (provided context: %s)",
     async (providedContext) => {
-      // Regression: #68056, block and final replies must share the caller's media cache.
       runEmbeddedAgentMock.mockResolvedValue({
         payloads: [],
         meta: { agentMeta: { sessionId: "session", provider: "anthropic", model: "claude" } },

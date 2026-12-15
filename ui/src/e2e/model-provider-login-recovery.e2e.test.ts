@@ -1,5 +1,3 @@
-// Browser proof that a provider sign-in survives leaving the tab: the Control UI
-// socket drops, or the browser discards and reloads the page.
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -32,9 +30,13 @@ const pasteStep = {
 
 async function startSignIn(
   page: Page,
-  replies: { next?: () => unknown; config?: () => unknown; pluginEntry?: boolean } = {},
+  replies: {
+    next?: () => unknown;
+    config?: () => unknown;
+    providers?: () => unknown[];
+    pluginEntry?: boolean;
+  } = {},
 ) {
-  // The sign-in tab is the provider's; this proof stays on the Control UI page.
   await page.addInitScript(() => {
     window.open = () => null;
   });
@@ -52,9 +54,16 @@ async function startSignIn(
     {
       featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
       methodResponses: {
-        "models.authStatus": {
+        "models.authLogin": { done: false, status: "running" },
+      },
+    },
+    {
+      requestHandlers: {
+        "wizard.next": () => replies.next?.() ?? pasteStep,
+        "config.get": () => replies.config?.() ?? configSnapshot,
+        "models.authStatus": () => ({
           ts: 1,
-          providers: [],
+          providers: replies.providers?.() ?? [],
           providerCapabilities: [
             {
               provider: "example",
@@ -74,15 +83,7 @@ async function startSignIn(
               ],
             },
           ],
-        },
-        "models.authLogin": { done: false, status: "running" },
-      },
-    },
-    // A Node-side reply outlives the page, so a reload sees the Gateway's current answer.
-    {
-      requestHandlers: {
-        "wizard.next": () => replies.next?.() ?? pasteStep,
-        "config.get": () => replies.config?.() ?? configSnapshot,
+        }),
       },
     },
   );
@@ -107,7 +108,6 @@ suite.define(() => {
       const { gateway, paste, sessionId } = await startSignIn(page);
       const before = (await gateway.getRequests("wizard.next")).length;
       await gateway.closeLatest(1006, "browser left the tab");
-      // The same sign-in is read again on the new socket, without an answer.
       await expect
         .poll(async () => (await gateway.getRequests("wizard.next")).length)
         .toBeGreaterThan(before);
@@ -140,12 +140,35 @@ suite.define(() => {
       const { gateway, paste, params } = await startSignIn(page, {
         pluginEntry: true,
         next: () => (finished ? { done: true, status: "done" } : pasteStep),
+        providers: () =>
+          finished
+            ? [
+                {
+                  provider: "example",
+                  displayName: "Example",
+                  status: "ok",
+                  profiles: [
+                    {
+                      profileId: "example:user",
+                      type: "oauth",
+                      status: "ok",
+                      email: "user@example.com",
+                    },
+                  ],
+                },
+              ]
+            : [],
       });
       expect(params).not.toHaveProperty("selectModel");
       await page.reload();
       await paste.fill("http://127.0.0.1:1455/callback?code=typed");
       finished = true;
-      await page.getByText("Example is ready", { exact: true }).waitFor({ timeout: 5000 });
+      await page.getByText("Example connected", { exact: true }).waitFor({ timeout: 5000 });
+      const account = page.locator(
+        "openclaw-modal-dialog .model-setup-wizard__success-description",
+      );
+      await account.waitFor({ timeout: 5000 });
+      expect(await account.textContent()).toBe("user@example.com");
       expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
     });
   });
@@ -153,7 +176,6 @@ suite.define(() => {
   it("reopens the sign-in after a socket drop interrupts the reloaded page's restore", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       let holdConfig = false;
-      // Never settles: only the socket close ends the reloaded page's config read.
       const held = Promise.withResolvers<void>();
       const { gateway, paste } = await startSignIn(page, {
         config: () => {
@@ -166,7 +188,6 @@ suite.define(() => {
       });
       holdConfig = true;
       await page.reload();
-      // The restore waits for config; the socket closes before it arrives.
       await expect.poll(() => holdConfig).toBe(false);
       await gateway.closeLatest(1006, "phone dropped the socket again");
       await paste.waitFor();
@@ -178,7 +199,6 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       let next: unknown = pasteStep;
       await startSignIn(page, { next: () => next });
-      // The Gateway lost the sign-in (restart, timeout or replacement) while the page was away.
       next = wizardNotFound;
       await page.reload();
       const dialog = page.locator("openclaw-modal-dialog");

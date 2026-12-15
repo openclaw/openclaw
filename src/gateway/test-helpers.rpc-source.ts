@@ -8,7 +8,6 @@ import { createReplyOperation } from "../sessions/session-controller.operation.j
 import * as rpc from "../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 
-/** Presentation fixtures retain real controller-owned inputs, never a second abort primitive. */
 export function createRpcSourceForTest(
   metadata: Partial<rpc.RpcSourceAdapter> & { projectSessionActive?: boolean } = {},
   options: {
@@ -63,7 +62,6 @@ export function createRpcSourceForTest(
   return { input, adapter, projectSessionActive } as rpc.RpcSourceRef;
 }
 
-/** Claim through the controller selector before exercising an active projection. */
 export async function claimRpcSourceForTest(
   ref: rpc.RpcSourceRef,
   options: { executionStarted?: boolean } = {},
@@ -99,7 +97,6 @@ export async function claimRpcSourceForTest(
   return release;
 }
 
-/** Admit a queued source at its destination before exercising exact-identity adoption. */
 export async function adoptRpcSourceSessionKeyForTest(
   ref: rpc.RpcSourceRef,
   target: lifecycle.SessionTarget,

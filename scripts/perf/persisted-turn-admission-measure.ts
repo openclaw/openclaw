@@ -1,15 +1,3 @@
-/**
- * Real SQLite replay-owner measurement against an offline team-shape fixture.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/persisted-turn-admission-measure.ts
- *   --state-dir <synthetic-team-shape-dir> --output <new-json> [--baseline-dir <overlay>]
- * Use --race for one real metadata append between selection and admission.
- * Use frozen owner overlays in both arms so loader instrumentation is identical.
- * Run two A/A controls and five interleaved A/B pairs, separately with --allocation.
- * Acceptance: unchanged-path cost stays within A/A spread; raced admission succeeds
- * exactly once with one refresh and one persisted user. Recovery costs are required
- * extra work, not a latency speedup over the baseline's failed turn.
- * No live provider, Gateway, production data, or filesystem-pressure claim.
- */
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
@@ -20,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -126,12 +115,7 @@ try {
     let failure: string | undefined;
     global.gc?.();
     if (values.allocation) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const cpu = process.cpuUsage();
     const threadCpu = process.threadCpuUsage();

@@ -116,10 +116,24 @@ describe("browser server-context existing-session profile", () => {
       /remove cdpUrl and browserUrl\/wsEndpoint mcpArgs/,
     );
     await expect(live.ensureBrowserAvailable()).rejects.toThrow(/host-local Chrome profile/);
+    await expect(live.ensureTabAvailable("prior-target")).rejects.toThrow(
+      /Chrome MCP cannot carry that pinned transport/,
+    );
 
     expect(chromeMcp.listChromeMcpTabs).not.toHaveBeenCalled();
     expect(chromeMcp.openChromeMcpTab).not.toHaveBeenCalled();
     expect(chromeMcp.ensureChromeMcpAvailable).not.toHaveBeenCalled();
+  });
+
+  it("surfaces failed explicit MCP discovery without launching or selecting a saved tab", async () => {
+    const { live } = setup();
+    await expect(live.ensureTabAvailable("7")).resolves.toMatchObject({ targetId: "7" });
+    const failure = new Error("Chrome command channel unavailable");
+    chromeMcp.listChromeMcpTabs.mockRejectedValue(failure);
+
+    await expect(live.ensureTabAvailable("7")).rejects.toBe(failure);
+    expect(chromeMcp.ensureChromeMcpAvailable).not.toHaveBeenCalled();
+    expect(chromeMcp.openChromeMcpTab).not.toHaveBeenCalled();
   });
 
   it("refuses strict-policy network tabs because Chrome MCP cannot fence redirect hops", async () => {

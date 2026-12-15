@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  buildCompactionDividerItem,
   clearWorkingProgress,
   resetWorkingProgress,
   resolveWorkingProgress,
 } from "./chat-progress.ts";
+import { formatCompactionSavings } from "./components/chat-compaction-details.tsx";
 
 const SESSION = "agent:main:main";
 const progress = (...args: Tail<Parameters<typeof resolveWorkingProgress>>) =>
@@ -37,7 +37,7 @@ describe("compaction savings", () => {
     [1_000, 1_100, undefined],
     [Number.POSITIVE_INFINITY, 10, undefined],
   ])("reports the reduction from %s to %s tokens", (tokensBefore, tokensAfter, metric) => {
-    expect(buildCompactionDividerItem({ tokensBefore, tokensAfter }, 1_000, 0).metric).toBe(metric);
+    expect(formatCompactionSavings(tokensBefore, tokensAfter)).toBe(metric);
   });
 });
 
@@ -47,6 +47,25 @@ describe("resolveWorkingProgress", () => {
     resetWorkingProgress();
     vi.useRealTimers();
   });
+
+  it.each([
+    [null, 1_000],
+    ["initial-turn", 11_000],
+  ] as const)(
+    "uses the attempt clock only for the placement turn (%s)",
+    (placementTurnId, startedAt) => {
+      expect(
+        progress(
+          null,
+          11_000,
+          [{ ...send("run", 1_000, "sending"), id: "initial-turn" }],
+          [],
+          [],
+          placementTurnId,
+        ),
+      ).toMatchObject({ startedAt });
+    },
+  );
 
   it.each(["failed", "held", "waiting-idle"] as const)(
     "does not let an older %s send identify an unknown active turn",

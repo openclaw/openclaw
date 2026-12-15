@@ -129,6 +129,8 @@ export default definePluginEntry({
           ? createLmstudioChatStream()
           : undefined,
       wrapStreamFn: wrapLmstudioInferencePreload,
+      wrapSimpleCompletionStreamFn: (ctx) =>
+        ctx.agentDir ? wrapLmstudioInferencePreload(ctx) : undefined,
       ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
       wizard: {
         setup: {

@@ -1,4 +1,3 @@
-// Retained QA entrypoint proves migrated active hours through the ordinary scheduler.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

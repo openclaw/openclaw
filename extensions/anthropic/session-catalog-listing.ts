@@ -4,7 +4,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import {
   publishSessionCatalogHost,
-  type SessionCatalogProvider,
+  type SessionCatalogListProviderParams,
 } from "openclaw/plugin-sdk/session-catalog";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CLAUDE_LOCAL_SESSION_HOST_ID } from "./session-catalog-adoption.js";
@@ -46,8 +46,6 @@ const TRANSCRIPT_READ_CHUNK_BYTES = 128 * 1024;
 const MAX_TRANSCRIPT_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_TRANSCRIPT_PAGE_BYTES = 20 * 1024 * 1024;
 const NODE_INVOKE_TIMEOUT_MS = 30_000;
-// Catalog refresh is fail-soft: one unhealthy machine must not hold the whole sidebar.
-// The node invoke keeps running so cold native discovery can warm the next poll.
 const NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS = 20_000;
 const CLAUDE_HISTORY_IMPORT_MAX_ITEMS = 200;
 const CLAUDE_HISTORY_IMPORT_MAX_BYTES = 512 * 1024;
@@ -56,15 +54,33 @@ export async function listLocalClaudeSessionPage(
   value: unknown,
   homeDir?: string,
   scanOptions?: { configDir?: string; includeDesktop?: boolean },
+  exportSource?: SessionCatalogListProviderParams["exportSource"],
 ): Promise<ClaudeSessionCatalogPage> {
   const resolvedHome = homeDir ?? resolveClaudeCatalogHomeDir();
   const resolvedScanOptions =
     scanOptions ?? (homeDir === undefined ? gatewayClaudeScanOptions(true) : {});
+  if (exportSource) {
+    if (!exportSource.sourceHomeId) {
+      return { sessions: [] };
+    }
+    const { records } = await listClaudeSessions(resolvedHome, {
+      ...resolvedScanOptions,
+      sessionId: exportSource.threadId,
+    });
+    return {
+      sessions: records
+        .filter(
+          (record) =>
+            record.threadId === exportSource.threadId &&
+            record.sourceHomeId === exportSource.sourceHomeId,
+        )
+        .map(({ filePath: _filePath, ...session }) => session),
+    };
+  }
   const params = readListParams(value);
   const offset = decodeOffset(params.cursor, "catalog");
   const search = params.searchTerm?.toLocaleLowerCase();
   const scan = await listClaudeSessions(resolvedHome, resolvedScanOptions);
-  // Exact lookup reads only matching transcripts, independent of the ordinary discovery frontier.
   const exact =
     search && !scan.records.some((record) => record.threadId.toLocaleLowerCase() === search)
       ? await listClaudeSessions(resolvedHome, { ...resolvedScanOptions, sessionId: search })
@@ -86,7 +102,6 @@ export async function listLocalClaudeSessionPage(
   return {
     sessions: page,
     ...(hasMore ? { nextCursor: encodeOffset(nextOffset) } : {}),
-    // Host errors stop automatic pagination, so report the frontier after all discovered rows.
     ...(!hasMore && scan.truncated
       ? {
           error: {
@@ -117,8 +132,6 @@ export async function readLocalClaudeTranscriptPage(
     matches,
   )?.filePath;
   if (!filePath) {
-    // A just-created session can race the stamp snapshot. Specific reads must retry against disk so
-    // opening a new thread never fails only because the assembled catalog is still warm.
     filePath = (
       await listClaudeSessions(resolvedHome, { ...lookupOptions, forceRefresh: true })
     ).records.find(matches)?.filePath;
@@ -209,8 +222,6 @@ export async function readLocalClaudeTranscriptPage(
     const hasEarlierItems = selected.length < found.length || position > 0;
     return {
       threadId: params.threadId,
-      // Match the Codex session-page contract: newest item first on the wire;
-      // the shared UI prepends each page after restoring chronological order.
       items: selected.map((entry) => entry.item),
       ...(hasEarlierItems && earliestStart !== undefined && earliestStart > 0
         ? { nextCursor: encodeOffset(earliestStart) }
@@ -225,7 +236,8 @@ export async function listClaudeSessionCatalog(params: {
   runtime: PluginRuntime;
   query?: unknown;
   allowProcessHomeFallback?: boolean;
-  listNodes?: Parameters<SessionCatalogProvider["list"]>[0]["listNodes"];
+  listNodes?: SessionCatalogListProviderParams["listNodes"];
+  exportSource?: SessionCatalogListProviderParams["exportSource"];
   onHost?: (host: ClaudeSessionCatalogHost) => void;
   waitUntil?: (completion: Promise<void>) => void;
   signal?: AbortSignal;
@@ -258,6 +270,7 @@ export async function listClaudeSessionCatalog(params: {
                   },
                   resolveClaudeCatalogHomeDir(),
                   scanOptions,
+                  params.exportSource,
                 )),
               };
             } catch {
@@ -363,7 +376,6 @@ export async function listClaudeSessionCatalog(params: {
           return Object.assign({}, common, parseCatalogPage(unwrapNodePayload(raw)));
         })
         .catch(() => unavailable);
-      // Retain publication through cold discovery without extending the fail-soft response.
       publishSessionCatalogHost(params, eventualHost);
       try {
         return await withTimeout(eventualHost, NODE_CATALOG_LIST_RESPONSE_TIMEOUT_MS, {

@@ -45,7 +45,7 @@ const outcomes: Record<string, { status: string; reason?: string }> = {
   "accepted-cohort-revocation": { status: "indeterminate" },
 };
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
   testing.resetSessionControllerForTest();
   clearRuntimeConfigSnapshot();
 });
@@ -106,7 +106,10 @@ it.each([
     };
     const isCompletion = scenario !== "plain-owner";
     const scopes = ["operator.admin", "operator.read", "operator.write"];
-    const modelPolicy = prepareOperatorModelPolicy({ cfg: config, policy: {} });
+    const modelPolicy = prepareOperatorModelPolicy({
+      cfg: config,
+      policy: { allow: [`${route.provider}/${route.model}`] },
+    });
     const authority = (incoming = false) =>
       createTestOperatorAuthority({
         profileId: incoming && scenario === "other-profile" ? "synthetic-other" : "synthetic-owner",
@@ -197,8 +200,6 @@ it.each([
             sourceSessionKey: sourceSessionKeys[0],
           };
           const runFollowup = vi.fn(async () => {});
-          // Actual adapter computes isInboundUserMessage=false from real peer host provenance.
-          // It must not create the human continuation merely because profile/sender match.
           await runActiveReplySteer(
             createSteerParams(sessionKey, incoming, operation, {
               runFollowup,
@@ -244,8 +245,6 @@ it.each([
               caller,
               config,
               executionSelection: frozenSelection,
-              selectedRoute: route,
-              fallbackAvailability: { kind: "none_configured", source: "inherited" },
             },
           });
         try {
@@ -282,7 +281,6 @@ it.each([
             }
             expect(await injection.acceptance).toBe(accepted);
             expect(sink).toHaveBeenCalledTimes(accepted ? 1 : 0);
-            // Neither the message nor fallback data acquires the incumbent's canonical handoff.
             expect(incoming.run.inputProvenance).toBeUndefined();
             expect(incoming.run.trustedInternalHandoff).toBeUndefined();
             expect(operation.toolAuthorityFingerprint).toBe(fingerprint);

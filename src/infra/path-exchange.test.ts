@@ -16,7 +16,6 @@ const identity = (target: string) => {
   return `${stat.dev}:${stat.ino}`;
 };
 
-/** A package directory and, in another directory, a link that names it once exchanged. */
 function directoryAndLink(root: string) {
   const directory = path.join(root, "package");
   const link = path.join(root, "releases", "link");
@@ -31,7 +30,6 @@ describe("path exchange", () => {
   it.runIf(expectedPathExchangeRoute)(
     "exchanges a directory and a link without replacing either",
     async () => {
-      // Spaces and non-ASCII names reach the system call unchanged.
       const { directory, link } = directoryAndLink(tempDirs.make("openclaw-path-exchange ünï 包-"));
       const before = { directory: identity(directory), link: identity(link) };
 
@@ -39,7 +37,6 @@ describe("path exchange", () => {
 
       expect(result).toEqual({ status: "exchanged", route: expectedPathExchangeRoute });
       expect({ directory: identity(link), link: identity(directory) }).toEqual(before);
-      // The link now sits on the first path and names the directory's new place.
       expect(fs.readlinkSync(directory)).toBe("releases/link");
       expect(fs.readFileSync(path.join(directory, "marker"), "utf8")).toBe("live");
     },
@@ -54,7 +51,6 @@ describe("path exchange", () => {
       fs.mkdirSync(descendant, { recursive: true });
       const before = [identity(parent), identity(descendant)];
 
-      // No kernel exchanges a directory with its own descendant.
       const result = await exchangePaths(parent, descendant);
 
       expect(result).toEqual({
@@ -72,8 +68,6 @@ describe("path exchange", () => {
       const packageIdentity = identity(directory);
       const lstat = fsp.lstat.bind(fsp);
       let reads = 0;
-      // Two reads record the paths; the third is the first look after the tool ran.
-      // Another writer gets in just before it and replaces the link's old path.
       vi.spyOn(fsp, "lstat").mockImplementation((async (target, options) => {
         reads += 1;
         if (reads === 3) {
@@ -84,7 +78,6 @@ describe("path exchange", () => {
       }) as typeof fsp.lstat);
 
       await expect(exchangePaths(directory, link)).rejects.toThrow(/another writer/u);
-      // The package was moved, not lost.
       expect(identity(path.join(path.dirname(link), "moved-by-another-writer"))).toBe(
         packageIdentity,
       );

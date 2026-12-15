@@ -15,6 +15,7 @@ import { waitForFast } from "../test-helpers/wait-for.ts";
 import { isArchiveHeld } from "./session-archive-hold.ts";
 import {
   archiveConfirmedSessionsWithUndo,
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmSessionArchive,
 } from "./session-organizer-archive.runtime.ts";
@@ -69,7 +70,67 @@ function guardedTarget(index: number) {
   };
 }
 
+it("explains how to retry incomplete group enumeration before confirming or archiving", async () => {
+  const h = createHarness();
+  const group = "Projects";
+  const page = {
+    ...sessionsResult([gatewayRow(1, { category: group })]),
+    totalCount: 2,
+    hasMore: true,
+    nextOffset: 1,
+  };
+  h.request.mockResolvedValue(page);
+
+  await expect(archiveSessionGroupWithUndo(h.host, group, h.scope)).rejects.toThrow(
+    "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
+  );
+  expect(h.request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ["sessions.list", expect.objectContaining({ group, offset: 0 })],
+    ["sessions.list", expect.objectContaining({ group, offset: 1 })],
+  ]);
+  expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(h.patch).not.toHaveBeenCalled();
+});
+
 describe("session organizer nested archive choice", () => {
+  it.each(["missing parent", "replaced parent", "child without a stable ID"] as const)(
+    "reports that the attempt did not archive anything before confirmation (%s)",
+    async (cause) => {
+      const h = createHarness();
+      const parent = { ...sessionRow(0), hasArchiveDescendants: true };
+      const root = gatewayRow(0);
+      const reads = prepareArchiveTree(h, [
+        root,
+        gatewayRow(1, { parentSessionKey: parent.key, sessionId: "" }),
+      ]);
+      h.scope.sessions.describe = vi.fn(async () => ({
+        session:
+          cause === "missing parent"
+            ? null
+            : cause === "replaced parent"
+              ? { ...root, sessionId: "replacement" }
+              : root,
+      }));
+
+      await archiveSessionWithUndo(h.host, parent, h.scope);
+
+      expect(h.publishSessionMutationError).toHaveBeenCalledExactlyOnceWith(
+        h.scope,
+        expect.objectContaining({
+          message:
+            "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
+        }),
+      );
+      expect(reads.refreshList).toHaveBeenCalledTimes(
+        cause === "child without a stable ID" ? 1 : 0,
+      );
+      expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
+      expect(h.beginArchive).not.toHaveBeenCalled();
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.request).not.toHaveBeenCalled();
+    },
+  );
+
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {
     const h = createHarness({ phase: "reconnecting" });
     h.scope.allowDeferred = true;
@@ -178,7 +239,6 @@ describe("session organizer nested archive choice", () => {
     expect(harness.request).not.toHaveBeenCalled();
     expect(lastToast().message).toBe(t("sessionsView.sessionsArchived", { count: "3" }));
 
-    // The page retires, but the same connection still owns the held archive.
     vi.mocked(harness.host.sessionData.isSessionMutationScopeCurrent).mockReturnValue(false);
     await endArchiveUndoWindow(harness);
     expect(harness.request.mock.calls.map(([, params]) => params)).toEqual([
@@ -299,7 +359,6 @@ describe("held archive Undo window", () => {
     expect(held.message).toBe(t("sessionsView.sessionArchived"));
     expect(harness.patch).not.toHaveBeenCalled();
 
-    // The toast dismisses itself before it runs the action.
     held.onDismiss?.("action");
     held.onAction?.();
     expect(harness.finishArchive).toHaveBeenCalledOnce();
@@ -319,7 +378,6 @@ describe("held archive Undo window", () => {
       const held = lastToast();
       held.onDismiss?.(reason);
       held.onDismiss?.(reason);
-      // Once sending, the archive can no longer be cancelled from the session.
       expect(isArchiveHeld(sessionRow(1).key)).toBe(false);
       await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
       expect(harness.patch).toHaveBeenCalledExactlyOnceWith(
@@ -370,15 +428,20 @@ const cronPage = (...jobs: { id: string; name: string; displayName?: string }[])
   nextOffset: null,
 });
 
+function automationFixture() {
+  const modal = createModalDialogTestFixture();
+  onTestFinished(() => modal.cleanup());
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  onTestFinished(() => info.mockRestore());
+  const harness = createHarness();
+  return { modal, harness, info };
+}
+
 describe("archive confirmation for bound automations", () => {
   it.each(["cancel", "confirm"] as const)(
     "names bound automations before archiving and records the %s",
     async (decision) => {
-      const modal = createModalDialogTestFixture();
-      onTestFinished(() => modal.cleanup());
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      onTestFinished(() => info.mockRestore());
-      const harness = createHarness();
+      const { modal, harness, info } = automationFixture();
       const cronList = withCronList(harness, async () =>
         cronPage({ id: "job-1", name: "Nightly digest" }),
       );
@@ -393,7 +456,9 @@ describe("archive confirmation for bound automations", () => {
           compact: true,
         }),
       );
-      expect(document.body.textContent).toContain('Archiving "Batch 1" pauses its automations.');
+      expect(document.body.textContent).toContain("Archive “Batch 1”?");
+      expect(document.body.textContent).toContain("This session’s automations will pause.");
+      expect(document.body.textContent?.match(/Batch 1/g)).toHaveLength(1);
       expect(document.body.textContent).not.toContain("openclaw automations");
       expect(document.body.textContent).toContain("Nightly digest");
       expect(document.body.textContent).not.toContain("job-1");
@@ -424,11 +489,7 @@ describe("archive confirmation for bound automations", () => {
   });
 
   it("still warns when automation names cannot be read", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     withCronList(harness, async () => {
       throw new Error("cron unavailable");
     });
@@ -447,11 +508,7 @@ describe("archive confirmation for bound automations", () => {
   });
 
   it("adds bound automations to the nested archive choice", async () => {
-    const modal = createModalDialogTestFixture();
-    onTestFinished(() => modal.cleanup());
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    onTestFinished(() => info.mockRestore());
-    const harness = createHarness();
+    const { modal, harness } = automationFixture();
     const root = gatewayRow(0);
     const child = gatewayRow(1, { parentSessionKey: root.key, hasAutomation: true });
     prepareArchiveTree(harness, [root, child]);

@@ -21,6 +21,7 @@ import {
 import { buildTelegramRoutingTarget, buildTelegramGroupFrom } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
+import { createTelegramAdmittedSenderIngress } from "./ingress.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { recordSentMessage } from "./sent-message-cache.js";
@@ -84,7 +85,6 @@ export async function executeTelegramPluginCommand(
   params: TelegramCommandExecutorParams & {
     commandName: string;
     candidate: PluginCommandNativeCandidate;
-    /** Runs this command message as a native command turn carrying the continued dispatch. */
     continueAgentTurn: (
       turn: Omit<Parameters<TelegramPluginCommandContinuation>[0], "ctx">,
     ) => Promise<void>;
@@ -132,9 +132,7 @@ export async function executeTelegramPluginCommand(
         runtime: dispatch.runtime,
         fn: () => dispatch.bot.api.deleteMessage(dispatch.chatId, messageId),
       });
-    } catch {
-      // Best-effort cleanup before fallback or suppression exits.
-    }
+    } catch {}
   };
   if (params.candidate.progressMessage) {
     try {
@@ -149,9 +147,7 @@ export async function executeTelegramPluginCommand(
           ),
       });
       progressMessageId = sent.message_id;
-    } catch {
-      // Fall back to the normal final reply path if the placeholder send fails.
-    }
+    } catch {}
   }
   const transcriptContext = await resolveTelegramCommandTranscriptContext({
     cfg: dispatch.runtimeCfg,
@@ -176,11 +172,19 @@ export async function executeTelegramPluginCommand(
     messageThreadId: dispatch.threadSpec.id,
   });
   if (pluginCommandResultContinuesAgent(result)) {
-    // The reply pipeline applies the result (reply text, rewrite) and runs the agent turn.
     await cleanupProgressPlaceholder();
     await params.continueAgentTurn({
       threadSpec: dispatch.threadSpec,
       storeAllowFrom: dispatch.storeAllowFrom,
+      channelIngress: createTelegramAdmittedSenderIngress({
+        accountId: dispatch.accountId,
+        cfg: dispatch.runtimeCfg,
+        chatId: dispatch.chatId,
+        isGroup: dispatch.isGroup,
+        senderId: dispatch.senderId,
+        threadId: dispatch.threadSpec.id,
+        eventKind: "native-command",
+      }),
       pluginCommandDispatch,
     });
     return;
@@ -237,9 +241,7 @@ export async function executeTelegramPluginCommand(
         String(progressMessageId),
       );
       return;
-    } catch {
-      // Fall through to cleanup + normal delivered reply if editing fails.
-    }
+    } catch {}
   }
   await cleanupProgressPlaceholder();
   const delivered = await deliverReplies({

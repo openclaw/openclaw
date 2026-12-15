@@ -210,13 +210,16 @@ describe("automations output contract", () => {
     expectOutput(tool, result.details);
   });
 
-  it("accepts the reauthorization flags that Gateway projections emit", async () => {
+  it("accepts the ended and reauthorization flags that Gateway projections emit", async () => {
     const { storePath } = await makeStorePath();
     const cron = createCronService(storePath);
     onTestFinished(() => cron.stop());
     const ownerSessionKey = "agent:main:telegram:direct:creator";
     const blocked: CronJob = {
       ...job,
+      enabled: false,
+      schedule: { kind: "at", at: new Date(1000).toISOString() },
+      state: { oneShotEnded: true },
       id: "dm-capped-watcher",
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["read"] },
@@ -230,7 +233,10 @@ describe("automations output contract", () => {
     };
     const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
     const details = cronJobReadView(blocked);
-    expect(compactList.jobs[0]).toMatchObject({ reauthorizationRequired: true });
+    expect(compactList.jobs[0]).toMatchObject({
+      oneShotEnded: true,
+      reauthorizationRequired: true,
+    });
     expect(details).toMatchObject({ reauthorizationRequired: true });
     const gatewayCall = vi
       .fn()
@@ -317,7 +323,6 @@ describe("automations output contract", () => {
         });
       }
     }
-    // Similar error text cannot turn a validation failure into a native decision.
     gatewayCall.mockRejectedValueOnce(
       new GatewayClientRequestError({
         code: "INVALID_REQUEST",
@@ -382,8 +387,6 @@ describe("automations output contract", () => {
       update: { ...streamJob, streamExecutionApproval: receipt },
     };
     const execute = tool.execute;
-    // Approval integration owns receipt production. These accepted result samples
-    // exercise the strict model-facing schema and both result projections.
     tool.execute = async (...args) => {
       const input = args[1];
       if (isRecord(input) && input.action === "add") {
@@ -432,6 +435,8 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
   const { includeDisabled, inventoryHint }: { includeDisabled: boolean; inventoryHint: string } = listed;
   await automations({action:"plan",names:["Invoice check", "Follow-up"]});
   await automations({action:"add",position:2,job:${JSON.stringify(createJob)}});
+  const scratch = await automations({action:"scratch_get"});
+  const checklist: string | undefined = scratch.scratch?.content;
   const planned = await automations({action:"plan",slots:[{slotId:"invoice", name:"Invoice check"}]});
   const bound = await automations({action:"add",planId:planned.planId,slotId:planned.slots[0].slotId,job:${JSON.stringify(createJob)}});
   if (bound.automationCreation?.status === "created") {

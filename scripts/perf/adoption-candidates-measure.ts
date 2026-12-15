@@ -1,4 +1,3 @@
-// Run on an approved benchmark host with synthetic state and --expose-gc --trace-gc-nvp.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync, writeSync } from "node:fs";
@@ -73,7 +72,6 @@ const profilePath = path.join(stateDir, "allocation.heapprofile");
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
-// This source-owner harness accepts a sibling baseline module without expanding the plugin API.
 const ownerUrl = values.owner
   ? pathToFileURL(path.resolve(values.owner))
   : new URL("../../extensions/codex/src/session-catalog-adoption.ts", import.meta.url);
@@ -102,7 +100,7 @@ const state: CodexBindingStateStore = {
   withCurrent: unexpected,
   asyncReads: {
     lookup: unexpected,
-    entries: unexpected,
+    entriesInKeyRange: unexpected,
     lookupMany: async (keys) => {
       bulkReads++;
       bindingRows += keys.length;

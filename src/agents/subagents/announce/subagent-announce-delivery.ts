@@ -17,6 +17,10 @@ import {
   isAgentMediatedCompletionSourceTool,
   type InputProvenance,
 } from "../../../sessions/input-provenance.js";
+import {
+  hasNetworkChildResult,
+  markNetworkChildResult,
+} from "../../../sessions/session-controller.child-result.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -123,8 +127,6 @@ async function deliverSubagentAnnouncementBound(
         params.preparedRequester?.entry ??
         (await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId))
           .entry;
-      // No external route exists for an internal-only handoff. Let the normal
-      // agent final enter the owning transcript instead of requiring a message tool target.
       const sourceReplyDeliveryMode =
         queuedRoute.route.channel === INTERNAL_MESSAGE_CHANNEL
           ? "automatic"
@@ -184,8 +186,6 @@ async function deliverSubagentAnnouncementBound(
           "generated media session handoff was already dead-lettered",
         );
       }
-      // The queue owns produced files only. After its receipt, this live caller
-      // admits the ordinary completion input; startup delivery never starts inference.
       if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
@@ -194,7 +194,6 @@ async function deliverSubagentAnnouncementBound(
         );
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
-          // Delivered files must not seed the completion run's pending tool media.
           mediaUrls: undefined,
           attachments: undefined,
           replyInstruction: `${event.replyInstruction}\n\n${deliveredMediaContext}`,
@@ -252,9 +251,11 @@ async function deliverSubagentAnnouncementBound(
       sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
       sourceTool: sourceTool ?? "subagent_announce",
     };
-    // The recorder guards the exact requester session the completion steers into.
-    createCompletionUserTurnTranscriptRecorder = (sessionId) =>
-      createUserTurnTranscriptRecorder({
+    createCompletionUserTurnTranscriptRecorder = (sessionId) => {
+      const receivingOperation = hasNetworkChildResult(params.controllerInput)
+        ? params.controllerInput?.mailbox.owner.active
+        : undefined;
+      return createUserTurnTranscriptRecorder({
         input: {
           text: transcriptMessage,
           subagentCompletions: params.subagentCompletions,
@@ -279,8 +280,12 @@ async function deliverSubagentAnnouncementBound(
             config: loaded.cfg,
           };
         },
+        onMessagePersisted: receivingOperation
+          ? () => markNetworkChildResult(receivingOperation)
+          : undefined,
         errorContext: "active requester completion transcript",
       });
+    };
   }
   if (sourceOwnerChanged()) {
     return { delivered: false, path: "none", reason: "source_owner_changed" };
@@ -298,20 +303,19 @@ async function deliverSubagentAnnouncementBound(
       params.onDeliveryError?.(error);
     },
   });
-  const failedDirect =
+  if (
+    delivery.error &&
+    !delivery.delivered &&
+    delivery.path === "direct" &&
     (params.expectsCompletionMessage ||
       params.sourceTool === "subagent_announce" ||
-      params.sourceTool === "subagent_settle") &&
-    !delivery.delivered &&
-    delivery.path === "direct"
-      ? delivery
-      : undefined;
-  if (failedDirect?.error) {
+      params.sourceTool === "subagent_settle")
+  ) {
     const source = params.sourceRunId
       ? `run ${params.sourceRunId}`
       : `session ${params.sourceSessionKey ?? params.requesterSessionKey}`;
     log.warn(`Subagent completion direct announce failed for ${source}`, {
-      err: directError ?? failedDirect.error,
+      err: directError ?? delivery.error,
       runId: params.sourceRunId,
       requesterSessionKey: params.targetRequesterSessionKey,
       sourceTool: params.sourceTool,
@@ -320,7 +324,6 @@ async function deliverSubagentAnnouncementBound(
   }
   return {
     ...delivery,
-    // Phase names describe the dispatch stage, even when direct delivery steers internally.
     phases: [
       {
         phase: "direct-primary",

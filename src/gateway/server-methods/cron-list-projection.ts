@@ -22,7 +22,6 @@ type Projections = {
 };
 const projections = new WeakMap<CronServiceContract, Projections>();
 
-/** Each owner's revision covers the filtered rows; the default agent completes presentation identity. */
 export function projectCronListJobs(
   owner: CronServiceContract,
   page: CronListPageResult,
@@ -45,7 +44,6 @@ export function projectCronListJobs(
 function prepareJobs(jobs: CronJob[], cached: Projections, compact: boolean) {
   const mode = compact ? "compact" : "full";
   const rows = jobs.map((job) => {
-    // listPage shares detached frozen rows across selections until its read snapshot changes.
     let prepared = cached.rows.get(job);
     if (!prepared) {
       prepared = {};
@@ -63,7 +61,6 @@ function prepareJob(job: CronJob, defaultAgentId: string | undefined, compact: b
   const row = freezeTrustedJsonSnapshot({
     ...(compact ? compactCronListJob(toPublicCronJob(job)) : cronJobReadView(job)),
     effectiveAgentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId) ?? null,
-    // Compact rows omit absent metadata; the flag is present only when the job is blocked.
     ...(compact && cronJobNeedsCreatorReauthorization({ job })
       ? { reauthorizationRequired: true }
       : {}),
@@ -82,12 +79,10 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     ...(job.cyberAccessProgram !== undefined ? { cyberAccessProgram: job.cyberAccessProgram } : {}),
     owner: job.owner,
     enabled: job.enabled,
-    // Keep epoch fields for existing clients; readable dates avoid model timestamp arithmetic.
     nextRunAt: timestampMsToIsoString(job.state.nextRunAtMs) ?? null,
     nextRunAtMs: job.state.nextRunAtMs ?? null,
     scheduleKind: job.schedule.kind,
     ...(job.streamExecutionHost ? { streamExecutionHost: job.streamExecutionHost } : {}),
-    // Disabled jobs retain timing without exposing event commands.
     ...(job.schedule.kind === "at" || job.schedule.kind === "every" || job.schedule.kind === "cron"
       ? { schedule: job.schedule }
       : {}),
@@ -97,8 +92,10 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     lastDurationMs: job.state.lastDurationMs,
     lastTriggerEvalAtMs: job.state.lastTriggerEvalAtMs,
     lastMeaningfulResult: job.state.lastMeaningfulResult,
+    scriptOffer: job.state.scriptOffer,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus ?? null,
     lastRunError: job.state.lastError ?? null,
+    oneShotEnded: job.state.oneShotEnded,
     runningAtMs: job.state.runningAtMs,
     autoDisabled: job.state.autoDisabled,
     admissionDeferred: job.state.admissionDeferred,
@@ -110,7 +107,6 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     lastFailureNotificationDeliveryStatus: job.state.lastFailureNotificationDeliveryStatus,
     lastFailureNotificationDeliveryError: job.state.lastFailureNotificationDeliveryError,
   };
-  // Direct RPC consumers need the same optional-key omission as serialized responses.
   for (const [key, value] of Object.entries(compact)) {
     if (value === undefined) {
       Reflect.deleteProperty(compact, key);

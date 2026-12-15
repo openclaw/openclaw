@@ -77,7 +77,6 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
     expect(fixture.view.matches()).toHaveLength(1_000);
     expect(fixture.reads() - initialReads).toBe(0);
 
-    // A refreshed row's unrelated selection fact must not invalidate its rank.
     fixture.update({
       ...catalog,
       rows: catalog.rows.map((row) =>

@@ -12,7 +12,6 @@ import {
 import { readPackageVersion } from "./package-json.js";
 import type { UpdateRecovery } from "./update-recovery.js";
 
-// The Git updater passes the canonical checkout and its successfully built HEAD.
 export type GitRuntimeIdentity = { root: string; sha: string | null };
 
 export type GitRuntimeArtifactIdentity = { commit: string | null; distDigest: string };
@@ -60,17 +59,19 @@ export async function collectGitRuntimeErrors(params: GitRuntimeIdentity): Promi
       ];
 }
 
-/**
- * Commit the checkout's dist was built from, or null when no build exists.
- * Comparing it to HEAD is how callers detect a checkout that pulled but never
- * rebuilt, which otherwise runs old code while reporting the new source version.
- */
 export async function readBuiltRuntimeCommit(root: string): Promise<string | null> {
   const buildInfo = await tryReadJson(path.join(root, "dist", "build-info.json"));
   return normalizeNullableString(asNullableRecord(buildInfo)?.commit);
 }
 
-/** Recorded release provenance; absence does not establish how a build ran. */
+export async function readServingBuildVersion(root: string): Promise<string | null> {
+  const buildInfo = await tryReadJson(path.join(root, "dist", "build-info.json"));
+  return (
+    normalizeNullableString(asNullableRecord(buildInfo)?.version) ??
+    (await readPackageVersion(root))
+  );
+}
+
 export async function readBuiltRuntimeIsolation(
   root: string,
 ): Promise<
@@ -102,8 +103,6 @@ export async function readBuiltGatewayBuildId(root: string): Promise<string | nu
   return buildId && buildId.length <= 96 ? buildId : null;
 }
 
-// Only pre-migration callers may use artifact verification to authorize recovery.
-// A rebuild has its own build ID; a source SHA or package version cannot substitute for it.
 export async function verifyGitUpdateRecovery(params: GitRuntimeIdentity): Promise<UpdateRecovery> {
   const [version, buildId, errors] = await Promise.all([
     readPackageVersion(params.root),

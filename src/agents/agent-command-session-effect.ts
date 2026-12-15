@@ -5,16 +5,17 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import { resolveSessionWorkStartBlock } from "../config/sessions/session-work-start.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
+import { readSessionDelegatedParticipation } from "../gateway/session-principal-run-authority.js";
 import { isSubagentCoordinationInputProvenance } from "../sessions/input-provenance.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { repairPendingAssistantTranscriptTurns } from "./command/assistant-transcript-repair.js";
 import type { prepareAgentCommandExecution } from "./command/prepare.js";
 import { loadSessionStoreRuntime } from "./command/runtime-loaders.js";
 import type { AgentCommandOpts } from "./command/types.js";
+import { intersectParticipationCeilings } from "./participation-ceiling.js";
 
 type Prepared = Awaited<ReturnType<typeof prepareAgentCommandExecution>>;
 
-/** Physical effect admission rechecks the captured session after the writer barrier. */
 export async function beginAgentCommandSessionEffect(params: {
   prepared: Prepared;
   opts: AgentCommandOpts;
@@ -39,9 +40,8 @@ export async function beginAgentCommandSessionEffect(params: {
       )
     : undefined;
   const sessionStoreRuntime = storePath && sessionKey ? await loadSessionStoreRuntime() : undefined;
-  // Reset marks its mutation before interrupting work. An aborted run must not
-  // queue behind that mutation or reset would wait on the run holding the queue.
   return await beginSessionEffect({
+    producer: "agent-command",
     agentId: sessionAgentId,
     scope: storePath ?? `agent:${sessionAgentId}`,
     isSettling: opts.isTerminalOutcomeObserved,
@@ -90,6 +90,11 @@ export async function beginAgentCommandSessionEffect(params: {
       if (archivedSessionError) {
         throw archivedSessionError;
       }
+      const childCeiling = readSessionDelegatedParticipation(currentEntry);
+      if (childCeiling && !opts.operatorAuthority?.participationCeiling) {
+        throw new Error("Participant child has no admitted original-source authority.");
+      }
+      intersectParticipationCeilings(childCeiling, opts.operatorAuthority?.participationCeiling);
       operatorSession?.assertAuthorized(currentEntry);
       sessionEntry = currentEntry;
       params.onValidated(currentEntry);
@@ -131,7 +136,6 @@ export async function repairAgentCommandSessionTranscript(params: {
       if (!isNewSession) {
         throw error;
       }
-      // A reset starts a fresh transcript; unavailable predecessor repair must not block it.
       warn(
         `Could not repair predecessor transcript before session reset for ${sessionKey}: ${diagnosticError(error)}`,
       );

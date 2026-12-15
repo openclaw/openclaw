@@ -1,15 +1,3 @@
-/**
- * Provider-bound context pressure on a synthetic 1M-window, tool-heavy session.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/context-pressure-measure.ts \
- *   --base-owner .local/base-preemptive-compaction.ts \
- *   --base-estimator .local/base-context-token-pressure.ts --mode timing
- * Repeat with --mode allocation; add --control for an A/A baseline control.
- * Use --pending prose|dense to compare ordinary text and punctuation-heavy JSON.
- * Five alternating samples per arm, warm CPU/wall and sampled allocations.
- * This owner reads the prepared request only: no session DB or workspace traversal.
- * Acceptance: bounded tail pricing, no material CPU increase. Occupancy changes
- * are reported separately when the estimator calibration itself changes.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -18,6 +6,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { Message } from "@openclaw/llm-core";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -170,12 +159,7 @@ for (let sample = 0; sample < samples; sample++) {
     gc();
     const inspector = new Session();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 1024,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 1024);
     }
     const durations: number[] = [];
     const cpu = process.threadCpuUsage();

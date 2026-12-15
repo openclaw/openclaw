@@ -184,7 +184,6 @@ it("batches placement facts in one statement per chunk and keeps the snapshot ac
     }
     return statement;
   });
-  // The cache admits on second use; the measured reads exercise retained statements.
   for (let warmup = 0; warmup < 2; warmup++) {
     readWorkerSessionPlacementProjectionInDatabase(reader, [active.sessionId], []);
   }
@@ -200,7 +199,6 @@ it("batches placement facts in one statement per chunk and keeps the snapshot ac
         apply(target, receiver: StatementSync, args) {
           if (projectionStatements.has(receiver)) {
             projectionExecutions++;
-            // Intercept execution, including cached reuse, after the first chunk fixes the snapshot.
             if (projectionStatements.get(receiver) && ++pendingExecutions === 2) {
               peerCommits++;
               const updatedAtMs = Date.now();
@@ -667,12 +665,10 @@ it.each(["root admission", "wrong generation"] as const)(
       }
       await upsertSessionEntryCore(target, { sessionId: SESSION.sessionId, updatedAt: 1 });
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: target.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const userText = "Keep this example\nMEDIA:./user.png";
       const result = await committer.commit({
-        // This suite isolates projection from the RPC-owned persistence authority.
         assertCurrent: () => {},
         identity,
         sessionTarget: target,

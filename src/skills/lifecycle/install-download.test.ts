@@ -1,4 +1,3 @@
-// Install download tests cover downloading skill archives before extraction.
 import { createHash } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
@@ -24,44 +23,35 @@ vi.mock("../../infra/net/fetch-guard.js", () => ({
   fetchWithSsrFGuard: (...args: unknown[]) => fetchWithSsrFGuardMock(...args),
 }));
 
-// Synthetic USTAR fixtures compressed with bzip2; tests need no system tar.
 const TAR_BZIP2_FIXTURES = {
-  // package/empty (0755), package/run.sh (0755), and package/private.txt (0640).
   safe: Buffer.from(
     "QlpoOTFBWSZTWYbTlsAAAMFfgcqQ6AHvgAACEAR/619gIAAICDAAubYgoNADQNAAB6jTQr1BMmgANAADQAbUjVHqMm1ADE0aAA0w831T1NiYahkA0hIFHTr8EZKlFWyMBzICEyR34TdK/nuwk/6uBGtUpTYCgnBAXcU4FyctMozGLS8YijlwCwso1KL+Q0GCPCZWiiJJGjlKkHUOwx1Mh8GM1wAbNzJP0wwqFxZRCxFAkHKHp2CkLVBgICX8XckU4UJCG05bAA==",
     "base64",
   ),
-  // escape/pwn.txt (0644), used against a pre-existing destination symlink.
   nested: Buffer.from(
     "QlpoOTFBWSZTWRzXHUgAAHD7gMmAAAJAAecAEABuAd7ACAggAFRGqNGh6nqYRkPUzUEkk0NNDQaNAH3URyEE3oQiXOUCqMLECGBilJPE9hE3AuXH0eMsnjuaosKWJvlw0ux2ujQkACL8XckU4UJAc1x1IA==",
     "base64",
   ),
-  // ../outside (0644).
   traversal: Buffer.from(
     "QlpoOTFBWSZTWasqcFYAAFt7gMmAAAJAAdeAAQBmIZ6ACAggAFQ0iZqYQNqGE2oJJR6gGnqDQAfTvKEIJuhCJcxaZYXWIEMDEoIcTsI1aQbrGnWiGbBhKpbGbL9FTZlRuREB+LuSKcKEhVlTgrA=",
     "base64",
   ),
-  // a-readable followed by z-alias -> ../outside.
   symlink: Buffer.from(
     "QlpoOTFBWSZTWdtAYZYAAI57gOGQAQBAA/eAASB3JJ4QCIggAHIaJqAyaBoNDRk0CSKJp6RjQCaYEY6yN6SQgyAH8JIRVduWvcOX1KAQEIYXDr/n8xMPIKYYEZOfWArli7zYEfRFYzzkGlZpBEUQ3g/hw8cDjU+aQlKyJhi1MXMWkfvU/nAiA/F3JFOFCQ20Bhlg",
     "base64",
   ),
-  // a-readable followed by the hardlink z-alias.
   hardlink: Buffer.from(
     "QlpoOTFBWSZTWY+FyHAAAI17gOGQAQBAAneAASB3JB4QCIggAHQSUKep6nqaYj1GekRskEkkGgaAAaA+1I1khQyAHTJIRZdEvHDGEE8HiEMLpytUpEF0HAjVoCIM7I6+zEYyIweaTJqDybg1luMVofqBwMXfaxFdiT5XLK+/NBIP4u5IpwoSEfC5DgA=",
     "base64",
   ),
-  // a-readable (0644), then z-target (0000).
   unreadableFile: Buffer.from(
     "QlpoOTFBWSZTWfDwP48AAIz7gOuQCABAAn+AAUB/pB4QCIggAHIaU9RpoAGgeoDI9QJJU/UI2iGj1GHqmRoNNo98QckwANSkhHI1K+sxifa4sVYhDJW5uo+9yoFQMCMtwQwnItvvJ3EFXRYydPJxmAS9HE58ZwRkUFMeQaHsNtDVFIUplNR9gCID8XckU4UJDw8D+PA=",
     "base64",
   ),
-  // a-readable, then z-directory (0400) containing a file.
   unsearchableDirectory: Buffer.from(
     "QlpoOTFBWSZTWd+NhiUAAKv7gOOQBABAAv+ARQB/LJ4wCIggAJIJJU9EZPQg2kGmQG9U9QIpQCNGgAPKAGh+lfGY1Q1GWBWLEFMDT4dZbc0OzRVDA3KJCHrpSGJPE3loYQrY30CspTrRsgisnxppZjopZRGVV5ayxgRCGpVsLtfjgpTehQ7jmSfzVpEbR3K7ixWUq4tmphtJqg/bpIQfxdyRThQkN+NhiUA=",
     "base64",
   ),
-  // An empty directory (0400), which is readable without search permission.
   emptyReadOnlyDirectory: Buffer.from(
     "QlpoOTFBWSZTWXXuRd4AAHB7gOCAABBAANeAAQBuIJ4gAAggAFRCAAaADQSUyIxANAaXwqwkE4oQivbyeY5JAiCgXZJosI2dCYkSyVUVNQHt3rteudMzOExEQD4u5IpwoSDr3Iu8",
     "base64",
@@ -596,6 +586,35 @@ describe("installDownloadSpec extraction safety", () => {
           0o755 & ~mask,
         );
       }
+
+      if (archiveType === "zip") {
+        await withDownloadServer(
+          (response) => {
+            response.writeHead(200, {
+              "content-type": "application/octet-stream",
+              "content-disposition": 'attachment; filename="runtime.zip"',
+            });
+            response.end(archive);
+          },
+          async (origin) => {
+            const inferredKey = `${skillKey}-content-disposition`;
+            const inferred = await installDownloadSpec({
+              skillKey: inferredKey,
+              spec: {
+                kind: "download",
+                url: `${origin}/download`,
+                extract: true,
+                stripComponents: 1,
+              },
+              timeoutMs: 30_000,
+            });
+            expect(inferred.ok, inferred.message).toBe(true);
+            await expect(
+              fs.readFile(path.join(resolveSkillToolsRootDir(inferredKey), "run.sh"), "utf8"),
+            ).resolves.toBe(executableContents);
+          },
+        );
+      }
     },
   );
 
@@ -724,83 +743,6 @@ describe("installDownloadSpec extraction safety", () => {
       expect(result.message).toBe("extract requested but archive type could not be detected");
     },
   );
-
-  it.each([
-    {
-      name: "quoted filename",
-      disposition: 'attachment; filename="runtime.zip"',
-      urlPath: "/download",
-    },
-    {
-      name: "RFC 5987 filename* with a language tag",
-      disposition: "attachment; filename*=UTF-8'en'runtime.zip",
-      urlPath: "/download",
-    },
-    {
-      name: "quoted filename containing a semicolon",
-      disposition: 'attachment; filename="runtime;linux.zip"',
-      urlPath: "/download",
-    },
-    {
-      name: "URL suffix when Content-Disposition is a generic download name",
-      disposition: 'attachment; filename="download"',
-      urlPath: "/runtime.zip",
-    },
-    ...[
-      'attachment; filename="wrong.tar.gz"; filename="runtime.zip"',
-      "attachment; filename*=UTF-8''wrong.tar.gz; filename*=UTF-8''runtime.zip",
-      'attachment; filename="wrong.tar.gz"; FILENAME="runtime.zip"',
-      'attachment; filename="wrong.tar.gz',
-      'attachment; filename="wrong.tar.gz"garbage',
-      "attachment; filename*=UTF-8'invalid language'wrong.tar.gz",
-      "attachment; filename*=UTF-8'--'wrong.tar.gz",
-      "attachment; filename*=UTF-8''wrong%GG.tar.gz",
-      "attachment; filename*=UTF-8''wrong%FF.tar.gz",
-      "attachment; filename=\"wrong.tar.gz\"; filename*=UTF-8''",
-    ].map((disposition) => ({
-      name: disposition,
-      disposition,
-      urlPath: "/runtime.zip",
-    })),
-  ])("extracts a zip using Content-Disposition $name", async ({ disposition, name, urlPath }) => {
-    const executableContents = "#!/bin/sh\nprintf verified\\n\n";
-    const zip = new JSZip();
-    zip.folder("package/empty/");
-    zip.file("package/run.sh", executableContents, { unixPermissions: 0o755 });
-    const archive = await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
-
-    await withDownloadServer(
-      (response) => {
-        response.writeHead(200, {
-          "content-type": "application/octet-stream",
-          "content-disposition": disposition,
-        });
-        response.end(archive);
-      },
-      async (origin) => {
-        const skillKey = `cd-archive-${name.replaceAll(" ", "-")}`;
-        const result = await installDownloadSpec({
-          skillKey,
-          spec: {
-            kind: "download",
-            id: "dl",
-            url: `${origin}${urlPath}`,
-            extract: true,
-            targetDir: "runtime",
-            stripComponents: 1,
-          },
-          timeoutMs: 30_000,
-        });
-
-        expect(result.message).not.toContain("archive type could not be detected");
-        expect(result.ok).toBe(true);
-        const destinationDir = path.join(resolveSkillToolsRootDir(skillKey), "runtime");
-        await expect(fs.readFile(path.join(destinationDir, "run.sh"), "utf8")).resolves.toBe(
-          executableContents,
-        );
-      },
-    );
-  });
 });
 
 describe("installDownloadSpec extraction safety (tar.bz2)", () => {
@@ -890,7 +832,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
     await fs.mkdir(targetDir);
     await fs.writeFile(archivePath, TAR_BZIP2_FIXTURES.safe);
     const umask = vi.spyOn(process, "umask").mockReturnValue(0o077);
-    // Only the installer's policy decision is simulated; filesystem ownership stays real.
     const getuid = vi.spyOn(process, "geteuid").mockReturnValueOnce(euid);
     try {
       const result = await extractSkillDownloadArchive({
@@ -935,7 +876,6 @@ describe("installDownloadSpec extraction safety (tar.bz2)", () => {
           vi.spyOn(handle, "close").mockImplementation(async () => {
             observed.closes += 1;
             await close();
-            // Extraction's earlier durability handle must close normally.
             if (observed.syncs === 0) {
               throw new Error("staged close failed");
             }

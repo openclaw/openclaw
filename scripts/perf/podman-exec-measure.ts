@@ -1,16 +1,3 @@
-/**
- * Process-backed prepared Podman execution, without real containers or user state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/podman-exec-measure.ts \
- *   --root /absolute/scratch/run-a --commands 20 --report report.json
- * Run >=5 serial A/B pairs plus A/A controls with the same command count. Use
- * --source-root for a pinned baseline checkout and --verify-binding on the fix.
- * --compare-source BASE prepares both sources once, then interleaves their turns
- * through IPC. Pass the same source twice for A/A; retain both arms' raw reports.
- * --cpu-profile captures only warm main-thread execution. Preparation is reported separately;
- * measured turns run both shell and exec-spec paths through real child processes.
- * Workspace/database size does not affect this path: no workspace scan occurs.
- * This qualifies spawn overhead, not Podman/btrfs or full Gateway turn latency.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -116,7 +103,6 @@ async function compareSources() {
         arms[index]!.samples.push(sample.metrics);
       }
     }
-    // Keep both prepared owners alive until the last measured turn has finished.
     for (const { child } of children) {
       child.send("finish");
     }

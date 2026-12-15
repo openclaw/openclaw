@@ -12,12 +12,12 @@ const USAGE =
   "writes, for chat-transcript.mjs and source-manifest.mjs. Each input is a JSON read result\n" +
   "({messages, hasMore}), an array of them, or JSON Lines of them. Item IDs are CHANNEL_ID/ts; replies\n" +
   "carry thread_id and reply_to_message_id of their root. Authors are named from the profile or bot name\n" +
-  "the read returned, otherwise by user ID. Each row's sha256 covers the message itself, not the labels\n" +
-  "that depend on what else was read (author and thread names, reply counts), so an unchanged message\n" +
+  "the read returned, otherwise by user ID, and mentioned users from the read's userProfiles as\n" +
+  "mention_names. Each row's sha256 covers the message itself, not the labels that depend on what else\n" +
+  "was read (author, mention and thread names, reply counts), so an unchanged message\n" +
   "keeps its hash across overlapping reads. A message read more than once keeps its latest edit.\n" +
   "Prints the source key and counts to stderr.\n";
 
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(USAGE);
@@ -48,7 +48,6 @@ async function run(argv) {
     throw new Error("--input is required");
   }
 
-  // Slack ts is "<seconds>.<microseconds>"; it becomes RFC3339 UTC with microseconds.
   const instant = (ts, what) => {
     const match = typeof ts === "string" ? /^(\d+)\.(\d{6})$/.exec(ts) : null;
     if (!match) {
@@ -57,7 +56,6 @@ async function run(argv) {
     return new Date(Number(match[1]) * 1000).toISOString().slice(0, 19) + "." + match[2] + "Z";
   };
 
-  // Every read result in the inputs: a result, an array of results, or JSON Lines of results.
   const results = [];
   const collect = (value, file) => {
     if (Array.isArray(value)) {
@@ -84,9 +82,15 @@ async function run(argv) {
     parsed.forEach((value) => collect(value, file));
   }
 
-  // One message per ts. A message read twice keeps its latest edit; a tie keeps the later read.
   const messages = new Map();
+  const mentionNames = new Map();
   for (const result of results) {
+    for (const [userId, profile] of Object.entries(result.userProfiles ?? {})) {
+      const name = profile?.display_name || profile?.real_name || profile?.name;
+      if (name) {
+        mentionNames.set(userId, name);
+      }
+    }
     const read = result.channelId;
     if (read !== undefined && read !== channel) {
       throw new Error("A read result belongs to channel " + read + ", not " + channel);
@@ -102,14 +106,25 @@ async function run(argv) {
   }
 
   const id = (ts) => channel + "/" + ts;
-  // A thread is named by the first line of its root, when the root was read.
   const threadName = (threadTs) => {
     const root = messages.get(threadTs);
     const line = (root?.text ?? "").split("\n")[0].trim();
     return line ? [...line].slice(0, 60).join("") : "thread " + threadTs;
   };
+  const mentionsOf = (text) => {
+    const named = {};
+    for (const [, userId] of (text ?? "").matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)) {
+      if (mentionNames.has(userId)) {
+        named[userId] = mentionNames.get(userId);
+      }
+    }
+    return Object.keys(named).length ? named : undefined;
+  };
   const rows = [...messages.values()].map((message) => {
     const reply = Boolean(message.thread_ts) && message.thread_ts !== message.ts;
+    const mentioned = mentionsOf(
+      reply ? message.text + " " + threadName(message.thread_ts) : message.text,
+    );
     const author = message.user ?? message.bot_id ?? "unknown";
     const occurredAt = instant(message.ts, "A message");
     const files = Array.isArray(message.files) ? message.files : [];
@@ -137,6 +152,7 @@ async function run(argv) {
         edited_at: message.edited?.ts ? instant(message.edited.ts, "An edit") : null,
         deleted_at: null,
         content: message.text ?? "",
+        ...(mentioned ? { mention_names: mentioned } : {}),
         reply_to_message_id: reply ? id(message.thread_ts) : null,
         reply_count: message.reply_count ?? 0,
         has_attachments: files.length || message.attachments?.length ? 1 : 0,
@@ -144,11 +160,11 @@ async function run(argv) {
       },
     };
   });
-  // The hash leaves out labels that depend on the rest of the batch or change with later replies.
   for (const row of rows) {
     const {
       thread_name: _threadName,
       author_name: _authorName,
+      mention_names: _mentionNames,
       reply_count: _replyCount,
       ...source
     } = row.payload;

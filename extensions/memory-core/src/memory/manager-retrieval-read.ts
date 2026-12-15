@@ -12,6 +12,11 @@ import {
   getNodeSqliteKysely,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import {
+  EMBEDDING_REFUSAL_META_KEY,
+  parseMemoryEmbeddingRefusal,
+  type MemoryEmbeddingRefusal,
+} from "./manager-embedding-refusal.js";
 import type { MemoryIndexMeta } from "./manager-reindex-state.js";
 import { loadMemorySourceFileState } from "./manager-source-state.js";
 import {
@@ -31,6 +36,7 @@ export type MemoryDatabaseFacts = {
   invalidatedSources: MemorySource[];
   hasVectorTable: boolean;
   vectorState: ReturnType<typeof resolveMemoryVectorIndexState>;
+  embeddingRefusal: MemoryEmbeddingRefusal | null;
 };
 
 const corpusFacts = new WeakMap<
@@ -38,12 +44,10 @@ const corpusFacts = new WeakMap<
   { revision: number; memory: boolean; sessions: boolean; hasSemanticChunks: boolean }
 >();
 
-/** One bounded snapshot; retained text and embeddings never cross this boundary. */
 export function readMemoryDatabaseFacts(
   db: EngineConnection,
   hasVectorTable = tableExists(db, MEMORY_INDEX_VECTOR_TABLE),
 ): MemoryDatabaseFacts {
-  // A rolled-back revision can be reused. Only retain committed snapshots.
   const committed = !db.isTransaction;
   const retained = committed ? corpusFacts.get(db) : undefined;
   const query = getNodeSqliteKysely<{
@@ -68,6 +72,11 @@ export function readMemoryDatabaseFacts(
           .select("value")
           .where("key", "=", VECTOR_REBUILD_META_KEY)
           .as("vectorMarker"),
+        eb
+          .selectFrom("memory_index_meta")
+          .select("value")
+          .where("key", "=", EMBEDDING_REFUSAL_META_KEY)
+          .as("embeddingRefusal"),
         eb.exists(eb.selectFrom("memory_index_chunks").select("model")).as("hasIndexedChunks"),
         ...(
           [
@@ -133,6 +142,7 @@ export function readMemoryDatabaseFacts(
       metaVectorDims: metadata.meta?.vectorDims,
       hasSemanticChunks: Boolean(row.hasSemanticChunks),
     }),
+    embeddingRefusal: parseMemoryEmbeddingRefusal(row.embeddingRefusal),
   };
 }
 

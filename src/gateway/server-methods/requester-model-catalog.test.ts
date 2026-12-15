@@ -127,7 +127,7 @@ function holdOwnershipRead() {
   };
 }
 
-async function setup(missingAuth = false) {
+async function setup(missingAuth: boolean) {
   const config = createOpenAIChatMetadataConfig(ids);
   config.gateway = {
     roles: {
@@ -263,7 +263,6 @@ it("matches the safe models.list session projection for two differently restrict
       expect(JSON.stringify(result)).not.toMatch(
         /synthetic-private-key|apiKeySupported|authProfile|credentials|refresh/,
       );
-      // These fixture rows declare no family, so none may be invented.
       expect(result.models[0]).not.toHaveProperty("family");
       catalogs.push(result);
     }
@@ -275,7 +274,6 @@ it("gives the requester reader the family a catalog declares, never a malformed 
   await fixture(async ({ owner, requesters }) => {
     const [declared, malformed] = owner.modelCatalog.entries;
     declared!.family = "openai";
-    // Catalog sources normalize families; the public projection still never trusts a raw one.
     malformed!.family = "Open AI";
     const families = [];
     for (const requester of requesters) {
@@ -311,7 +309,6 @@ it.each(["native", "worker"] as const)(
           },
         };
         await clearSessionAuth(requesters[0]!.readerParams.sessionKey);
-        // External credential availability: no Gateway credential, but the worker owns inference.
       }
       const gateway = await requesters[0]!.gateway();
       expect(gateway.models.find((model) => model.id === ids[0])).not.toHaveProperty("available");
@@ -356,7 +353,6 @@ it("matches session model admission for the exact active worker placement", asyn
     const gateway = await requester.gateway();
     expect(gateway.models.find((model) => model.id === ids[0])).not.toHaveProperty("available");
     expect((await models.list()).models.map((model) => model.id)).toEqual([ids[0]]);
-    // A detached/replaced environment cannot lend its worker-owned authentication.
     environment.ownerEpoch++;
     expect(projectRequesterModelCatalog(await requester.gateway()).models).toEqual([]);
     expect((await models.list()).models).toEqual([]);

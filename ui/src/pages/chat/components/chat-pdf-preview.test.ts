@@ -35,7 +35,6 @@ const workerUrl = new NodeURL("../../../../public/pdf-preview-worker.js", import
 const workerProgram = fs.readFileSync(workerUrl, "utf8");
 
 function stubObjectUrls() {
-  // jsdom has no Worker. Keep its URL API separate: reverting to app-created PDF URLs must fail.
   const createObjectURL = vi.fn(() => `blob:${location.origin}/pdf-preview`);
   const revokeObjectURL = vi.fn();
   class TestWorker extends EventTarget {
@@ -159,9 +158,14 @@ it("aborts an interrupted PDF load and reloads it after reconnect", async () => 
   expect(download).not.toHaveBeenCalled();
   expect(objectUrls.createObjectURL).toHaveBeenCalledOnce();
   expect(objectUrls.revokeObjectURL).not.toHaveBeenCalled();
-  expect(panel.querySelector("iframe")?.getAttribute("src")).toBe(
-    `blob:${location.origin}/pdf-preview`,
-  );
+  const frameSrc = new URL(panel.querySelector("iframe")!.src);
+  const viewerOptions = new URLSearchParams(frameSrc.hash.slice(1));
+  expect(viewerOptions.get("view")).toBe("FitH");
+  expect(viewerOptions.get("navpanes")).toBe("0");
+  expect(viewerOptions.get("zoom")).toBe("page-width");
+  expect(viewerOptions.get("pagemode")).toBe("none");
+  frameSrc.hash = "";
+  expect(frameSrc.href).toBe(`blob:${location.origin}/pdf-preview`);
   expect(panel.querySelector("iframe")).toHaveProperty("title", "brief.pdf");
   expect(fetchMock).toHaveBeenCalledWith(
     source,
@@ -188,7 +192,6 @@ it.each(["oversized", "read failure", "grant failure"] as const)(
     expect(panel.querySelector("iframe")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(failure === "read failure" ? 1 : 0);
     expect(download).toHaveBeenCalledTimes(failure === "oversized" ? 0 : 1);
-    // Explicit download reauthorizes instead of reusing the failed/expired preview grant.
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const button = panel.querySelector<HTMLButtonElement>("[role=alert] button");
     expect(button).not.toBeNull();
@@ -255,7 +258,7 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
       file: change === "unchanged" ? file : undefined,
     });
     const query = (selector: string) => panel.querySelector(selector);
-    const readerSource = () => query("iframe")?.getAttribute("src");
+    const readerSource = () => query("iframe")?.getAttribute("src")?.split("#", 1)[0];
     const expectSource = (src: string) => waitForSolid(() => expect(readerSource()).toBe(src));
     await expectSource(`blob:${location.origin}/original`);
     const frame = query("iframe")!;
@@ -330,9 +333,7 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
       });
       recovered.resolve(new Response(bytes));
       await waitForSolid(() => {
-        expect(panel.querySelector("iframe")?.getAttribute("src")).toBe(
-          `blob:${location.origin}/replacement`,
-        );
+        expect(readerSource()).toBe(`blob:${location.origin}/replacement`);
         expect(panel.querySelector("iframe")).not.toBe(frame);
         expect(urls.createObjectURL).toHaveBeenCalledTimes(2);
         expect(urls.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(

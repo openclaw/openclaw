@@ -59,7 +59,6 @@ export function registerTelegramMiniAppCommand(
 }
 
 function isTelegramDirectCommand(ctx: PluginCommandContext): boolean {
-  // DM-only because Telegram permits web_app inline buttons only in private chats.
   const from = ctx.from?.trim() ?? "";
   const sessionKey = ctx.sessionKey?.trim() ?? "";
   if (from.startsWith("telegram:group:") || sessionKey.includes(":telegram:group:")) {

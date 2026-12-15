@@ -9,7 +9,7 @@ import {
   selectAgentHarnessForPreparedModelProviders,
 } from "../harness/selection.js";
 import { projectPreparedModelProvider } from "../harness/support.js";
-import type { AgentHarness } from "../harness/types.js";
+import type { AgentHarnessImplementation } from "../harness/types.js";
 import {
   ensureAuthProfileStoreAsync,
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
@@ -28,13 +28,13 @@ import type {
   AgentRuntimeAuthPlan,
   AgentRuntimePlan,
 } from "../runtime-plan/types.js";
+import { resolveCompatibleAgentRuntimeForProvider } from "../session-runtime-compat.js";
 import {
   resolveCompactionHarnessRuntime,
   resolveCompactionTargetRuntime,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
 
-/** Resolves the shared policy, target, and harness ownership for either compaction entry point. */
 export function resolveCompactionRuntimeSelection(params: {
   config?: OpenClawConfig;
   provider?: string | null;
@@ -77,7 +77,14 @@ export function resolveCompactionRuntimeSelection(params: {
     !isDefaultAgentRuntimeId(policy.runtime)
       ? policy.runtime
       : undefined;
-  const boundHarnessRuntime = normalizeOptionalAgentRuntimeId(params.boundHarnessRuntime);
+  const boundHarnessRuntime =
+    policyProvider === params.provider?.trim() && policyModelId === params.modelId?.trim()
+      ? normalizeOptionalAgentRuntimeId(params.boundHarnessRuntime)
+      : resolveCompatibleAgentRuntimeForProvider({
+          provider: policyProvider,
+          runtime: params.boundHarnessRuntime,
+          cfg: params.config,
+        });
   const selectedHarnessRuntime =
     params.selectedHarnessRuntime ??
     resolveCompactionHarnessRuntime({
@@ -120,7 +127,6 @@ export function resolveCompactionRuntimeSelection(params: {
   };
 }
 
-/** Prepares one ordered auth-attempt set and converges it on a single compaction harness. */
 export async function prepareCompactionHarnessAuth(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -142,7 +148,7 @@ export async function prepareCompactionHarnessAuth(params: {
       ok: true;
       runtimeAuthProfileStore: Awaited<ReturnType<typeof ensureAuthProfileStoreAsync>>;
       runtimeAuthPreparation: PreparedAgentRuntimeAuth;
-      selectedPreparedHarness: AgentHarness;
+      selectedPreparedHarness: AgentHarnessImplementation;
       providerUsesProfileScopedModelMetadata: boolean;
     }
   | { ok: false; error: unknown }
@@ -182,7 +188,7 @@ export async function prepareCompactionHarnessAuth(params: {
         ...harnessSelectionParams,
         modelProvider: projectPreparedModelProvider({ model: params.model }),
       });
-  const prepare = (harness: AgentHarness) => {
+  const prepare = (harness: AgentHarnessImplementation) => {
     try {
       return {
         ok: true as const,
@@ -208,7 +214,6 @@ export async function prepareCompactionHarnessAuth(params: {
       if (isAbortError(error)) {
         throw error;
       }
-      // Auth refusals are compaction failures; store and harness failures still reject.
       return { ok: false as const, error };
     }
   };

@@ -4,24 +4,30 @@ import type {
   WorktreesListResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { serializeSidebarEntry } from "../../app-navigation.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
+import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
 } from "../../components/app-sidebar-session-types.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
+import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { requestCheckoutSnapshot } from "../../lib/checkout-snapshot.ts";
 import { openEditor } from "../../lib/editor-links.ts";
+import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import {
   areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
   parseAgentSessionKey,
   isPinnableUiSessionRow,
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
+import { showToast } from "../../lib/toast.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import type {
   ChatHeaderSessionActionSource,
@@ -29,10 +35,13 @@ import type {
   HeaderMenuAction,
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
+import { runHeaderSessionOperation } from "./chat-pane-session-operations.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
+import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
-export async function openHeaderSessionGroup(
+async function openHeaderSessionGroup(
   owner: Pick<ReturnType<ChatHeaderSessionActionSource["readOwner"]>, "context" | "state">,
   moveToGroup: (name: string) => Promise<SidebarSessionMutationResult | void>,
   signal: AbortSignal,
@@ -116,7 +125,6 @@ export async function loadHeaderWorkspaceData(
   }
   const header = owner.headerPresentation;
   const loads: Promise<void>[] = [];
-  // Same precedence as resolveChatPaneWorkspace/loadSessionFileRoot.
   const immediateRoot =
     row.deviceFolder?.path ||
     (row.execNode ? row.execCwd?.trim() : undefined) ||
@@ -156,11 +164,7 @@ export async function loadHeaderWorkspaceData(
     (worktreeId ? header.worktreePaths.get(worktreeId)?.path : undefined) ||
     agentRoot;
   const remote = Boolean(row.execNode) || isCloudWorkerPlacementState(row.placement?.state);
-  // workspaceGit describes the agent workspace only; a session-specific
-  // root (spawned dir) may be a Git checkout regardless.
   const rootMayHaveBranch = knownRoot === agentRoot ? workspaceGit : Boolean(knownRoot);
-  // HEAD can move mid-session, so refetch on every open while keeping the
-  // last-known branch visible during the refresh to avoid menu flicker.
   if (
     !row.worktree &&
     !remote &&
@@ -198,7 +202,6 @@ export async function loadHeaderWorkspaceData(
   await Promise.all(loads);
 }
 
-/** Loaded by the menu before its actions exist; gesture-bound work stays synchronous. */
 export async function runChatHeaderSessionAction(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
   action: HeaderMenuAction,
@@ -241,7 +244,14 @@ export async function runChatHeaderSessionAction(
     return;
   }
   if (action.kind === "continue-in-terminal") {
-    owner.openContinueInTerminalDialog(row);
+    owner.openContinueInTerminalDialog(row, (current, client) =>
+      buildContinueInTerminalCommand({
+        gatewayUrl: client.gatewayUrl,
+        sessionKey: current.key,
+        rowAgentId: current.agentId,
+        selectedAgentId: owner.context.agentSelection.state.selectedId ?? undefined,
+      }),
+    );
     return;
   }
   if (action.kind === "move-to-project") {
@@ -261,9 +271,20 @@ export async function runChatHeaderSessionAction(
     return;
   }
   if (action.kind === "new-group") {
-    return owner.openHeaderSessionGroup((name) =>
-      runHeaderSessionMutation(owner, { kind: "move-to-group", category: name }, row),
-    );
+    const outcomeOwner = owner.headerOutcomeOwner;
+    if (!owner.ownsHeaderOutcome(outcomeOwner)) {
+      return;
+    }
+    try {
+      await openHeaderSessionGroup(
+        owner,
+        (name) => runHeaderSessionMutation(owner, { kind: "move-to-group", category: name }, row),
+        owner.headerSessionDraftAbortController.signal,
+      );
+    } catch (error) {
+      owner.publishHeaderError(error, outcomeOwner);
+    }
+    return;
   }
   if (action.kind === "plugin") {
     const scope = owner.captureHeaderSessionActionScope();
@@ -296,7 +317,7 @@ type HeaderSessionMutationAdmission = {
   scope: SidebarSessionMutationScope & { signal: AbortSignal };
   owner: string;
   draftSignal: AbortSignal;
-  isCurrent?: () => boolean;
+  fork?: { state: ChatPageHost; sessionId: ChatPageHost["currentSessionId"]; agentId: string };
 };
 export async function runHeaderSessionMutation(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
@@ -322,17 +343,90 @@ export async function runHeaderSessionMutation(
   const outcomeOwner = admission?.owner ?? owner.headerOutcomeOwner;
   const draftSignal = admission?.draftSignal ?? owner.headerSessionDraftAbortController.signal;
   const capturedRow = admission ? row : { ...row };
+  const fork = admission?.fork;
   const isCurrent = (candidate: SidebarSessionMutationScope) =>
     owner.isHeaderSessionActionCurrent(candidate, outcomeOwner) &&
-    (admission?.isCurrent?.() ?? true);
+    (!fork ||
+      (!candidate.signal?.aborted &&
+        owner.state === fork.state &&
+        fork.state.currentSessionId === fork.sessionId &&
+        areUiSessionKeysEquivalent(fork.state.sessionKey, row.key) &&
+        resolveChatAgentId(fork.state) === fork.agentId));
+  if (!isCurrent(scope)) {
+    return "stale";
+  }
   try {
-    const { runHeaderSessionOperation } = await import("./chat-pane-session-operations.ts");
+    const toActionSession = (actionRow: GatewaySessionRow) => {
+      const label = owner.resolveHeaderSessionTitle(actionRow);
+      return {
+        key: actionRow.key,
+        sessionId: actionRow.sessionId,
+        sharingRole: actionRow.sharingRole,
+        label,
+        pinned: actionRow.pinned === true,
+        unread: actionRow.unread === true,
+        archived: actionRow.archived === true,
+        category: actionRow.category,
+        sidebarRoot: actionRow.sidebarRoot,
+        isChild:
+          !isSubagentSessionKey(actionRow.key) &&
+          Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),
+        active: true,
+        hasActiveRun: actionRow.hasActiveRun ?? actionRow.status === "running",
+        gatewayHasActiveRun: actionRow.hasActiveRun,
+        hasActiveSubagentRun: actionRow.hasActiveSubagentRun,
+        hasArchiveDescendants:
+          action.kind === "toggle-archived" &&
+          hasSessionArchiveDescendants(actionRow, owner.state?.sessionsResult?.sessions ?? []),
+        hasAutomation: actionRow.hasAutomation === true,
+      };
+    };
+    const session = toActionSession(capturedRow);
+    const resolveCurrentSession = (notify = false) => {
+      const currentRow = scope.sessions.state.result?.sessions.find(
+        (candidate) =>
+          areUiSessionKeysEquivalent(candidate.key, capturedRow.key) &&
+          (!session.sessionId || candidate.sessionId === session.sessionId),
+      );
+      const resolvedRow = currentRow ?? (session.sessionId ? capturedRow : null);
+      if (!resolvedRow && notify) {
+        showToast({ severity: undefined, message: t("common.refresh") });
+      }
+      return resolvedRow ? toActionSession(resolvedRow) : null;
+    };
     return await runHeaderSessionOperation(action, capturedRow, scope, {
-      isCurrent,
-      publishError: (error) => owner.publishHeaderError(error, outcomeOwner),
-      selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
-      label: (candidate) => owner.resolveHeaderSessionTitle(candidate),
-      rows: () => owner.state?.sessionsResult?.sessions ?? [],
+      session,
+      resolveCurrentSession,
+      host: {
+        sessionData: {
+          isSessionMutationScopeCurrent: isCurrent,
+          publishSessionMutationError: (candidate, error) => {
+            if (isCurrent(candidate)) {
+              owner.publishHeaderError(error, outcomeOwner);
+            }
+          },
+          refreshSidebarSessions: async (agentId) => {
+            const outcome = await scope.sessions.reconcileMutation(agentId);
+            if (outcome.status === "failed" && isCurrent(scope)) {
+              owner.publishHeaderError(outcome.error, outcomeOwner);
+            }
+          },
+        },
+        pruneSidebarSessionEntry: (key) => {
+          const entry = serializeSidebarEntry({ type: "session", key });
+          const sidebarEntries = scope.context.navigation.snapshot.sidebarEntries.filter(
+            (candidate) => candidate !== entry,
+          );
+          scope.context.navigation.update({ sidebarEntries });
+        },
+        selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
+        sidebarSessionStatusFilter: () => "active",
+        knownSessionGroups: () =>
+          collectKnownSessionGroups(
+            scope.sessions.state.groups,
+            scope.sessions.state.result?.sessions ?? [],
+          ),
+      },
       state: () => owner.state,
       draftSignal,
       beginRename: (state) => {

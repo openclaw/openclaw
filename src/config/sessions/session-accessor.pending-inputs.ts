@@ -14,6 +14,7 @@ import {
 } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -77,6 +78,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -87,7 +89,6 @@ export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputR
 const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
 
-/** Bind authority to the private accepted bytes, never a mutable receipt or imported transcript. */
 export function bindSessionPendingInputMentionInvitation(
   receipt: SessionPendingInputReceipt,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
@@ -95,7 +96,6 @@ export function bindSessionPendingInputMentionInvitation(
   bindPendingInputMentionInvitation(receiptOwners.get(receipt), prepare);
 }
 
-/** The private accepted bytes survive mutable receipt projections and replay preparation. */
 export function readSessionPendingInputRequesterOrigin(
   receipt: SessionPendingInputReceipt,
 ): RequesterOrigin | undefined {
@@ -148,7 +148,6 @@ function ownerReceipt(
   return receipt;
 }
 
-/** Install only a private receipt's persistence context; this does not reopen execution authority. */
 export function withSessionPendingInputPersistence<T>(
   receipt: SessionPendingInputReceipt,
   persist: () => T,
@@ -157,7 +156,6 @@ export function withSessionPendingInputPersistence<T>(
   return owner ? runWithSessionPendingInputPersistence(owner, persist) : receipt.run(persist);
 }
 
-/** Bind one collected message to its private admitted sources without creating another durable queue. */
 export function bindSessionPendingInputSources(
   receipts: readonly SessionPendingInputReceipt[],
   message: PersistedUserTurnMessage,
@@ -169,7 +167,6 @@ export function bindSessionPendingInputSources(
           throw new Error("Collected input has already been consumed");
         }
         const owner = receiptOwners.get(receipt);
-        // Committed replays already have a transcript entry and cannot be collected again.
         return owner && !owner.consumed ? (owner.sources ?? [owner]) : [];
       }),
     ),
@@ -191,8 +188,6 @@ export function bindSessionPendingInputSources(
   ) {
     throw new Error("Collected input requires one exact session and a distinct aggregate identity");
   }
-  // Collected framing still passes storage preparation; its staged sources have
-  // already passed approval and must not run through another plugin hook.
   const clients = normalizeMessageClientSources(
     receipts.flatMap((receipt) => readMessageClientSources(receipt.message)),
   );
@@ -210,7 +205,6 @@ export function bindSessionPendingInputSources(
   const aggregateInputId = randomUUID();
   const aggregateOwner: SessionPendingInputOwner = {
     ...first,
-    // Source owners release their admission closures when settlement completes.
     assertCurrent: assertSessionPendingInputLifetimeCurrent.bind(undefined, first),
     assertMentionInvitationCurrent: undefined,
     authority: undefined,
@@ -224,7 +218,6 @@ export function bindSessionPendingInputSources(
     release: releasePendingInputSources.bind(undefined, sources),
     relinquish: relinquishPendingInputSources.bind(undefined, sources),
   };
-  // A timer's owner must not retain this scope's original settlement receipts.
   aggregateOwner.assertReadCurrent = assertSessionPendingInputLifetimeCurrent.bind(
     undefined,
     aggregateOwner,
@@ -236,27 +229,20 @@ export function bindSessionPendingInputSources(
 
 type PendingInputStageOptions = PendingInputRequest & {
   lifecycleAdmission?: SessionInputLifecycleAdmission;
+  inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
   trackCompletion?: boolean;
-  /** A current explicit operation may retry its cancelled, unconsumed input. */
   retryCancelled?: boolean;
-  /** Exact queued row authorized by its relinquished recorder or current startup replay. */
   reattachInputId?: string;
-  /**
-   * Durable channel redelivery mints a new run for the same source turn. It may
-   * reopen only its own byte-identical attempt that was cancelled before consumption.
-   */
   reclaimCancelledSourceTurn?: boolean;
   assertCurrent: () => void;
-  /** Fresh source acceptance only; recorded pending and transcript inputs keep their prior consent. */
   assertFreshInputCurrent?: SessionSourceAssertion;
   assertAdmittedCurrent?: () => void;
   assertCompletionCurrent?: () => void;
 };
 
-/** Accept durable input without changing the active transcript or scheduling execution. */
 export function stageSessionPendingInput(
   scope: PendingInputScope,
   options: PendingInputStageOptions,
@@ -302,14 +288,86 @@ export function stageSessionPendingInput(
       );
       const accept = () =>
         stagePreparedPendingInput(captured, options, preparedRequest, lifecycleGeneration, store);
-      // Actor commands own the physical FIFO and check the admitted input's identity.
-      // Holding the legacy reservation here would make native acceptance queue behind itself.
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
       ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
       : stage();
   });
+}
+
+export async function recordFailedSessionInput(
+  input: TranscriptEntryAnchor | SessionPendingInputReceipt,
+  runId: string,
+  lifecycleGeneration: string,
+  assertCurrent: () => void,
+) {
+  const guard = () => {
+    assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+    assertCurrent();
+  };
+  const idempotencyKey = `${runId}:user`;
+  let target: TranscriptEntryAnchor | (PendingInputScope & { inputId: string });
+  if ("entryId" in input) {
+    target = input;
+  } else {
+    const owner = receiptOwners.get(input);
+    if (
+      !owner?.consumed ||
+      !owner.agentId ||
+      owner.idempotencyKey !== idempotencyKey ||
+      owner.lifecycleGeneration !== lifecycleGeneration
+    ) {
+      return;
+    }
+    target = {
+      inputId: owner.inputId,
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      sessionId: owner.sessionId,
+      storePath: owner.databasePath,
+      sessionActor: owner.sessionActor,
+    };
+  }
+  const store = await preparePendingInputStore(target, guard);
+  try {
+    const identity = { sessionKey: store.sessionKey, sessionId: target.sessionId, idempotencyKey };
+    const saved = await store.read({ ...identity, kind: "stage", trackCompletion: true });
+    if (saved.kind !== "stage" || !saved.current || saved.previous) {
+      return;
+    }
+    const { existing, committed } = saved;
+    let requestHash: string;
+    if (existing) {
+      if (
+        !existing.consumed_event_id ||
+        ("entryId" in target
+          ? existing.consumed_event_id !== target.entryId
+          : existing.input_id !== target.inputId)
+      ) {
+        return;
+      }
+      requestHash = existing.request_hash;
+    } else {
+      if (!("entryId" in target) || committed?.messageId !== target.entryId) {
+        return;
+      }
+      requestHash = preparePendingInputRequest({ runId, message: committed.message }).requestHash;
+    }
+    await store.mutate(
+      {
+        ...identity,
+        kind: "complete",
+        runId,
+        requestHash,
+        lifecycleGeneration,
+        outcome: { status: "error", reason: "failed" },
+      },
+      guard,
+    );
+  } finally {
+    await store.release();
+  }
 }
 
 async function stagePreparedPendingInput(
@@ -357,7 +415,6 @@ async function stagePreparedPendingInput(
     phase.mark("persist.stage.authority");
     const { current, existing, previous, committed } = snapshot;
     const fresh = current && !(existing || previous || committed);
-    // Approval rechecks fresh input; replay needs a full read before disclosure.
     await (fresh && options.prepareMessageAfterIdempotencyCheck
       ? (options.authority?.prepareForSourceScope?.() ?? assertCurrent())
       : assertCurrent());
@@ -379,7 +436,9 @@ async function stagePreparedPendingInput(
         previous.outcome,
       );
     }
-    const assertUnowned = (row = existing) => {
+    const assertUnowned = (
+      row: Parameters<typeof hasRegisteredSessionPendingInputOwner>[1] | undefined = existing,
+    ) => {
       if (row && hasRegisteredSessionPendingInputOwner(store.workerDatabasePath, row)) {
         throw new SessionPendingInputCustodyError(
           "Pending input is already admitted; wait for its current turn",
@@ -393,7 +452,6 @@ async function stagePreparedPendingInput(
       isRetryableSessionPendingInputEndCause(existing.end_cause) &&
       existing.consumed_event_id == null &&
       existing.request_hash === requestHash;
-    // Explicit retries are caller-authorized; a recorded user Stop still wins.
     const reopensCancelled =
       existing?.state === "cancelled" &&
       ((options.retryCancelled === true && existing.end_cause !== "user-stop") ||
@@ -413,8 +471,6 @@ async function stagePreparedPendingInput(
         );
       }
       assertUnowned();
-      // A queued row alone does not authorize retry after failed terminal settlement.
-      // The original recorder or startup replay must retain this exact input ID.
       const canRetry =
         options.trackCompletion ||
         owed ||
@@ -486,7 +542,6 @@ async function stagePreparedPendingInput(
       if (owner) {
         owner.settling = true;
       }
-      // Prompt authority ends now; history custody lasts through terminal settlement.
       const settleDisposition = async () => {
         if (terminal && owner && !owner.consumed && !owner.preserveQueuedForRestart) {
           const receipt = await store.mutate(
@@ -564,8 +619,6 @@ async function stagePreparedPendingInput(
       relinquish: () => settle(),
     };
     if (committed) {
-      // A matched receipt already proves the raw request. Its committed input owns
-      // the once-only hook decision and JSON projection; only retired receipts need reconstruction.
       if (options.trackCompletion && !previous && !existing) {
         const committedHash = resolveCommittedPendingInputRequestHash(
           { ...options, message },
@@ -594,14 +647,11 @@ async function stagePreparedPendingInput(
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
-      // Replays have committed bytes but still need execution and completion custody.
       const replayOwner = owner;
       return Object.assign(ownerReceipt(replayOwner, true), completionMethods, {
         validateCommittedReplay: async () => {
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
-            // Staging adopted approved bytes. A completed replay must also match the raw retry;
-            // unfinished current turns retain their original, once-only hook decision.
             await assertCurrent();
             resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
             await assertCurrent();
@@ -620,7 +670,6 @@ async function stagePreparedPendingInput(
           options.assertFreshInputCurrent?.();
           return options.prepareMessageAfterIdempotencyCheck!(message);
         };
-        // An adopted owed row takes the turn's bytes: a shared turn carries every result it answers.
         const prepared =
           existing && !owed
             ? parseSessionPendingInputMessage(existing.message_json)
@@ -688,9 +737,11 @@ async function stagePreparedPendingInput(
               },
               ...(existing ? { dedupeRetryAvailable: true as const } : {}),
             };
-            // COMMIT already accepted this custody. Preserve it before fallible publication.
             registerSessionPendingInputOwner(owner);
             retained = true;
+            if (fresh && !options.inputAlreadyAccepted) {
+              cancelSelfSnoozeForUserInput(prepared, ownerScope);
+            }
             options.onCommitted?.(Object.assign(ownerReceipt(owner), completionMethods));
             assertPrepared(
               facts,
@@ -709,7 +760,6 @@ async function stagePreparedPendingInput(
         }
         return Object.assign(ownerReceipt(owner), completionMethods);
       },
-      // Committed input now belongs to the receiver; the original source can retire.
       { checkAfter: false },
     );
   } finally {
@@ -724,7 +774,6 @@ export {
   readSessionPendingInput,
 } from "./session-pending-input-history.js";
 
-/** The freshly staged owner may retry inbound bookkeeping once under its current admission. */
 export async function prepareSessionPendingInputDedupeRecovery(
   scope: PendingInputScope,
   runId: string,

@@ -46,7 +46,6 @@ type ProviderAuthProtectedProfilesReceipt = {
   rollback: (retainProfileIds?: ReadonlySet<string>) => Promise<void>;
 };
 
-/** Settle each persistence stage once, retaining failures for subsequent callers. */
 function createProviderAuthPersistenceReceipt(
   profiles: ProviderAuthProfile[],
   commit: () => Promise<void>,
@@ -88,8 +87,6 @@ function resolveStoreName(profile: ProviderAuthProfile): string {
     throw new Error("Provider auth profile does not request protected secret storage.");
   }
   const namePrefix = storage.namePrefix.trim();
-  // Stable per final profile so relogin replaces one owned entry instead of accumulating
-  // secrets; provider identity prevents different owners from sharing that entry.
   const digest = resolveProfileDigest(profile).slice(0, STORE_NAME_DIGEST_LENGTH).toUpperCase();
   const name = `${namePrefix}_${digest}`;
   if (!isValidEnvSecretRefId(name)) {
@@ -289,7 +286,6 @@ async function releaseProviderAuthLocks(locks: readonly FileLockHandle[]): Promi
   }
 }
 
-/** Stages protected provider credentials while retaining their per-profile writer locks. */
 async function stageProviderAuthProfilesForPersistence(params: {
   profiles: readonly ProviderAuthProfile[];
   config: OpenClawConfig;
@@ -403,14 +399,12 @@ async function stageProviderAuthProfileBatchCore(
   });
 }
 
-/** Stages provider auth until its owning config publication commits or rolls back. */
 export async function stageProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthPersistenceReceipt> {
   return await stageProviderAuthProfileBatchCore(params);
 }
 
-/** Persists provider auth with no later config-coupled rollback boundary. */
 export async function persistProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {
@@ -419,7 +413,6 @@ export async function persistProviderAuthProfileBatch(
   return staged.profiles;
 }
 
-/** Commits completed login credentials and clears only those profiles' failure state. */
 export async function persistProviderAuthProfilesAfterLogin(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {

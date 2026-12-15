@@ -13,7 +13,6 @@ import {
 } from "./capability-artifact.js";
 import {
   buildPluginCapabilityConsentReview,
-  computeDeclaredSurfaceHash,
   diffDeclaredSurfaceWidening,
   resolveAcceptedSurfaceCurrent,
   resolvePluginInstallRecordIntegrity,
@@ -22,6 +21,7 @@ import {
 } from "./capability-summary.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import type {
   PluginInstallArtifactConsentHandler,
   PluginInstallArtifactConsentRequest,
@@ -50,7 +50,6 @@ export type PluginCapabilityConsentHandler = (
   review: PluginCapabilityConsentReview,
 ) => Promise<PluginCapabilityConsentAcknowledgment | undefined>;
 
-/** Preserve caller control-flow failures across installers that normalize exceptions. */
 export function capturePluginCapabilityConsentHandlerErrors(
   handler: PluginCapabilityConsentHandler | undefined,
 ): {
@@ -127,14 +126,12 @@ function throwManagedPluginCapabilityConsentRequired(
   );
 }
 
-/** Enforce and durably acknowledge consent before an installed plugin is enabled. */
 export async function resolvePluginCapabilityConsent(params: {
   config: OpenClawConfig;
   pluginId: string;
   env?: NodeJS.ProcessEnv;
   acknowledge?: PluginCapabilityConsentAcknowledgment;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
-  /** Record explicit acceptance even when official provenance permits activation. */
   recordOfficialCapabilities?: boolean;
   beforePersistentEffect?: () => void | Promise<void>;
   beforePersistentApply?: () => void;
@@ -195,7 +192,6 @@ export async function resolvePluginCapabilityConsent(params: {
       pendingPluginCapabilityReviews.delete(pluginId);
       return;
     }
-    // Pure reload needs no write permission; newly accepted capabilities do.
     assertConfigWriteAllowedInCurrentMode({ env });
     const acknowledgment = params.acknowledge ?? (await params.onCapabilityConsent?.(review));
     if (!acknowledgment) {
@@ -219,7 +215,6 @@ export async function resolvePluginCapabilityConsent(params: {
       config: params.config,
       declared: currentDeclared,
     });
-    // Consent callbacks yield; reread the artifact surface before recording acceptance.
     if (acknowledgment.reviewToken !== currentReview.reviewToken) {
       throwManagedPluginCapabilityConsentRequired(currentReview);
     }
@@ -235,7 +230,6 @@ export async function resolvePluginCapabilityConsent(params: {
   });
 }
 
-/** Bind artifact consent to verified staged bytes and carry acceptance into the record commit. */
 export function createManagedPluginArtifactConsentHandler(params: {
   config: OpenClawConfig;
   source: PluginInstallRecord["source"];
@@ -245,14 +239,13 @@ export function createManagedPluginArtifactConsentHandler(params: {
   acknowledgeCapabilities?: PluginCapabilityConsentAcknowledgment;
   onCapabilityConsent?: PluginCapabilityConsentHandler;
   requireCapabilityConsent?: boolean;
-  /** Preserve official provenance while recording an explicit setup acceptance. */
   recordOfficialCapabilities?: boolean;
   beforePersistentEffect?: (artifact: PluginInstallArtifactConsentRequest) => void | Promise<void>;
   previousRecords?: Record<string, PluginInstallRecord>;
   previousPluginOwners?: ReadonlyMap<string, string>;
-  /** Update-only flows may defer consent while every known package entry is disabled. */
   updatingPluginIds?: readonly string[];
 }): {
+  onPluginArtifactAccept: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
   applyAcceptedSurface: <T extends PluginInstallRecord>(pluginId: string, record: T) => T;
 } {
@@ -264,12 +257,10 @@ export function createManagedPluginArtifactConsentHandler(params: {
           installOwner,
           resolvePluginArtifactDeclaredSurface(record.installPath, params.env, {
             config: params.config,
+            inspectingPreviousArtifact: true,
           }),
         );
-      } catch {
-        // Repair may replace a missing or damaged payload. Only a verified prior
-        // surface can carry acceptance forward; otherwise require a fresh staged review.
-      }
+      } catch {}
     }
   }
   const pendingAcceptedSurfaces = new Map<
@@ -279,11 +270,12 @@ export function createManagedPluginArtifactConsentHandler(params: {
       contextEngineIdsByPlugin: Record<string, string[]>;
     }
   >();
-  return {
-    onBeforePluginArtifactCommit: async (
+  let accepted: { stagedArtifactDir: string; commit: () => Promise<void> } | undefined;
+  const handler: ReturnType<typeof createManagedPluginArtifactConsentHandler> = {
+    onPluginArtifactAccept: async (
       artifact: PluginInstallArtifactConsentRequest,
     ): Promise<void> => {
-      // A fallback stage cannot inherit an earlier artifact's acceptance or exemption.
+      accepted = undefined;
       pendingAcceptedSurfaces.clear();
       const matchingOwners = Object.entries(params.previousRecords ?? {}).filter(
         ([installOwner, record]) =>
@@ -370,49 +362,56 @@ export function createManagedPluginArtifactConsentHandler(params: {
           resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) &&
           resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
         acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
-        // Reinstalls preserve authored disablement; required consent still precedes commit.
-        // Only update-only flows defer it in preparePluginUpdateCapabilityConsent.
       }
       const acknowledgment = requireCapabilityConsent
         ? await onCapabilityConsent?.(review)
         : (official && !recordOfficialCapabilities) || !enabled || acceptanceCurrent
           ? { reviewToken: review.reviewToken }
           : (acknowledgeCapabilities ?? (await onCapabilityConsent?.(review)));
-      // Review and staged-package rollback remain cancellable. Lock only when
-      // accepting this artifact, then recheck its bytes after the callback yields.
-      if (acknowledgment) {
-        await beforePersistentEffect?.();
+      const recovery = `The plugin was not ${currentArtifactDir ? "updated" : "installed"}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`;
+      if (!acknowledgment) {
+        throwManagedPluginCapabilityConsentRequired(review, recovery);
       }
-      // Interactive consent yields; re-read the final stage so a replaced artifact cannot inherit it.
-      const {
-        declared: finalDeclared,
-        manifest: finalManifest,
-        contextEngineIdsByPlugin,
-      } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
-      const finalToken = computeDeclaredSurfaceHash(finalDeclared);
-      if (
-        !acknowledgment ||
-        acknowledgment.reviewToken !== finalToken ||
-        (official && !isOfficialArtifact(finalManifest))
-      ) {
-        const finalReview =
-          finalToken === review.reviewToken ? review : reviewArtifact(finalDeclared, finalManifest);
-        const outcome = currentArtifactDir ? "updated" : "installed";
-        throwManagedPluginCapabilityConsentRequired(
-          finalReview,
-          `The plugin was not ${outcome}. Re-run the same "openclaw plugins install" or "openclaw plugins update" command with --accept-capabilities, keeping its source and other options. For Doctor or setup, complete the plugin command first, then retry Doctor or setup.`,
-        );
+      accepted = {
+        stagedArtifactDir: artifactDir,
+        commit: async () => {
+          await beforePersistentEffect?.();
+          const {
+            declared: finalDeclared,
+            manifest: finalManifest,
+            contextEngineIdsByPlugin,
+          } = inspectPluginCapabilityArtifact(artifactDir, env, artifactContext);
+          const finalToken = computeDeclaredSurfaceHash(finalDeclared);
+          if (
+            acknowledgment.reviewToken !== finalToken ||
+            (official && !isOfficialArtifact(finalManifest))
+          ) {
+            throwManagedPluginCapabilityConsentRequired(
+              finalToken === review.reviewToken
+                ? review
+                : reviewArtifact(finalDeclared, finalManifest),
+              recovery,
+            );
+          }
+          pendingPluginCapabilityReviews.delete(pluginId);
+          const acceptedSurface =
+            (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
+              ? finalDeclared
+              : undefined;
+          pendingAcceptedSurfaces.set(artifact.pluginId, {
+            declared: acceptedSurface,
+            contextEngineIdsByPlugin,
+          });
+        },
+      };
+    },
+    onBeforePluginArtifactCommit: async (artifact) => {
+      if (accepted?.stagedArtifactDir !== artifact.stagedArtifactDir) {
+        await handler.onPluginArtifactAccept(artifact);
       }
-      pendingPluginCapabilityReviews.delete(pluginId);
-      // Provenance alone is not operator acceptance; an explicit review is.
-      const acceptedSurface =
-        (!official || recordOfficialCapabilities) && (enabled || acceptanceCurrent)
-          ? finalDeclared
-          : undefined;
-      pendingAcceptedSurfaces.set(artifact.pluginId, {
-        declared: acceptedSurface,
-        contextEngineIdsByPlugin,
-      });
+      const current = accepted;
+      accepted = undefined;
+      await current?.commit();
     },
     applyAcceptedSurface: (pluginId, record) => {
       const reviewed = pendingAcceptedSurfaces.get(pluginId);
@@ -429,9 +428,9 @@ export function createManagedPluginArtifactConsentHandler(params: {
       return reviewed.declared ? acceptManagedPluginDeclaredSurface(next, reviewed.declared) : next;
     },
   };
+  return handler;
 }
 
-/** Prepare the same package-owned consent history for every managed installer. */
 export async function prepareManagedPluginArtifactConsentHandler(
   params: Omit<
     Parameters<typeof createManagedPluginArtifactConsentHandler>[0],

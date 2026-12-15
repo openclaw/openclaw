@@ -61,13 +61,13 @@ suite.define(() => {
           });
           expect(listRequest.params).toMatchObject({ sortBy: "activity" });
           const currentRow = row(keys.current);
-          expect(await currentRow.locator(".activity-feed__session-time").textContent()).toContain(
-            "1m",
+          expect(await currentRow.locator(".session-row__time").textContent()).toContain("1m");
+          expect(await currentRow.locator(".session-row__agent").getAttribute("aria-label")).toBe(
+            "Roboclaw",
           );
-          await expectText(currentRow.locator(".agent-row-chip")).toContain("Roboclaw");
-          expect(await currentRow.locator(".activity-feed__session-meta").textContent()).toContain(
-            "Alex Morgan",
-          );
+          expect(
+            await currentRow.locator(".session-owner-chip").getAttribute("aria-label"),
+          ).toContain("Alex Morgan");
           const updating = recap(keys.updating);
           expect(await updating.getAttribute("aria-busy")).toBe("true");
           expect(await updating.locator("p").textContent()).toContain("Testing focus behavior");
@@ -75,7 +75,7 @@ suite.define(() => {
           const unavailable = await recap(keys.unavailable).textContent();
           expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
           expect(unavailable).not.toContain("Recap unavailable");
-          expect(await recap(keys.initial).locator(".skeleton").count()).toBe(2);
+          await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(
             CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,

@@ -23,10 +23,6 @@ export function resolveMaxToolResultChars(opts?: { maxToolResultChars?: number }
   });
 }
 
-// `details` is runtime/UI metadata, not model-visible tool output. Keep the
-// session JSONL useful for debugging without letting metadata blobs dominate
-// disk, replay repair, transcript broadcasts, or future tooling that reads raw
-// sessions. Model-visible text belongs in tool result `content`.
 const MAX_PERSISTED_TOOL_RESULT_DETAILS_BYTES = 8_192;
 const MAX_PERSISTED_DETAIL_STRING_CHARS = 2_000;
 const MAX_PERSISTED_DETAIL_SESSION_COUNT = 10;
@@ -114,9 +110,6 @@ function buildPersistedDetailsFallback(
   originalSize: BoundedJsonUtf8Bytes,
   sanitizedBytes?: number,
 ): Record<string, unknown> {
-  // If even the structured summary is too large, keep only shape and stable
-  // status fields. This preserves "what happened?" without persisting the raw
-  // diagnostics payload that caused the cap to trip.
   const fallback: Record<string, unknown> = {
     persistedDetailsTruncated: true,
     finalDetailsTruncated: true,
@@ -130,18 +123,7 @@ function buildPersistedDetailsFallback(
     copyPersistedSummaryFields({
       target: fallback,
       source: src,
-      keys: [
-        "status",
-        "sessionId",
-        "pid",
-        "exitCode",
-        "exitSignal",
-        "truncated",
-        "spill",
-        "fullOutputPath",
-        "spilledChars",
-        "spillTruncated",
-      ],
+      keys: ["status", "sessionId", "pid", "exitCode", "exitSignal", "truncated", "spill"],
       maxChars: MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS,
     });
     copyPersistedResultStateFields(fallback, src, MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS);
@@ -172,8 +154,6 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
   if (details === undefined || details === null) {
     return details;
   }
-  // Measure with an early-exit walker so hostile or enormous details do not
-  // need to be fully stringified just to learn they exceed the persistence cap.
   const originalSize = boundedJsonUtf8Bytes(details, MAX_PERSISTED_TOOL_RESULT_DETAILS_BYTES);
   if (originalSize.complete && originalSize.bytes <= MAX_PERSISTED_TOOL_RESULT_DETAILS_BYTES) {
     return details;
@@ -224,9 +204,6 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
       "totalChars",
       "truncated",
       "spill",
-      "fullOutputPath",
-      "spilledChars",
-      "spillTruncated",
       "truncation",
     ],
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
