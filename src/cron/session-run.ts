@@ -375,8 +375,11 @@ export async function runCronSessionTurn(
         : true,
     });
     const result = await receipt.settled;
-    if (!noticesStarted) {
-      await notices.restoreUnsubmitted();
+    if (exposure && !noticesStarted) {
+      await exposure.then(
+        () => notices.restoreUnsubmitted(),
+        () => undefined,
+      );
     }
     const confirmedNoticeFailure =
       result.status === "failed" && !result.executionStarted ? noticePreflightFailure : undefined;
