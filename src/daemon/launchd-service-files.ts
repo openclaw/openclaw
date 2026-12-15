@@ -668,7 +668,7 @@ async function resolveAppServiceBun(
 }
 
 export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRuntime?: string) {
-  const { GIT_RELEASE_LAUNCHER, gitReleaseSlot, resolveGitReleasePrefix } =
+  const { GIT_RELEASE_LAUNCHER, appLauncherNeedsRepair, gitReleaseSlot, resolveGitReleasePrefix } =
     await import("../infra/git-release-paths.js");
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
@@ -685,7 +685,6 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
     if (!directory.isDirectory() || directory.uid !== process.getuid?.()) {
       return false;
     }
-    const { appLauncherNeedsRepair } = await import("../update/attach-launcher.js");
     return appLauncherNeedsRepair(prefix);
   };
   if (!managed && (serviceRuntime || !(await canRestore()))) {

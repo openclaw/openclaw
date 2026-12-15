@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveStateDir } from "../config/paths.js";
+import { isMissingPathError } from "./errno.js";
 import {
   packageReleaseGlobalRoot,
   packageReleasePrefixOfRoot,
@@ -12,6 +13,20 @@ const GIT_RELEASE_DIR = "git-install";
 
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
 export const GIT_RELEASE_TRIAL = ".trial";
+
+export function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  return fs.promises
+    .lstat(launcher)
+    .then(
+      (file) =>
+        file.isFile() &&
+        file.size === 0 &&
+        file.nlink === 1 &&
+        (!process.getuid || file.uid === process.getuid()),
+      isMissingPathError,
+    );
+}
 
 export function gitReleaseForwardingEntry(launcher: string): string {
   return `#!/usr/bin/env node\n// Starts the OpenClaw Git release that ${launcher} selects.\nawait import(${JSON.stringify(pathToFileURL(launcher).href)});\n`;
