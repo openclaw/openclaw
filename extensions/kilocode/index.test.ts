@@ -1,7 +1,9 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type Context, type Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it } from "vitest";
+import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 
 async function createPayloadRunner() {
@@ -57,6 +59,83 @@ describe("kilocode provider plugin", () => {
     });
     expect(result?.stop).toEqual(["\n"]);
   });
+
+  it.each([false, true])(
+    "normalizes stop on the transmitted replacement payload (async=%s)",
+    async (asynchronous) => {
+      vi.stubEnv("NO_PROXY", "127.0.0.1");
+      vi.stubEnv("no_proxy", "127.0.0.1");
+      const requests: Array<{ path?: string; body: Record<string, unknown> }> = [];
+      try {
+        await withServer(
+          (request, response) => {
+            let body = "";
+            request.setEncoding("utf8").on("data", (chunk: string) => {
+              body += chunk;
+            });
+            request.once("end", () => {
+              requests.push({ path: request.url, body: JSON.parse(body) });
+              response.writeHead(200, { "content-type": "text/event-stream" });
+              response.end(
+                `data: ${JSON.stringify({ id: "kilo_fixture", choices: [{ index: 0, delta: { content: "READY" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+              );
+            });
+          },
+          async (origin) => {
+            const provider = await registerSingleProviderPlugin(plugin);
+            const model: Model<"openai-completions"> = {
+              id: "deepseek/deepseek-v4-flash",
+              name: "Synthetic Kilo model",
+              provider: "kilocode",
+              api: "openai-completions",
+              baseUrl: `${origin}/v1`,
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 8192,
+              maxTokens: 128,
+            };
+            const wrapped = provider.wrapStreamFn?.({
+              provider: "kilocode",
+              modelId: model.id,
+              streamFn: streamSimple,
+            });
+            expect(wrapped).toBeDefined();
+            if (!wrapped) {
+              throw new Error("Missing Kilo transport hook");
+            }
+            const stream = await wrapped(
+              model,
+              { messages: [{ role: "user", content: "Synthetic probe", timestamp: 1 }] },
+              {
+                apiKey: "synthetic-key",
+                onPayload: (payload) => {
+                  const replacement = { ...asRecord(payload), stop: "END", temperature: 0.25 };
+                  return asynchronous ? Promise.resolve(replacement) : replacement;
+                },
+              },
+            );
+            expect(await stream.result()).toMatchObject({
+              stopReason: "stop",
+              content: [{ type: "text", text: "READY" }],
+            });
+            expect(requests).toEqual([
+              {
+                path: "/v1/chat/completions",
+                body: expect.objectContaining({
+                  model: model.id,
+                  stop: ["END"],
+                  temperature: 0.25,
+                }),
+              },
+            ]);
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("publishes configured Kilo models through plugin-owned catalog augmentation", async () => {
     const provider = await registerSingleProviderPlugin(plugin);

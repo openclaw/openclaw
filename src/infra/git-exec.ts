@@ -35,6 +35,7 @@ import {
   type GitOperationStarter,
 } from "./git-network-retry.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
+import { isLocalOnlyGit, localOnlyGitEnvironment } from "./git-transport-policy.js";
 import { decodeWindowsOutputBuffer } from "./windows-encoding.js";
 
 export const GIT_TIMEOUT_MS = 120_000;
@@ -43,6 +44,9 @@ export function gitReadOnlyEnvironment(
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
+  if (isLocalOnlyGit()) {
+    return localOnlyGitEnvironment(args, env);
+  }
   const command = gitCommandName(args);
   return command &&
     (/^(?:cat-file|check-attr|check-ignore|config|describe|diff|diff-files|diff-index|diff-tree|for-each-ref|log|ls-files|ls-tree|merge-base|name-rev|rev-list|rev-parse|show|show-ref|status)$/.test(
@@ -50,7 +54,9 @@ export function gitReadOnlyEnvironment(
     ) ||
       (command === "worktree" && args[args.indexOf(command) + 1] === "list") ||
       (command === "branch" && args.includes("--list")))
-    ? { ...env, GIT_NO_LAZY_FETCH: "1" }
+    ? command === "config"
+      ? { ...env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
+      : localOnlyGitEnvironment(args, env)
     : env;
 }
 
@@ -267,7 +273,7 @@ async function executeGitCommandWithOutput<Result extends SpawnResult | BufferSp
   args: string[],
   options: GitCommandOptions,
 ): Promise<Result & { timeoutMs: number }> {
-  const env = gitReadOnlyEnvironment(args, options.env ?? {});
+  const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
   const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
   const argv = gitExecutionArgv(cwd, args, options);
   const runAttempt = (attemptOptions: CommandOptions) =>
@@ -347,7 +353,7 @@ export async function executeGitCommandBuffered(
   options: GitBufferedCommandOptions = {},
 ): Promise<BufferedCommandResult> {
   const { runCommandBuffered } = await import("../process/exec.js");
-  const env = gitReadOnlyEnvironment(args, options.env ?? {});
+  const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
   const argv = gitExecutionArgv(cwd, args, {
     ...options,
     killProcessTree: options.killProcessTree !== false,
