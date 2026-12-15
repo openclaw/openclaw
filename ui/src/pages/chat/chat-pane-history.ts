@@ -454,12 +454,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         if (!window.selector) {
           return false;
         }
-        this.history.loadingOlder = true;
         const staged = this.stagedOlder;
+        const ready = staged.page?.isCurrent() ? staged.page : null;
+        this.history.loadingOlder = !ready;
         const first =
-          staged.load || staged.page?.isCurrent()
-            ? null
-            : await readOlderHistoryWindow(window, read.signal, compactFill);
+          ready ??
+          (staged.load ? null : await readOlderHistoryWindow(window, read.signal, compactFill));
         const { prependNativeHistoryPage } = await loadOlderHistoryPage();
         if (!isCurrent() || !window.isCurrent() || read.signal.aborted) {
           return false;

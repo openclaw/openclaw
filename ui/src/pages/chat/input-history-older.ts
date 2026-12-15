@@ -12,6 +12,7 @@ import { resolveChatAgentId } from "./chat-agent-id.ts";
 import {
   requestOlderChatHistoryPage,
   chatHistoryBoundarySelector,
+  chatHistoryOlderSelector,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import { resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
@@ -29,6 +30,54 @@ import {
 } from "./input-history.ts";
 
 registerChatRecallEnglish();
+
+type Selector = RecallPage["selector"];
+const settledPages = new WeakMap<
+  NonNullable<RecallPage["client"]>,
+  WeakMap<ChatInputRecall["items"], { scope: string; next: Selector }>
+>();
+
+function resumePaging(state: ChatPageHost, round: ChatInputRecall, page: RecallPage) {
+  const client = page.client;
+  const sessionId = state.currentSessionId?.trim();
+  if (!client || !sessionId) {
+    return (next: Selector) => {
+      page.selector = next;
+    };
+  }
+  let pages = settledPages.get(client);
+  if (!pages) {
+    pages = new WeakMap();
+    settledPages.set(client, pages);
+  }
+  const edge = chatHistoryOlderSelector(state);
+  const scope = JSON.stringify([
+    sessionId,
+    resolveChatAgentId(state),
+    state.connectionEpoch,
+    client.recoveryScope,
+    edge,
+  ]);
+  const saved = pages.get(round.items);
+  if (saved) {
+    const next = saved.next;
+    if (
+      saved.scope === scope &&
+      (!next ||
+        "cursor" in next ||
+        next.messageId === chatHistoryBoundarySelector(state)?.messageId)
+    ) {
+      page.selector = next;
+    } else {
+      pages.delete(round.items);
+      page.selector = edge;
+    }
+  }
+  return (next: Selector) => {
+    page.selector = next;
+    pages.set(round.items, { scope, next });
+  };
+}
 
 function appendOlderInputs(
   items: ChatInputRecall["items"],
@@ -102,6 +151,7 @@ export async function readInput(
   let index = startIndex;
   let paged = index >= items.length;
   const accepts = () => current() && (!paged || page.isCurrent(true));
+  let advance: ReturnType<typeof resumePaging> | undefined;
   let fullReads = 0,
     pageReads = 0;
   while (accepts()) {
@@ -139,6 +189,7 @@ export async function readInput(
     if (!accepts()) {
       return false;
     }
+    advance ??= resumePaging(state, round, page);
     const messages = state.chatMessages;
     if (round.firstMessage !== messages[0]) {
       const end = recallPrefixEnd(state, round);
@@ -176,13 +227,13 @@ export async function readInput(
         (next.hasMore &&
           (!next.olderCursor || ("cursor" in requested && requested.cursor === next.olderCursor)))
       ) {
-        page.selector = "cursor" in requested ? chatHistoryBoundarySelector(state) : null;
+        advance("cursor" in requested ? chatHistoryBoundarySelector(state) : null);
         errorState(
           page.selector ? t("chat.composer.recallRetry") : t("chat.composer.recallExhausted"),
         );
         return false;
       }
-      page.selector = next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null;
+      advance(next.hasMore && next.olderCursor ? { cursor: next.olderCursor } : null);
       if ("cursor" in requested) {
         appendOlderInputs(items, result.messages ?? []);
       }
