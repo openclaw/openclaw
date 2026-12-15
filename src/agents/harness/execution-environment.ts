@@ -24,6 +24,10 @@ import {
 } from "../sandbox/runtime-status.js";
 import { resolveScheduledToolCallerContext } from "../scheduled-tool-policy.js";
 import {
+  resolveSpawnWorkspacePolicy,
+  type SpawnWorkspacePolicy,
+} from "../spawn-requester-policy.js";
+import {
   withPreparedSessionCapabilityRead,
   type PreparedSessionCapabilityEntry,
   type SessionCapabilitySnapshot,
@@ -436,6 +440,7 @@ type PluginHarnessToolPolicyContext = Pick<
   };
 
 export type ResolvedPluginHarnessToolPolicies = {
+  spawnWorkspacePolicy: SpawnWorkspacePolicy;
   webSearchPolicy?: EmbeddedRunAttemptParams["preparedWebSearchPolicy"];
   requesterPolicy?: WebSearchToolPolicyParams["preparedRequesterPolicy"];
   senderPolicy?: PluginHarnessToolPolicy;
@@ -699,6 +704,7 @@ export function resolvePluginHarnessToolPolicies(
     policy.groupPolicy,
   );
   return {
+    spawnWorkspacePolicy: resolveSpawnWorkspacePolicy(policy.inheritedToolPolicySource),
     toolPolicyScope: classifyToolPolicyScope({
       disableTools: params.disableTools,
       requestedToolPolicy,
