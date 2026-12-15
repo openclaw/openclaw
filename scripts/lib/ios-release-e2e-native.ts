@@ -423,7 +423,7 @@ export async function createNativeDependencies(options: {
       "-project",
       "apps/ios/OpenClaw.xcodeproj",
       "-scheme",
-      options.capabilitySuite ? "OpenClaw" : "OpenClawUITests",
+      "OpenClawUITests",
       "-configuration",
       "Debug",
       "-showBuildTimingSummary",

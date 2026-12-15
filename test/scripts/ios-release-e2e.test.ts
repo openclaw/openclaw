@@ -1630,7 +1630,7 @@ it.each([
       if (capabilitySuite) {
         const products = path.join(args[args.indexOf("-derivedDataPath") + 1]!, "Build/Products");
         mkdirSync(products, { recursive: true });
-        writeFileSync(path.join(products, "OpenClawTests.xctestrun"), "synthetic test run");
+        writeFileSync(path.join(products, "OpenClawUITests.xctestrun"), "synthetic test run");
       }
       lifecycle.push("native-build-complete");
     } else if (args.includes("test-without-building")) {
@@ -1641,7 +1641,7 @@ it.each([
       selectedTest = testArgument.slice("-only-testing:".length);
       if (scenario.startsWith("capability-test-")) {
         stdout.write(
-          "SimulatorCapabilityFidelityTests.swift:15: Expectation failed: synthetic check\n",
+          "SimulatorCapabilityFidelityUITests.swift:15: Expectation failed: synthetic check\n",
         );
         stderr.write("fatal: Authorization: Bearer private-native-token\n");
         return 65;
@@ -1971,7 +1971,9 @@ it.each([
           commandsWith("build-for-testing")[0]?.args.filter((arg: string) =>
             arg.startsWith("-only-testing:"),
           ),
-        ).toEqual(["-only-testing:OpenClawTests/SimulatorCapabilityFidelityTests"]);
+        ).toEqual(["-only-testing:OpenClawUITests/SimulatorCapabilityFidelityUITests"]);
+        const build = commandsWith("build-for-testing")[0];
+        expect(build?.args[build.args.indexOf("-scheme") + 1]).toBe("OpenClawUITests");
         if (!interrupted) {
           expect(proof.fixtures).toEqual(
             containing([

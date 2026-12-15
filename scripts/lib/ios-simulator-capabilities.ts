@@ -6,10 +6,10 @@ import {
 } from "../ios-release-e2e.js";
 import { requireExactTestResults, summarizeTestResultShape } from "./ios-test-results.mjs";
 
-export const IOS_SIMULATOR_CAPABILITY_SUITE = "OpenClawTests/SimulatorCapabilityFidelityTests";
+export const IOS_SIMULATOR_CAPABILITY_SUITE = "OpenClawUITests/SimulatorCapabilityFidelityUITests";
 export const IOS_SIMULATOR_CAPABILITY_TESTS = [
-  `${IOS_SIMULATOR_CAPABILITY_SUITE}/networkPathAndLoopback`,
-  `${IOS_SIMULATOR_CAPABILITY_SUITE}/notificationCenterDeliveryAndRemoval`,
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/testNetworkPathAndLoopback`,
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/testNotificationCenterDeliveryAndRemoval`,
 ] as const;
 
 export async function runSimulatorCapabilities(dependencies: TrialDependencies) {
@@ -47,11 +47,7 @@ export async function runSimulatorCapabilities(dependencies: TrialDependencies) 
       await resources.prepare();
       const results = await resources.testCapabilities();
       try {
-        trial.tests = requireExactTestResults(
-          results,
-          IOS_SIMULATOR_CAPABILITY_TESTS,
-          "Unit test bundle",
-        );
+        trial.tests = requireExactTestResults(results, IOS_SIMULATOR_CAPABILITY_TESTS);
       } catch (error) {
         const reasons = new Set([
           "invalid-json-object",

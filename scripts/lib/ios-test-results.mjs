@@ -5,12 +5,12 @@ function object(value) {
   return value;
 }
 
-export function requireExactTestResults(value, expectedIds, bundleType = "UI test bundle") {
+export function requireExactTestResults(value, expectedIds) {
   const cases = [];
   const visit = (entry, bundle) => {
     const node = object(entry);
     const owner =
-      node.nodeType === bundleType
+      node.nodeType === "UI test bundle"
         ? typeof node.name === "string"
           ? node.name
           : undefined

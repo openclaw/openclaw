@@ -9,8 +9,8 @@ function passingResults() {
   return {
     testNodes: [
       {
-        nodeType: "Unit test bundle",
-        name: "OpenClawTests",
+        nodeType: "UI test bundle",
+        name: "OpenClawUITests",
         children: IOS_SIMULATOR_CAPABILITY_TESTS.map((test) => ({
           nodeType: "Test Case",
           nodeIdentifier: `${test.split("/").slice(1).join("/")}()`,
@@ -129,7 +129,7 @@ describe("simulator capability pair", () => {
       testCapabilities: async () => {
         events.push(`${args[0]}:test`);
         const result = passingResults();
-        result.testNodes[0]!.nodeType = "UI test bundle";
+        result.testNodes[0]!.nodeType = "Unit test bundle";
         result.testNodes[0]!.children[0]!.nodeIdentifier = "private-result-identifier";
         return result;
       },
@@ -141,8 +141,8 @@ describe("simulator capability pair", () => {
       summary: {
         visited: 3,
         truncated: false,
-        nodeTypes: { "UI test bundle": 1, "Test Case": 2 },
-        bundleTypes: ["UI test bundle"],
+        nodeTypes: { "Unit test bundle": 1, "Test Case": 2 },
+        bundleTypes: ["Unit test bundle"],
         results: ["Passed", "Passed"],
         identifierForms: ["other", "canonical"],
         unmatchedSelectors: [...IOS_SIMULATOR_CAPABILITY_TESTS],
@@ -171,7 +171,7 @@ describe("simulator capability pair", () => {
     expect(result.trials[0]?.resultValidation?.summary).toMatchObject({
       visited: 256,
       truncated: true,
-      nodeTypes: { "Unit test bundle": 1, "Test Case": 255 },
+      nodeTypes: { "UI test bundle": 1, "Test Case": 255 },
     });
   });
 });

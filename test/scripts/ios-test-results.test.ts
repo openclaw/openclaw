@@ -46,7 +46,7 @@ const childRuns = (nodeType: string, ...results: string[]) => ({
 
 describe("exact XCTest results", () => {
   it("classifies identifier forms without accepting escaped names or exposing unknown text", () => {
-    const identifier = "OpenClawTests/CapabilityTests/notificationDelivery";
+    const identifier = "OpenClawUITests/CapabilityTests/notificationDelivery";
     const cases = [
       testCase(identifier),
       testCase(identifier, { nodeIdentifier: "CapabilityTests/`notificationDelivery`()" }),
@@ -56,13 +56,12 @@ describe("exact XCTest results", () => {
     const summary = summarizeTestResultShape(result(cases), [identifier]);
     expect(summary.identifierForms).toEqual(["canonical", "swift-escaped", "missing", "other"]);
     expect(JSON.stringify(summary)).not.toContain("private-identifier-value");
-    const bundle = { nodeType: "Unit test bundle", name: "OpenClawTests" };
-    expect(
-      requireExactTestResults(result([cases[0]], bundle), [identifier], "Unit test bundle"),
-    ).toEqual([{ testIdentifier: identifier, testResult: "Passed" }]);
-    expect(() =>
-      requireExactTestResults(result([cases[1]], bundle), [identifier], "Unit test bundle"),
-    ).toThrow("test-identity-or-result");
+    expect(requireExactTestResults(result([cases[0]]), [identifier])).toEqual([
+      { testIdentifier: identifier, testResult: "Passed" },
+    ]);
+    expect(() => requireExactTestResults(result([cases[1]]), [identifier])).toThrow(
+      "test-identity-or-result",
+    );
   });
 
   it("accepts one qualification method under its exact UI bundle", () => {
@@ -82,25 +81,6 @@ describe("exact XCTest results", () => {
       { testIdentifier: SCREENSHOT_TESTS[2], testResult: "Passed" },
       { testIdentifier: SCREENSHOT_TESTS[3], testResult: "Passed" },
     ]);
-  });
-
-  it("requires the explicitly selected unit bundle for capability proof", () => {
-    const identifier = "OpenClawTests/SimulatorCapabilityFidelityTests/networkPathAndLoopback";
-    const tree = result([testCase(identifier)], {
-      nodeType: "Unit test bundle",
-      name: "OpenClawTests",
-    });
-    expect(() => requireExactTestResults(tree, [identifier])).toThrow("test-identity-or-result");
-    expect(requireExactTestResults(tree, [identifier], "Unit test bundle")).toEqual([
-      { testIdentifier: identifier, testResult: "Passed" },
-    ]);
-    expect(() =>
-      requireExactTestResults(
-        result([testCase(identifier)], { name: "OpenClawTests" }),
-        [identifier],
-        "Unit test bundle",
-      ),
-    ).toThrow("test-identity-or-result");
   });
 
   it.each([

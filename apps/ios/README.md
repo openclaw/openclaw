@@ -127,9 +127,11 @@ failures and counts; the full log and `.xcresult` stay in
 `apps/ios/build/TestResults`.
 
 The **iOS Release E2E** workflow's `capability_fidelity` option runs one fresh
-stock/SimSlim pair through `OpenClawTests/SimulatorCapabilityFidelityTests`.
+stock/SimSlim pair through `OpenClawUITests/SimulatorCapabilityFidelityUITests`.
 It checks a satisfied network path and an owned loopback response, then actual
-Notification Center delivery and exact-request removal. Notification permission
+Notification Center delivery and exact-request removal in the foreground app.
+The UI tests launch the app with isolated fixture data and observe a Debug-only
+probe; they do not grant permissions or dismiss permission prompts. Notification permission
 is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
 paired Watch behavior. The workflow owns and deletes both simulators; do not run
 the opt-in suite against a daily-use simulator. Its proof is functional evidence,
