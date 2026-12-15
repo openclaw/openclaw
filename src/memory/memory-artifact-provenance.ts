@@ -426,7 +426,8 @@ async function captureMemoryArtifactRemoval(
   if (!matches && !(allowCertified && address.hostPath)) {
     return undefined;
   }
-  const retireHost = address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
+  const retireHost =
+    allowCertified && address.hostPath ? await context.prepareHost(address.hostPath) : undefined;
   return async () => {
     await retireHost?.();
     if (!matches || !stored) {
