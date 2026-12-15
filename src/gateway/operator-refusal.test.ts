@@ -12,10 +12,14 @@ const SENTENCES = {
     "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "sign-in-ended":
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+  "node-session-read-required":
+    "I did not start this request. This device has no connected operator that can read the session. Reconnect the companion app with session read access, then subscribe again.",
   "role-denies":
     "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
   "owner-only":
     "I did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
+  "session-owner-required":
+    "I did not start this request. Only a trusted agent can do that when its owner asks directly. If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
   "channel-unverified":
     "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
@@ -24,6 +28,8 @@ const SENTENCES = {
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "automation-host-sandbox-required":
     "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
+  "managed-skill-read-only":
+    "I did not start this request. This run is read-only. Present the proposed skill change in your reply for later authorized application.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
