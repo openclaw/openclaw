@@ -12,18 +12,22 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import * as sqliteEntry from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { gatewayOwnerPayload } from "../../infra/gateway-owner-payload.test-support.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { heartbeatNotifications } from "../../infra/heartbeat-events.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { attachSessionControllerInputOperation } from "../../sessions/session-controller.mailbox-claim.js";
+import { bindSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
@@ -107,6 +111,20 @@ function withAbortSession(
   });
 }
 
+function subscribe(context: GatewayRequestContext) {
+  return startGatewayEventSubscriptions({
+    ...createSubscriptionTestFixture().createParams(),
+    log,
+    broadcast: context.broadcast,
+    broadcastToConnIds: context.broadcastToConnIds,
+    nodeSendToSession: context.nodeSendToSession,
+    agentRunSeq: context.agentRunSeq,
+    chatRunState: context.chatRunState,
+    toolEventRecipients: context.chatRunState.toolEventRecipients,
+    resolveGatewayContext: context.resolveGatewayContext,
+  });
+}
+
 it.each([
   { mode: "controller", outcome: "persisted" },
   { mode: "controller-embedded-session", outcome: "persisted" },
@@ -170,17 +188,7 @@ it.each([
           nativeOperation?.complete();
         });
       }
-      const subscriptions = startGatewayEventSubscriptions({
-        ...createSubscriptionTestFixture().createParams(),
-        log,
-        broadcast: context.broadcast,
-        broadcastToConnIds: context.broadcastToConnIds,
-        nodeSendToSession: context.nodeSendToSession,
-        agentRunSeq: context.agentRunSeq,
-        chatRunState: context.chatRunState,
-        toolEventRecipients: context.chatRunState.toolEventRecipients,
-        resolveGatewayContext: context.resolveGatewayContext,
-      });
+      const subscriptions = subscribe(context);
       const writerEntered = createDeferred();
       const releaseWriter = createDeferred();
       let heldWriter: Promise<unknown> | undefined;
@@ -295,36 +303,113 @@ it.each([
   },
 );
 
-it("reports one session-wide Stop outcome per run across the cleanup deadline", async ({
+it("reports one session-wide Stop outcome for a shared operation across the cleanup deadline", async ({
   signal,
 }) => {
-  await withAbortSession(async ({ controllerTarget, context }) => {
+  await withAbortSession(async ({ controllerTarget, context, target }) => {
     const client = createOperatorWsClient();
     const resolveGatewayContext = () => context;
     context.resolveGatewayContext = resolveGatewayContext;
     const { dispatcher, send } = createDispatchTestHarness({
       buildRequestContext: resolveGatewayContext,
     });
+    const latest = () => loadSessionEntry({ ...target, readConsistency: "latest" });
+    let rowAtSend: ReturnType<typeof latest>;
     const frames: unknown[] = [];
     send.mockImplementation((frame) => {
+      rowAtSend = latest();
       frames.push(JSON.parse(serializeGatewayFrame(frame).toString()));
       return { kind: "sent" };
     });
+    const subscriptions = subscribe(context);
+    await using subscriptionsScope = {
+      async [Symbol.asyncDispose]() {
+        await subscriptions.agentUnsub();
+        heartbeatNotifications.onEvent = () => {};
+        subscriptions.transcriptUnsub();
+        subscriptions.lifecycleUnsub();
+      },
+    };
+    void subscriptionsScope;
     const expectedFrames: unknown[] = [];
     for (const outcome of ["pending", "saved", "failed"] as const) {
       const id = `stop-${outcome}`;
       const runId = `run-${outcome}`;
-      const terminal = createDeferred();
-      const registration = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
-        registerRun(controllerTarget, runId, client.connId),
-      );
+      const register = (protocolId: string) =>
+        withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+          registerRun(controllerTarget, protocolId, client.connId),
+        );
+      const releaseWriter = createDeferred();
+      const owned: Promise<unknown>[] = [];
+      const retire: (() => void)[] = [];
+      await using cleanupScope = {
+        async [Symbol.asyncDispose]() {
+          releaseWriter.resolve();
+          for (const cleanup of retire.toReversed()) {
+            cleanup();
+          }
+          try {
+            if (vi.isFakeTimers()) {
+              await vi.runOnlyPendingTimersAsync();
+            }
+          } finally {
+            vi.useRealTimers();
+            await withinTest(Promise.allSettled(owned), signal);
+          }
+        },
+      };
+      void cleanupScope;
+      const first = register(`first-${outcome}`);
+      retire.push(first.cleanup);
+      const registration = register(runId);
+      retire.push(registration.cleanup);
       const entry = registration.entry;
-      if (!entry) {
-        throw new Error("Expected a registered active run");
+      if (!first.entry || !entry) {
+        throw new Error("Expected two registered inputs");
       }
-      const release = await claimRpcSourceForTest(entry);
-      entry.adapter.projectSessionTerminalPersistence = terminal.promise;
+      owned.push(first.entry.input.settlement.promise, entry.input.settlement.promise);
+      const release = await claimRpcSourceForTest(first.entry);
+      retire.push(release);
+      const claim = first.entry.input.claim;
+      if (!claim?.operation) {
+        throw new Error("Expected a claimed operation");
+      }
+      owned.push(claim.settlement.promise);
+      const source = createQueueTestRun({ prompt: "joined input" }, identity);
+      bindSessionControllerSource(entry.input, source);
+      attachSessionControllerInputOperation(source, claim.operation);
+      expect(entry.input.claim).toBe(claim);
       registration.controller.signal.addEventListener("abort", release, { once: true });
+      await lifecycleState.persistGatewaySessionLifecycleEvent({
+        sessionKey: identity.sessionKey,
+        agentId: identity.agentId,
+        event: {
+          runId,
+          sessionId,
+          lifecycleGeneration: getAgentEventLifecycleGeneration(),
+          ts: Date.now(),
+          data: { phase: "start", startedAt: Date.now() },
+        },
+      });
+      expect(latest()?.lifecycleRunId).toBe(runId);
+      const entered = createDeferred();
+      const heldWriter = patchSessionEntryCore(target, async () => {
+        entered.resolve();
+        await releaseWriter.promise;
+        return null;
+      });
+      owned.push(heldWriter);
+      await withinTest(entered.promise, signal);
+      using failure =
+        outcome === "failed"
+          ? vi
+              .spyOn(sqliteEntry, "applySessionEntryTargetOperation")
+              .mockImplementationOnce(async () => {
+                await releaseWriter.promise;
+                throw new Error("terminal session write failed");
+              })
+          : undefined;
+      void failure;
       const armed = createDeferred();
       const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
       using _ = vi
@@ -339,51 +424,50 @@ it("reports one session-wide Stop outcome per run across the cleanup deadline", 
         requestFrame(id, "sessions.abort", { key: identity.sessionKey, userInitiated: true }),
         client,
       );
-      try {
-        await withinTest(
-          awaitGateBeforeSettlement(armed.promise, request, "Stop skipped terminal cleanup"),
-          signal,
-        );
-        expect(registration.controller.signal.aborted).toBe(true);
-        if (outcome === "failed") {
-          terminal.reject(new Error("terminal session write failed"));
-        } else {
-          await vi.advanceTimersByTimeAsync(14_999);
-          expect(frames).toStrictEqual(expectedFrames);
-          if (outcome === "saved") {
-            terminal.resolve();
-          } else {
-            await vi.advanceTimersByTimeAsync(1);
-            expect(frames).toHaveLength(expectedFrames.length + 1);
-          }
-        }
-        await withinTest(request, signal);
-        const envelope = { type: "res", id, ok: outcome === "saved" };
-        if (outcome === "saved") {
-          expectedFrames.push({
-            ...envelope,
-            payload: { ok: true, abortedRunId: runId, status: "aborted" },
-          });
-        } else {
-          const message =
-            outcome === "pending"
-              ? "Error: Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop."
-              : "Error: terminal session write failed";
-          expectedFrames.push({ ...envelope, error: { code: "UNAVAILABLE", message } });
-        }
-        expect(frames).toStrictEqual(expectedFrames);
-      } finally {
-        terminal.resolve();
-        release();
-        registration.cleanup();
-        try {
-          if (vi.isFakeTimers()) {
-            await vi.runOnlyPendingTimersAsync();
-          }
-        } finally {
-          vi.useRealTimers();
-        }
-        await withinTest(Promise.allSettled([request, entry.input.settlement.promise]), signal);
+      owned.push(request);
+      await withinTest(
+        awaitGateBeforeSettlement(armed.promise, request, "Stop skipped terminal cleanup"),
+        signal,
+      );
+      expect(registration.controller.signal.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(frames).toStrictEqual(expectedFrames);
+      if (outcome !== "pending") {
+        releaseWriter.resolve();
+      } else {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(frames).toHaveLength(expectedFrames.length + 1);
+      }
+      await withinTest(request, signal);
+      const envelope = { type: "res", id, ok: outcome === "saved" };
+      if (outcome === "saved") {
+        expectedFrames.push({
+          ...envelope,
+          payload: { ok: true, abortedRunId: runId, status: "aborted" },
+        });
+      } else {
+        const message =
+          outcome === "pending"
+            ? "Error: Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop."
+            : "Error: terminal session write failed";
+        expectedFrames.push({ ...envelope, error: { code: "UNAVAILABLE", message } });
+      }
+      expect(frames).toStrictEqual(expectedFrames);
+      expect(rowAtSend).toMatchObject(
+        outcome === "saved"
+          ? { status: "killed", lastRunId: runId }
+          : { lifecycleRunId: runId, abortedLastRun: false },
+      );
+      releaseWriter.resolve();
+      await withinTest(Promise.allSettled(owned), signal);
+      if (outcome === "failed") {
+        expect(latest()).toMatchObject({ lifecycleRunId: runId, abortedLastRun: false });
+      } else {
+        expect(latest()).toMatchObject({
+          lastRunId: runId,
+          status: "killed",
+          abortedLastRun: true,
+        });
       }
       expect(frames).toStrictEqual(expectedFrames);
     }
