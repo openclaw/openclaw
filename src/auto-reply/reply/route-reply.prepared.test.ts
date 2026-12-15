@@ -678,12 +678,16 @@ describe("prepared reply routing", () => {
     "block",
     "final",
     "returned success",
+    "misplaced file",
+    "only file misplaced",
     "group",
     "declined file",
     "ambiguous",
     "refused",
   ] as const)("recovers missing parts through the session-event caller (%s)", async (mode) => {
-    const group = mode === "group";
+    const misplaced = mode === "misplaced file";
+    const lone = mode === "only file misplaced";
+    const group = mode === "group" || misplaced;
     const declined = mode === "declined file";
     const calls: { to: string; text: string; files: string[] }[] = [];
     const finish = async (
@@ -694,18 +698,26 @@ describe("prepared reply routing", () => {
       if (calls.length > 1) {
         return message("retry");
       }
-      if (mode === "returned success") {
-        const sent = [
-          message("photo"),
-          { ...message("1"), content: "A" },
-          { ...message("2", otherRoom), content: "B" },
-          { ...message("3"), content: "C" },
-        ];
+      if (lone) {
+        return message("elsewhere", otherRoom);
+      }
+      if (mode === "returned success" || misplaced) {
+        const sent = misplaced
+          ? [{ ...message("first"), content: "ABC" }, message("second", otherRoom)]
+          : [
+              message("photo"),
+              { ...message("1"), content: "A" },
+              { ...message("2", otherRoom), content: "B" },
+              { ...message("3"), content: "C" },
+            ];
         for (const item of sent) {
           await onDeliveryResult?.(item);
         }
         const receipt = createMessageReceiptFromOutboundResults({ results: sent, kind: "text" });
         receipt.parts[0]!.kind = "media";
+        if (misplaced) {
+          receipt.parts[1]!.kind = "media";
+        }
         return { ...sent[0]!, receipt };
       }
       const results = [
@@ -784,7 +796,15 @@ describe("prepared reply routing", () => {
       }
       expect(calls).toEqual([
         { to: room.to, text: "ABC", files: mediaUrls },
-        ...(retry ? [{ to: room.to, text: "B", files: group ? [two] : [] }] : []),
+        ...(retry
+          ? [
+              {
+                to: room.to,
+                text: lone ? "ABC" : misplaced ? "" : "B",
+                files: lone ? [one] : group ? [two] : [],
+              },
+            ]
+          : []),
       ]);
       expect(failed).toBe(!retry);
     } finally {
@@ -792,6 +812,45 @@ describe("prepared reply routing", () => {
     }
   });
 
+  it("does not reapply the sending hook to a recovered footer", async () => {
+    const calls: string[] = [];
+    fixtures.register({
+      deliveryMode: "direct",
+      sendMedia: async ({ text, onDeliveryResult }) => {
+        calls.push(text);
+        const rows = [
+          { ...message("file"), content: "ABC" },
+          { ...message("footer", otherRoom), content: "Reviewed" },
+        ];
+        for (const r of rows) {
+          await onDeliveryResult?.(r);
+        }
+        const receipt = createMessageReceiptFromOutboundResults({ results: rows, kind: "text" });
+        receipt.parts[0]!.kind = "media";
+        return { ...rows[0]!, receipt };
+      },
+      sendText: async ({ text }) => {
+        calls.push(text);
+        return message("retry");
+      },
+    });
+    const registry = getActivePluginRegistry();
+    assert(registry);
+    const handler = vi.fn(({ content }: { content: string }) => ({
+      content: content + " Reviewed",
+    }));
+    addTestHook({ registry, pluginId: "review", hookName: "message_sending", handler });
+    initializeGlobalHookRunner(registry);
+    setRuntimeConfigSnapshot({});
+    try {
+      await sessionDelivery().deliver({ text: "ABC", mediaUrls: [one] }, "final");
+      expect(calls).toEqual(["ABC Reviewed", "Reviewed"]);
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      resetGlobalHookRunner();
+      clearRuntimeConfigSnapshot();
+    }
+  });
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

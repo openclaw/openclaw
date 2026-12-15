@@ -100,7 +100,7 @@ type RouteReplyParams = {
   responsePrefixContext?: ResponsePrefixContext;
   assertCurrent?: () => void;
   beforeDeliver?: () => Promise<void>;
-  onFinalDelivery?: (delivery: FinalDelivery) => void;
+  onFinalDelivery?: (delivery: FinalDelivery) => void | "recover";
 };
 
 type RouteReplyResult = {
@@ -382,6 +382,34 @@ async function routeReplyOperation(
     }
     return undefined;
   };
+  let remaining: ReplyPayload | undefined;
+  const report = (outcome: FinalDelivery, placements?: readonly unknown[]) => {
+    if (
+      params.onFinalDelivery?.(outcome) !== "recover" ||
+      outcome.status === "rejected" ||
+      !outcome.mediaRoutes ||
+      !evidence?.files?.length
+    ) {
+      return;
+    }
+    const files = placements ? evidence.files.filter((_, i) => placements[i] === undefined) : [];
+    const source = evidence.approvedText ?? "";
+    const caption = outcome.captionRemainder ?? (outcome.route ? "" : source);
+    if (
+      (files.length || caption) &&
+      (outcome.status === "confirmed" || files.length < evidence.files.length || caption !== source)
+    ) {
+      remaining = {
+        text: caption,
+        mediaUrls: files,
+        ...(caption && outcome.pendingCaptionData
+          ? { channelData: outcome.pendingCaptionData }
+          : {}),
+        replyToId: deliveryPayload.replyToId,
+        ...(files.length && deliveryPayload.audioAsVoice ? { audioAsVoice: true } : {}),
+      };
+    }
+  };
   const reportFinalDelivery = (status: "confirmed" | "pending", receipt?: MessageReceipt) => {
     if (!params.onFinalDelivery) {
       return;
@@ -443,15 +471,20 @@ async function routeReplyOperation(
           remainder = embedded.rest + tail;
         }
       }
-      params.onFinalDelivery({
-        status: remainder ? "pending" : status,
-        route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
-        mediaRoutes,
-        ...(evidence.pendingCaptionData ? { pendingCaptionData: evidence.pendingCaptionData } : {}),
-        ...(remainder
-          ? { captionRemainder: remainder, ...(captionRanges ? { captionRanges } : {}) }
-          : {}),
-      });
+      report(
+        {
+          status: remainder ? "pending" : status,
+          route: evidence.caption === "rejected" ? "rejected" : complete ? captionRoute : undefined,
+          mediaRoutes,
+          ...(evidence.pendingCaptionData
+            ? { pendingCaptionData: evidence.pendingCaptionData }
+            : {}),
+          ...(remainder
+            ? { captionRemainder: remainder, ...(captionRanges ? { captionRanges } : {}) }
+            : {}),
+        },
+        physical,
+      );
       return;
     }
     const route = evidence ? placed(evidence.placement) : receiptRoute(receipt);
@@ -469,7 +502,7 @@ async function routeReplyOperation(
         rest = rest.slice(length);
       }
       const here = pages.map((page) => Boolean(page.placement && placed(page.placement)));
-      params.onFinalDelivery({
+      report({
         status: "pending",
         route: intended,
         mediaRoutes: [],
@@ -590,6 +623,46 @@ async function routeReplyOperation(
         },
       });
     }
+    const finish = async (result: RouteReplyResult): Promise<RouteReplyResult> => {
+      if (!remaining || result.ambiguous || (!result.delivered && result.queueCustody === "held")) {
+        return result;
+      }
+      params.assertCurrent?.();
+      const { createUnmodifiedPreparedOutboundBatch } =
+        await import("../../infra/outbound/prepared-batch.js");
+      const payloads = [remaining];
+      const retry = await sendDurableMessageBatchCore(
+        {
+          ...sendParams,
+          onPayloadDeliveryOutcome: undefined,
+          payloads,
+          preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+        },
+        undefined,
+        undefined,
+        params.sessionGeneration,
+      );
+      if (
+        retry.status === "sent" &&
+        summarizeVisibleRouteReplyDelivery(retry.results).delivered &&
+        !retry.payloadOutcomes?.some((item) => item.status !== "sent" || item.incompleteReason)
+      ) {
+        const route = receiptRoute(retry.receipt);
+        if (route) {
+          params.onFinalDelivery?.({ status: "confirmed", route });
+        }
+        return { ok: true, delivered: true };
+      }
+      if (retry.status === "failed" || retry.status === "partial_failed") {
+        return {
+          ok: false,
+          delivered: result.delivered,
+          error: formatErrorMessage(retry.error),
+          cause: retry.error,
+        };
+      }
+      return result;
+    };
     if (send.status === "failed" || send.status === "partial_failed") {
       const delivery = summarizeVisibleRouteReplyDelivery(
         send.status === "failed" ? [] : send.results,
@@ -608,7 +681,7 @@ async function routeReplyOperation(
       } else if (ambiguous || queueCustody === "held" || rejectedPart) {
         reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
       }
-      return {
+      return await finish({
         ok: false,
         delivered: delivery.delivered,
         error: `Failed to route reply to ${channel}: ${formatErrorMessage(send.error)}`,
@@ -616,7 +689,7 @@ async function routeReplyOperation(
         messageId: delivery.messageId,
         ...(!delivery.delivered && ambiguous ? { ambiguous: true } : {}),
         ...(queueCustody ? { queueCustody } : {}),
-      };
+      });
     }
     if (
       send.status === "suppressed" &&
@@ -629,7 +702,9 @@ async function routeReplyOperation(
       if (send.reason === "adapter_returned_no_send" && evidence?.textOnly) {
         reportFinalDelivery("pending");
       }
-      return suppress(send.reason === "adapter_returned_no_send" ? send.reason : "suppressed");
+      return await finish(
+        suppress(send.reason === "adapter_returned_no_send" ? send.reason : "suppressed"),
+      );
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {
       reportFinalDelivery("pending", send.receipt);
@@ -643,7 +718,7 @@ async function routeReplyOperation(
       );
       reportFinalDelivery(incomplete ? "pending" : "confirmed", send.receipt);
     }
-    return { ok: true, ...delivery };
+    return await finish({ ok: true, ...delivery });
   } catch (err) {
     const message = formatErrorMessage(err);
     if (isOutboundDeliveryError(err) && (err.queueCustody === "held" || err.sentBeforeError)) {

@@ -393,6 +393,7 @@ export async function deliverOutboundPayloadsCore(
           placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
           media: mediaResults,
           files: payloadSummary.mediaUrls,
+          approvedText: payloadSummary.text,
           textOnly,
           caption,
           captionRemainder,
