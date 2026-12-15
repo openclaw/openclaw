@@ -270,6 +270,7 @@ export async function sendPreparedChatQueueItem(
             steerSubmission = host.chatSubmissions.retain({
               kind: "delivered",
               deliveryKey: chatOutboxDeliveryKey(host, scope, runId),
+              requestOrder: host.chatSubmissions.reserveOrder(null, steerTargetRunId),
               owner: host.client!,
               sessionKey,
               agentId: prepared.agentId,

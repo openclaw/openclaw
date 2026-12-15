@@ -223,6 +223,7 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
+      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey: stored.sessionKey ?? scope.sessionKey,
       agentId: stored.agentId,

@@ -173,7 +173,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
 }
 
-export function chatInputSuccessors<T>(
+export function chatInputSuccessors<T extends object>(
   order: readonly string[],
   current: ReadonlyMap<string, T>,
   identityFor: (item: T) => SessionMessageIdentity | null,
@@ -182,7 +182,7 @@ export function chatInputSuccessors<T>(
   const observed = new Set(order);
   const inputPositions = new Map<string, number>();
   const runPositions = new Map<string, number>();
-  const added: { key: string; saved: boolean }[] = [];
+  const added: { key: string; saved: boolean; targetRunId?: string }[] = [];
   const onlyPending = order.every(isPending);
   let followsHistory = false;
   for (const [key, item] of current) {
@@ -201,7 +201,11 @@ export function chatInputSuccessors<T>(
     }
     const saved = identity.id !== null || identity.sequence !== null;
     if (!observed.has(key) && (saved || identity.sendId)) {
-      added.push({ key, saved });
+      added.push({
+        key,
+        saved,
+        targetRunId: saved && "message" in item ? steerTargetRunId(item.message) : undefined,
+      });
     }
   }
   return (key: string, targetRunId?: string) => {
@@ -217,7 +221,9 @@ export function chatInputSuccessors<T>(
       order.slice(position + 1).find(follows) ??
       added.find(
         (candidate) =>
-          follows(candidate.key) && (anchored || (handoff && (onlyPending || !candidate.saved))),
+          follows(candidate.key) &&
+          (!targetRunId || candidate.targetRunId !== targetRunId) &&
+          (anchored || (handoff && (onlyPending || !candidate.saved))),
       )?.key
     );
   };
@@ -246,24 +252,26 @@ function retainChatInputOrder(
   const order = previous.entries.flatMap(
     (entry) => transcriptMessageSourceKey(entry.message) ?? [],
   );
-  if (position !== undefined) {
+  if (position) {
     const key = `send:${incomingId}`;
+    const target = position.targetRunId;
     if (order.includes(key)) {
       return projection;
     }
-    const boundary = position.targetRunId
-      ? Math.max(
-          position.afterKey ? order.indexOf(position.afterKey) : -1,
-          order.indexOf(`send:${position.targetRunId}`),
-        )
-      : -1;
+    let boundary = target ? order.indexOf(`send:${target}`) : -1;
+    if (target && boundary < 0 && position.afterKey) {
+      boundary = order.indexOf(position.afterKey);
+    }
     const successor = order.findIndex((candidate, index) => {
-      const identity = inputs.get(candidate)?.identity;
-      if (identity?.role !== "user" || identity.isImported) {
+      const entry = inputs.get(candidate);
+      if (entry?.identity?.role !== "user" || entry.identity.isImported) {
         return false;
       }
-      const other = identity.sendId && submissions?.deliveredInScope(identity.sendId)?.requestOrder;
-      return other ? other.sequence > position.sequence : boundary >= 0 && index > boundary;
+      const { sendId } = entry.identity;
+      const other = sendId && submissions?.deliveredInScope(sendId)?.requestOrder;
+      return other
+        ? other.sequence > position.sequence
+        : boundary >= 0 && index > boundary && steerTargetRunId(entry.message) !== target;
     });
     if (successor < 0) {
       return projection;

@@ -31,7 +31,7 @@ type InputBlock = {
   beforeKey?: string;
 };
 
-export type ChatInputOrderState = { keys: string[] };
+export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string> };
 
 export type ChatInputPlacementProps = PendingInputDisplayOptions & {
   queue?: ChatQueueItem[];
@@ -60,6 +60,8 @@ export function placeChatInputs(
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
+  const previousTargets = orderState.targets;
+  orderState.targets = undefined;
   let activeInputKey: string | undefined;
   let previousStoppedKey: string | undefined;
   for (const input of pendingInputs) {
@@ -79,10 +81,14 @@ export function placeChatInputs(
       hideSearchMiss(input.message, item.key);
     }
     if (input.state === "queued") {
+      const targetRunId = input.steerNow ? (previousTargets?.get(first.key) ?? currentRunId) : null;
+      if (targetRunId) {
+        (orderState.targets ??= new Map()).set(first.key, targetRunId);
+      }
       blocks.push({
         items: inputItems,
         runId: input.runId,
-        targetRunId: input.steerNow ? (currentRunId ?? undefined) : undefined,
+        targetRunId: targetRunId ?? undefined,
       });
       if (currentRunId ? input.runId === currentRunId : !hasHistory && !activeInputKey) {
         activeInputKey = first.key;
@@ -162,7 +168,7 @@ export function placeChatInputs(
         item.kind === "message" && !historicalKeys.has(item.key)
           ? readSessionMessageIdentity(item.message)
           : null,
-      (key) => historicalKeys.has(key) || acceptedKeys.has(key),
+      (candidate) => historicalKeys.has(candidate) || acceptedKeys.has(candidate),
     );
     block.beforeKey = followingChatInput(key, block.targetRunId);
   }

@@ -301,7 +301,7 @@ describe("transcript input order", () => {
     });
     const older = nativeMessage("user", "Older", 1, { idempotencyKey: "older:user", seq: 1 });
     const draft = nativeMessage("user", "Draft", 2, { idempotencyKey: "run:user", seq: 2 });
-    const next = nativeMessage("user", "Next", 3, { idempotencyKey: "next:user", seq: 3 });
+    const next = nativeMessage("user", "Next", 5, { idempotencyKey: "next:user", seq: 5 });
     const rows = (messages: unknown[]) => visibleRows({ ...input, messages }, buildCachedChatItems);
     expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
     resetChatThreadState(input.paneId);
@@ -316,6 +316,26 @@ describe("transcript input order", () => {
     resetChatThreadState(input.paneId);
     expect(rows([older])).toEqual(["Older", "Change"]);
     expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
+    resetChatThreadState(input.paneId);
+    expect(rows([draft])).toEqual(["Draft", "Change"]);
+    input.runId = "next";
+    expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
+    resetChatThreadState(input.paneId);
+    input.runId = "run";
+    expect(rows([draft])).toEqual(["Draft", "Change"]);
+    const earlier = nativeMessage("user", "Earlier edit", 2, {
+      idempotencyKey: "earlier:user",
+      steerTargetRunId: "run",
+      seq: 3,
+    });
+    const reply = nativeMessage("assistant", "Reply", 3, { runId: "run", seq: 4 });
+    expect(rows([draft, earlier, reply, next])).toEqual([
+      "Draft",
+      "Earlier edit",
+      "Reply",
+      "Change",
+      "Next",
+    ]);
   });
 
   it.each([true, false])(
