@@ -108,6 +108,7 @@ export async function activateDecisionRegistry(
 export async function warmRegisteredDecisionProvider(
   registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
   provider: string,
+  httpModel?: { id: string; baseUrl: string },
 ) {
   const entry = registry.decisionProviders.find(({ host }) => host.provider.id === provider);
   const evaluator = entry?.host.provider;
@@ -116,15 +117,16 @@ export async function warmRegisteredDecisionProvider(
   if (!instance || evaluator?.contractVersion !== 2) {
     throw new Error(`Decision fixture did not activate ${provider}`);
   }
+  // A supported HTTP model loads the lazy transport but cannot dispatch without credentials.
   await expect(
     instance.runInRegistry(registry, () =>
       evaluator.evaluate(
         {
           state: { type: "text", text: "Fixture setup" },
-          questions: { ready: { type: "boolean" } },
+          questions: { ready: { type: "boolean", ...(httpModel && { instructions: "Ready?" }) } },
         },
         {
-          model: { id: "fixture-unsupported", name: "Fixture setup", provider },
+          model: { id: "fixture-unsupported", name: "Fixture setup", provider, ...httpModel },
           config: {},
           auth: { mode: "api-key" },
           signal: new AbortController().signal,
@@ -133,7 +135,7 @@ export async function warmRegisteredDecisionProvider(
         },
       ),
     ),
-  ).resolves.toEqual(unavailable("unsupported-input"));
+  ).resolves.toEqual(unavailable(httpModel ? "credentials-unavailable" : "unsupported-input"));
 }
 
 export function prepareDecisionRuntime(

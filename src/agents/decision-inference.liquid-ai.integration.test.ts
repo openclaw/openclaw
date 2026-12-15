@@ -17,6 +17,7 @@ import {
   createDecisionConsumer,
   decisionEnv,
   decisionOptions,
+  warmRegisteredDecisionProvider,
 } from "./decision-inference.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
@@ -225,6 +226,10 @@ export default {
               throw new Error("Missing registered Liquid Decision provider");
             }
             await import("./decision-inference.js");
+            await warmRegisteredDecisionProvider(registry, "liquid-ai", {
+              id: "d1-ultra",
+              baseUrl,
+            });
             const batch = {
               state: { type: "text" as const, text: "Synthetic evidence" },
               questions: { urgent: { type: "boolean" as const, instructions: "Is it urgent?" } },
