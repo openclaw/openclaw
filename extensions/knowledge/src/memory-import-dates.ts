@@ -180,8 +180,12 @@ export function memoryImportDates(
       }
       const offset = source.indexOf(text);
       if (
+        source !== text &&
         matches.some(
-          (match) => match.index < offset || match.index + match[0].length > offset + text.length,
+          (match, i) =>
+            match.index < offset ||
+            match.index + match[0].length > offset + text.length ||
+            calendarValue(text, match[0], match.index - offset) !== dates[i],
         )
       ) {
         return item;

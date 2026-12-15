@@ -273,6 +273,7 @@ function resolveRememberSubject(
 
 type ImportSource = {
   root: string;
+  verified: boolean;
   lines: readonly string[];
   quotes?: readonly (string | undefined)[];
   hash: string;
@@ -493,7 +494,10 @@ export function planRemember(
       }
     }
     const existing = current ?? correction ?? otherAttribution ?? retained;
-    const unresolved = retained && retained === existing ? datedImport : omitted;
+    const unresolved =
+      retained && retained === existing
+        ? datedImport || (omitted && input.importSource?.verified)
+        : omitted;
     if (retained && retained === existing && (item.valid_from || item.expires_at)) {
       throw new Error(
         `${NOTHING_SAVED} Review the undated claim ${retained.id} before importing this validity window. Leave the file pending.`,

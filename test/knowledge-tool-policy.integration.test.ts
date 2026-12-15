@@ -347,6 +347,7 @@ it("keeps a verified Memory validity window out of current retrieval after expir
     expect((await save({ expires_at: end }, claim, source)).saved).toBe(1);
   }
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  await expect(save({ expires_at: end }, "2025.", longDay)).rejects.toThrow(/validity window/);
   await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
   const wrong = { valid_from: start, expires_at: "2025-06-01T00:00:00Z" };
   await expect(save(wrong)).rejects.toThrow(/validity window/);
@@ -581,7 +582,7 @@ it.each([
     expect(save).toMatchObject(
       different ? { saved: 1, alreadyKnown: 0 } : { saved: 0, alreadyKnown: 1 },
     );
-    expect(save.unresolvedDate).toBeUndefined();
+    expect(save.unresolvedDate).toBe(scenario === "identical quote" ? true : undefined);
     const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
     expect(hits).toHaveLength(different ? 2 : 1);
     const id = original.items[0].id;

@@ -819,6 +819,7 @@ export class StorageIngestion extends StorageLifecycle {
                 "memoryImport" in submission
                   ? {
                       root: path.join(this.config.root, scope),
+                      verified: verified !== undefined,
                       lines: importEntries ?? [],
                       quotes: importQuotes,
                       hash: digest(sourceExcerpt),
