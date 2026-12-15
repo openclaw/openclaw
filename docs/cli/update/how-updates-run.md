@@ -961,6 +961,14 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+When plugin convergence newly installs a plugin that the config activates but
+whose required settings are missing, it records the plugin disabled, as
+`openclaw plugins install` does, so the restarted Gateway still accepts the
+config. If `plugins.allow` has entries, the plugin is added there so it can be
+enabled later. Set `plugins.entries.<id>.config`, then run
+`openclaw plugins enable <id>`. Settings that are present but invalid are left
+for `openclaw doctor --fix`.
+
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
 
