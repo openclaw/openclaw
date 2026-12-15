@@ -291,17 +291,6 @@ describe("acpx plugin", () => {
     expect(vibe.supports({ ...shared, requestedRuntime: "auto" }).supported).toBe(false);
     const onboarded = { ...shared.modelProvider, endpointOverrides: "present" } as const;
     expect(vibe.supports({ ...shared, modelProvider: onboarded }).supported).toBe(true);
-    expect(
-      vibe.supports({
-        ...shared,
-        modelProvider: {
-          endpointOverrides: "present",
-          api: "openai-completions",
-          baseUrl: "https://api.mistral.ai/v1",
-          preparedAuth: { source: "harness" },
-        },
-      }).supported,
-    ).toBe(false);
     for (const override of [
       { runtimePolicy: { compatibleIds: ["openclaw"] } },
       { requestTransportOverrides: "present" },
@@ -366,6 +355,28 @@ describe("acpx plugin", () => {
     ).resolves.toEqual({ entries: [] });
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses Vibe on a Mistral endpoint the provider did not approve", () => {
+    const config = {
+      plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
+    };
+    const vibe = createHarnessApi({
+      config,
+      runtime: createPluginRuntimeMock({ config: { current: () => config } }),
+    }).getHarness("vibe");
+    expect(
+      vibe.supports({
+        provider: "mistral",
+        requestedRuntime: "acp-vibe",
+        modelProvider: {
+          endpointOverrides: "present",
+          api: "openai-completions",
+          baseUrl: "https://api.mistral.ai/v1",
+          preparedAuth: { source: "harness" },
+        },
+      }).supported,
+    ).toBe(false);
   });
 
   it.for([

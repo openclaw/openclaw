@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import * as modelAuthEnv from "./model-auth-env.js";
@@ -370,6 +371,34 @@ describe("prepared native catalog readiness", () => {
       expect(read()).toBe(host);
     },
   );
+
+  it("keeps a provider-approved shared native route ready", () => {
+    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-completions",
+          baseUrl: "https://custom.example/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+        },
+      ],
+    });
+    const registry = harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      modelCatalogProviderIds: ["native-test", "custom"],
+      autoSelection: { providerIds: ["native-test"] },
+      supports: ({ modelProvider }) => ({
+        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+      }),
+    });
+    const read = nativeReader(nativeEntry, {
+      snapshot: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+      pluginRegistry: registry,
+    });
+    expect(read(host, "native-test")).toMatchObject({ availability: true });
+  });
 
   it("keeps native readiness unknown before the first discovery", () => {
     const logical = row("custom", "native-model");
