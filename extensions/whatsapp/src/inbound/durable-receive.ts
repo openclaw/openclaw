@@ -13,6 +13,7 @@ import {
   WhatsAppIngressPermanentError,
   type SerializedWhatsAppDurableInboundMessage,
 } from "./durable-payload.js";
+import { projectWhatsAppInboundMessage } from "./extract.js";
 
 const WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION = 1;
 
@@ -60,9 +61,14 @@ function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts
       "WhatsApp ingress message is missing key.remoteJid or key.id",
     );
   }
+  const directAudio =
+    /@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/i.test(remoteJid) &&
+    projectWhatsAppInboundMessage(message.message ?? undefined).some(
+      (content) => content.audioMessage,
+    );
   return {
     eventId: createWhatsAppDurableInboundMessageId({ remoteJid, id }),
-    laneKey: remoteJid,
+    laneKey: directAudio ? `${remoteJid}:audio` : remoteJid,
   };
 }
 
@@ -99,6 +105,7 @@ export function createWhatsAppIngressMonitor(params: {
   >({
     queue: params.queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
+    reuseAdmissionFactsForFreshClaims: true,
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
       serialize: (admission, { receivedAt }) => ({
@@ -129,6 +136,7 @@ export function createWhatsAppIngressMonitor(params: {
     },
     drain: {
       deferredLaneOccupancy: "release",
+      reconcileStoredLaneKey: (_record, stored, derived) => derived === `${stored}:audio`,
       resolveNonRetryableFailure: resolveWhatsAppIngressNonRetryableFailure,
       deriveLaneKey: (record) => {
         try {
