@@ -89,7 +89,7 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
 };
 
 export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
-  "I couldn't start your request because the conversation changed. Please send your message again.";
+  "This chat changed while preparing the request. Check the latest messages before continuing.";
 
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
