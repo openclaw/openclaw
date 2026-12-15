@@ -243,6 +243,8 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   const resume = createDeferred();
   const closeEntered = createDeferred();
   const finishClose = createDeferred();
+  const shutdownEntered = createDeferred();
+  const finishShutdownInvoke = createDeferred();
   first.close.mockImplementation(async () => {
     closeEntered.resolve();
     await finishClose.promise;
@@ -268,6 +270,10 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
       if (frame.id === "admitted") {
         entered.resolve();
         await resume.promise;
+      }
+      if (frame.id === "shutdown") {
+        shutdownEntered.resolve();
+        await finishShutdownInvoke.promise;
       }
     },
     afterInvoke,
@@ -325,6 +331,28 @@ it("settles plugin requests during shutdown and dispatches recovery on the repla
   await host.waitForInvokes();
   expect(replacement.invoke).toHaveBeenCalledExactlyOnceWith(invoke("recovered"));
   expect(first.invoke).not.toHaveBeenCalled();
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
+
+  const replacementClient = transport.clients.at(-1)!;
+  replacementClient.request.mockClear();
+  replacementClient.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("shutdown"),
+  });
+  await shutdownEntered.promise;
+  const shutdown = host.stop();
+  finishShutdownInvoke.resolve();
+  await shutdown;
+  expect(replacementClient.request).toHaveBeenCalledExactlyOnceWith("node.invoke.result", {
+    id: "shutdown",
+    nodeId: "paired-fixture-node",
+    ok: false,
+    error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
+  });
+  expect(replacement.invoke).toHaveBeenCalledTimes(1);
+  expect(replacement.close).toHaveBeenCalledOnce();
+  expect(host.invokeErrors).toHaveLength(4);
   expect(afterInvoke).toHaveBeenCalledTimes(1);
 });
 

@@ -758,7 +758,9 @@ export async function createPairedNodeWorkerHost(
     },
     async stop() {
       closing = true;
-      const cancellation = pluginRuntime?.cancelAll();
+      const retiringRuntime = pluginRuntime;
+      pluginRuntime = undefined;
+      const cancellation = retiringRuntime?.cancelAll();
       const current = client;
       client = undefined;
       retireConnection();
@@ -767,7 +769,7 @@ export async function createPairedNodeWorkerHost(
         current?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
       ]);
       await drainInvokeTasks();
-      const cleanup = await Promise.allSettled([supervisor.close(), pluginRuntime?.close()]);
+      const cleanup = await Promise.allSettled([supervisor.close(), retiringRuntime?.close()]);
       const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );
