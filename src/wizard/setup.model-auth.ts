@@ -51,7 +51,10 @@ async function resolveExpiredSignInProviderIds(params: {
   });
   return new Set(
     health.providers
-      .filter((provider) => provider.status === "expired")
+      .filter((provider) => {
+        const profiles = provider.effectiveProfiles ?? [];
+        return profiles.length > 0 && profiles.every((profile) => profile.status === "expired");
+      })
       .map((provider) => provider.provider),
   );
 }

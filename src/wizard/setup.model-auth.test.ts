@@ -261,22 +261,28 @@ describe("runSetupModelAuthStep", () => {
     expect(applyAuthChoice).not.toHaveBeenCalled();
   });
 
+  const expiredAt = Date.now() - 60_000;
+  const healthyUntil = Date.now() + 30 * 24 * 60 * 60_000;
   it.each([
-    ["expired", Date.now() - 60_000, ["google"]],
-    ["healthy", Date.now() + 30 * 24 * 60 * 60_000, []],
-  ])("tells the provider picker about a %s Google sign-in", async (_state, until, expired) => {
+    ["an expired", [expiredAt], ["google"]],
+    ["a healthy", [healthyUntil], []],
+    ["an expired and a working", [expiredAt, healthyUntil], []],
+  ])("tells the provider picker about %s Google sign-in", async (_state, untils, expired) => {
     ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValueOnce({
       version: 1,
-      profiles: {
-        "google:default": {
-          type: "oauth",
-          provider: "google",
-          access: "synthetic-access",
-          refresh: "synthetic-refresh",
-          expires: until,
-          refreshExpiresAt: until,
-        },
-      },
+      profiles: Object.fromEntries(
+        untils.map((until, index) => [
+          `google:profile-${index}`,
+          {
+            type: "oauth" as const,
+            provider: "google",
+            access: "synthetic-access",
+            refresh: "synthetic-refresh",
+            expires: until,
+            refreshExpiresAt: until,
+          },
+        ]),
+      ),
     });
     promptAuthChoiceGrouped.mockResolvedValueOnce("__keep-current");
     await runStep({

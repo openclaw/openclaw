@@ -134,11 +134,6 @@ Quick start follows this path:
    and supported browser, device, API-key,
    or token methods appear in a second menu. Plugin installation requires its
    capability review before the selected provider's setup continues.
-   The provider of your current default model is marked **currently
-   configured**, and its menu starts with **Keep current config**. If its
-   sign-in has expired or can no longer renew, as `openclaw models status`
-   reports, it is marked **sign-in expired** instead, and its sign-in methods
-   come before **Keep current config**.
    For an unlisted endpoint, choose **Custom Provider** (under **More…** when shown) and enter
    its base URL, optional API key, compatibility, and model ID. Custom setup
    runs in the local CLI on the Gateway host and verifies a real reply before
@@ -277,6 +272,11 @@ Local mode (default) walks through these steps:
    provider-specific manual auth), including Custom Provider
    (OpenAI-compatible, OpenAI Responses-compatible, Anthropic-compatible, or
    Unknown auto-detect). Pick a default model.
+   The provider of your current default model is marked **currently
+   configured**, and its menu starts with **Keep current config**. If its
+   sign-in has expired or can no longer renew, as `openclaw models status`
+   reports, it is marked **sign-in expired** instead, and its sign-in methods
+   come before **Keep current config**.
    Fresh OpenAI API-key and ChatGPT/Codex setup default to
    `openai/gpt-6-astra`. The bare direct-API `openai/gpt-5.6` alias remains
    supported and resolves to Sol. Re-running setup preserves an existing
