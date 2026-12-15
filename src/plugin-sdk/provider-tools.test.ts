@@ -635,6 +635,91 @@ it("keeps every decision_evaluate question type callable for the deepseek family
   expect(() => parseDecisionEvaluateInput(mismatched)).toThrow(/Invalid decision_evaluate input/);
 });
 
+it("decodes JSON-encoded decision_evaluate criteria for the deepseek family", () => {
+  const normalized = normalizeDeepSeek(DecisionEvaluateInput, "decision_evaluate");
+  const question = { type: "boolean", instructions: "Did the job fail?" };
+  const args = validateDeepSeekTool(normalized, {
+    state: "job failed",
+    questions: { q: { ...question, criteria: '{"true":"failed","false":"passed"}' } },
+  });
+
+  expect(parseDecisionEvaluateInput(args)).toEqual(
+    parseDecisionEvaluateInput({
+      state: "job failed",
+      questions: { q: { ...question, criteria: { true: "failed", false: "passed" } } },
+    }),
+  );
+});
+
+it("merges deepseek unions that mix object or array types without dropping branch constraints", () => {
+  const normalized = normalizeDeepSeek(
+    objectSchema({
+      target: {
+        description: "Name or reference",
+        anyOf: [
+          { type: "string", minLength: 1 },
+          objectVariant({ id: string }, ["id"]),
+          { type: "null" },
+        ],
+      },
+      options: {
+        anyOf: [
+          objectVariant({ kind: { const: "one" }, value: objectVariant({ x: string }, ["x"]) }, []),
+          objectVariant({ kind: { const: "many" }, value: { type: "array", minItems: 1 } }, []),
+        ],
+      },
+      legacy: { anyOf: [{ type: "string", enum: ["a", "b"] }, { type: "object" }] },
+    }),
+    "mixed-union",
+  );
+  const parameters = normalized[0]?.parameters as { properties: Record<string, unknown> };
+  const properties = parameters.properties;
+
+  expect(properties.target).toEqual({
+    description: "Name or reference",
+    type: ["string", "object", "null"],
+    minLength: 1,
+    properties: { id: string },
+    required: ["id"],
+    additionalProperties: false,
+  });
+  expect(properties.options).toMatchObject({
+    properties: {
+      value: {
+        type: ["object", "array"],
+        properties: { x: string },
+        required: ["x"],
+        additionalProperties: false,
+        minItems: 1,
+      },
+    },
+  });
+  expect(properties.legacy).toEqual({ type: "string", enum: ["a", "b"] });
+  expect(inspectDeepSeekToolSchemas(deepSeekContext(normalized as never))).toStrictEqual([]);
+
+  for (const args of [
+    { target: "name" },
+    { target: { id: "ref" } },
+    { target: null },
+    { options: { kind: "one", value: { x: "y" } } },
+    { options: { kind: "many", value: ["y"] } },
+  ]) {
+    expect(validateDeepSeekTool(normalized, args)).toEqual(args);
+  }
+  for (const args of [
+    { target: "" },
+    { target: {} },
+    { target: { id: "ref", extra: true } },
+    { target: [] },
+    { options: { kind: "one", value: {} } },
+    { options: { kind: "many", value: [] } },
+  ]) {
+    expect(() => validateDeepSeekTool(normalized, args)).toThrow(
+      /Validation failed for tool "mixed-union"/,
+    );
+  }
+});
+
 it("skips openai strict-tool normalization on non-native routes", () => {
   const tools = [tool({}, "ping")];
   const route = {

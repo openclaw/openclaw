@@ -24,7 +24,6 @@ import {
   mergeLiteralSchemas,
   readLiteralSchemaValues,
   schemaAnnotationsOnly,
-  schemaConstraintsOnly,
 } from "../shared/json-schema-literals.js";
 import { mapArrayIfChanged } from "../shared/map-array-if-changed.js";
 import type {
@@ -298,8 +297,12 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
     };
   }
 
-  if (nonNullVariants.length > 1 && unionMixesStructuredTypes(nonNullVariants)) {
-    return normalized;
+  const mixed =
+    nonNullVariants.length > 1
+      ? mergeMixedStructuredSchemas(nonNullVariants, hasNullVariant)
+      : undefined;
+  if (mixed) {
+    return { ...mixed, ...normalized };
   }
 
   const selected =
@@ -331,31 +334,102 @@ function normalizeDeepSeekSchema(schema: unknown): unknown {
   return merged;
 }
 
-function readVariantTypes(entry: unknown): string[] | undefined {
-  if (!isSchemaRecord(entry)) {
+const NUMBER_SCHEMA_KEYWORDS = new Set([
+  "exclusiveMaximum",
+  "exclusiveMinimum",
+  "maximum",
+  "minimum",
+  "multipleOf",
+]);
+
+const TYPE_SCOPED_SCHEMA_KEYWORDS = new Map<string, ReadonlySet<string>>([
+  ["array", new Set(["items", "maxItems", "minItems", "uniqueItems"])],
+  ["boolean", new Set()],
+  ["integer", NUMBER_SCHEMA_KEYWORDS],
+  ["null", new Set()],
+  ["number", NUMBER_SCHEMA_KEYWORDS],
+  [
+    "object",
+    new Set([
+      "additionalProperties",
+      "maxProperties",
+      "minProperties",
+      "patternProperties",
+      "properties",
+      "required",
+    ]),
+  ],
+  ["string", new Set(["format", "maxLength", "minLength", "pattern"])],
+]);
+
+function readTypeScopes(schema: Record<string, unknown>) {
+  const declared = typeof schema.type === "string" ? [schema.type] : schema.type;
+  if (!Array.isArray(declared)) {
     return undefined;
   }
-  if (typeof entry.type === "string") {
-    return [entry.type];
+  const types: string[] = [];
+  const scopes = new Set<ReadonlySet<string>>();
+  for (const type of schema.nullable === true ? [...declared, "null"] : declared) {
+    const scope = typeof type === "string" ? TYPE_SCOPED_SCHEMA_KEYWORDS.get(type) : undefined;
+    if (typeof type !== "string" || !scope) {
+      return undefined;
+    }
+    types.push(type);
+    scopes.add(scope);
   }
-  if (Array.isArray(entry.type) && entry.type.every((type) => typeof type === "string")) {
-    return entry.type.filter((type) => type !== "null");
-  }
-  return undefined;
+  return { types, scopes: [...scopes] };
 }
 
-function unionMixesStructuredTypes(variants: unknown[]): boolean {
+function mergeMixedStructuredSchemas(
+  schemas: unknown[],
+  nullable = false,
+): Record<string, unknown> | undefined {
   const types = new Set<string>();
-  for (const variant of variants) {
-    const variantTypes = readVariantTypes(variant);
-    if (!variantTypes) {
-      return false;
+  const keywordsByScope = new Map<ReadonlySet<string>, Record<string, unknown>>();
+  for (const schema of schemas) {
+    if (!isSchemaRecord(schema)) {
+      return undefined;
     }
-    for (const type of variantTypes) {
+    const typed = readTypeScopes(schema);
+    if (!typed) {
+      return undefined;
+    }
+    const annotations = schemaAnnotationsOnly(schema);
+    const unscoped = Object.keys(schema).some(
+      (key) =>
+        key !== "type" &&
+        key !== "nullable" &&
+        !Object.hasOwn(annotations, key) &&
+        !typed.scopes.some((scope) => scope.has(key)),
+    );
+    if (unscoped) {
+      return undefined;
+    }
+    for (const scope of typed.scopes) {
+      const keywords = Object.fromEntries(Object.entries(schema).filter(([key]) => scope.has(key)));
+      const previous = keywordsByScope.get(scope);
+      const agrees = previous === undefined || isDeepStrictEqual(previous, keywords);
+      keywordsByScope.set(scope, agrees ? keywords : {});
+    }
+    for (const type of typed.types) {
       types.add(type);
     }
   }
-  return types.size > 1 && (types.has("object") || types.has("array"));
+  const valueTypes = [...types].filter((type) => type !== "null");
+  if (valueTypes.length < 2 || !valueTypes.some((type) => type === "object" || type === "array")) {
+    return undefined;
+  }
+  if (nullable) {
+    types.add("null");
+  }
+  const merged: Record<string, unknown> = {
+    ...schemaAnnotationsOnly(schemas[0]),
+    type: [...types],
+  };
+  for (const keywords of keywordsByScope.values()) {
+    Object.assign(merged, keywords);
+  }
+  return merged;
 }
 
 function isStringConstVariant(entry: unknown): entry is { const: string } {
@@ -396,12 +470,9 @@ function flattenObjectVariants(
         isSchemaRecord(existing) && isSchemaRecord(value)
           ? mergeLiteralSchemas(existing, value)
           : undefined;
-      if (pooled) {
-        properties[key] = pooled;
-      } else if (
-        !isDeepStrictEqual(schemaConstraintsOnly(existing), schemaConstraintsOnly(value))
-      ) {
-        properties[key] = schemaAnnotationsOnly(existing);
+      const merged = pooled ?? mergeMixedStructuredSchemas([existing, value]);
+      if (merged) {
+        properties[key] = merged;
       }
     }
     const variantRequired = Array.isArray(variant.required)
