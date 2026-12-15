@@ -50,7 +50,11 @@ import { requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
-import { patchChatCommandSessionSettings, selectedGlobalScope } from "./chat-settings-patches.ts";
+import {
+  formatChatSettingError,
+  patchChatCommandSessionSettings,
+  selectedGlobalScope,
+} from "./chat-settings-patches.ts";
 
 registerChatCommandResultsEnglish();
 
@@ -114,7 +118,7 @@ async function patchSession(
     await patchChatCommandSessionSettings(context, sessionKey, patch, options);
     return { ...success(), action: "refresh" };
   } catch (err) {
-    return commandFailure(failureKey, err);
+    return { content: formatChatSettingError(failureKey, err), failed: true };
   }
 }
 

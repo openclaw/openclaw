@@ -137,14 +137,7 @@ export function selectSessionEntries(
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
   const profile =
     params.opts.involvingProfileId && params.profileIndex && !params.opts.activeOnly
-      ? {
-          id: resolveIndexedSessionListProfile(
-            params,
-            params.opts.involvingProfileId,
-            params.profileIndex,
-          ),
-          index: params.profileIndex,
-        }
+      ? { reference: params.opts.involvingProfileId, index: params.profileIndex }
       : undefined;
   const incremental =
     params.partitions &&
@@ -286,7 +279,8 @@ export function selectSessionEntries(
     }
   }
   if (profile) {
-    const { id, index } = profile;
+    const { reference, index } = profile;
+    const id = resolveIndexedSessionListProfile(params, reference, index);
     const listed = filterSessionEntries({
       ...params,
       *entries(archived) {
