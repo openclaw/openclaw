@@ -7,11 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import {
-  OperatorRefusalError,
-  operatorRefusalGuidance,
-  operatorRefusalText,
-} from "../../gateway/operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -667,7 +663,7 @@ it.each([
       expect(text).not.toContain("in a row");
     }
     const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
-    expect(refusalText).toContain(operatorRefusalGuidance("automation-account-missing"));
+    expect(refusalText).toContain("Its pinned inference account no longer exists.");
     expect(refusalText).not.toContain("Cause: unknown");
 
     job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
