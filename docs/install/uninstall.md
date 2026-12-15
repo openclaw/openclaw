@@ -178,6 +178,8 @@ If you edited the old service or a drop-in after it started, uninstall leaves it
 
 Inspect the old service manually if it uses a linked or shared directory, selects another profile, or could start, stop, or disable another service. This includes units with `Also=` in `[Install]`. Uninstall also skips a running service that reads an `EnvironmentFile=` and a service with a custom stop command or an `OnFailure=` handler. OpenClaw also leaves the service in place if the systemd user manager sets an OpenClaw home, state directory, profile, or config path. If the service check fails, uninstall reports the failure so you can check the service and retry.
 
+If uninstall leaves the old service in place, run `systemctl --user status clawdbot-gateway.service` to check whether it is still running.
+
 ```bash
 systemctl --user disable --now openclaw-gateway.service
 rm -f ~/.config/systemd/user/openclaw-gateway.service{,.bak}

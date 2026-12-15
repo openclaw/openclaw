@@ -702,8 +702,15 @@ export async function uninstallSystemdService({
     !isNodeSystemdEnvironment(env)
   ) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-      const target = await resolveLegacySystemdUninstallTarget(env, `${name}.service`);
-      if (target) {
+      const legacyName = `${name}.service`;
+      const target = await resolveLegacySystemdUninstallTarget(env, legacyName);
+      if (typeof target === "string") {
+        const message =
+          target === "running"
+            ? "The old service is still running."
+            : "The old service was left unchanged.";
+        stdout.write(`${message} To check it, run systemctl --user status ${legacyName}\n`);
+      } else if (target) {
         await uninstallUserSystemdGatewayUnit({
           env: {
             ...env,

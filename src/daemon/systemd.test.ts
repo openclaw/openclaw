@@ -1695,8 +1695,10 @@ describe("systemd service install and uninstall", () => {
       nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : ""),
     );
 
-    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+    const { stdout, write } = captureOutput();
+    await uninstallSystemdService({ env, stdout });
 
+    expect(write).not.toHaveBeenCalledWith(expect.stringContaining("clawdbot-gateway.service"));
     await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
     await expect(fs.readFile(unitPath, "utf8")).resolves.toBe("stale shell-path definition");
   });
@@ -1824,7 +1826,8 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
-              "ActiveState=active",
+              `ActiveState=${kind === "foreign" ? "inactive" : "active"}`,
+              `SubState=${kind === "foreign" ? "dead" : "running"}`,
               `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
               `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
               `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
@@ -1839,7 +1842,8 @@ describe("systemd service install and uninstall", () => {
           : nativeExit();
       });
 
-      const uninstall = uninstallSystemdService({ env, stdout: captureOutput().stdout });
+      const { stdout, write } = captureOutput();
+      const uninstall = uninstallSystemdService({ env, stdout });
       if (kind === "disable-failed") {
         await expect(uninstall).rejects.toThrow("systemctl disable failed: Access denied");
       } else if (kind === "lookup-timeout") {
@@ -1854,6 +1858,12 @@ describe("systemd service install and uninstall", () => {
         [legacy]: removed ? null : definition,
         [`${legacy}.bak`]: removed ? null : "previous definition",
       });
+      if (kind === "profile" || kind === "foreign") {
+        const outcome = kind === "profile" ? "is still running" : "was left unchanged";
+        expect(write).toHaveBeenCalledWith(
+          expect.stringContaining(`${outcome}. To check it, run systemctl --user status ${name}`),
+        );
+      }
       const disables = execFileMock.mock.calls.filter(
         ([command, args]) =>
           command === "systemctl" && args.includes("disable") && args.includes(name),

@@ -403,7 +403,7 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
 export async function resolveLegacySystemdUninstallTarget(
   env: GatewayServiceEnv,
   unitName: string,
-): Promise<SystemdServiceReadTarget | undefined> {
+): Promise<SystemdServiceReadTarget | "running" | "kept" | undefined> {
   const result = await execSystemctlUser(
     env,
     [
@@ -411,7 +411,7 @@ export async function resolveLegacySystemdUninstallTarget(
       unitName,
       "--all",
       "--property=FragmentPath,ConsistsOf,RequiredBy,RequisiteOf,BoundBy,PropagatesStopTo,OnSuccess,SuccessAction,FailureAction",
-      "--property=ActiveState,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
+      "--property=ActiveState,SubState,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
     ],
     5000,
   );
@@ -424,6 +424,10 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
+  const retained = unit.substate === "running" ? "running" : "kept";
+  if (!unitPath && retained !== "running") {
+    return undefined;
+  }
   if (
     !unitPath?.endsWith(path.join(path.sep, "systemd", "user", unitName)) ||
     unit.consistsof !== "" ||
@@ -439,12 +443,12 @@ export async function resolveLegacySystemdUninstallTarget(
     unit.successaction !== "none" ||
     unit.failureaction !== "none"
   ) {
-    return undefined;
+    return retained;
   }
 
   const home = resolveDaemonHomeDir(env);
   if (!isPathInside(home, unitPath)) {
-    return undefined;
+    return retained;
   }
   const definition = await fs.lstat(unitPath).catch(ignoreMissingPath);
   if (
@@ -452,7 +456,7 @@ export async function resolveLegacySystemdUninstallTarget(
     (await fs.realpath(path.dirname(unitPath))) !==
       path.resolve(await fs.realpath(home), path.relative(home, path.dirname(unitPath)))
   ) {
-    return undefined;
+    return retained;
   }
 
   const target: SystemdServiceReadTarget = { scope: "user", unitName, unitPath };
@@ -464,7 +468,7 @@ export async function resolveLegacySystemdUninstallTarget(
     (await systemdInstallationIdentity({ HOME: home, ...command.environment })) !==
       (await systemdInstallationIdentity(env))
   ) {
-    return undefined;
+    return retained;
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {
@@ -482,12 +486,12 @@ export async function resolveLegacySystemdUninstallTarget(
     if (startedAt !== undefined) {
       const changedAt = file === unitPath ? definition.ctimeMs : (await fs.stat(file)).ctimeMs;
       if (!(startedAt > changedAt)) {
-        return undefined;
+        return retained;
       }
     }
     const lines = splitSystemdLogicalLines(await fs.readFile(file, "utf8"));
     if (lines.some((line) => /^\s*Also\s*=\s*\S/u.test(line))) {
-      return undefined;
+      return retained;
     }
   }
   const manager = await execSystemctlUser(env, ["show-environment"], 5000);
@@ -495,7 +499,7 @@ export async function resolveLegacySystemdUninstallTarget(
     throw new Error(inspectionFailed);
   }
   if (/^OPENCLAW_(?:HOME|STATE_DIR|PROFILE|CONFIG_PATH)=/mu.test(manager.stdout)) {
-    return undefined;
+    return retained;
   }
   const { programArguments, workingDirectory } = command;
   const entry = resolveServiceEntrypointIndex(programArguments);
@@ -503,7 +507,7 @@ export async function resolveLegacySystemdUninstallTarget(
     entry === undefined ||
     !isForegroundGatewayRunArgv(["node", ...programArguments.slice(entry)])
   ) {
-    return undefined;
+    return retained;
   }
   const identity = classifyOpenClawArgv(programArguments, {
     command: "gateway",
@@ -521,7 +525,7 @@ export async function resolveLegacySystemdUninstallTarget(
     (await fs.stat(script).catch(ignoreMissingPath))?.isFile() &&
     (await detectGatewayLauncherMarker("linux", programArguments, workingDirectory)) === "clawdbot"
     ? target
-    : undefined;
+    : retained;
 }
 
 export async function resolveLegacySystemdInstallUnit(
