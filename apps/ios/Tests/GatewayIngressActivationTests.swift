@@ -23,7 +23,7 @@ private func seedPairedIngressNode(
         bindingAccount = account
         return true
     }))
-    let cleanup = {
+    let cleanup: @MainActor () -> Void = {
         DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "node", gatewayID: gatewayID, observedToken: token)
         if let bindingAccount {
             let service = "\(Bundle.main.bundleIdentifier ?? "ai.openclaw.ios").gateway-access-device-auth"
