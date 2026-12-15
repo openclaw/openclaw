@@ -8,8 +8,11 @@ struct TestNotificationActionTests {
         let center = NotificationSendProbe(status: .denied)
         let outcome = await TestNotificationAction.send(using: NotificationManager(makeCenter: { center }))
 
-        #expect(outcome == .error("Notifications are blocked. Allow OpenClaw in System Settings > Notifications, " +
-                "then try again."))
+        #expect(outcome == .error(.permissionDenied))
+        var snapshot = DashboardNotificationsSnapshot(permission: "granted", test: .pending)
+        snapshot.finishTest(outcome)
+        #expect(snapshot.permission == "denied")
+        #expect(snapshot.test == outcome)
         #expect(center.statusReads == 1)
         #expect(center.requests.isEmpty)
         #expect(center.enqueued.isEmpty)
@@ -22,10 +25,11 @@ struct TestNotificationActionTests {
             authorization: declined ? .success(false) : .failure(.synthetic))
         let outcome = await TestNotificationAction.send(using: NotificationManager(makeCenter: { center }))
 
-        let expected = declined
-            ? "Notifications are blocked. Allow OpenClaw in System Settings > Notifications, then try again."
-            : "Couldn’t send the test notification. Try again."
-        #expect(outcome == .error(expected))
+        #expect(outcome == .error(declined ? .permissionDenied : .failed))
+        var snapshot = DashboardNotificationsSnapshot(permission: "notDetermined", test: .pending)
+        snapshot.finishTest(outcome)
+        #expect(snapshot.permission == (declined ? "denied" : "notDetermined"))
+        #expect(snapshot.test == outcome)
         #expect(center.statusReads == 1)
         #expect(center.requests == [[.alert, .sound, .badge]])
         #expect(center.enqueued.isEmpty)
@@ -38,7 +42,7 @@ struct TestNotificationActionTests {
             await TestNotificationAction.send(using: NotificationManager(makeCenter: { center }))
         }.value
 
-        #expect(unavailable == .error("Couldn’t send the test notification. Try again."))
+        #expect(unavailable == .error(.failed))
         #expect(cancelled == unavailable)
         #expect(center.statusReads == 1)
         #expect(center.requests.isEmpty)
@@ -50,7 +54,11 @@ struct TestNotificationActionTests {
         let center = NotificationSendProbe(status: .authorized, acceptsEnqueue: accepted)
         let outcome = await TestNotificationAction.send(using: NotificationManager(makeCenter: { center }))
 
-        #expect(outcome == (accepted ? .sent : .error("Couldn’t send the test notification. Try again.")))
+        #expect(outcome == (accepted ? .sent : .error(.failed)))
+        var snapshot = DashboardNotificationsSnapshot(permission: "granted", test: .pending)
+        snapshot.finishTest(outcome)
+        #expect(snapshot.permission == "granted")
+        #expect(snapshot.test == outcome)
         #expect(center.statusReads == 1)
         #expect(center.requests.isEmpty)
         #expect(center.enqueued.count == 1)

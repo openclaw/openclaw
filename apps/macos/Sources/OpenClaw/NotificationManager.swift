@@ -239,7 +239,22 @@ final class BackgroundSessionNotifications: NSObject, UNUserNotificationCenterDe
 enum TestNotificationOutcome: Encodable, Equatable {
     case pending
     case sent
-    case error(String)
+    case error(Failure)
+
+    enum Failure: Equatable {
+        case permissionDenied
+        case failed
+
+        var message: String {
+            switch self {
+            case .permissionDenied:
+                String(localized:
+                    "Notifications are blocked. Allow OpenClaw in System Settings > Notifications, then try again.")
+            case .failed:
+                String(localized: "Couldn’t send the test notification. Try again.")
+            }
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case state
@@ -253,9 +268,9 @@ enum TestNotificationOutcome: Encodable, Equatable {
             try container.encode("pending", forKey: .state)
         case .sent:
             try container.encode("sent", forKey: .state)
-        case let .error(message):
+        case let .error(failure):
             try container.encode("error", forKey: .state)
-            try container.encode(message, forKey: .message)
+            try container.encode(failure.message, forKey: .message)
         }
     }
 }
@@ -271,10 +286,9 @@ enum TestNotificationAction {
         case .sent:
             return .sent
         case .permissionDenied:
-            return .error(String(localized:
-                "Notifications are blocked. Allow OpenClaw in System Settings > Notifications, then try again."))
+            return .error(.permissionDenied)
         case .failed:
-            return .error(String(localized: "Couldn’t send the test notification. Try again."))
+            return .error(.failed)
         }
     }
 }
