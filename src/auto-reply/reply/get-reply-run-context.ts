@@ -678,6 +678,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             const pages = sessionCtx.LinkUnderstanding?.length
               ? normalizeInboundTextNewlines(`\n\n${sessionCtx.LinkUnderstanding.join("\n")}`)
               : undefined;
+            const retainedPages = normalizeInboundTextNewlines(
+              params.selectPreparedLinks?.(latest) ?? "",
+            );
             const replace = (prepared: string) => {
               const text = normalizeInboundTextNewlines(prepared);
               if (latest === raw) {
@@ -688,7 +691,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
               }
               const tail = text.slice(original.length);
               const retained = pages && tail.endsWith(pages) ? tail.slice(0, -pages.length) : tail;
-              return [body, retained.trim()].filter(Boolean).join("\n\n");
+              return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
             };
             const agentText = replace(baseBodyFinal);
             const transcriptText =

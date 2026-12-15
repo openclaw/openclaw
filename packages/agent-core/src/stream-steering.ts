@@ -1,5 +1,5 @@
 import type { StreamOptions, UserMessage } from "@openclaw/llm-core";
-import { getInternalSteeringQueueObserver } from "./internal-hooks.js";
+import { getInternalSteeringQueueObserver, pendingSteeringEdits } from "./internal-hooks.js";
 import type { AgentLoopConfig } from "./types.js";
 
 export function createStreamSteering(
@@ -47,6 +47,12 @@ export function createStreamSteering(
             release();
             return;
           }
+          for (const message of messages) {
+            const refresh = pendingSteeringEdits.get(message);
+            if (refresh) {
+              await refresh();
+            }
+          }
           const converted = await convertSteering([...messages]);
           const userMessages = converted.filter(
             (message): message is UserMessage => message.role === "user",
@@ -62,7 +68,11 @@ export function createStreamSteering(
             return;
           }
           dispatched = true;
-          if (!(await control.steer(userMessages))) {
+          if (await control.steer(userMessages)) {
+            for (const message of messages) {
+              pendingSteeringEdits.delete(message);
+            }
+          } else {
             release();
             stop();
           }

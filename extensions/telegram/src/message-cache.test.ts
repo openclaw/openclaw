@@ -100,6 +100,8 @@ describe("telegram message cache", () => {
     const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
     const edited = (caption: string) =>
       message(8, "Ada", { caption, photo: photo("photo-1"), edit_date: original.date });
+    await store.register(key("8"), { version: 1, sourceMessage: original, historyEligible: true });
+    expect((await reloadGet("8"))?.body).toBe("Old");
     await record(edited("New"), { editUpdateId: 12 });
     reopen(true);
     await record(edited("Earlier"), { editUpdateId: 11 });

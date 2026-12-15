@@ -90,6 +90,19 @@ error. A started ordinary turn may finish after access changes. Its returned
 assertion should retain cancellation, not recheck channel access throughout
 the run.
 
+## Edits to a waiting message
+
+For a single message with exclusive admission, a channel can set
+`GetReplyOptions.turnAdoptionLifecycle.readQueuedEdit`. Return the sender’s latest
+authorized text or caption for that same account, conversation and message.
+Return `undefined` if no edit was received or an empty string if the sender
+cleared the caption. Keep revision ordering in the channel.
+
+OpenClaw can read again before a retry or when a live steering request was
+declined. The read must be safe to repeat. An accepted submission keeps its
+text for the saved conversation. Combined inputs and messages already saved
+are outside this contract. An edit does not dispatch a command or a second turn.
+
 ## Opted-in public child sessions
 
 The same ingress intent additionally grants child publication for a

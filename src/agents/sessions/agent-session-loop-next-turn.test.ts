@@ -137,16 +137,26 @@ function heldResponse(model: Model, signal?: AbortSignal) {
 function mockHeldRun(nextAnswer: string) {
   const requests: Context[] = [];
   let finish: (() => void) | undefined;
-  streamMocks.streamSimple.mockImplementation((model: Model, context: Context) => {
-    requests.push(context);
-    if (requests.length > 1) {
-      return textStream(model, nextAnswer);
-    }
-    const response = heldResponse(model);
-    finish = () => response.finish("first answer");
-    return response.stream;
-  });
-  return { requests, finish: () => finish?.() };
+  let active: SimpleStreamOptions["onActiveResponse"];
+  streamMocks.streamSimple.mockImplementation(
+    (model: Model, context: Context, options?: SimpleStreamOptions) => {
+      requests.push(context);
+      active = options?.onActiveResponse;
+      if (requests.length > 1) {
+        return textStream(model, nextAnswer);
+      }
+      const response = heldResponse(model);
+      finish = () => response.finish("first answer");
+      return response.stream;
+    },
+  );
+  return {
+    requests,
+    finish: () => finish?.(),
+    activate: (
+      steer: Parameters<NonNullable<SimpleStreamOptions["onActiveResponse"]>>[0]["steer"],
+    ) => active?.({ steer }),
+  };
 }
 
 type QueuedMessage = Parameters<AgentSession["agent"]["steer"]>[0];
@@ -613,35 +623,52 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
     },
   );
 
-  it("uses an edit received after steering acceptance in the next request and saved turn", async () => {
-    const { requests, finish } = mockHeldRun("second answer");
-    const { session, sessionManager } = await createTestSession();
-    guardSessionManager(sessionManager);
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text: "Old caption" },
-      target: createTestUserTurnTranscriptTarget(),
-    });
-    let caption = "Old caption";
-    recorder.refreshQueuedMessage = async () => ({
-      prompt: `File attached\n${caption}`,
-      transcriptPrompt: `File attached\n${caption}`,
-      message: { role: "user", content: caption, timestamp: 1 },
-    });
-    const run = session.prompt("First request");
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
-    await session.steer("File attached\nOld caption", undefined, recorder);
-    caption = "New caption";
-    finish();
-    await run;
-    expect(requests[1]?.messages).toContainEqual(
-      expect.objectContaining({
-        role: "user",
-        content: [{ type: "text", text: "File attached\nNew caption" }],
-      }),
-    );
-    const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
-    expect(saved).toMatchObject([{ role: "user" }, { content: "New caption" }]);
-  });
+  it.each(["queued", "live", "declined"])(
+    "uses an edit received after steering acceptance in the next request and saved turn (%s)",
+    async (mode) => {
+      const { requests, finish, activate } = mockHeldRun("second answer");
+      const { session, sessionManager } = await createTestSession();
+      guardSessionManager(sessionManager);
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "Old caption" },
+        target: createTestUserTurnTranscriptTarget(),
+      });
+      let caption = "Old caption";
+      recorder.refreshQueuedMessage = async () => ({
+        prompt: `File attached\n${caption}`,
+        transcriptPrompt: `File attached\n${caption}`,
+        message: { role: "user", content: caption, timestamp: 1 },
+      });
+      const run = session.prompt("First request");
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      await session.steer("File attached\nOld caption", undefined, recorder);
+      caption = "New caption";
+      if (mode !== "queued") {
+        const steer = vi.fn(async () => mode === "live");
+        activate(steer);
+        await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+        expect(steer).toHaveBeenCalledWith([
+          expect.objectContaining({
+            content: [{ type: "text", text: "File attached\nNew caption" }],
+          }),
+        ]);
+        caption = "Later caption";
+      }
+      finish();
+      await run;
+      const used = mode === "declined" ? "Later caption" : "New caption";
+      if (mode !== "live") {
+        expect(requests[1]?.messages).toContainEqual(
+          expect.objectContaining({
+            role: "user",
+            content: [{ type: "text", text: `File attached\n${used}` }],
+          }),
+        );
+      }
+      const saved = sessionManager.buildSessionContext().messages.filter((m) => m.role === "user");
+      expect(saved).toMatchObject([{ role: "user" }, { content: used }]);
+    },
+  );
 
   it("cancels a steering confirmation after the runtime drains it", async () => {
     const { requests, finish } = mockHeldRun("stale steering ran");

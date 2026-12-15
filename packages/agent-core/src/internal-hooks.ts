@@ -102,6 +102,8 @@ export function commitInternalToolTurnInput(
   }
 }
 
+export const pendingSteeringEdits = new WeakMap<AgentMessage, () => Promise<void>>();
+
 type InternalSteeringGetter = NonNullable<AgentLoopConfig["getSteeringMessages"]>;
 type InternalSyncSteeringGetter = () => AgentMessage[];
 const syncSteeringGetterByCallback = new WeakMap<

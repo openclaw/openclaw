@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { pendingSteeringEdits } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
@@ -520,6 +521,17 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
+    const refresh = transcriptContext?.recorder.refreshQueuedMessage;
+    if (refresh && transcriptContext) {
+      pendingSteeringEdits.set(promptMessage, async () => {
+        const edit = await refresh(text);
+        if (edit) {
+          transcriptContext.message = edit.message;
+          promptMessage.content = [{ type: "text", text: edit.prompt }, ...(images ?? [])];
+          attachSteeringRuntimeContext(promptMessage, currentInboundContext);
+        }
+      });
+    }
     attachSteeringRuntimeContext(promptMessage, currentInboundContext);
     setSteeringMessageIdentity(promptMessage, queueIdentity);
     return transcriptContext

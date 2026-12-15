@@ -4,6 +4,7 @@ import {
   commitInternalToolTurnInput,
   getInternalSteeringQueueObserver,
   getInternalSyncSteeringGetter,
+  pendingSteeringEdits,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
@@ -20,6 +21,11 @@ export async function commitInputMessages(
   for (const message of orderSystemUpdateMessages(messages)) {
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
+    }
+    const refresh = pendingSteeringEdits.get(message);
+    if (refresh) {
+      await refresh();
+      pendingSteeringEdits.delete(message);
     }
     await emit({ type: "message_start", message });
     if (config.consumeQueuedMessageCancellation?.(message)) {

@@ -5,7 +5,6 @@ import {
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import type { AssistantHistoryMessage, Model, ModelRequestHeaders } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { refreshSteeringMessage } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { getSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
@@ -321,15 +320,8 @@ export abstract class AgentSessionBase {
       this.turnIndex = 0;
     }
 
-    if (
-      event.type === "message_start" &&
-      event.message.role === "user" &&
-      retireQueuedUserMessage(event.message)
-    ) {
-      const refresh = refreshSteeringMessage(event.message);
-      if (refresh) {
-        await refresh;
-      }
+    if (event.type === "message_start" && event.message.role === "user") {
+      retireQueuedUserMessage(event.message);
     }
 
     let messageChanged = false;
