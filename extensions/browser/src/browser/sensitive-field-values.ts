@@ -474,8 +474,29 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-export function startsSnapshotLabel(role: string): boolean {
-  return INTERACTIVE_ROLES.has(role) || CONTENT_ROLES.has(role) || role === "paragraph";
+export function enterSnapshotLabel(
+  scopes: number[],
+  depth: number,
+  role: string,
+  named: boolean,
+  flush: () => void,
+): boolean {
+  const previous = scopes.length;
+  while (scopes.length && scopes[scopes.length - 1]! >= depth) {
+    scopes.pop();
+  }
+  const independent =
+    (named && scopes.length === 0) ||
+    INTERACTIVE_ROLES.has(role) ||
+    CONTENT_ROLES.has(role) ||
+    role === "paragraph";
+  if (independent || scopes.length !== previous) {
+    flush();
+  }
+  if (independent) {
+    scopes.push(depth);
+  }
+  return independent;
 }
 
 export function redactSnapshotLabels<T>(
@@ -497,7 +518,7 @@ export function redactSnapshotLabels<T>(
     }
     fragments.length = 0;
   };
-  let labelDepth = -1;
+  const scopes: number[] = [];
   const pending = roots.toReversed().map((node) => ({ node, maskText: false, depth: 0 }));
   const seen = new Set<T>();
   for (let entry = pending.pop(); entry; entry = pending.pop()) {
@@ -508,15 +529,10 @@ export function redactSnapshotLabels<T>(
     seen.add(node);
     const { role, name, children } = read(node);
     const text = role === "statictext" || role === "inlinetextbox";
-    const insideLabel = labelDepth >= 0 && depth > labelDepth;
-    const independent = !text && ((!insideLabel && name) || startsSnapshotLabel(role));
+    const independent = enterSnapshotLabel(scopes, depth, role, !text && Boolean(name), flush);
     const inherited = maskText && !independent;
     const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
-    if (independent || depth <= labelDepth) {
-      flush();
-      labelDepth = independent ? depth : -1;
-    }
-    if (name && (role === "statictext" || (insideLabel && !independent && !text))) {
+    if (name && !independent && role !== "inlinetextbox") {
       fragments.push({ node, text: name });
     }
     if (masked && name) {

@@ -5,7 +5,7 @@ import {
   SensitiveSnapshotValues,
   type FieldDescriptor,
   isSensitiveFieldDescriptor,
-  startsSnapshotLabel,
+  enterSnapshotLabel,
   VALUE_FIELD_ROLES,
 } from "./sensitive-field-values.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
@@ -413,7 +413,7 @@ export async function redactAiSnapshotFieldValues(
   if (!sensitive.needsRedaction && !localNames.size) {
     return lines.join("\n");
   }
-  let labelIndent = -1;
+  const scopes: number[] = [];
   const fragments: Array<{ text: string; mask: () => void }> = [];
   const flushFragments = () => {
     if (fragments.length > 1) {
@@ -426,14 +426,13 @@ export async function redactAiSnapshotFieldValues(
   };
   for (const [index, line] of lines.entries()) {
     const parsed = parseSnapshotLine(line);
-    const indent = getIndentLevel(line);
-    const insideLabel = labelIndent >= 0 && indent > labelIndent;
-    const independent =
-      parsed && ((!insideLabel && parsed.nameToken) || startsSnapshotLabel(parsed.role));
-    if (independent || indent <= labelIndent) {
-      flushFragments();
-      labelIndent = parsed?.tail === ":" ? indent : -1;
-    }
+    const independent = enterSnapshotLabel(
+      scopes,
+      getIndentLevel(line),
+      parsed?.role ?? "",
+      Boolean(parsed?.nameToken),
+      flushFragments,
+    );
     if (!parsed) {
       const placeholder = line.match(/^(\s*- \/placeholder: )(.+)$/s);
       if (placeholder) {
