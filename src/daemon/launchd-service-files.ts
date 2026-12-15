@@ -660,7 +660,7 @@ export async function stageLaunchAgentBunRuntime({
       ? ((await summarizeGatewayServiceLayout(command))?.packageRootReal ?? null)
       : activeRoot,
     env: effectiveEnv,
-    command,
+    command: { ...command, programArguments },
   });
   const pathUpdate = servicePath !== command.environment?.PATH ? servicePath : undefined;
   const pathInFile =

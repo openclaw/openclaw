@@ -165,7 +165,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
-  appBinDir?: string;
+  appCli?: { bin: string; runtime: string };
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -562,7 +562,7 @@ async function buildGatewayInstallEnvironment(params: {
     params.existingEnvironment?.PATH,
     params.serviceEnvironment.TMPDIR,
     params.platform,
-    params.appBinDir,
+    params.appCli,
   );
   if (mergedPath) {
     environment.PATH = mergedPath;
@@ -665,6 +665,7 @@ export async function buildGatewayInstallPlan(params: {
     warn: params.warn,
     title: "Gateway runtime",
   });
+  const [executable] = programArguments;
   const appBinDir =
     platform !== "darwin" || wrapperPath
       ? undefined
@@ -704,7 +705,7 @@ export async function buildGatewayInstallPlan(params: {
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
-    appBinDir,
+    appCli: appBinDir && executable ? { bin: appBinDir, runtime: executable } : undefined,
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,

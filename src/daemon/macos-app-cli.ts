@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeProfileName } from "../cli/profile-utils.js";
-import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -10,6 +10,7 @@ import { shellEscapeBackslash as quote } from "../shared/shell-quote.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
+import { hasNonRuntimeCli } from "./service-path-policy.js";
 import type { GatewayServiceCommandSnapshot } from "./service-types.js";
 
 export function macosAppCliScripts(state: string, profile: string) {
@@ -141,17 +142,16 @@ export async function resolveMacosAppServicePath(
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
   const servicePath = params.command.environment?.PATH;
+  const runtime = params.command.programArguments[0];
   const dirs = servicePath?.split(":").filter(Boolean) ?? [];
-  if (!bin || dirs.includes(bin)) {
+  if (!bin || !runtime || dirs.includes(bin)) {
     return servicePath;
   }
   if (!dirs.length) {
     const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
     return [...defaults, bin].join(":");
   }
-  const existing = resolveExecutableFromPathEnv("openclaw", dirs, params.env, {
-    cwd: params.command.workingDirectory ?? "/",
-    useCache: false,
-  });
-  return existing ? servicePath : [...dirs, bin].join(":");
+  return hasNonRuntimeCli(dirs, runtime, params.command.workingDirectory)
+    ? servicePath
+    : [...dirs, bin].join(":");
 }
