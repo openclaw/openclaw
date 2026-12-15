@@ -75,6 +75,10 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
     agentId: parent.agentId,
+    // Inherit the starting run so a detached descendant of a task-owned command
+    // stays owned by that task's run; otherwise task-end cleanup by run
+    // ownership would let the descendant outlive the task that started it.
+    startedByRunId: parent.startedByRunId,
     cleanupMs: parent.cleanupMs,
     notifyOnExit: false,
     notifyOnExitEmptySuccess: false,

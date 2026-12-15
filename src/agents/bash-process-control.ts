@@ -183,10 +183,35 @@ export async function drainAgentExecProcesses(
   );
 }
 
+/**
+ * Whether an exec session belongs to the set of runs whose task is ending.
+ *
+ * A process is owned by the ending task when it records the run that started
+ * it and that run is one of the task's runs. A process that records a
+ * different run id was started by another turn in the same session (an
+ * ordinary chat turn or a requesterless plugin turn) and must survive the
+ * task's end. A process that records no starting run is a leftover of the
+ * task's session (for example a detached descendant adopted before run ids
+ * were carried over, or a process restored without run ownership), so it is
+ * treated as task-owned and stopped, matching the original hidden-task
+ * cleanup contract.
+ */
+export function isExecSessionOwnedByRuns(
+  session: ProcessSession,
+  ownedRunIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    ownedRunIds === undefined ||
+    session.startedByRunId === undefined ||
+    ownedRunIds.has(session.startedByRunId)
+  );
+}
+
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
   startedBy = Number.POSITIVE_INFINITY,
+  ownedRunIds?: ReadonlySet<string>,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
   await drainExecSessions(
@@ -195,7 +220,8 @@ export async function stopSessionExecProcesses(
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
-        (!session.exited || session.finalizing),
+        (!session.exited || session.finalizing) &&
+        isExecSessionOwnedByRuns(session, ownedRunIds),
     ),
     assertCurrent,
     "Session",

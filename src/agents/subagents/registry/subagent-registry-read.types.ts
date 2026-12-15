@@ -85,6 +85,13 @@ export type SwarmCollectorStatus = "done" | "failed" | "interrupted" | "killed" 
 export type SubagentRunReadRecord = {
   runId: string;
   taskRunId?: string;
+  /**
+   * Every physical run id that has executed this logical task before the
+   * current row: a `sessions_yield` adoption or steer restart replaces the
+   * previous row, so the ids of replaced rows are carried here to keep
+   * task-owned process selection complete across the whole task history.
+   */
+  taskHistoryRunIds?: string[];
   swarmRunId?: string;
   schedulerSlotId?: string;
   swarmLaunchReplayKey?: string;
