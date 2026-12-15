@@ -419,9 +419,6 @@ export function AgentFiles(
           </InlineAlert>
         )}
       </Show>
-      <Show when={params.canWrite && params.agentId} keyed>
-        {(agentId) => <OptionalScripts agentId={agentId} readData={params.readData} />}
-      </Show>
       <SettingsSection
         title={t("agents.files.coreFilesTitle")}
         description={
@@ -743,6 +740,9 @@ export function AgentFiles(
           </div>
         )}
       </SettingsSection>
+      <Show when={params.canWrite && params.agentId} keyed>
+        {(agentId) => <OptionalScripts agentId={agentId} readData={params.readData} />}
+      </Show>
     </>
   );
 }

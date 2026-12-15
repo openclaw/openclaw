@@ -151,6 +151,14 @@ suite.define(() => {
       async ({ page, gateway, editor, waitForRequests }) => {
         await expect.poll(() => editor.inputValue()).toBe("# Research brief");
         await waitForRequests("templates.scripts.list", 1);
+        await waitForControlUiProofSurface(page.locator(".agents-main"), [editor]);
+        const editorTop = () =>
+          editor.evaluate(
+            (field) =>
+              field.getBoundingClientRect().top -
+              field.closest(".agents-main")!.getBoundingClientRect().top,
+          );
+        const initialTop = await editorTop();
         await gateway.rejectDeferred("templates.scripts.list", {
           code: "INVALID_REQUEST",
           message: "unknown method: templates.scripts.list",
@@ -159,6 +167,7 @@ suite.define(() => {
           .getByRole("alert")
           .filter({ hasText: "Couldn’t load optional scripts." });
         await alert.waitFor();
+        expect.soft(await editorTop()).toBe(initialTop);
         const retry = alert.getByRole("button");
         expect(await retry.count()).toBe(1);
         const after = await gateway.deferNext("templates.scripts.list");
@@ -166,6 +175,7 @@ suite.define(() => {
         await gateway.waitForRequest("templates.scripts.list", { after });
         await gateway.resolveDeferred("templates.scripts.list", { paths: ["scripts/brief.py"] });
         await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
+        expect(await editorTop()).toBe(initialTop);
         expect(await gateway.getRequests("agents.files.list")).toHaveLength(1);
       },
       { deferredMethods: ["templates.scripts.list"] },
