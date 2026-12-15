@@ -1076,9 +1076,13 @@ it.each(["hosted", "custom"])("binds TypeSafe Jev facts to the %s route", async 
       await withEnvAsync(env, async () => {
         const registry = await harness.activateDecisionRegistry(cfg);
         await using prepared = await harness.prepareDecisionRuntime(cfg, "typesafe", model);
-        expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
-          expect.objectContaining({ provider: "typesafe", id: model }),
-        );
+        if (hosted) {
+          expect(prepared.snapshot.modelCatalog.entries).toContainEqual(
+            expect.objectContaining({ provider: "typesafe", id: model }),
+          );
+        } else {
+          expect(prepared.snapshot.modelCatalog.entries).toStrictEqual([]);
+        }
         const prepareState = vi.fn<PrepareDecisionState>(async () => "synthetic evidence");
         const text = await evaluateDecisionV2Operation(
           textBatch("placeholder"),
@@ -1090,7 +1094,10 @@ it.each(["hosted", "custom"])("binds TypeSafe Jev facts to the %s route", async 
           undefined,
           { prepareState },
         );
-        expect(text.outcome.status).toBe("ok");
+        expect(text.outcome).toMatchObject({
+          status: "ok",
+          result: { answers: { q: { type: "boolean", probabilityTrue: 0.37 } } },
+        });
         expect(prepareState).toHaveBeenCalledWith(
           hosted
             ? {
@@ -1117,6 +1124,8 @@ it.each(["hosted", "custom"])("binds TypeSafe Jev facts to the %s route", async 
             : undefined,
         });
         expect(requests).toHaveLength(1);
+        expect(requests[0]?.url).toBe(baseUrl + "/systemone");
+        expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-typesafe-key");
         const questions = { q: { type: "noul" } };
         expect(requests[0]?.body).toStrictEqual(
           hosted ? { model, state: "synthetic evidence", questions } : localSystemOneBody(model),
