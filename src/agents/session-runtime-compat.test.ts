@@ -112,7 +112,7 @@ it.each([
   [["openclaw", "fixture-native"], "fixture-native"],
   [["openclaw"], undefined],
 ] as const)(
-  "keeps a provider-approved override %j while its harness refuses new turns",
+  "keeps a provider-approved override %j while its harness refuses or is unloaded",
   (compatibleIds, expected) => {
     const snapshot = captureActivePluginRegistrySnapshot();
     onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
@@ -139,12 +139,15 @@ it.each([
         throw new Error("not dispatched");
       },
     });
-    expect(
+    const resolve = () =>
       resolveSessionRuntimeOverrideForProvider({
         provider: "shared",
         entry: { agentRuntimeOverride: "fixture-native" },
-      }),
-    ).toBe(expected);
+      });
+    expect(resolve()).toBe(expected);
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    expect(getRegisteredAgentHarness("fixture-native")).toBeUndefined();
+    expect(resolve()).toBe(expected);
   },
 );
 

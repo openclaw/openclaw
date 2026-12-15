@@ -116,6 +116,48 @@ export async function loadRunAuthProfileStore(params: {
   return { store, lockedProfileId, preferredProfileId };
 }
 
+export function prepareSharedNativeLoginAuth(params: {
+  harness: AgentHarnessImplementation;
+  provider: string;
+  modelId: string;
+  config?: RunEmbeddedAgentParams["config"];
+  agentId?: string;
+  workspaceDir: string;
+  metadataSnapshot?: PreparedModelRuntimeSnapshot["metadataSnapshot"];
+}): PreparedAgentRuntimeAuth | undefined {
+  const { harness, provider } = params;
+  if (
+    harness.authBootstrap !== "harness" ||
+    !harness.modelCatalogProviderIds?.includes(provider) ||
+    resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
+  ) {
+    return undefined;
+  }
+  const route = buildAgentHarnessSupportContext({
+    config: params.config,
+    agentId: params.agentId,
+    provider,
+    modelId: params.modelId,
+    requestedRuntime: harness.id,
+  }).modelProvider;
+  const plan = buildAgentRuntimeAuthPlan({
+    provider,
+    modelId: params.modelId,
+    harnessId: harness.id,
+    ...(route?.runtimePolicy && {
+      deferredRouteSupport: {
+        requestTransportOverrides: route.requestTransportOverrides ?? "none",
+        runtimePolicy: route.runtimePolicy,
+      },
+    }),
+    allowHarnessAuthProfileForwarding: false,
+    metadataSnapshot: params.metadataSnapshot,
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+  });
+  return { plan, attempts: [{ kind: "implicit", plan }] };
+}
+
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
   runParams: RunEmbeddedAgentParams;
@@ -162,32 +204,26 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
-    const sharedNativeLogin =
-      !lockedProfileId &&
-      params.nativeModelOwned &&
-      harness.authBootstrap === "harness" &&
-      harness.modelCatalogProviderIds?.includes(params.provider) &&
-      resolveAgentHarnessAutoSelectionHint({ harness, provider: params.provider }) !== undefined;
-    if (params.nativeSessionRuntime?.auth === "native" || sharedNativeLogin) {
-      const providerRoute = sharedNativeLogin
-        ? buildAgentHarnessSupportContext({
-            config: runParams.config,
-            agentId: runParams.agentId,
+    const shared =
+      params.nativeModelOwned && !lockedProfileId
+        ? prepareSharedNativeLoginAuth({
+            harness,
             provider: params.provider,
             modelId: params.modelId,
-            requestedRuntime: harness.id,
-          }).modelProvider
+            config: runParams.config,
+            agentId: runParams.agentId,
+            workspaceDir: params.workspaceDir,
+            metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
+          })
         : undefined;
+    if (shared) {
+      return shared;
+    }
+    if (params.nativeSessionRuntime?.auth === "native") {
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,
         harnessId: harness.id,
-        ...(providerRoute?.runtimePolicy && {
-          deferredRouteSupport: {
-            requestTransportOverrides: providerRoute.requestTransportOverrides ?? "none",
-            runtimePolicy: providerRoute.runtimePolicy,
-          },
-        }),
         allowHarnessAuthProfileForwarding: false,
         metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
         config: runParams.config,
