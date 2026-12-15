@@ -394,7 +394,7 @@ describe("update run history reads", () => {
     expect(listUpdateRuns({}, options)).toHaveLength(3);
   });
 
-  it("keeps the completed update as the last run when a second request is refused as already running", async () => {
+  it("keeps the completed update as the last run when later requests are refused before starting", async () => {
     const options = isolatedOptions();
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
     const completed = createUpdateRun({ trigger: "cli" }, options);
@@ -408,14 +408,26 @@ describe("update run history reads", () => {
     clock.mockReturnValue(3_000);
     finishUpdateRun(completed.runId, { status: "succeeded" }, options);
     clock.mockReturnValue(4_000);
-    const dryRun = createUpdateRun({ trigger: "cli" }, options);
-    finishUpdateRun(dryRun.runId, { status: "skipped", reason: "dry-run" }, options);
+    const preview = createUpdateRun({ trigger: "cli", preview: true }, options);
+    finishUpdateRun(
+      preview.runId,
+      { status: "skipped", reason: "container-image-install" },
+      options,
+    );
 
-    const { lastRun } = await getUpdateRunHistoryStatusAsync(options);
-    expect(lastRun).toMatchObject({ runId: completed.runId, status: "succeeded" });
-    expect(listUpdateRuns({}, options)[1]).toMatchObject({
-      runId: refused.runId,
-      reason: "update-running",
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun).toMatchObject({
+      runId: completed.runId,
+      status: "succeeded",
     });
+    expect(listUpdateRuns({}, options).map((run) => run.reason)).toEqual([
+      "container-image-install",
+      "update-running",
+      null,
+    ]);
+
+    clock.mockReturnValue(5_000);
+    const failed = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(failed.runId, { status: "failed", reason: "missing-tool" }, options);
+    expect((await getUpdateRunHistoryStatusAsync(options)).lastRun?.runId).toBe(failed.runId);
   });
 });

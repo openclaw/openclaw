@@ -132,7 +132,7 @@ export class UpdateFinalizationLifecycle {
     this.ledgerOptions = { env: { ...process.env }, busyTimeoutMs: this.budget("preflight") };
     const prior =
       repair && !inherited
-        ? listUpdateRuns({ limit: 3, excludeReasons: ["dry-run"] }, this.ledgerOptions).find(
+        ? listUpdateRuns({ limit: 3, excludeReason: "dry-run" }, this.ledgerOptions).find(
             (run) =>
               !run.steps.some((step) => step.step === "reconcile:settle") ||
               run.steps.some(
