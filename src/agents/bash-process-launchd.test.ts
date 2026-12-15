@@ -4,7 +4,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import * as processIdentity from "@openclaw/proc-safe/identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as processGroups from "../process/supervisor/service-child-group-ownership.js";
 import type { ManagedRun, SpawnInput } from "../process/supervisor/types.js";
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
 import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.js";
@@ -43,6 +45,7 @@ beforeEach(async () => {
   spawn.mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
   vi.unstubAllEnvs();
   await fs.rm(dir, { recursive: true, force: true });
@@ -114,6 +117,47 @@ it("checks the recorded process group after the wrapper is killed", async () => 
   process.kill(-group.pid!, "SIGKILL");
   await once(group, "exit");
   expect(await read(Date.now())).toMatchObject({ state: "exited", result: "supervisor-lost" });
+});
+
+it.each([
+  { resolution: 1, offset: 999, included: true },
+  { resolution: 1, offset: 1002, included: false },
+  { resolution: 10_000, offset: 19_999, included: true },
+  { resolution: 10_000, offset: 20_999, included: true },
+  { resolution: 10_000, offset: 21_000, included: false },
+])("accounts for birth resolution $resolution at exit offset $offset", async ({
+  resolution,
+  offset,
+  included,
+}) => {
+  const endedAt = Date.now() - 100;
+  const pgid = 42;
+  const pid = 43;
+  vi.spyOn(process, "kill").mockReturnValue(true);
+  vi.spyOn(processIdentity, "isSupported").mockReturnValue(true);
+  vi.spyOn(processIdentity, "readProcessIdentity").mockReturnValue({
+    pid,
+    parentPid: pgid,
+    startTimeMicros: endedAt * 1000 + offset,
+    startTimeResolutionMicros: resolution,
+    exited: false,
+  });
+  vi.spyOn(processGroups, "describeLiveProcesses").mockImplementation((include) =>
+    [{ pid, pgid }, { pid: 44, pgid: 45 }].filter(include).map(({ pid }) => ({ pid })),
+  );
+  await status({
+    phase: "exited",
+    pgid,
+    startedAt: endedAt - 10,
+    durationMs: 10,
+    exitCode: 0,
+    exitSignal: null,
+    reason: "exit",
+  });
+  await expect(supervisor.read(label)).resolves.toMatchObject({
+    state: "exited",
+    survivors: included ? [{ pid }] : [],
+  });
 });
 
 async function runWrapper(command: string, signal: AbortSignal, timeoutMs = 0) {
