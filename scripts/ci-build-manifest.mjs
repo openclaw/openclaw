@@ -1019,7 +1019,7 @@ if (runCheckPlan && proposedCheckScope?.types) {
     fromTarget("./scripts/lib/tsgo-core-test-shards.mts")
   );
   const compilerPaths = resolveChangedCiTsgoInputs(changedPaths, existsSync);
-  if (preserveFullChecks && extensionLintMode && !releaseFastLane && compilerPaths) {
+  if (preserveFullChecks && extensionLintMode === "affected" && !releaseFastLane && compilerPaths) {
     const { getChangedPathFacts } = await import(
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );

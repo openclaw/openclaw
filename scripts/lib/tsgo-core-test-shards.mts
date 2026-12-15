@@ -185,6 +185,16 @@ function isChangedCiTsgoInput(file: string): boolean {
   );
 }
 
+const CI_TSGO_CONTROL_FILES = new Set([
+  "scripts/check-tsgo-core-boundary.mts",
+  "scripts/ci-check-plan.mts",
+  "scripts/lib/local-check-runtime.mts",
+  "scripts/lib/tsgo-core-test-shards.mts",
+  "scripts/lib/tsgo-sparse-guard.mts",
+  "scripts/run-tsgo-core-test-shards.mts",
+  "scripts/run-tsgo.mts",
+]);
+
 export function resolveChangedCiTsgoInputs(
   paths: readonly string[],
   exists?: (file: string) => boolean,
@@ -194,6 +204,7 @@ export function resolveChangedCiTsgoInputs(
   );
   if (
     compilerPaths.length === 0 ||
+    compilerPaths.some((file) => CI_TSGO_CONTROL_FILES.has(file)) ||
     !compilerPaths.every(isChangedCiTsgoInput) ||
     (exists && !compilerPaths.every(exists))
   ) {
