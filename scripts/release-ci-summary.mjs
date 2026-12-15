@@ -193,6 +193,7 @@ export function runReleaseCiGh(args, params = {}) {
   const stdio = params.stdio ?? ["ignore", "pipe", "pipe"];
   const read = releaseEvidenceRead(args);
   for (let attempt = 0; ; attempt += 1) {
+    const timeout = Math.min(timeoutMs, read.remainingMs());
     try {
       return read.body(
         execGhRead(
@@ -202,18 +203,15 @@ export function runReleaseCiGh(args, params = {}) {
             killSignal: "SIGKILL",
             maxBuffer: 64 * 1024 * 1024,
             stdio,
-            timeout: timeoutMs,
+            timeout,
           },
           { execFileSyncImpl },
         ),
       );
     } catch (error) {
-      Atomics.wait(
-        new Int32Array(new SharedArrayBuffer(4)),
-        0,
-        0,
-        read.quotaDelay(error, attempt) ?? evidenceReadRetryDelay(args, error, attempt),
-      );
+      const delay = read.quotaDelay(error, attempt) ?? evidenceReadRetryDelay(args, error, attempt);
+      read.remainingMs(delay);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
   }
 }

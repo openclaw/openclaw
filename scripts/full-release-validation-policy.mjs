@@ -493,6 +493,13 @@ export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
         ? output.replace(/^HTTP\/\d+(?:\.\d+)? 200\b[^]*?\r?\n\r?\n/u, "")
         : output;
     },
+    remainingMs(delay = 0) {
+      const remaining = pinned ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY;
+      if (delay >= remaining) {
+        throw new Error(`${args[1]} evidence read budget exhausted`);
+      }
+      return remaining;
+    },
     quotaDelay(error, attempt) {
       if (!pinned) {
         return undefined;

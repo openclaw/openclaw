@@ -104,6 +104,7 @@ export function releaseEvidenceRead(
 ): {
   args: readonly string[];
   body(output: string): string;
+  remainingMs(delay?: number): number;
   quotaDelay(error: unknown, attempt: number): number | undefined;
 };
 export function evidenceReadRetryDelay(
