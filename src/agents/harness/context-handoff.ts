@@ -600,8 +600,14 @@ export function selectSwitchView(params: {
   | undefined {
   const { messages, route, maxBytes } = params;
   const measure = params.messageBytes ?? replayMessageBytes;
-  const hasSummary = messages[0]?.role === "compactionSummary";
+  const lead = messages[0];
+  const hasSummary = lead?.role === "compactionSummary";
   const first = hasSummary ? 1 : 0;
+  // Replies a compaction kept predate it: they neither report the history now sent nor keep an
+  // idle view open.
+  const compactedAt = hasSummary ? new Date(lead.timestamp).getTime() : -Infinity;
+  const isIdleRecord = (message: AgentMessage) =>
+    message.role === "assistant" && message.timestamp > compactedAt && recordsIdleHandoff(message);
   const { pendingStart } = params;
   // Replay may keep a row that is no answer (a failed attempt's reasoning, even rewritten);
   // recorded replies and replayed rows count answers alike.
@@ -641,14 +647,12 @@ export function selectSwitchView(params: {
         index < pendingStart && messageRoute(message) !== undefined && replayedAnswers(message),
     );
     const reply = messages[last];
-    const lead = messages[0];
     // Only after a finished turn: a turn handed off to subagents resumes on their results. A
     // reply kept by a later compaction reports the prompt before it, not the history now sent.
     if (
       !idleReturn ||
       reply?.role !== "assistant" ||
-      (lead?.role === "compactionSummary" &&
-        new Date(lead.timestamp).getTime() >= reply.timestamp) ||
+      reply.timestamp <= compactedAt ||
       messageRoute(reply) !== route ||
       reply.stopReason !== "stop" ||
       messages.slice(last + 1, pendingStart).some((message) => message.role !== "user")
@@ -677,14 +681,14 @@ export function selectSwitchView(params: {
     .filter((message) => messageRoute(message) === route && replayedAnswers(message));
   const pendingOpensIdle =
     params.idleReturn !== undefined &&
-    (pendingReplies.length ? pendingReplies.some(recordsIdleHandoff) : coldLargeReturn());
+    (pendingReplies.length ? pendingReplies.some(isIdleRecord) : coldLargeReturn());
   // Skip measuring when no other route answered, the admitted turn's tool work included, and no
   // cold return opens or opened a run.
   if (
     !pendingOpensIdle &&
     !hasOtherRouteAnswer(messages, route, replayedAnswers, first) &&
-    !messages.some(recordsIdleHandoff) &&
-    !params.recorded?.some(recordsIdleHandoff)
+    !messages.some(isIdleRecord) &&
+    !params.recorded?.some(isIdleRecord)
   ) {
     return undefined;
   }
@@ -758,7 +762,7 @@ export function selectSwitchView(params: {
   // A turn served an idle view begins a run of its route, as a switch would.
   const opensIdleRun = (turn: ReplayTurn) =>
     turnReplies(turn).some(
-      (message) => messageRoute(message) === turn.route && recordsIdleHandoff(message),
+      (message) => messageRoute(message) === turn.route && isIdleRecord(message),
     );
   const runs: { start: number; end: number; route?: string }[] = [];
   turns.forEach((turn, index) => {

@@ -956,6 +956,7 @@ async function processCandidate(
       sessionKey: candidate.sessionKey,
       storePath: candidate.storePath,
     },
+    config: cfg,
   });
   if (held?.pendingAppend) {
     return undefined;

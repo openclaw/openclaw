@@ -19,7 +19,7 @@ import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
-import { restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -2568,6 +2568,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: { idleSummary: { count: 1 } },
               row: sessionRow,
+              config: undefined,
             }),
           ).toBeUndefined();
           const restored = expectDefined(
@@ -2576,6 +2577,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: stored,
               row: sessionRow,
+              config: undefined,
             }),
             "restored",
           );
@@ -2584,6 +2586,22 @@ describe("keep-warm eligibility", () => {
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
           // Discarding it leaves the row too.
           promptCacheKeepWarmState.held.discard(key, restored);
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
+          // With idle summaries turned off, a request retires a stored one instead of holding it.
+          await persistIdleSummary(stillHeld);
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: { agents: { defaults: { compaction: { enabled: false } } } },
+            }),
+          ).toBeUndefined();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           await vi.waitFor(async () =>
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );

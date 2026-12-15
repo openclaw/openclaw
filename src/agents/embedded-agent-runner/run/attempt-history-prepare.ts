@@ -175,6 +175,7 @@ export async function prepareEmbeddedAttemptHistory(
         target: sessionManager.getSessionTarget(),
         entry: sessionEntry,
         row: { agentId: sessionAgentId, sessionKey: attempt.sessionKey, storePath },
+        config: attempt.config,
       });
     }
     const inherited =

@@ -3,8 +3,10 @@ import { applySessionEntryOperation } from "../config/sessions/session-accessor.
 import { snapshotTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry, SessionIdleSummary } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isIdleSummaryDisabled } from "./prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
@@ -77,6 +79,7 @@ export function restoreHeldIdleSummary(params: {
   target: SessionTranscriptTargetBinding | undefined;
   entry: { idleSummary?: unknown } | undefined;
   row: SessionRow;
+  config: OpenClawConfig | undefined;
 }): PromptCacheIdleCompaction | undefined {
   const { held } = promptCacheKeepWarmState;
   const { key, target, entry, row } = params;
@@ -84,6 +87,11 @@ export function restoreHeldIdleSummary(params: {
   const stored = entry?.idleSummary;
   if (current || !target || !isStoredIdleSummary(stored)) {
     return current;
+  }
+  // Settings that turn idle summaries off retire a stored one even when no request boundary runs.
+  if (isIdleSummaryDisabled(params.config)) {
+    void write(row, { idleSummary: undefined });
+    return undefined;
   }
   // The request boundary checks it against the transcript and settings before applying it, and
   // discards it otherwise.

@@ -546,9 +546,14 @@ describe("idle return", () => {
       tokensBefore: 160_000,
       timestamp: clock++,
     };
-    const compacted = [summary, ...history.slice(1)];
+    // The kept tail includes a reply that recorded an earlier idle view.
+    const kept = history.slice(1);
+    kept[kept.length - 3] = withContextHandoff(kept.at(-3)!, { omitted: 12, idle: true });
+    const compacted = [summary, ...kept];
     const later = clock + 24 * 60 * MINUTE;
     expect(idleView([...compacted, userTurn("back")], compacted.length, later)).toBeUndefined();
+    expect(idleView([...compacted, userTurn("soon")], compacted.length, clock)).toBeUndefined();
+    expect(mayUseSwitchView(compacted, A)).toBe(true);
     // A large reply after the compaction still opens a view on a later cold return.
     const after = [...compacted, userTurn("more"), large(reply(A, "answer after compaction"))];
     expect(idleView([...after, userTurn("back")], after.length, clock + 2 * later)?.idle).toBe(
