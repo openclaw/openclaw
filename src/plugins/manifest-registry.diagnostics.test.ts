@@ -194,6 +194,12 @@ describe("standalone plugin file startup intent", () => {
     },
     { name: "listed in load.paths only", plugins: {}, reported: false },
     {
+      name: "enabled, load.paths lists its directory",
+      plugins: enabled,
+      directory: true,
+      reported: false,
+    },
+    {
       name: "selected memory slot, manifest declares the memory kind",
       plugins: { ...enabled, slots: { memory: "tool-policy" } },
       kind: "memory",
@@ -211,12 +217,14 @@ describe("standalone plugin file startup intent", () => {
       contextEngineIds: ["policy-engine"],
       reported: false,
     },
-  ])("$name: reported $reported", ({ plugins, reported, name: _name, ...manifest }) => {
+  ])("$name: reported $reported", ({ plugins, reported, directory, name: _name, ...manifest }) => {
     const file = candidate("config", manifest, "tool-policy");
     fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
 
     const registry = loadPluginManifestRegistryCore({
-      config: { plugins: { ...plugins, load: { paths: [file.source] } } },
+      config: {
+        plugins: { ...plugins, load: { paths: [directory ? file.rootDir : file.source] } },
+      },
       candidates: [file],
     });
 
