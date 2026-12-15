@@ -156,7 +156,7 @@ export async function saveWorkflowResult(
       : "interrupted" in result
         ? result.interrupted
         : result.notice;
-  if (sourceKey && typeof result === "string" && text.endsWith("…")) {
+  if (sourceKey && typeof result === "string") {
     const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
     const { extractStoredAssistantText } = await import("../agents/tools/chat-history-text.js");
     const { readTranscriptEventMessage } =
@@ -166,10 +166,9 @@ export async function saveWorkflowResult(
       { kind: "visible-final", runId: destination.executionRunId ?? destination.runId },
       undefined,
       "background-result",
-    );
-    const full = source && extractStoredAssistantText(readTranscriptEventMessage(source.event));
-    if (full?.startsWith(text.slice(0, -1).trimEnd())) {
-      text = full;
+    ).catch(() => undefined);
+    if (source) {
+      text = extractStoredAssistantText(readTranscriptEventMessage(source.event)) ?? text;
     }
   }
   const saved = await commitBackgroundResultToSession({

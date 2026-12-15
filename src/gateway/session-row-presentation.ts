@@ -685,26 +685,24 @@ export function prepareProjectedSessionPresentation(
         : undefined;
     const route = parent?.entry.$backgroundTurn;
     const attached = record.entry.$backgroundTurn;
-    const movedRunId =
+    const backgroundRunId =
       attached && attached.sourceId === record.entry.sessionId && attached.endedAt === undefined
         ? attached.runId
-        : parent &&
-            route &&
-            route.endedAt === undefined &&
-            route.sourceId === parent.entry.sessionId &&
-            route.key === record.key &&
-            route.sessionId === record.entry.sessionId &&
-            route.lifecycleRevision === record.entry.lifecycleRevision &&
-            canReadLinkedEntry(
-              parent.key,
-              parent.entry,
-              parent.agentId,
-              parent.storeTarget.storePath,
-            )
-          ? route.runId
-          : undefined;
+        : undefined;
+    const movedRunId =
+      parent &&
+      route &&
+      route.endedAt === undefined &&
+      route.sourceId === parent.entry.sessionId &&
+      route.key === record.key &&
+      route.sessionId === record.entry.sessionId &&
+      route.lifecycleRevision === record.entry.lifecycleRevision &&
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+        ? route.runId
+        : undefined;
     recipientFacts[12] = movedRunId;
-    recipientFacts.length = 13;
+    recipientFacts[13] = backgroundRunId;
+    recipientFacts.length = 14;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -728,6 +726,9 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (backgroundRunId) {
+      row.backgroundRunId = backgroundRunId;
+    }
     if (movedRunId) {
       row.movedRunId = movedRunId;
     }

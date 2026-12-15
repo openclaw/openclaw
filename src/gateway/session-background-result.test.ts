@@ -18,6 +18,8 @@ import {
   saveWorkflowResult,
 } from "./session-background-turn.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
+import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
 
 it("releases the destination when restart recovery settles the interrupted workflow", () => {
   const entry = {
@@ -32,6 +34,42 @@ it("releases the destination when restart recovery settles the interrupted workf
     event: { runId: "work", ts: 40, data: { phase: "end", aborted: true, stopReason: "restart" } },
   });
   expect(hasBackgroundTurnOwner({ ...entry, ...patch })).toBe(false);
+});
+
+it("keeps the incoming and outgoing workflows distinct in a nested copy", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    const first = "agent:main:dashboard:first";
+    const middle = "agent:main:dashboard:middle";
+    const next = "agent:main:dashboard:next";
+    const scope = { agentId: "main", storePath };
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: first },
+      {
+        sessionId: "a",
+        updatedAt: 1,
+        $backgroundTurn: { runId: "incoming", sourceId: "a", key: middle, sessionId: "b" },
+      },
+    );
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: middle },
+      {
+        sessionId: "b",
+        updatedAt: 2,
+        parentSessionKey: first,
+        forkSource: { sessionKey: first, sessionId: "a" },
+        $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
+      },
+    );
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const view = prepareProjectedSessionPresentation(projection);
+    expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
+      movedRunId: "incoming",
+      backgroundRunId: "outgoing",
+    });
+  });
 });
 
 it.each(["done", "stopped"] as const)(

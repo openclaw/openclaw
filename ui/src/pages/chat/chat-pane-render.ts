@@ -127,7 +127,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           backgroundRunId: workflowRun.runId,
         },
       }).allowed &&
-      selectedSession.movedRunId !== workflowRun.runId &&
+      selectedSession.backgroundRunId !== workflowRun.runId &&
       !selectedSession.spawnedBy &&
       !selectedSession.channel &&
       selectedSession.createdVia !== "channel" &&

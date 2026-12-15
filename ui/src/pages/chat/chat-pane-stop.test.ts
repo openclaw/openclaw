@@ -140,6 +140,16 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
   usage("moved", 24);
   usage("another", 71);
   expect(state.backgroundWorkflow?.outputTokens).toBe(24);
+  const snapshot = pane.context.gateway.snapshot;
+  const access = vi.spyOn(pane.context.gateway, "snapshot", "get").mockReturnValue({
+    ...snapshot,
+    hello: sessionMutationGatewayHello(["operator.read"]),
+  });
+  observer.refresh();
+  expect(state.backgroundWorkflow?.stop).toBeUndefined();
+  access.mockRestore();
+  observer.refresh();
+  expect(subscribeMessages).toHaveBeenCalledTimes(2);
   const stop = state.backgroundWorkflow?.stop;
   expect(stop).toBeTypeOf("function");
   stop?.();

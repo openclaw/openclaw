@@ -58,6 +58,7 @@ export function observeMovedTurn(
       state.setRecoverableChatError(formatUiError(result.error), result.error);
     }
   };
+  const stopAction = () => void abort();
   const stop = () => {
     dispose?.();
     dispose = undefined;
@@ -74,6 +75,11 @@ export function observeMovedTurn(
       return;
     }
     if (dispose) {
+      const workflow = state.backgroundWorkflow;
+      const action = canStop(row) ? stopAction : undefined;
+      if (workflow?.runId === runId && workflow.stop !== action) {
+        state.backgroundWorkflow = { ...workflow, stop: action };
+      }
       return;
     }
     clearSubscriptionError?.();
@@ -100,7 +106,7 @@ export function observeMovedTurn(
           startedAt: host.chatStreamStartedAt ?? session.startedAt ?? Date.now(),
           tools: host.chatToolMessages,
           outputTokens: host.chatRunUsageById?.get(runId)?.outputTokens,
-          stop: canStop(session) ? () => void abort() : undefined,
+          stop: canStop(session) ? stopAction : undefined,
         };
       }
     };
