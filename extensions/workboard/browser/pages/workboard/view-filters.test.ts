@@ -1,6 +1,7 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import * as derived from "../../lib/workboard/derived.ts";
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
 import {
@@ -375,6 +376,57 @@ describe("WorkboardView", () => {
     const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
     expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
     expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
+  it("does not compute the scope-hidden count while the board renders cards", () => {
+    const health = vi.spyOn(derived, "workboardCardMatchesHealthKey");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.attentionFilter = new Set(["stale"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "writer-stale",
+        title: "Writer stale card",
+        agentId: "writer",
+        metadata: { stale: true },
+      }),
+      createWorkboardCard({
+        id: "main-stale",
+        title: "Main stale card",
+        agentId: "main",
+        metadata: { stale: true },
+      }),
+    ];
+    renderView();
+    expectDefined(container.querySelector('[data-card-id="writer-stale"]'), "writer card tile");
+    expect(health.mock.calls.map(([card]) => card.id)).not.toContain("main-stale");
+    health.mockRestore();
+  });
+
+  it("computes the scope-hidden count only for the filtered empty state", () => {
+    const health = vi.spyOn(derived, "workboardCardMatchesHealthKey");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.attentionFilter = new Set(["stale"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "main-stale",
+        title: "Main stale card",
+        agentId: "main",
+        metadata: { stale: true },
+      }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(health.mock.calls.map(([card]) => card.id)).toContain("main-stale");
+    health.mockRestore();
   });
 
   it("keeps list group actions independent of its disclosure while collapsed", () => {

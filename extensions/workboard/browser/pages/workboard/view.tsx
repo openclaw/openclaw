@@ -155,10 +155,16 @@ export function WorkboardView(
     );
     const activeBoardFilter = current.boardFilter;
     const unfilteredCards = cardsWithPendingDrops(current);
-    const scopedCards = unfilteredCards
+    const defaultAgentId = props.agentsList?.defaultId ?? props.defaultAgentId;
+    const matchesScope = (card: WorkboardCard) =>
+      matchesAgentScope(card, defaultAgentId, props.scopeAgentId);
+    const filterProjection = unfilteredCards
       .filter((card) => matchesWorkboardArchiveFilter(current, card))
-      .filter((card) => matchesWorkboardCardScope(props, card))
+      .filter((card) => matchesWorkboardCardScope(props, card, { skipAgentScope: true }))
       .filter((card) => matchesCardQuery(card, current.query));
+    const scopedCards = props.scopeAgentId
+      ? filterProjection.filter(matchesScope)
+      : filterProjection;
     const now = Date.now();
     const cardsForFilters = (
       ignore?: "status" | "priority" | "attention",
@@ -188,22 +194,6 @@ export function WorkboardView(
       });
     };
     const filtered = cardsForFilters();
-    const hiddenByAgentScope = props.scopeAgentId
-      ? cardsForFilters(
-          undefined,
-          unfilteredCards
-            .filter((card) => matchesWorkboardArchiveFilter(current, card))
-            .filter((card) => matchesWorkboardCardScope(props, card, { skipAgentScope: true }))
-            .filter((card) => matchesCardQuery(card, current.query)),
-        ).filter(
-          (card) =>
-            !matchesAgentScope(
-              card,
-              props.agentsList?.defaultId ?? props.defaultAgentId,
-              props.scopeAgentId,
-            ),
-        ).length
-      : 0;
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
     const visibleStatuses = current.statuses.filter(
@@ -300,6 +290,12 @@ export function WorkboardView(
       Boolean(props.scopeAgentId) ||
       (props.showAgentFilter !== false && current.agentFilter !== "all") ||
       activeBoardFilter !== WORKBOARD_ALL_BOARDS_FILTER;
+    const filteredEmpty =
+      (filtered.length === 0 && activeFiltering) || visibleStatuses.length === 0;
+    const hiddenByAgentScope =
+      props.scopeAgentId && filteredEmpty
+        ? cardsForFilters(undefined, filterProjection).filter((card) => !matchesScope(card)).length
+        : 0;
     const hasAgentControl =
       Boolean(props.scopeControl) ||
       (props.showAgentFilter !== false &&
@@ -339,6 +335,7 @@ export function WorkboardView(
       unfilteredCards,
       activeBoardFilter,
       filtered,
+      filteredEmpty,
       hiddenByAgentScope,
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
@@ -673,8 +670,7 @@ export function WorkboardView(
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyBoardsTitle")}</strong>
                 </div>
-              ) : (view().filtered.length === 0 && view().activeFiltering) ||
-                view().visibleStatuses.length === 0 ? (
+              ) : view().filteredEmpty ? (
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
