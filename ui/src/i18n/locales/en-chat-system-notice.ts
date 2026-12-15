@@ -14,10 +14,6 @@ const reason = {
 
 const catalog = {
   chat: {
-    systemNotice: {
-      browserHandback: "You handed the browser tab back to the agent.",
-      browserSignInCancelled: "Browser sign-in was cancelled.",
-    },
     recovery: {
       tryAt: "Try at {time}",
       tryingAt: "Trying again at {time}",
