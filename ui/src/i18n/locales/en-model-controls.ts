@@ -112,7 +112,7 @@ const enModelControls = {
         "Couldn’t confirm the permissions change. Check the selection before trying again.",
       refreshFailed:
         "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
-      appliesNextTurn: "Applies from the next turn.",
+      appliesNextTurn: "Changes may apply next turn.",
       modes: {
         "read-only": {
           label: "Read only",
