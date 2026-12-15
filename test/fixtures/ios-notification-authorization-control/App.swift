@@ -46,6 +46,8 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let notificationIdentifier = "openclaw-notification-control"
     private var schedulingStartedAt: Double?
     private var schedulingCallbackReceived = false
+    private var schedulingAttemptCount = 0
+    private var firstSchedulingErrorCode: Int?
     private var schedulingErrorCategory = "none"
     private var schedulingErrorCode: Int?
     private var pendingObserved = false
@@ -170,6 +172,18 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
             self.write("schedule-timeout")
         }
+        self.attemptSchedule()
+    }
+
+    private func attemptSchedule() {
+        guard !self.finished, let started = self.schedulingStartedAt else { return }
+        guard ProcessInfo.processInfo.systemUptime - started < 10 else {
+            self.finished = true
+            self.write("schedule-timeout")
+            return
+        }
+        self.schedulingAttemptCount += 1
+        let identifier = self.notificationIdentifier
         let content = UNMutableNotificationContent()
         content.title = "OpenClaw simulator fidelity"
         content.body = "Synthetic notification delivery probe"
@@ -197,8 +211,16 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                 self.schedulingErrorCategory = category
                 self.schedulingErrorCode = code
                 guard category == "none" else {
-                    self.finished = true
-                    self.write("schedule-failed")
+                    if category == "user-notifications", code == 2003 {
+                        if self.firstSchedulingErrorCode == nil { self.firstSchedulingErrorCode = code }
+                        self.write("schedule-refused")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                            self?.attemptSchedule()
+                        }
+                    } else {
+                        self.finished = true
+                        self.write("schedule-failed")
+                    }
                     return
                 }
                 UNUserNotificationCenter.current().getPendingNotificationRequests { @Sendable [weak self] requests in
@@ -212,7 +234,9 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
                                 self.pendingObserved = observed
                                 self.pendingRemoved = removed
                                 self.finished = true
-                                self.write(observed && removed ? "passed" : "schedule-missing")
+                                self.write(observed && removed
+                                    ? (self.firstSchedulingErrorCode == nil ? "passed" : "passed-after-refusal")
+                                    : "schedule-missing")
                             }
                         }
                 }
@@ -232,6 +256,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             "errorCategory": self.errorCategory,
             "includeAlert": self.includeAlert,
             "schedulingCallbackReceived": self.schedulingCallbackReceived,
+            "schedulingAttemptCount": self.schedulingAttemptCount,
             "schedulingErrorCategory": self.schedulingErrorCategory,
             "pendingObserved": self.pendingObserved,
             "pendingRemoved": self.pendingRemoved,
@@ -248,6 +273,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let start = schedulingStartedAt {
             result["schedulingElapsedMs"] = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
+        if let code = firstSchedulingErrorCode { result["firstSchedulingErrorCode"] = code }
         if let code = schedulingErrorCode {
             result["schedulingErrorCode"] = code
         }
