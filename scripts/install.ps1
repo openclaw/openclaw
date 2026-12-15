@@ -1849,11 +1849,12 @@ function Format-OpenClawGitWrapper {
 function Publish-TextFileAtomically {
     param(
         [string]$Path,
-        [byte[]]$Contents
+        $Contents
     )
     $directory = Split-Path -Parent $Path
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $temporaryPath = Join-Path $directory (".openclaw-wrapper-" + [guid]::NewGuid().ToString("N") + ".cmd")
+    if ($Contents -is [string]) { $Contents = [Text.Encoding]::UTF8.GetBytes($Contents) }
     [System.IO.File]::WriteAllBytes($temporaryPath, $Contents)
     try {
         if (Test-Path -LiteralPath $Path) {
@@ -2288,7 +2289,7 @@ function Install-OpenClawFromGit {
     }
     $cmdPath = Join-Path $binDir "openclaw.cmd"
     $cmdContents = Format-OpenClawGitWrapper -EntryPath $entryPath
-    Publish-TextFileAtomically -Path $cmdPath -Contents ([Text.Encoding]::UTF8.GetBytes($cmdContents))
+    Publish-TextFileAtomically -Path $cmdPath -Contents $cmdContents
 
     if (Add-ToUserPath $binDir) {
         Write-Host "[!] Added $binDir to user PATH (restart terminal if command not found)" -ForegroundColor Yellow
