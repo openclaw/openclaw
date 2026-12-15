@@ -134,6 +134,7 @@ import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js"
 import {
   clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
+  SessionResetCleanupConflictError,
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
@@ -257,7 +258,48 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           };
         }
       },
-      run: async () => preparedOutcome ?? runLockedAttempt(candidate),
+      run: async () => {
+        if (preparedOutcome) {
+          return preparedOutcome;
+        }
+        const current = await runLockedAttempt();
+        if (current.kind === "complete") {
+          return current;
+        }
+        let cleanup: Awaited<ReturnType<typeof prepareSessionResetCleanupGuard>> | undefined;
+        try {
+          cleanup = await prepareSessionResetCleanupGuard({
+            agentId: attemptContext.agentId,
+            sessionKey: current.sessionKey,
+            storePath: attemptContext.storePath,
+            expectedSession: candidate,
+            assertCurrent: () => params.signal?.throwIfAborted(),
+          });
+          cleanup.assertCurrent();
+        } catch (error) {
+          cleanup?.release();
+          if (!(error instanceof SessionResetCleanupConflictError)) {
+            throw error;
+          }
+          cleanup = undefined;
+        }
+        if (!cleanup) {
+          return current;
+        }
+        try {
+          await resetRegisteredAgentHarnessSessions({
+            agentId: attemptContext.agentId,
+            sessionId: current.sessionId,
+            sessionKey: current.sessionKey,
+            sessionFile: current.sessionKey,
+            reason: current.endReason,
+          });
+          cleanup.assertCurrent();
+          return await runLockedAttempt(current);
+        } finally {
+          cleanup.release();
+        }
+      },
     });
   }
   return rollover.result;
@@ -491,6 +533,7 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       lifecycleRevision: previousSessionEntry.lifecycleRevision,
       resetTriggered,
+      endReason: previousSessionEndReason ?? "unknown",
       cyberAccessProgram: previousSessionEntry.cyberAccessProgram,
     };
   }
@@ -744,13 +787,6 @@ async function initSessionStateAttemptLocked(
         if (!previousSessionEntry || !currentEntry) {
           return;
         }
-        await resetRegisteredAgentHarnessSessions({
-          agentId,
-          sessionId: currentEntry.sessionId,
-          sessionKey,
-          sessionFile: sessionKey,
-          reason: previousSessionEndReason ?? "unknown",
-        });
         const memoryEvent = resetTriggered ? "command" : "session";
         const memoryAction = resetTriggered ? (previousSessionEndReason ?? "new") : "auto-reset";
         if (hasInternalHookListeners(memoryEvent, memoryAction)) {

@@ -291,9 +291,9 @@ export async function readCorrespondingLaunchAgentCommand(
   env: GatewayServiceEnv,
   observation: NonNullable<LoadedLaunchAgentState["launchAgent"]>,
   timeoutMs: number,
+  plistPath = resolveLaunchAgentPlistPath(env),
 ): Promise<GatewayServiceCommandConfig | null> {
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
   if (
     observation.target !== `${resolveLaunchAgentGuiDomain()}/${label}` ||
     path.resolve(observation.sourcePath) !== path.resolve(plistPath)
