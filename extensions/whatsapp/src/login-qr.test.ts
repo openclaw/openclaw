@@ -257,6 +257,26 @@ describe("login-qr", () => {
     }
   });
 
+  it("asks for a new login when a closed socket publishes a late QR", async () => {
+    queueQrSocket();
+    const listening = Promise.withResolvers<void>();
+    waitForWaConnectionMock.mockImplementation(waitForever).mockImplementationOnce(() => {
+      listening.resolve();
+      return waitForever();
+    });
+    const replaced = startQr(accountId);
+    await listening.promise;
+    const staleQr = createWaSocketMock.mock.calls[0]?.[2]?.onQr;
+
+    await scanQr(accountId);
+    staleQr?.("late-qr-from-closed-socket");
+
+    await expect(replaced).resolves.toEqual({
+      message:
+        "The WhatsApp QR code is no longer available. Start a new login to get another code.",
+    });
+  });
+
   it("clears saved auth for an explicit fresh QR relink", async () => {
     const beforeCredentialPersistence = vi.fn(async () => {});
     getActiveWebListenerMock.mockReturnValue({} as never);
@@ -305,7 +325,7 @@ describe("login-qr", () => {
     await expect(waitForWebLogin({ timeoutMs: 1000, accountId })).resolves.toEqual({
       connected: false,
       code: "qr-expired",
-      message: "The login QR expired. Ask me to generate a new one.",
+      message: "The WhatsApp QR code expired. Start a new login to get another code.",
     });
     await expect(operationGuard?.()).rejects.toThrow("WhatsApp login is no longer active");
   });
@@ -481,7 +501,8 @@ describe("login-qr", () => {
     await expect(resultPromise).resolves.toEqual({
       connected: false,
       code: "wait-timeout",
-      message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
+      message:
+        "OpenClaw is still waiting for the WhatsApp QR scan. Check the connection again after you scan the code.",
     });
   });
 
@@ -503,7 +524,8 @@ describe("login-qr", () => {
       expect(settled).toHaveBeenCalledWith({
         connected: false,
         code: "wait-timeout",
-        message: "Still waiting for the QR scan. Let me know when you’ve scanned it.",
+        message:
+          "OpenClaw is still waiting for the WhatsApp QR scan. Check the connection again after you scan the code.",
       });
     } finally {
       await vi.advanceTimersByTimeAsync(60_000);
