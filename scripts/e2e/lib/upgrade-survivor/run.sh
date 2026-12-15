@@ -2829,7 +2829,7 @@ if [ "$SCENARIO" = "cron-requester-admission" ] && [ "$baseline_version" = "2026
   cron_matrix_timeout="${OPENCLAW_UPGRADE_SURVIVOR_CRON_MATRIX_TIMEOUT:-5400s}"
   phase cron-matrix-published-package node "$cron_matrix_helper" published "$(package_root)" "$baseline_version"
   phase cron-matrix-configure node "$cron_matrix_helper" matrix-configure
-  phase cron-matrix-plugin-install openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw plugins install "$OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT/cron-matrix-plugin" --accept-capabilities
+  phase cron-matrix-plugin-install openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw plugins install "$OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT/cron-matrix-plugin" --force --accept-capabilities
   node "$cron_matrix_helper" matrix-serve >"$ARTIFACT_ROOT/cron-matrix-services.log" 2>&1 &
   cron_matrix_pid="$!"
   for _ in $(seq 1 80); do

@@ -104,6 +104,13 @@ async function connect(packageRoot) {
   }
   return client;
 }
+const readOnlyMethods = new Set([
+  "cron.get",
+  "cron.runs",
+  "cron.list",
+  "sessions.list",
+  "users.list",
+]);
 async function openSocket(packageRoot, options) {
   const WebSocket = createRequire(path.join(packageRoot, "package.json"))("ws");
   const client = { id: "openclaw-macos", version: "1.0.0", platform: "linux", mode: "ui" };
@@ -201,10 +208,20 @@ async function openSocket(packageRoot, options) {
     },
     async attempt(method, params) {
       const end = Date.now() + 120_000;
-      let result = await call(method, params);
+      const send = async () => {
+        try {
+          return await call(method, params);
+        } catch (error) {
+          if (!readOnlyMethods.has(method) || !/timed out/u.test(String(error?.message))) {
+            throw error;
+          }
+          return { ok: false, error: { retryable: true, message: error.message } };
+        }
+      };
+      let result = await send();
       while (!result.ok && result.error?.retryable && Date.now() < end) {
         await delay(Math.min(Math.max(Number(result.error.retryAfterMs) || 500, 250), 5000));
-        result = await call(method, params);
+        result = await send();
       }
       return result;
     },
