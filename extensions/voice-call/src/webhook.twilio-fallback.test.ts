@@ -105,6 +105,7 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
     target: string,
     fields: Record<string, string | undefined> = {},
     signature?: string,
+    headers?: Record<string, string>,
   ) => {
     const body = new URLSearchParams({
       CallSid: providerCallId,
@@ -131,6 +132,7 @@ async function fixture(direction: "inbound" | "outbound" = "outbound") {
         {
           method: "POST",
           headers: {
+            ...headers,
             host: "voice.example.test",
             "content-type": "application/x-www-form-urlencoded",
             "x-twilio-signature":
@@ -184,6 +186,8 @@ it.each(["ringing", undefined])(
   "greets an admitted native inbound %s webhook once before collecting speech",
   async (status) => {
     const f = await fixture("inbound");
+    const admission = vi.spyOn(f.manager, "processEvent");
+    const greeting = vi.spyOn(f.manager, "speakInitialMessage");
     const response = await f.post(f.url, { CallStatus: status });
     expect(response.status).toBe(200);
     expect(response.body).toMatch(/<Say[^>]*>Hello &amp; welcome\.<\/Say>\s*<Gather/);
@@ -192,9 +196,12 @@ it.each(["ringing", undefined])(
     const call = f.manager.getActiveCalls()[0]!;
     expect(call.state).toBe("listening");
     expect(call.metadata).not.toHaveProperty("initialMessage");
-    const replay = await f.post(f.url, { CallStatus: status });
-    expect(replay.status).toBe(200);
-    expect(replay.body).toBe('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    const replay = await f.post(f.url, { CallStatus: status }, undefined, {
+      "I-Twilio-Idempotency-Token": "synthetic-read-timeout-retry",
+    });
+    expect(replay).toEqual(response);
+    expect(admission).toHaveBeenCalledOnce();
+    expect(greeting).toHaveBeenCalledOnce();
     const retry = await f.post(f.url, { CallStatus: status, RetryCount: "1" });
     expect(retry.status).toBe(200);
     listening(retry.body);

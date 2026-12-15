@@ -710,6 +710,7 @@ export class VoiceCallWebhookServer {
                 statusCode: 200,
                 headers: { "Content-Type": "application/xml" },
                 body: twiml,
+                replaySafe: true,
               };
             }
           }
@@ -777,7 +778,7 @@ export class VoiceCallWebhookServer {
       throw err;
     });
     const response = ownerResponse.then((payload) =>
-      this.provider.name === "twilio" ? buildTwilioResponse() : payload,
+      this.provider.name === "twilio" && !payload.replaySafe ? buildTwilioResponse() : payload,
     );
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
