@@ -278,8 +278,9 @@ describe("Gateway invites (spec section 6.3)", () => {
     let responseStatus = 204;
     const { config, requests } = await inviteIssuer(() => responseStatus);
     const lifecycle = new AbortController();
+    let previous = claw.authority.current();
     const publisher = createInviteRecipientPublisher({
-      current: () => claw.authority.current(),
+      current: () => previous ?? claw.authority.current(),
       issuer: () => config.issuerUrl,
       signer: () => loadGatewaySigner(claw.stateDir, claw.prep.k_gw),
       signal: () => lifecycle.signal,
@@ -295,7 +296,11 @@ describe("Gateway invites (spec section 6.3)", () => {
         ),
       ).toMatchObject({ ok: true });
       responseStatus = 503;
+      const cached = publisher.sync();
+      await Promise.resolve();
+      previous = undefined;
       expect(await publisher.sync()).toBe(false);
+      await cached;
       expect(
         Object.hasOwn(
           JSON.parse(requests.at(-1)!.body).recipients,

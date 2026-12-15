@@ -102,11 +102,9 @@ export function createInviteRecipientPublisher(params: {
           }
           return false;
         })
-        .finally(() => {
+        .then((ready) => {
           inFlight = undefined;
-          if (changed && !retry && !params.signal().aborted) {
-            void sync();
-          }
+          return changed && !retry && !params.signal().aborted ? sync() : ready;
         });
     }
     return inFlight;
