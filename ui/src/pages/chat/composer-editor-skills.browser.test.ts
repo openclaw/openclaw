@@ -431,8 +431,6 @@ it.each([
   "and/or /clawhub ",
   "https://x/clawhub ",
   "/unknown ",
-  "/new $clawhub ",
-  "/model $clawhub ",
   "$100 $HOME \\$clawhub ",
   "\u0060/clawhub\u0060 ",
   "\u0060\u0060\u0060\n/clawhub\n\u0060\u0060\u0060\n",
@@ -444,6 +442,15 @@ it.each([
   });
   expect(readComposerEditor(f.input)).toBeUndefined();
   expect(f.chip()).toBeNull();
+  expect(f.input.value).toBe(value);
+});
+
+it.each(["/new", "/model"])("pills %s while leaving skill arguments literal", async (command) => {
+  const value = `${command} $clawhub `;
+  const f = fixture(value, false, [...buildFallbackSlashCommands(), clawhub]);
+  await expect.poll(() => f.chip()?.textContent).toBe(command);
+  expect(f.surface.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+  expect(f.view().contentDOM.textContent).toBe(value);
   expect(f.input.value).toBe(value);
 });
 
