@@ -79,7 +79,7 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
         const modifiesChainState =
           nextState.currentChainCount !== (sessionEntry.continuationChainCount ?? 0) ||
           nextState.chainId !== sessionEntry.continuationChainId ||
-          nextState.chainStartedAt !== sessionEntry.continuationChainStartedAt ||
+          nextState.chainStartedAt !== (sessionEntry.continuationChainStartedAt ?? 0) ||
           committedContinuationChainTokens(sessionEntry, nextState) !==
             (sessionEntry.continuationChainTokens ?? 0);
         const historicalMismatch =
@@ -90,17 +90,22 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
               sessionId: nextState.expectedRequesterOccurrence.sessionId,
               lifecycleRevision: nextState.expectedRequesterOccurrence.lifecycleRevision,
             }));
-        const chainMismatch =
-          !nextState.chainId ||
-          (expectedChainId
-            ? !sessionEntry.continuationChainId ||
-              sessionEntry.continuationChainId !== expectedChainId ||
-              nextState.chainId !== expectedChainId
-            : !nextState.expectedRequesterOccurrence ||
+        const advancesCountOrTokens =
+          nextState.currentChainCount !== (sessionEntry.continuationChainCount ?? 0) ||
+          committedContinuationChainTokens(sessionEntry, nextState) !==
+            (sessionEntry.continuationChainTokens ?? 0);
+        const chainMismatch = expectedChainId
+          ? !sessionEntry.continuationChainId ||
+            sessionEntry.continuationChainId !== expectedChainId ||
+            nextState.chainId !== expectedChainId
+          : advancesCountOrTokens || nextState.chainId !== undefined
+            ? !nextState.chainId ||
+              !nextState.expectedRequesterOccurrence ||
               Boolean(
                 sessionEntry.continuationChainId &&
                 sessionEntry.continuationChainId !== nextState.chainId,
-              ));
+              )
+            : Boolean(sessionEntry.continuationChainId);
         if (
           bootOccurrenceMismatch ||
           sessionEntry.sessionId !== expectedSessionId ||

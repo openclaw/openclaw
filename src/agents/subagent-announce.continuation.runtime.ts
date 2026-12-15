@@ -128,15 +128,16 @@ async function drainChildContinuationQueue(params: {
         const persisted = await updateSessionEntry(
           { agentId, sessionKey: params.childSessionKey, storePath },
           (entry) => {
-            if (
-              !expectedSessionId ||
-              entry.sessionId !== expectedSessionId ||
-              !expectedChainId ||
-              !entry.continuationChainId ||
-              entry.continuationChainId !== expectedChainId ||
+            const chainMismatch =
               !advanced.chainId ||
-              advanced.chainId !== expectedChainId
-            ) {
+              (expectedChainId
+                ? !entry.continuationChainId ||
+                  entry.continuationChainId !== expectedChainId ||
+                  advanced.chainId !== expectedChainId
+                : Boolean(
+                    entry.continuationChainId && entry.continuationChainId !== advanced.chainId,
+                  ));
+            if (!expectedSessionId || entry.sessionId !== expectedSessionId || chainMismatch) {
               targetMismatch = true;
               return null;
             }
