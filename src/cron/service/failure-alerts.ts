@@ -274,6 +274,14 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
+function resolveFailureAlertLoginRecovery(error?: string) {
+  const oauthRefreshFailure = error ? classifyOAuthRefreshFailure(error) : null;
+  return buildProviderLoginRecovery({
+    provider: normalizeOptionalString(oauthRefreshFailure?.provider),
+    oauthReason: oauthRefreshFailure?.reason,
+  });
+}
+
 function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTrace): string[] {
   const resolved = delivery?.resolved;
   const channel = findChatChannelLabel(
@@ -363,12 +371,8 @@ function buildFailureAlertPayload(params: {
       : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
-  const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
   const providerLoginRecovery = signInFailure
-    ? buildProviderLoginRecovery({
-        provider: normalizeOptionalString(oauthRefreshFailure?.provider),
-        oauthReason: oauthRefreshFailure?.reason,
-      })
+    ? resolveFailureAlertLoginRecovery(params.error)
     : undefined;
   // Permanent auth errors can also mean the automation lost its Gateway access.
   const signInHint =
@@ -526,6 +530,10 @@ function maybeEmitFailureAlert(
       } else if (!requestFailureNotification(state, params.job, AGENT_SESSION_NOTICE, incident)) {
         return;
       }
+      const loginHint =
+        params.errorReason === "auth_permanent"
+          ? resolveFailureAlertLoginRecovery(params.error)?.hint
+          : undefined;
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
@@ -534,6 +542,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines(params.errorReason),
+              ...(loginHint ? [loginHint] : []),
             ]
           : [
               `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,

@@ -11,6 +11,13 @@ import type { CronFailureNotificationDetail } from "./types.js";
 
 const privateError = "TOKEN=opaque /private/path command --secret provider body stack";
 const timeoutFailure = { status: "error", error: "timeout", provider: "anthropic" } as const;
+const oauthRefreshFailure = {
+  status: "error",
+  provider: "openai",
+  errorClassification: { kind: "reason", reason: "auth_permanent" },
+  error:
+    'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
+} as const;
 const telegramRoute = { channel: "telegram", to: "19098680" };
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
@@ -186,6 +193,43 @@ describe("CronService failure alerts", () => {
         ].join("\n"),
       );
     }));
+
+  it.each([false, true])(
+    "includes confirmed provider login guidance in an unrouted agent notice (one-shot=%s)",
+    (oneShot) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, enqueueSessionEvent, runCronFailureRepair }) => {
+          const job = await addJob("Private report", {
+            delivery: { mode: "none" },
+            ...(oneShot
+              ? {
+                  schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+                  deleteAfterRun: false,
+                }
+              : {}),
+          });
+          await runJob(job, 0, oauthRefreshFailure);
+          const saved = cron.getJob(job.id);
+          expect(saved?.enabled).toBe(!oneShot);
+          if (oneShot) {
+            expect(saved?.state.nextRunAtMs).toBeUndefined();
+          } else {
+            expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+          }
+          expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+            [
+              '⚠️ Automation "Private report" failed.',
+              "OpenClaw didn’t have the access this automation needed.",
+              "Check automation history for details.",
+              "Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.",
+            ].join("\n"),
+            expect.objectContaining({ skipRepairAfterPost: true }),
+          );
+          expect(runCronFailureRepair).not.toHaveBeenCalled();
+        },
+        { failureAlert: undefined },
+      ),
+  );
 
   it.each([
     [
@@ -796,15 +840,7 @@ describe("CronService failure alerts", () => {
             blocks: [{ type: "buttons", buttons: [signIn] }],
           });
         },
-        {
-          runResult: {
-            status: "error",
-            provider: "openai",
-            errorClassification: { kind: "reason", reason: "auth_permanent" },
-            error:
-              'FailoverError: OAuth token refresh failed for openai: OpenAI Codex token refresh failed (401): {"error":{"message":"Your session has ended. Please log in again.","type":"invalid_request_error"}}',
-          },
-        },
+        { runResult: oauthRefreshFailure },
       ),
   );
 
