@@ -88,7 +88,7 @@ export function createSessionPrimaryWindows(
         entry.retainSnapshot = isPrimarySessionListQuery({
           ...entry.scope,
           excludeSubagentKeys: false,
-          excludeCron: false,
+          excludeCronKeys: false,
         });
         entry.readGeneration += 1;
         entry.readRevision = 0;

@@ -82,7 +82,7 @@ export function canApplySessionListSnapshot(
       group: options.group,
       search: options.search,
       excludeDock: options.excludeDock,
-      excludeCron: countsOnly || options.excludeSubagentKeys ? false : options.excludeCron,
+      excludeCron: countsOnly ? false : options.excludeCron,
       excludeSystem: countsOnly ? false : options.excludeSystem,
     })
   ) {
@@ -170,7 +170,8 @@ export function canApplySessionListSnapshot(
     }
     if (
       !countsOnly &&
-      (subagentExcluded || (complete && options.excludeCron && isCronSessionDisplayKey(info.key)))
+      (subagentExcluded ||
+        (complete && options.excludeCronKeys && isCronSessionDisplayKey(info.key)))
     ) {
       covered = true;
       continue;

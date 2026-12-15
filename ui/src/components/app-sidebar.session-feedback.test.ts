@@ -597,10 +597,10 @@ describe("sidebar session feedback", () => {
     const older = chats[399]!;
     const hold = createDeferred();
     list.mockImplementation(async (query) => {
-      const rows = query?.excludeCron ? chats : [job, ...chats];
+      const rows = query?.excludeCronKeys ? chats : [job, ...chats];
       const offset = query?.offset ?? 0,
         limit = query?.limit ?? 200;
-      if (query?.excludeCron === false) {
+      if (query?.excludeCronKeys === false) {
         await hold.promise;
       }
       const next = offset + limit;
@@ -616,14 +616,14 @@ describe("sidebar session feedback", () => {
     const shown = () => sidebar.findSidebarMenuSessionByKey(older.key);
     await sidebar.loadMoreSidebarSessions();
     expect(list).toHaveBeenCalledOnce();
-    expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true);
+    expect(list.mock.lastCall?.[0]?.excludeCronKeys).toBe(true);
     expect(list.mock.lastCall?.[0]?.excludeSubagentKeys).toBe(true);
     expect(sidebar.findSidebarMenuSessionByKey(job.key)).toBeUndefined();
     await sidebar.loadMoreSidebarSessions();
     expect(shown()).toBeDefined();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     try {
-      await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCron).toBe(false));
+      await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCronKeys).toBe(false));
       expect.soft(shown()).toBeDefined();
     } finally {
       hold.resolve();
@@ -649,7 +649,7 @@ describe("sidebar session feedback", () => {
       kind: "direct" as const,
     }));
     list.mockImplementation(async (query) => {
-      const rows = query?.excludeCron ? chats : [...jobs, ...chats];
+      const rows = query?.excludeCronKeys ? chats : [...jobs, ...chats];
       const offset = query?.offset ?? 0,
         limit = query?.limit ?? 200;
       const end = offset + limit;
@@ -668,13 +668,13 @@ describe("sidebar session feedback", () => {
     await sidebar.loadMoreSidebarSessions();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     await vi.waitFor(() =>
-      expect(list.mock.calls.some(([q]) => q?.excludeCron === false)).toBe(true),
+      expect(list.mock.calls.some(([q]) => q?.excludeCronKeys === false)).toBe(true),
     );
-    expect(list.mock.calls.find(([q]) => q?.excludeCron === false)?.[0]?.limit).toBe(200);
+    expect(list.mock.calls.find(([q]) => q?.excludeCronKeys === false)?.[0]?.limit).toBe(200);
     await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.nextOffset).toBe(600));
     list.mockClear();
     setSessionsShowCron(sidebar.sessionOrganizer, false);
-    await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCron).toBe(true));
+    await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCronKeys).toBe(true));
     expect(list.mock.lastCall?.[0]?.limit).toBe(200);
     expect(sidebar.findSidebarMenuSessionByKey(chats[199]!.key)).toBeDefined();
     expect(sidebar.findSidebarMenuSessionByKey(owned[59]!.key)).toBeDefined();
@@ -710,14 +710,14 @@ describe("sidebar session feedback", () => {
         await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false));
         setSessionsShowCron(sidebar.sessionOrganizer, false);
         await vi.waitFor(() =>
-          expect(sidebar.sessionData.sidebarContinuation?.scope.excludeCron).toBe(true),
+          expect(sidebar.sessionData.sidebarContinuation?.scope.excludeCronKeys).toBe(true),
         );
       } finally {
         pending.resolve(first);
         await refresh;
       }
       expect(sidebar.sessionData.sessionsResult?.nextOffset).toBeNull();
-      expect(list.mock.calls.map(([q]) => q?.excludeCron)).toEqual([true, false, true]);
+      expect(list.mock.calls.map(([q]) => q?.excludeCronKeys)).toEqual([true, false, true]);
     },
   );
 

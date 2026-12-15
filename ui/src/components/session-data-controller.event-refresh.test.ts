@@ -248,7 +248,7 @@ describe("filtered sidebar session event refresh", () => {
       await pageSidebarSessions(controller);
       expect(list.mock.lastCall?.[0]).toMatchObject({
         excludeSubagentKeys: true,
-        excludeCron: true,
+        excludeCronKeys: true,
       });
       list.mockClear();
       vi.useFakeTimers();

@@ -155,7 +155,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let scope = {
     ...query,
     excludeSubagentKeys: true,
-    excludeCron: !inputs.sessionsShowCron,
+    excludeCronKeys: !inputs.sessionsShowCron,
   };
   let snapshot = sessions.listSnapshot(scope);
   if (restore && snapshot.readSucceeded === undefined) {
@@ -213,11 +213,11 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       if (!supportsWorkerKeyFilter(connection)) {
         entry.dispose();
         entry.publish();
-      } else if (scope.excludeCron === inputs.sessionsShowCron) {
+      } else if (scope.excludeCronKeys === inputs.sessionsShowCron) {
         retained ??= snapshot;
         keepCount = ordinaryCount(retained);
         observation?.dispose();
-        scope = { ...scope, excludeCron: !inputs.sessionsShowCron };
+        scope = { ...scope, excludeCronKeys: !inputs.sessionsShowCron };
         snapshot = sessions.listSnapshot(scope);
         observe();
       }
