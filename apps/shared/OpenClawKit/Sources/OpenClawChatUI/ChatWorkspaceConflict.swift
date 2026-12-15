@@ -8,6 +8,17 @@ struct ChatWorkspaceConflict {
     let totalCount: Int
     let stagedResultRef: String
 
+    var cacheDetails: AnyCodable? {
+        guard self.paths.count <= 256,
+              self.paths.reduce(0, { $0 + $1.utf8.count }) <= 32 * 1024,
+              self.stagedResultRef.utf8.count <= 1024 else { return nil }
+        return AnyCodable([
+            "paths": AnyCodable(self.paths.map(AnyCodable.init)),
+            "totalCount": AnyCodable(self.totalCount),
+            "stagedResultRef": AnyCodable(self.stagedResultRef),
+        ])
+    }
+
     var pathSummary: String {
         if self.paths.count < self.totalCount {
             return String(format: String(localized: "%lld of %lld paths reported"), self.paths.count, self.totalCount)
