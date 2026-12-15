@@ -780,102 +780,74 @@ describe("npm qualification", () => {
   });
 
   it.each([
-    ["latest", "legacy", false],
-    ["extended-stable", "legacy", false],
-    ["latest", "changed", false],
-    ["latest", "valid", true],
-    ["extended-stable", "valid", true],
-    ["beta", "legacy", true],
+    ["valid", null],
+    ["archive changed", null],
+    ["manifest changed", null],
+    ["deadline exceeded", null],
+    ["valid", "latest"],
+    ["valid", "extended-stable"],
+    ["lock missing", "latest"],
+    ["lock missing", "extended-stable"],
+    ["lock changed", "latest"],
+    ["valid", "beta"],
   ] as const)(
-    "checks %s build-only locks at preflight download (%s)",
-    async (npmDistTag, locks, admitted) => {
-      const report = Buffer.from('{"packages":[]}');
-      const releaseTag = "v2026.8.1";
-      const sealed = {
-        ...manifest,
-        version: 4,
-        npmDistTag,
-        releaseTag,
-        validation: { mode: "build-only", skipped: ["source", "sdk", "dependencies", "contents"] },
-        ...(locks !== "legacy" && { npmPackageLocksSha256: digest(report) }),
-      };
-      const bytes = Buffer.from(JSON.stringify(sealed));
-      const archive = makeStoredZip({
-        "preflight-manifest.json": bytes.toString(),
-        [manifest.tarballName]: "prepared package bytes",
-        ...(locks !== "legacy" && {
-          "dependency-evidence/dependency-evidence-manifest.json": JSON.stringify({
-            releaseTag,
-            releaseSha: sealed.releaseSha,
-            mode: "locks-only",
-            npmPackageLocksSha256: digest(report),
-          }),
-          "dependency-evidence/npm-package-locks.json":
-            locks === "changed" ? "{}" : report.toString(),
-        }),
-      });
-      const selected = structuredClone(fullReleaseManifest);
-      const descriptor = selected.publicationArtifacts.npmPreflight;
-      descriptor.schema = "openclaw.sealed-npm-preflight/v1";
-      descriptor.artifact.digest = digest(archive);
-      descriptor.manifestSha256 = digest(bytes);
-      const metadata = {
-        ...artifactMetadata(descriptor.artifact),
-        size_in_bytes: archive.length,
-        expires_at: "2099-10-01T00:00:00Z",
-      };
-      const download = downloadFullReleaseNpmPreflight({
-        ...resolutionInput,
-        manifest: {
-          ...selected,
-          rerunGroup: "build-only",
-          sourceAdmission: { publicationSelection: { npmDistTag } },
-        },
-        outputDir: join(tempDirs.make("sealed-preflight-"), "qualified"),
-        token: "test-artifact-token",
-        runGh: reader({}, metadata),
-        fetchImpl: async (requestTarget) => {
-          const url =
-            typeof requestTarget === "string"
-              ? requestTarget
-              : requestTarget instanceof URL
-                ? requestTarget.href
-                : requestTarget.url;
-          return url.endsWith("/zip")
-            ? new Response(new Uint8Array(archive))
-            : Response.json(metadata);
-        },
-      });
-      if (admitted) {
-        await expect(download).resolves.toMatchObject({ descriptor });
-      } else {
-        await expect(download).rejects.toThrow("Requalify the same candidate");
-      }
-    },
-  );
-
-  it.each(["valid", "archive changed", "manifest changed", "deadline exceeded"])(
-    "downloads only the exact qualified archive (%s)",
-    async (outcome) => {
-      const manifestBytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
+    "admits the exact qualified archive: %s (build-only dist-tag: %s)",
+    async (outcome, buildOnlyTag) => {
       const tarballBytes = Buffer.from("prepared package bytes");
       const npmLockBytes = Buffer.from(
-        `${JSON.stringify({ packages: [{ lock: "x".repeat(3 * 1024 * 1024) }] })}\n`,
+        `${JSON.stringify({ packages: [{ lock: "x".repeat(buildOnlyTag ? 1 : 3 * 1024 * 1024) }] })}\n`,
       );
+      const hasLocks = buildOnlyTag !== "beta" && outcome !== "lock missing";
+      const lockHash = digest(npmLockBytes);
+      const bundle = buildOnlyTag
+        ? {
+            ...manifest,
+            version: 4,
+            npmDistTag: buildOnlyTag,
+            releaseTag: "v2026.8.1",
+            validation: {
+              mode: "build-only",
+              skipped: ["source", "sdk", "dependencies", "contents"],
+            },
+            ...(hasLocks && { npmPackageLocksSha256: lockHash }),
+          }
+        : manifest;
+      const manifestBytes = Buffer.from(JSON.stringify(bundle));
       const files = {
         "preflight-manifest.json": manifestBytes,
         [manifest.tarballName]: tarballBytes,
-        "dependency-evidence/dependency-evidence-manifest.json": Buffer.from("{}"),
-        "dependency-evidence/npm-package-locks.json": npmLockBytes,
-        "dependency-evidence/npm-package-locks.md": Buffer.from("# npm package-lock mirrors\n"),
+        ...(hasLocks && {
+          "dependency-evidence/dependency-evidence-manifest.json": Buffer.from(
+            buildOnlyTag
+              ? JSON.stringify({
+                  mode: "locks-only",
+                  releaseTag: "v2026.8.1",
+                  releaseSha: bundle.releaseSha,
+                  npmPackageLocksSha256: lockHash,
+                })
+              : "{}",
+          ),
+          "dependency-evidence/npm-package-locks.json":
+            outcome === "lock changed" ? Buffer.from("{}") : npmLockBytes,
+          "dependency-evidence/npm-package-locks.md": Buffer.from("# npm package-lock mirrors\n"),
+        }),
       };
       const archive = makeStoredZip(
         Object.fromEntries(
           Object.entries(files).map(([name, bytes]) => [name, bytes.toString("utf8")]),
         ),
       );
-      const selected = structuredClone(fullReleaseManifest);
+      const selected = buildOnlyTag
+        ? {
+            ...structuredClone(fullReleaseManifest),
+            rerunGroup: "build-only",
+            sourceAdmission: { publicationSelection: { npmDistTag: buildOnlyTag } },
+          }
+        : structuredClone(fullReleaseManifest);
       const descriptor = selected.publicationArtifacts.npmPreflight;
+      if (buildOnlyTag) {
+        descriptor.schema = "openclaw.sealed-npm-preflight/v1";
+      }
       descriptor.artifact.digest = digest(archive);
       descriptor.manifestSha256 =
         outcome === "manifest changed" ? "f".repeat(64) : digest(manifestBytes);
@@ -922,6 +894,8 @@ describe("npm qualification", () => {
         await downloadFullReleaseNpmPreflight({ ...downloadOptions, outputDir: retriedDir });
         expect(readFileSync(join(retriedDir, manifest.tarballName))).toEqual(tarballBytes);
         expect(requests.filter((url) => url.endsWith("/zip"))).toHaveLength(1);
+      } else if (outcome === "lock missing" || outcome === "lock changed") {
+        await expect(download).rejects.toThrow("Requalify the same candidate");
       } else {
         await expect(download).rejects.toThrow(
           outcome === "archive changed"

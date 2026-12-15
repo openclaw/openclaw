@@ -1025,7 +1025,6 @@ export function describeNpmBundle({ directory, artifact, qualified = false }) {
  *   sourceCheck?: unknown,
  *   sdkProof?: unknown,
  *   dependencyProof?: unknown,
- *   lockProof?: unknown,
  *   contentsProof?: unknown,
  *   validationMode?: "full" | "build-only",
  *   token?: string,
@@ -1041,7 +1040,6 @@ export async function qualifyNpmPackageBundle({
   sourceCheck,
   sdkProof,
   dependencyProof,
-  lockProof,
   contentsProof,
   validationMode = "full",
   token,
@@ -1091,39 +1089,25 @@ export async function qualifyNpmPackageBundle({
       runGh,
     });
   }
-  const [sdkFiles, dependencyFiles] = buildOnly
-    ? []
-    : await Promise.all(
-        [
-          ["sdk", sdkProof],
-          ["dependencies", dependencyProof],
-          ["contents", contentsProof],
-        ].map(([kind, proof]) =>
-          verifyNpmQualificationProof({
-            proof,
-            kind,
-            descriptor,
-            manifest: prepared,
-            token,
-            runGh,
-            fetchImpl,
-          }),
-        ),
-      );
-  // A build-only release skips dependency qualification, not the install inputs
-  // needed by deterministic packagers. Authenticate the report like any other artifact.
-  let lockBytes;
-  if (buildOnly && prepared.npmDistTag !== "beta") {
-    const reports = await verifyNpmQualificationProof({
-      proof: lockProof,
-      kind: "dependencies",
+  // Build-only skips dependency qualification, not the sealed lock inputs for stable.
+  const needsLocks = buildOnly && prepared.npmDistTag !== "beta";
+  const verifyProof = (kind, proof) =>
+    verifyNpmQualificationProof({
+      proof,
+      kind,
       descriptor,
       manifest: prepared,
       token,
       runGh,
       fetchImpl,
     });
-    lockBytes = reports.get("npm-package-locks.json");
+  const [sdkFiles, dependencyFiles] = await Promise.all([
+    buildOnly ? undefined : verifyProof("sdk", sdkProof),
+    !buildOnly || needsLocks ? verifyProof("dependencies", dependencyProof) : undefined,
+    buildOnly ? undefined : verifyProof("contents", contentsProof),
+  ]);
+  const lockBytes = needsLocks ? dependencyFiles.get("npm-package-locks.json") : undefined;
+  if (needsLocks) {
     const report = lockBytes && JSON.parse(lockBytes.toString("utf8"));
     if (
       report?.schemaVersion !== 1 ||
@@ -1239,7 +1223,6 @@ async function main() {
         "source-check",
         "sdk-proof",
         "dependency-proof",
-        "lock-proof",
         "contents-proof",
         "artifact-id",
         "artifact-name",
@@ -1310,9 +1293,10 @@ async function main() {
       validationMode: command === "seal" ? "build-only" : "full",
       sourceCheck: command === "seal" ? undefined : readJson(values["source-check"]),
       sdkProof: command === "seal" ? undefined : readJson(values["sdk-proof"]),
-      lockProof:
-        command === "seal" && values["lock-proof"] ? readJson(values["lock-proof"]) : undefined,
-      dependencyProof: command === "seal" ? undefined : readJson(values["dependency-proof"]),
+      dependencyProof:
+        command === "qualify" || values["dependency-proof"]
+          ? readJson(values["dependency-proof"])
+          : undefined,
       contentsProof: command === "seal" ? undefined : readJson(values["contents-proof"]),
       token: process.env.GH_TOKEN,
     });

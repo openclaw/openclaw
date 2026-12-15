@@ -991,30 +991,27 @@ jobs:
           set -euo pipefail
           [[ "$(git -C .release-harness rev-parse HEAD)" == "$PREFLIGHT_WORKFLOW_SHA" ]]
           [[ -z "$(git -C .release-harness status --porcelain)" ]]
-          if [[ "$PREFLIGHT_PHASE" == "build-only" ]]; then
-            lock_args=()
-            if [[ -n "$DEPENDENCY_PROOF_JSON" ]]; then
-              printf '%s\n' "$DEPENDENCY_PROOF_JSON" > "$RUNNER_TEMP/npm-lock-proof.json"
-              lock_args+=(--lock-proof "$RUNNER_TEMP/npm-lock-proof.json")
-            fi
-            node .release-harness/scripts/npm-prepared-bundle.mjs seal "${lock_args[@]}" \
-              --descriptor "$RUNNER_TEMP/prepared-npm-bundle.json" \
-              --input-dir "$RUNNER_TEMP/openclaw-prepared-npm" \
-              --output-dir "$RUNNER_TEMP/openclaw-npm-preflight"
-          else
+          command=seal
+          proof_args=()
+          if [[ -n "$DEPENDENCY_PROOF_JSON" ]]; then
+            printf '%s\n' "$DEPENDENCY_PROOF_JSON" > "$RUNNER_TEMP/npm-dependency-proof.json"
+            proof_args+=(--dependency-proof "$RUNNER_TEMP/npm-dependency-proof.json")
+          fi
+          if [[ "$PREFLIGHT_PHASE" != "build-only" ]]; then
+            command=qualify
             printf '%s\n' "$SOURCE_CHECK_JSON" > "$RUNNER_TEMP/npm-source-check.json"
             printf '%s\n' "$SDK_PROOF_JSON" > "$RUNNER_TEMP/npm-sdk-proof.json"
-            printf '%s\n' "$DEPENDENCY_PROOF_JSON" > "$RUNNER_TEMP/npm-dependency-proof.json"
             printf '%s\n' "$CONTENTS_PROOF_JSON" > "$RUNNER_TEMP/npm-contents-proof.json"
-            node .release-harness/scripts/npm-prepared-bundle.mjs qualify \
-              --descriptor "$RUNNER_TEMP/prepared-npm-bundle.json" \
-              --input-dir "$RUNNER_TEMP/openclaw-prepared-npm" \
-              --output-dir "$RUNNER_TEMP/openclaw-npm-preflight" \
-              --source-check "$RUNNER_TEMP/npm-source-check.json" \
-              --sdk-proof "$RUNNER_TEMP/npm-sdk-proof.json" \
-              --dependency-proof "$RUNNER_TEMP/npm-dependency-proof.json" \
+            proof_args+=(
+              --source-check "$RUNNER_TEMP/npm-source-check.json"
+              --sdk-proof "$RUNNER_TEMP/npm-sdk-proof.json"
               --contents-proof "$RUNNER_TEMP/npm-contents-proof.json"
+            )
           fi
+          node .release-harness/scripts/npm-prepared-bundle.mjs "$command" "${proof_args[@]}" \
+            --descriptor "$RUNNER_TEMP/prepared-npm-bundle.json" \
+            --input-dir "$RUNNER_TEMP/openclaw-prepared-npm" \
+            --output-dir "$RUNNER_TEMP/openclaw-npm-preflight"
           echo "dir=$RUNNER_TEMP/openclaw-npm-preflight" >> "$GITHUB_OUTPUT"
 
       - name: Upload Plugin SDK API release diff

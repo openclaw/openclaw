@@ -794,7 +794,7 @@ it.each(["valid", "beta", "missing", "wrong source"])(
       outputDir,
       producer: { ...descriptor.producer, jobId: "50", jobName: "Qualify prepared npm package" },
       validationMode: "build-only",
-      lockProof:
+      dependencyProof:
         scenario === "missing" || scenario === "beta"
           ? undefined
           : { ...proof.dependencyProof, npmDistTag: "latest" },
