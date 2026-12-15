@@ -269,7 +269,9 @@ export function projectSessionModelCatalog(
     (!entry?.agentRuntimeOverride?.trim() ||
       normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride) === "openclaw") &&
     !(entry?.authProfileOverride?.trim() && authProfileSource === "user");
-  if (!nativeAuth && !workerAuth) {
+  const subscriptionRuntime =
+    entry?.subscriptionOnly && availability === "hidden" ? entry.agentRuntimeOverride : undefined;
+  if (!nativeAuth && !workerAuth && !subscriptionRuntime) {
     return models;
   }
   const identityKey = createModelCatalogIdentityKeyResolver();
@@ -300,7 +302,14 @@ export function projectSessionModelCatalog(
       configuredWorkerModels.has(identityKey(model));
     const renderedSelection =
       model.provider === renderedModel?.provider && model.id === renderedModel.model;
-    if (!configuredWorkerModel && ((!nativeAuth && !ambientWorkerModel) || !renderedSelection)) {
+    const nativeSubscription =
+      subscriptionRuntime &&
+      model.agentRuntime?.id === subscriptionRuntime &&
+      model.unavailableReason === "missing-auth";
+    if (
+      !configuredWorkerModel &&
+      ((!nativeAuth && !ambientWorkerModel && !nativeSubscription) || !renderedSelection)
+    ) {
       return model;
     }
     if (

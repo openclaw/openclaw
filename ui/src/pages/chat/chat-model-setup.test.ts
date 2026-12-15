@@ -15,6 +15,20 @@ const loaded = {
 
 it.each([
   ["missing model route", {}, true],
+  [
+    "verified subscription chat without an agent default",
+    {
+      activeSession: {
+        key: "agent:main:subscription",
+        kind: "direct",
+        updatedAt: 1,
+        model: "claude-opus-5-5",
+        modelProvider: "anthropic",
+        subscriptionOnly: true,
+      },
+    },
+    false,
+  ],
   ["configured model", { selectedAgent: agentWithModel("openai/gpt-5.4") }, false],
   ["unresolved agent", { selectedAgent: undefined }, false],
 ] as const)("requiresChatModelSetup: %s", (_name, overrides, required) => {
