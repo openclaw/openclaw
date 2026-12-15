@@ -181,7 +181,7 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
 export function readOperatorRefusalCause(
   error: string | undefined,
 ): OperatorRefusalCause | undefined {
-  const text = error?.trim();
+  const text = error?.split(" | ")[0]?.trim();
   return text?.startsWith("I did not ")
     ? Object.keys(refusalCauses).find(
         (cause): cause is OperatorRefusalCause =>

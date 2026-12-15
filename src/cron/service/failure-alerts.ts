@@ -447,14 +447,6 @@ function recordUnresolvedFailure(
   return incident;
 }
 
-function failureCause(params: {
-  error?: string;
-  errorReason?: FailoverReason;
-  failureNotificationDetail?: CronFailureNotificationDetail;
-}) {
-  return params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
-}
-
 function failureIncident(params: {
   status: "error" | "skipped" | "delivery";
   error?: string;
@@ -462,7 +454,7 @@ function failureIncident(params: {
   failureNotificationDetail?: CronFailureNotificationDetail;
   route: ResolvedFailureAlert;
 }): FailureAlertSignal {
-  const cause = failureCause(params);
+  const cause = params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
   const scope = failureRecoveryScope(params.failureNotificationDetail);
   return {
     signature: sha256Hex(
@@ -485,20 +477,12 @@ function failureIncident(params: {
 function recordErrorStreak(
   incident: FailureAlertIncident,
   job: CronJob,
-  result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
+  result: { error?: string },
 ): number {
   const count = job.state.consecutiveErrors ?? 0;
   const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
   const [streakCause, streakStart] = streak.split("@");
-  const cause = sha256Hex(
-    JSON.stringify(
-      failureCause({
-        errorReason: job.state.lastErrorReason,
-        error: result.error,
-        failureNotificationDetail: result.failureNotificationDetail,
-      }) ?? null,
-    ),
-  );
+  const cause = sha256Hex(result.error?.trim() ?? "");
   const kept = Number(streakStart);
   const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
   incident.signature = `${notified}~${cause}@${base}`;

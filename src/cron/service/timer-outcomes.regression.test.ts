@@ -7,7 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -17,6 +17,7 @@ import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
+import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -635,7 +636,9 @@ it.each([
       failureAlert: { after, cooldownMs: 0 },
       ...(owner ? { owner } : {}),
     });
-    const refusal = operatorRefusalText("automation-account-missing", "run this automation");
+    const refusal = normalizeCronRunErrorText(
+      refuseMissingCronPinnedAccount(new Error('Auth profile "openai:work" was not found.')),
+    );
     const catalogError = "Selected account catalog changed";
     const [first, second] = order === "after" ? [catalogError, refusal] : [refusal, catalogError];
     const fail = (error: string, index: number) =>
