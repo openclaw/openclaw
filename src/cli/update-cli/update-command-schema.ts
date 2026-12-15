@@ -26,7 +26,6 @@ import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
-import { readBuiltRuntimeCommit } from "../../infra/update-git-runtime.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
@@ -41,7 +40,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
 import { assertServiceUsesLauncher } from "../../update/preflight.js";
-import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import { assertNoLiveSlotSibling, servingCommit } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, readTrial, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -162,7 +161,7 @@ export async function previewUpdateCommand(params: {
           readPackageReleaseSlotSync(slot)?.releaseRoot === serving.root &&
           (await gitTargetIsCurrent(
             { checkout: target.root, sha: preflight.gitRelease.sha },
-            await readBuiltRuntimeCommit(serving.root),
+            await servingCommit(serving.root),
             params.updateStepTimeoutMs,
           ));
       }

@@ -56,7 +56,7 @@ export async function inspectGitObject(root: string, sha: string, timeoutMs: num
   return result.code === 0 ? result.stdout.trim().split(" ") : [];
 }
 
-async function servingCommit(root: string) {
+export async function servingCommit(root: string) {
   const sha = await readBuiltRuntimeCommit(root);
   const nested = path.basename(path.dirname(root)) === "node_modules";
   if (!nested || !sha || sha.length === 40 || !/^[a-f0-9]{7,63}$/iu.test(sha)) {
