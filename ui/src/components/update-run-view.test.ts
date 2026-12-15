@@ -365,7 +365,6 @@ it("names a silent Git build and shows how long it has been running", () => {
     "In progress · 6m 17s",
   );
 
-  // A retained run may have ended while disconnected: stop claiming live progress.
   setConnected(false);
   setLive(false);
   vi.advanceTimersByTime(30_000);
@@ -376,7 +375,6 @@ it("names a silent Git build and shows how long it has been running", () => {
     expect(element.querySelector('[data-step="staging"]')?.textContent).not.toContain("·");
   };
   retained();
-  // Reconnecting alone republishes the retained row; only a fresh read resumes timing.
   setConnected(true);
   vi.advanceTimersByTime(1000);
   flush();
@@ -404,7 +402,6 @@ it("says the restart is only scheduled while its owner vouches for the serving c
   flush();
   expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
   expect(restartLabel()).toBe("Waiting to restart: In progress");
-  // The owner withdraws the decision when the connection drops.
   setConnected(false);
   setRestartScheduled(false);
   flush();

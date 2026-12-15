@@ -776,6 +776,11 @@ async function runCliWithPreparedOutputMode(
     return;
   }
 
+  if (isGatewayRunInvocation && !isHelpOrVersionInvocation && !process.versions.bun) {
+    const { enableGatewayExternalMemoryAccounting } = await import("../../worker-heap-flag.mjs");
+    enableGatewayExternalMemoryAccounting();
+  }
+
   if (
     !isHelpOrVersionInvocation &&
     (isGatewayRunInvocation ||

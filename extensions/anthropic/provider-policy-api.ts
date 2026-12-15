@@ -1,7 +1,3 @@
-/**
- * Provider-policy API for Anthropic and Claude CLI. Core calls this lightweight
- * path for config defaults and thinking profiles.
- */
 import {
   resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
@@ -32,10 +28,8 @@ export function isResponseModelEquivalent({
   return responseModelId.replace(/-\d{8}$/u, "") === requestedModelId;
 }
 
-/** Profile ids that native Claude auth has retired from OpenClaw ownership. */
 export const deprecatedProfileIds = [CLAUDE_CLI_PROFILE_ID] as const;
 
-/** Resolve Claude thinking profile for Anthropic or Claude CLI providers. */
 export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyContext) {
   const modelRef = { id: params.modelId, params: params.params };
   const contractModelId = resolveClaudeModelIdentity(modelRef);
@@ -46,14 +40,10 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
       if (provider === "claude-cli" && resolveClaudeMythos5ModelIdentity({ id: contractModelId })) {
         return CLAUDE_CLI_OFF_THINKING_PROFILE;
       }
-      // Claude Code exposes Fable's native effort ladder. Keep subscription-
-      // backed and API-backed Fable routes on one model contract. Row params
-      // carry any capabilities Anthropic's model listing advertised.
       const profile = resolveClaudeThinkingProfile(contractModelId, params.params, {
         includeNativeMax: true,
       });
       const defaultLevel = params.modelProfileDefaultThinkingLevel;
-      // These embedded Claude profiles consume selected defaults; ladders and wire mappings stay here.
       return provider === "anthropic" &&
         params.agentRuntime === "openclaw" &&
         defaultLevel !== undefined &&

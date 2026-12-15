@@ -39,6 +39,7 @@ import {
 } from "./bundle-mcp-claude.js";
 import { injectCodexMcpConfigArgs } from "./bundle-mcp-codex.js";
 import {
+  type GeminiUserSettingsAttemptParams,
   writeGeminiSystemSettings,
   writeGeminiWebSearchDisabledSettings,
 } from "./bundle-mcp-gemini.js";
@@ -60,6 +61,9 @@ type PreparedCliBundleMcpConfig = {
     captureKey: string,
     env: Record<string, string> | undefined,
   ) => Promise<{ env?: Record<string, string>; cleanup?: () => Promise<void> }>;
+  prepareUserSettingsAttempt?: (
+    params: GeminiUserSettingsAttemptParams,
+  ) => Promise<{ env: Record<string, string>; cleanup: () => Promise<void> } | undefined>;
 };
 
 export function resolveCliNativeWebSearchEnabled(
@@ -273,6 +277,7 @@ async function prepareModeSpecificBundleMcpConfig(params: {
       env: settings.env,
       cleanup: settings.cleanup,
       prepareCaptureAttempt: settings.prepareCaptureAttempt,
+      prepareUserSettingsAttempt: settings.prepareUserSettingsAttempt,
     };
   }
 

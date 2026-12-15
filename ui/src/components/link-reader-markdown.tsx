@@ -18,18 +18,12 @@ const documentOptions = normalizeMarkdownRenderOptions({
   assistantTranscriptRoleHeaders: false,
 });
 const markdown = createMarkdownParser();
-// Reader documents support named emoji without changing chat or emoticon text.
 markdown.use(installMarkdownEmoji);
-// Remote attachments commonly use a standalone HTML img, and authors emphasize
-// with bare inline tags such as <strong> inside a summary. Only those passive
-// elements are admitted, without attributes; the sanitizer below still decides
-// what reaches the page. All other authored HTML keeps the shared parser's rules.
 const PASSIVE_HTML = /^(?:<img\s[^<>]*>\s*|<\/?(?:b|strong|em|i|code|del|s)>|<br\s*\/?>)$/iu;
 for (const kind of ["html_inline", "html_block"] as const) {
   const original = markdown.renderer.rules[kind]!;
   markdown.renderer.rules[kind] = (tokens, index, options, env, renderer) => {
     const source = tokens[index]?.content ?? "";
-    // Reader documents hide comment metadata; code examples never enter these HTML rules.
     if (source.trimStart().startsWith("<!--")) {
       return escapeHtml(source.replace(/<!--[\s\S]*?(?:-->|$)/gu, ""));
     }
@@ -37,8 +31,6 @@ for (const kind of ["html_inline", "html_block"] as const) {
   };
 }
 
-// A separate instance avoids chat's docs-relative URL hooks. Remote documents
-// resolve links against their source, never against the authenticated Gateway.
 const purifier = createDOMPurify(window);
 const passiveTags = [
   "a",
@@ -112,7 +104,6 @@ export function LinkReaderMarkdown(props: { body: string; base: string; loadImag
     () => {
       const body = props.body;
       let html: string;
-      // Parsing subscribes to lazy syntax-highlighter readiness.
       try {
         html = markdown.render(body, documentOptions);
       } catch {
@@ -129,7 +120,6 @@ export function LinkReaderMarkdown(props: { body: string; base: string; loadImag
     },
     { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
   );
-  // A document replacement retires its DOM and image requests together.
   return (
     <For each={[source()]}>
       {(value) => <MarkdownDocument html={value[1]} base={value[2]} loadImage={value[3]} />}
@@ -190,13 +180,10 @@ function MarkdownDocument(props: { html: string; base: string; loadImage?: LoadI
       status.textContent = label;
       caption.append(status);
       const linkedImage = source.closest("a");
-      // HTTPS + anonymous CORS prevents credentialed cross-origin image loads.
-      // Same-origin sources are excluded because anonymous CORS still sends those credentials.
       const hostname = url?.hostname.replace(/\.+$/u, "") ?? "";
       const localHost =
         !hostname.includes(".") ||
         /(?:^|\.)(?:localhost|local|internal|localdomain)$/u.test(hostname);
-      // Literal addresses stay external; the browser cannot verify a public image host through DNS.
       const supported =
         url?.protocol === "https:" &&
         url.origin !== window.location.origin &&
@@ -242,7 +229,6 @@ function MarkdownDocument(props: { html: string; base: string; loadImage?: LoadI
         status.textContent = translate("linkReader.imageUnavailable", { title: label });
       }
       source.replaceWith(wrapper);
-      // Preserve an authored image link without nesting the full-size anchor inside it.
       if (linkedImage) {
         linkedImage.after(caption);
       } else {

@@ -26,7 +26,6 @@ export const pageHooks = {
     vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
   },
   setup: (): void => {
-    // Start each page with a fresh session identity.
     localStorage.clear();
     pageHooks.stubUuid();
     window.history.replaceState({}, "", "/");
@@ -131,9 +130,6 @@ export function createContext(
   });
   const routeListeners = new Set<() => void>();
   const overlayListeners = new Set<OverlayListener>();
-  // The real overlay owner bootstraps against the Gateway. These tests account for
-  // Custodian RPCs, so provide only the per-context observation surface used by the
-  // real Inbox; its existing unsubscribe retires the listener with the mount.
   const overlays = {
     snapshot: {
       updateAvailable: null,

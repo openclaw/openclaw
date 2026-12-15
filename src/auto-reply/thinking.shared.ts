@@ -48,6 +48,7 @@ export type ThinkingCatalogEntry = {
   configuredReasoning?: boolean;
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
   compat?: {

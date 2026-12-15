@@ -122,7 +122,6 @@ describe("tree row snapshots", () => {
             "session.message",
           );
           if (snapshotAt === 102) {
-            // Page reads omit opt-in recaps and retain the wire's empty usage marker.
             const read = h.holdRead();
             const refresh = h.sessions.refreshList({
               agentId: "main",
@@ -141,7 +140,6 @@ describe("tree row snapshots", () => {
             h.request.mockClear();
           }
         }
-        // Snapshot clocks are sampling metadata, not a row-content difference.
         outcomes.push(
           h.sessions.state.result!.sessions.map(({ snapshotAt: _clock, ...row }) => row),
         );

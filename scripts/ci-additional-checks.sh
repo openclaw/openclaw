@@ -7,7 +7,7 @@ check_groups=("$ADDITIONAL_CHECK_GROUP")
 if [[ "$ADDITIONAL_CHECK_GROUP" == "source-contracts" ]]; then
   check_groups=(export-name-collisions session-accessor-boundary sqlite-session-schema-baseline)
 fi
-# Keep fresh, serial child processes and collect every command failure.
+
 for check_group in "${check_groups[@]}"; do
   case "$check_group" in
     boundaries)
@@ -21,11 +21,11 @@ for check_group in "${check_groups[@]}"; do
       run_check "boundaries" "${boundary_runner[@]}"
       ;;
     prompt-snapshots)
-      # No presence fallback: the boundary runner previously invoked
-      # this unconditionally, and silent success would drop snapshot
-      # drift coverage. The manifest gates the lane on the generator's
-      # import graph and fixtures; diffs outside both cannot change
-      # generated snapshots.
+
+
+
+
+
       if [ "$RUN_PROMPT_SNAPSHOTS" != "true" ]; then
         echo "[skip] changed scope cannot affect generated prompt snapshots"
       else
@@ -61,10 +61,10 @@ for check_group in "${check_groups[@]}"; do
       fi
       ;;
     plugin-sdk-api-diff)
-      # Pure reporting: no caller passes --require-acknowledgement, so
-      # this can only surface an artifact/summary. Keep it off the
-      # push/PR critical path; dispatch (incl. release validation)
-      # still produces the report.
+
+
+
+
       if [[ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]]; then
         echo "[skip] plugin SDK API diff reports on manual and release dispatches only"
       elif node -e 'const pkg = require("./package.json"); process.exit(pkg.scripts?.["plugin-sdk:api:diff"] ? 0 : 1);'; then

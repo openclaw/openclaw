@@ -92,6 +92,7 @@ export async function executeNodeHostCommand(
   const {
     analysisOk,
     allowlistSatisfied,
+    remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown,
     nodeSecurity,
@@ -106,10 +107,12 @@ export async function executeNodeHostCommand(
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   const allowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: approvalDecisionAsk,
+    allowAlways: prepared.plan.policySnapshot?.allowAlways,
     allowAlwaysPersistence,
   });
   const unavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: approvalDecisionAsk,
+    allowAlways: prepared.plan.policySnapshot?.allowAlways,
     allowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
@@ -120,18 +123,19 @@ export async function executeNodeHostCommand(
   if (effectiveSecurity === "deny") {
     throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
+  const nodeAllowlistSatisfied = allowlistSatisfied || remoteAllowlistSatisfied;
   const requiresAsk =
     requiresExecApproval({
       ask: effectiveAsk,
       security: effectiveSecurity,
       analysisOk,
-      allowlistSatisfied,
+      allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
     }) || inlineEvalHit !== null;
   if (
     !requiresAsk &&
     effectiveSecurity === "allowlist" &&
-    !(durableApprovalSatisfied || (analysisOk && allowlistSatisfied))
+    !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }

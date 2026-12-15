@@ -5,7 +5,11 @@ import {
 } from "openclaw/plugin-sdk/proxy-capture";
 import { createTelegramTransport, type TelegramTransport } from "./fetch-transport.js";
 
-export { resolveTelegramApiBase, shouldRetryTelegramTransportFallback } from "./fetch-transport.js";
+export {
+  isTelegramDownloadConnectionReset,
+  resolveTelegramApiBase,
+  shouldRetryTelegramTransportFallback,
+} from "./fetch-transport.js";
 export type { TelegramTransport } from "./fetch-transport.js";
 
 export function resolveTelegramTransport(

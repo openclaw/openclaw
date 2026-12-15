@@ -2,8 +2,6 @@ import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { CONTROL_UI_ROUTE_PRELOAD_ATTRIBUTE } from "../../src/gateway/control-ui-route-preloads.ts";
 import { controlUiBootEntryRoute, controlUiBootManifestKey } from "./control-ui-chunking.ts";
 
-// These common interactions download beside the route, but evaluate only on use.
-// Include the nested option entries too: opening a menu must not start a second RTT.
 const sharedInteractionEntries = new Set([
   "ui/src/pages/chat/components/chat-composer-mention-menu-engine.ts",
   "ui/src/pages/chat/components/chat-composer-emoji-engine.ts",
@@ -21,16 +19,11 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/chat-composer-capability-host.tsx",
   "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
-  // Cached environment facts reveal without another network round trip.
   "ui/src/pages/chat/components/chat-details-environment-body.tsx",
-  "ui/src/pages/chat/chat-pane-session-operations.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
-  // Keep the first live reply and common actions to one network round trip.
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
   "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
-  "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
-  // Image viewers and provider-review dialogs load only when their own UI is needed.
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",
@@ -61,7 +54,6 @@ export function collectControlUiStaticAssets(
   }
 }
 
-/** One dependency walk serves both route hints and the offline shell's critical assets. */
 export function collectControlUiBootAssets(
   bundle: NonNullable<IndexHtmlTransformContext["bundle"]>,
 ) {
@@ -73,8 +65,6 @@ export function collectControlUiBootAssets(
   const routes = { chat: new Set(initial), new: new Set(initial) };
   const interactions = { chat: new Set<string>(), new: new Set<string>() };
   const offline = new Set(initial);
-  // Browser admission signs before the shell can become interactive. Download
-  // the signer first without evaluating it or requesting its dynamic fallback.
   for (const chunk of chunks) {
     if (
       Object.keys(chunk.modules).some(
@@ -100,7 +90,6 @@ export function collectControlUiBootAssets(
     }
   }
   for (const chunk of chunks) {
-    // Optimized dynamic imports can live inside a shared chunk without a facade.
     const entries = chunk.facadeModuleId ? [chunk.facadeModuleId] : Object.keys(chunk.modules);
     if (entries.some((id) => offlineEntries.has(controlUiBootManifestKey(id)))) {
       collectControlUiStaticAssets(bundle, chunk.fileName, offline);
@@ -109,7 +98,6 @@ export function collectControlUiBootAssets(
       if (
         entries.some((id) => {
           const key = controlUiBootManifestKey(id);
-          // Placement belongs to the first New Session action, never Chat boot.
           if (key === "ui/src/app/session-placement-startup.runtime.ts") {
             return route === "new";
           }
@@ -132,9 +120,6 @@ export function collectControlUiBootAssets(
       }
     }
   }
-  // Grouping can emit dynamic re-export facades that the ungrouped capture did
-  // not need. They introduce no code beyond the measured graph, but a warm
-  // import still requests their URL (for example, a sidebar controller).
   for (const assets of [...Object.values(routes), ...Object.values(interactions), offline]) {
     let added;
     do {
@@ -187,8 +172,6 @@ export function controlUiBootPreloadsPlugin(): Plugin {
         }
         const templates = (["chat", "new"] as const).map((route) => {
           const links = [...assets[route]]
-            // URL assets such as attachment workers belong to the offline cache,
-            // but are not modules in the document's boot graph.
             .filter(
               (file) =>
                 !assets.initial.has(file) &&
@@ -219,8 +202,6 @@ export function controlUiBootPreloadsPlugin(): Plugin {
             injectTo: "head" as const,
           };
         });
-        // The Gateway activates only the requested route. CSS preloads fetch bytes
-        // without changing the lazy stylesheet owner's cascade insertion order.
         return { html, tags: templates };
       },
     },

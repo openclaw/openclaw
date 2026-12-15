@@ -6,7 +6,6 @@ import {
 } from "@openclaw/ai/internal/model-request-body";
 import {
   PersistentResponsesTurn,
-  restoreCompactedResponsesDeadline,
   responsesPromptObserver,
   type ResponsesPromptObservation,
 } from "@openclaw/ai/internal/openai";
@@ -363,14 +362,14 @@ export function wrapStreamFnWithProviderPromptState(params: {
     state.lastAttempt = undefined;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
+    const readBranch = params.readBranch;
+    const persistentReasoning =
+      params.persistent && !summary
+        ? (state.persistentReasoning ??= new PersistentResponsesTurn())
+        : undefined;
     const originalOnPayload = options?.onPayload;
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
-      ...(params.persistent && !summary
-        ? {
-            persistentReasoning: (state.persistentReasoning ??= new PersistentResponsesTurn()),
-          }
-        : {}),
       onPayload: async (payload, payloadModel) => {
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const preparedPayload = replacement === undefined ? payload : replacement;
@@ -465,14 +464,24 @@ export function wrapStreamFnWithProviderPromptState(params: {
       promptObservation = observation;
       params.recordEvent?.("provider.prompt.observed", { ...observation });
     });
-    const readBranch = params.readBranch;
-    const requestContext =
-      params.persistent && !summary && readBranch && observedOptions.sessionId
-        ? restoreCompactedResponsesDeadline(context, model, observedOptions.sessionId, (id) =>
-            readCompactedToolHistory(readBranch(), id),
+    const replay =
+      persistentReasoning && readBranch && options?.sessionId
+        ? persistentReasoning.restoreCompactedContext(
+            model,
+            context,
+            options.sessionId,
+            (id) => readCompactedToolHistory(readBranch(), id),
+            observedOptions,
           )
-        : context;
-    return params.streamFn(model, requestContext, observedOptions);
+        : undefined;
+    if (persistentReasoning) {
+      Object.assign(observedOptions, {
+        persistentReasoning,
+        missingCompactedDeadline: replay?.missingDeadline,
+        takeCompactedInput: replay?.takeCompactedInput,
+      });
+    }
+    return params.streamFn(model, replay?.context ?? context, observedOptions);
   };
 }
 

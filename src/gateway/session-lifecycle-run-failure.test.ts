@@ -19,12 +19,15 @@ import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
+import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -139,41 +142,113 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
-  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+  it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       await seed();
-      const original = "Choose another model.";
-      await persistGatewaySessionLifecycleEvent({
-        ...target,
-        event: {
-          ...event,
-          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
-        },
-      });
-      const [before] = await reports();
-      assert(isRecord(before));
-      expect(before).toMatchObject({ content: original, details: { runId, error } });
-      const notice = "Please try this request again later.";
-      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
-      assert(input);
-      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
-      expect(await reports()).toEqual([
-        expect.objectContaining({
-          id: before.id,
-          content: notice,
-          details: { runId, error, summaryAsTitle: true },
+      const failure = toSandboxProvisioningError(
+        new Error("Sandbox container mount inspection timed out.", {
+          cause: new DOMException("Aborted", "AbortError"),
         }),
-      ]);
-      expect(loadSessionEntry(target)).toMatchObject({
-        lastRunId: runId,
-        lastRunError: notice,
-        status: "failed",
-        endedAt: event.ts,
-        goal: { status: "active" },
-      });
+        "docker",
+      );
+      const reply = buildExternalRunFailureReply(
+        { message: failure.message, error: failure },
+        {
+          failoverFacts: resolveReplyFailoverFacts(failure, failure.message),
+          shouldSurfaceToControlUi: true,
+        },
+      );
+      const { deliver, persisted } = terminalHarness(runId);
+      createAgentLifecycleTerminalBackstop({
+        runId,
+        sessionKey: target.sessionKey,
+        startedAt: 1_000,
+        getLifecycleGeneration: getAgentEventLifecycleGeneration,
+        resolveTerminationFields: () => ({}),
+        onTerminalEvent: deliver,
+      }).emit("error", failure, { errorNotice: reply.text });
+      await persisted();
+      const notice =
+        "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "mount timeout notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(reply).toEqual({ text: notice, isGenericRunnerFailure: false });
+      expect(await reports()).toMatchObject([{ content: notice, details: { runId } }]);
     });
   });
+
+  it.each([
+    { reason: "rate_limit", recoveries: ["choose_model"] },
+    { reason: "server_error", recoveries: ["retry"] },
+    { reason: "model_not_found", recoveries: ["choose_model"] },
+    { reason: "auth", recoveries: ["open_models"] },
+    { reason: "tls_certificate", recoveries: [] },
+    { reason: undefined, recoveries: ["retry"] },
+  ])(
+    "amends only the wording of a $reason failure receipt after a rewrite",
+    async ({ reason, recoveries }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const original = "Choose another model.";
+        const observation = reason && { provider: "openai", failoverReason: reason };
+        await persistGatewaySessionLifecycleEvent({
+          ...target,
+          event: {
+            ...event,
+            data: {
+              ...event.data,
+              errorNotice: original,
+              desktopErrorNotice: original,
+              errorObservation: observation,
+            },
+          },
+        });
+        const [before] = await reports();
+        assert(isRecord(before));
+        expect(before).toMatchObject({
+          content: original,
+          details: { runId, error },
+        });
+        if (!observation) {
+          expect(before.details).not.toHaveProperty("presentation");
+        }
+        const notice = "Please try this request again later.";
+        const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+        assert(input);
+        await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+        const presentation = { title: notice, recoveries };
+        const originalCause = observation ? { cause: observation } : {};
+        expect(await reports()).toEqual([
+          expect.objectContaining({
+            id: before.id,
+            content: notice,
+            details: { runId, error, ...originalCause, summaryAsTitle: true, presentation },
+          }),
+        ]);
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "full", reason: "rewritten failure" }),
+        );
+        expect(visible.at(-1)?.openclawRunError).toEqual({
+          runId,
+          summary: notice,
+          summaryAsTitle: true,
+          ...originalCause,
+          presentation,
+        });
+        expect(loadSessionEntry(target)).toMatchObject({
+          lastRunId: runId,
+          lastRunError: notice,
+          status: "failed",
+          endedAt: event.ts,
+          goal: { status: "active" },
+        });
+      });
+    },
+  );
 
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
@@ -528,7 +603,7 @@ describe("durable pre-reply run failure", () => {
             : `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401, Authorization: Bearer ${secret}`;
         const failureCopy =
           kind === "api_key_expired"
-            ? "⚠️ This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key."
+            ? "⚠️ Your API key has expired. Create a new key with your model provider and replace the one OpenClaw uses."
             : kind === "route_unavailable"
               ? "⚠️ The provider cannot serve this model right now. Choose another model."
               : kind === "auth_permanent"
@@ -544,6 +619,8 @@ describe("durable pre-reply run failure", () => {
             ? new Error(providerError)
             : new FailoverError(canonicalCopy, {
                 reason,
+                code,
+                provider: "openai",
                 status: reason === "route_unavailable" ? 400 : reason === "auth" ? 401 : 403,
                 rawError: providerError,
               });
@@ -575,6 +652,23 @@ describe("durable pre-reply run failure", () => {
         expect(visible.at(-1)).toMatchObject({
           openclawRunError: { runId, summary: failureCopy },
         });
+        if (kind === "auth") {
+          expect(visible.at(-1)).toMatchObject({
+            openclawRunError: {
+              cause: { provider: "openai", failoverReason: "auth" },
+              presentation: {
+                title: "OpenClaw couldn’t sign in to the model provider.",
+              },
+            },
+          });
+          expect(canonicalCopy).toBe(failureCopy);
+          expect(JSON.stringify(visible.at(-1)?.openclawRunError)).not.toContain(
+            "providerErrorMessagePreview",
+          );
+        }
+        if (kind === "raw") {
+          expect(visible.at(-1)?.openclawRunError).not.toHaveProperty("presentation");
+        }
         expect(JSON.stringify(report)).not.toContain(secret);
         expect(JSON.stringify(visible)).not.toContain(secret);
       });

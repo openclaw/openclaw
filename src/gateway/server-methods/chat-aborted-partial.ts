@@ -9,6 +9,7 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
@@ -160,7 +161,7 @@ export function armAbortedPartialFallback(params: {
       const target = entry.input.target;
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
-      const save = context.trackExecution(async () => {
+      const savePartial = async () => {
         let warning: string | undefined;
         try {
           const session = prepareChatAbortSessionSnapshot({
@@ -217,7 +218,8 @@ export function armAbortedPartialFallback(params: {
           }
         }
         return warning;
-      });
+      };
+      const save = context.trackExecution(() => runInDetachedAsyncContext(savePartial));
       entry.adapter.abortedPartialSave = save;
       trackSessionControllerSourceWork(entry.input, save);
       producer.onSave?.(save);

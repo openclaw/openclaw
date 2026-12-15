@@ -122,7 +122,7 @@ export async function writeCronStoreSnapshot(params: { storePath: string; jobs: 
   });
 }
 
-export function installCronTestHooks(options: {
+function installCronTestHooks(options: {
   logger: ReturnType<typeof createNoopLogger>;
   baseTimeIso?: string;
   fakeTimers?: boolean;

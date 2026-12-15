@@ -64,7 +64,6 @@ suite.define(() => {
         download: { mode: "url" },
       };
       const gateway = await installMockGateway(page, {
-        // The original row need not be in the rendered history window.
         historyMessages: [chatMessage("assistant", `[Original survey](${href})`)],
         methodResponses: {
           "artifacts.list": {
@@ -557,7 +556,6 @@ suite.define(() => {
       expect((await gateway.getRequests("sessions.files.get"))[1]?.params).toMatchObject({
         path: "README.md",
       });
-      // The unified catalog keeps session origin; an authored absolute link exercises alias deduplication.
       await page
         .locator('a.markdown-file-link[data-file-path="/workspace/packages/app/README.md"]')
         .click();
@@ -774,7 +772,6 @@ suite.define(() => {
           expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
           expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
           expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-          // The hover bridge keeps the preview available for selection and scrolling.
           await code.hover();
           await code.click();
           await page.keyboard.press("End");

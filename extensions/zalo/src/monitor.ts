@@ -865,8 +865,8 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
           }
         }
       } catch (err) {
-        if (err instanceof ZaloApiError && err.isPollingTimeout) {
-        } else if (!abortSignal.aborted) {
+        const pollTimedOut = err instanceof ZaloApiError && err.isPollingTimeout;
+        if (!pollTimedOut && !abortSignal.aborted) {
           const error = formatZaloError(err);
           runtime.error?.(`[${account.accountId}] Zalo polling error: ${error}`);
           statusSink?.({ connected: false, lifecycle: "recovering", lastError: error });

@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { expect, it } from "vitest";
 import { importChatGptConversations } from "./chatgpt-import.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -7,7 +5,7 @@ import { createMemoryWikiTestHarness } from "./test-helpers.js";
 const { createVault } = createMemoryWikiTestHarness();
 
 it("keeps imported label ordering and exclusive work topics across overlapping signals", async () => {
-  const { rootDir, config } = await createVault();
+  const { config, write } = await createVault();
   const conversations = [
     {
       conversation_id: "all",
@@ -18,8 +16,7 @@ it("keeps imported label ordering and exclusive work topics across overlapping s
     { conversation_id: "language", title: "Portuguese" },
     { conversation_id: "software", title: "Docker resume" },
   ];
-  const exportPath = path.join(rootDir, "conversations.json");
-  await fs.writeFile(exportPath, JSON.stringify(conversations));
+  const exportPath = await write("conversations.json", JSON.stringify(conversations));
 
   const result = await importChatGptConversations({ config, exportPath, dryRun: true });
 

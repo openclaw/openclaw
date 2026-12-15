@@ -13,8 +13,20 @@ export function hasAdmittedRestartSource(
   marker: RestartResumeMarker | undefined,
   runId: string | undefined,
 ) {
-  return Boolean(
-    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
+}
+
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
   );
 }
 
@@ -91,7 +103,7 @@ export function createLiveRestartResumeMarker(
         marker.directChat ??
         (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
       operatorSource:
-        (exact?.memoryImport ? captured : undefined) ??
+        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),

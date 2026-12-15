@@ -30,7 +30,13 @@ compaction settings cannot change in place. If a speed change requires a differe
 limit, OpenClaw preserves the conversation and asks you to restore the previous
 speed or start a new incognito conversation. No turn is sent with mismatched settings.
 
-`agents.defaults.compaction.maxActiveTranscriptBytes` bounds older history when
+A switch or fallback into Codex seeds the bounded history described in
+[History after a switch](/concepts/model-failover#history-after-a-switch): a fresh
+thread gets that view, and a resumed thread gets a view of the messages recorded
+outside it since its last covered turn. This seed makes no compaction attempt and
+leaves the saved transcript unchanged.
+
+For other fresh starts, `agents.defaults.compaction.maxActiveTranscriptBytes` bounds older history when
 seeding a **fresh** native thread, not during ordinary or heartbeat turns.
 Before omitting history not covered by a summary, OpenClaw attempts one host
 compaction using the seed's retained-history allowance and reserves a fitting summary.

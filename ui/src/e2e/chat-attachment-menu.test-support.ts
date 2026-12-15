@@ -20,7 +20,6 @@ export type AttachmentBrowserFixture = {
 const iosSafari = `${iphone} ${webkit} ${safari}`;
 const androidChrome = `${android} Chrome/153.0.0.0 Mobile Safari/537.36`;
 const macSafari = `${mac} ${webkit} Version/18.0 Safari/605.1.15`;
-// Emulated identity hints, not native-browser/picker certification.
 const attachmentBrowserFixtures = (
   [
     ["iPhone Safari", iosSafari, "iPhone", { single: true }],

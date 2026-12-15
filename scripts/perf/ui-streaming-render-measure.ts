@@ -1,11 +1,3 @@
-/**
- * Warm production-renderer streaming proof (synthetic Gateway WebSocket fixture).
- * node --import ./scripts/tsx.mjs scripts/perf/ui-streaming-render-measure.ts \
- *   --bundle-dir dist/control-ui --output .local/stream-proof --mode text
- * Use --trace for attribution, --allocations in a separate pass, and uninstrumented
- * AB/BA runs for timings. This measures browser work, not live Gateway throughput.
- * Thinking mode measures a separate renderer path, not run-retention work.
- */
 import { readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -102,7 +94,6 @@ try {
     historyMessages,
     sessionInfo: { reasoningLevel: "on", thinkingLevel: "low" },
   });
-  // Observe the existing projection owner during setup; no production probe seam.
   await page.addInitScript(() => {
     const OriginalWeakMap = window.WeakMap;
     class ProjectionProbeWeakMap<K extends WeakKey, V> extends OriginalWeakMap<K, V> {
@@ -276,7 +267,6 @@ try {
       observer.observe({ type: "longtask" });
       let idbPuts = 0;
       let idbAdds = 0;
-      // The wrappers pass each store receiver explicitly through apply below.
       // oxlint-disable-next-line typescript/unbound-method
       const originalPut = IDBObjectStore.prototype.put;
       // oxlint-disable-next-line typescript/unbound-method

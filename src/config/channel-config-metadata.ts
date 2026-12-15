@@ -10,6 +10,7 @@ import {
   getOfficialExternalPluginCatalogManifest,
   resolveOfficialExternalPluginId,
 } from "../plugins/official-external-plugin-catalog.js";
+import type { PluginPackageChannelDoctorCapabilities } from "../plugins/package-manifest.types.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { collectPluginProviderRequestOwners } from "../plugins/plugin-provider-request-policy.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "../plugins/record-groups.js";
@@ -28,6 +29,8 @@ type ChannelMetadataRecord = ChannelSchemaMetadataWithOwnership & {
 export type ChannelDmPolicyMetadata = {
   id: string;
   dmAllowFromMode?: ChannelDmAllowFromMode;
+  dmAllowFromKey?: string;
+  dmSupportsPairing?: boolean;
   openDmRequiresAllowFromWildcard?: boolean;
 };
 
@@ -260,8 +263,7 @@ export function collectChannelDmPolicyMetadata(
     channelId: string | undefined,
     originRank: number,
     pluginId: string,
-    dmAllowFromMode?: ChannelDmAllowFromMode,
-    openDmRequiresAllowFromWildcard?: boolean,
+    capabilities?: PluginPackageChannelDoctorCapabilities,
   ): void => {
     const id = channelId?.trim();
     if (!id) {
@@ -275,9 +277,13 @@ export function collectChannelDmPolicyMetadata(
     if (current && current.originRank < originRank) {
       return;
     }
+    const { dmAllowFromMode, openDmRequiresAllowFromWildcard, dmAllowFromKey, dmSupportsPairing } =
+      capabilities ?? {};
     byChannelId.set(id, {
       id,
       ...(dmAllowFromMode ? { dmAllowFromMode } : {}),
+      ...(dmAllowFromKey ? { dmAllowFromKey } : {}),
+      ...(typeof dmSupportsPairing === "boolean" ? { dmSupportsPairing } : {}),
       ...(typeof openDmRequiresAllowFromWildcard === "boolean"
         ? { openDmRequiresAllowFromWildcard }
         : {}),
@@ -301,20 +307,15 @@ export function collectChannelDmPolicyMetadata(
       ...officialCapabilities,
       ...record.packageChannel?.doctorCapabilities,
     };
-    const dmAllowFromMode = doctorCapabilities?.dmAllowFromMode;
-    const openDmRequiresAllowFromWildcard = doctorCapabilities?.openDmRequiresAllowFromWildcard;
     for (const channelId of [
       ...record.channels,
       packageChannelId,
       ...Object.keys(record.channelConfigs ?? {}),
     ]) {
-      put(
-        channelId,
-        originRank,
-        record.id,
-        channelId === packageChannelId ? dmAllowFromMode : undefined,
-        channelId === packageChannelId ? openDmRequiresAllowFromWildcard : undefined,
-      );
+      const isPackageChannel =
+        channelId === packageChannelId ||
+        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
+      put(channelId, originRank, record.id, isPackageChannel ? doctorCapabilities : undefined);
     }
   }
 

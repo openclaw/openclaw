@@ -68,7 +68,9 @@ export function createAuthProfileCooldownError(params: {
   resetProfileIds?: string[];
 }): FailoverError {
   const { store, profileIds, provider } = params;
-  const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
+  const reason =
+    (store && resolveProfilesUnavailableReason({ store, profileIds, forModel: params.modelId })) ??
+    "unknown";
   const copy = renderAuthProfileFailoverCopy({ reason, provider, allInCooldown: true });
   return new FailoverError(
     `Auth profile "${profileIds[0] ?? "(none)"}" is temporarily unavailable for ${provider}/${params.modelId}.${reason === "unknown" ? "" : ` ${copy}`}`,

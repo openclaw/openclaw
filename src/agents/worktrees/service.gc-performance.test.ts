@@ -18,12 +18,20 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  requestGatewayWorktreeMaintenance,
+  startWorktreeMaintenance,
+} from "../../gateway/worktree-maintenance.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { withProjectCheckoutLifecycle } from "../../projects/project-checkout.js";
 import { writeConfigMachineStateAsync } from "../../state/config-machine-state-async.js";
 import * as stateDatabase from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../test-utils/gateway-scheduler-clock.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
@@ -73,6 +81,16 @@ async function packBlobs(repo: string, contents: (string | Buffer)[], determinis
     packs.push(await pack(repo, [object], deterministic));
   }
   return { objects, packs };
+}
+async function addPackGroup(repo: string, contents: string[], promisor: boolean) {
+  const group = await packBlobs(repo, contents, true);
+  if (promisor) {
+    for (const stem of group.packs) {
+      await fs.writeFile(path.join(packsPath(repo), `${stem}.promisor`), "");
+    }
+  }
+  await git(repo, "prune-packed");
+  return group;
 }
 
 beforeEach(() => {
@@ -818,12 +836,104 @@ describe("worktree Git maintenance", () => {
     }
   });
 
-  it.each(["verify-pack", "openclaw-consolidate"])(
-    "backs off after a Git resource failure and retries a smaller fold (%s)",
-    async (command) => {
+  it.each([false, true])(
+    "defers an oversized fold independently until explicitly retried (promisor=%s)",
+    async (promisor) => {
+      const repo = await initRepo(tempDirs.make("worktree-pack-growth-"));
+      await register(repo, "pack-growth", { branch: "main", lastActiveAt: Date.now() });
+      const prefix = "a".repeat(64 * 1024);
+      const { objects } = await addPackGroup(
+        repo,
+        ["b", "c"].map((c) => prefix + c.repeat(2048)),
+        promisor,
+      );
+      await git(repo, "config", "pack.compression", "0");
+      const original = await packNames(repo);
+      const commands = vi.spyOn(gitExec, "executeGitCommand");
+      const writes = () =>
+        commands.mock.calls.filter(([, args]) => args.includes("openclaw-consolidate")).length;
+      vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+      const now = Date.now() - WORKTREE_GC_INTERVAL_MS;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const timer = createGatewaySchedulerClock();
+      const scheduler = createTestGatewayScheduler({
+        ...timer.clock,
+        arm(run, delay) {
+          const cancel = timer.clock.arm(run, delay);
+          // Advance one-second cleanup checkpoints while the scheduled sweep is awaiting them.
+          if (delay === 1_000) {
+            queueMicrotask(() => void timer.advanceBy(delay));
+          }
+          return cancel;
+        },
+      });
+      const config = { agents: { defaults: { workspace: env.OPENCLAW_STATE_DIR } } };
+      const getRuntimeConfig = () => config;
+      const onError = vi.fn();
+      const onComplete = vi.fn();
+      const owner = startWorktreeMaintenance({
+        scheduler,
+        getRuntimeConfig,
+        onError,
+        onComplete,
+      });
+      onTestFinished(async () => {
+        await owner.stop();
+        await scheduler.stop();
+      });
+      await timer.advanceBy(0);
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          gitMaintenance: expect.objectContaining({ stage: "completed" }),
+          issues: [],
+        }),
+      );
+      expect(writes()).toBe(1);
+      expect(await packNames(repo)).toEqual(original);
+
+      const other = await addPackGroup(repo, ["other-a", "other-b"], !promisor);
+      objects.push(...other.objects);
+      clock.mockReturnValue(now + WORKTREE_GC_INTERVAL_MS);
+      await timer.advanceTo(WORKTREE_GC_INTERVAL_MS);
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledTimes(2);
+      expect(writes()).toBe(2);
+      expect(await packNames(repo)).toHaveLength(3);
+      await git(repo, "config", "pack.compression", "6");
+      const { jobId } = requestGatewayWorktreeMaintenance(getRuntimeConfig, {
+        retryDeferred: true,
+      });
+      await timer.advanceBy(0);
+      expect(onError).not.toHaveBeenCalled();
+      expect(requestGatewayWorktreeMaintenance(getRuntimeConfig, { jobId })).toMatchObject({
+        state: "completed",
+        gitMaintenance: { stage: "completed" },
+        packsRemoved: 1,
+        issues: [],
+      });
+      expect(writes()).toBe(3);
+      expect(await packNames(repo)).toHaveLength(2);
+      expect(await objectTypes(repo, objects)).toBe("blob\nblob\nblob\nblob");
+    },
+  );
+
+  it.each([
+    { command: "verify-pack", count: 4 },
+    { command: "openclaw-consolidate", count: 4 },
+    { command: "verify-pack", count: 2 },
+    { command: "openclaw-consolidate", count: 2 },
+  ])(
+    "backs off after a Git resource failure and retries only smaller folds ($command, $count packs)",
+    async ({ command, count }) => {
       const logs = captureWarnings("worktree-pack-memory-suspension");
       const repo = await initRepo(tempDirs.make("worktree-pack-memory-suspension-"));
-      const { objects } = await packBlobs(repo, ["small-a", "small-b", "small-c", "small-d"]);
+      const { objects } = await packBlobs(
+        repo,
+        ["small-a", "small-b", "small-c", "small-d"].slice(0, count),
+      );
       await git(repo, "prune-packed");
       await register(repo, "pack-memory-suspension", { branch: "main" });
       const original = await packNames(repo);
@@ -846,7 +956,7 @@ describe("worktree Git maintenance", () => {
       });
       const maintain = createWorktreeGitMaintenance(env);
       const clock = vi.spyOn(Date, "now");
-      const now = Date.now() - 30 * 60_000;
+      const now = Date.now() - 90 * 60_000;
       clock.mockReturnValue(now);
       for (let pass = 0; pass < 2; pass++) {
         const progress = new WorktreeGcProgress();
@@ -868,11 +978,65 @@ describe("worktree Git maintenance", () => {
       await maintain({ checkBacklog: true, progress: retried });
       expect(retried.result.gitMaintenance?.stage).toBe("completed");
       expect(retried.result.gitMaintenance?.packsAfter).toBeGreaterThan(1);
-      expect(retried.result.gitMaintenance?.packsAfter).toBeLessThan(original.length);
       expect(retried.result.issues).toEqual([]);
-      expect(await objectTypes(repo, objects)).toBe("blob\n".repeat(4).trimEnd());
+      if (count === 2) {
+        clock.mockReturnValue(now + 90 * 60_000);
+        const hourly = new WorktreeGcProgress();
+        await maintain({ checkBacklog: true, progress: hourly });
+        expect(hourly.result.gitMaintenance?.stage).toBe("completed");
+        expect(hourly.result.issues).toEqual([]);
+        expect(attempts).toBe(1);
+        expect(await packNames(repo)).toEqual(original);
+        await maintain({ retryDeferred: true });
+        expect(attempts).toBe(2);
+        expect(await packNames(repo)).toHaveLength(1);
+      } else {
+        expect(retried.result.gitMaintenance?.packsAfter).toBeLessThan(original.length);
+      }
+      expect(await objectTypes(repo, objects)).toBe("blob\n".repeat(count).trimEnd());
     },
   );
+
+  it("applies the ordinary retry before a promisor failure can replace it", async () => {
+    const repo = await initRepo(tempDirs.make("worktree-pack-retry-order-"));
+    const ordinary = await addPackGroup(repo, ["local-a", "local-b"], false);
+    await register(repo, "pack-retry-order", { branch: "main" });
+    const execute = gitExec.executeGitCommand;
+    const attempts: string[][] = [];
+    vi.spyOn(gitExec, "executeGitCommand").mockImplementation((cwd, args, options) => {
+      if (args.includes("verify-pack")) {
+        attempts.push(args.filter((arg) => arg.endsWith(".pack")).toSorted());
+        if (attempts.length <= 2) {
+          return execute(cwd, args, {
+            ...options,
+            env: { ...options?.env, GIT_ALLOC_LIMIT: "1024" },
+          });
+        }
+      }
+      return execute(cwd, args, options);
+    });
+    const maintain = createWorktreeGitMaintenance(env);
+    const now = Date.now() - 30 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    await maintain({});
+    const promisor = await addPackGroup(repo, ["other-a", "other-b"], true);
+    const original = await packNames(repo);
+    clock.mockReturnValue(now + 15 * 60_000);
+    await maintain({});
+    clock.mockReturnValue(now + 30 * 60_000);
+    const progress = new WorktreeGcProgress();
+    await maintain({ progress });
+    expect(progress.result.gitMaintenance?.stage).toBe("completed");
+    expect(attempts).toEqual(
+      [ordinary, promisor].map(({ packs }) => packs.map((stem) => `${stem}.pack`).toSorted()),
+    );
+    expect(await packNames(repo)).toEqual(original);
+    await maintain({ retryDeferred: true });
+    expect(await packNames(repo)).toHaveLength(2);
+    expect(await objectTypes(repo, [...ordinary.objects, ...promisor.objects])).toBe(
+      "blob\nblob\nblob\nblob",
+    );
+  });
 
   it("keeps a memory-rejected retirement's packs and folds unrelated packs", async () => {
     const logs = captureWarnings("worktree-retirement-memory");

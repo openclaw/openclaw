@@ -93,7 +93,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Preserve the quiet management affordance without exposing deferred actions. */
 .chat-session-versions-mobile__more {
   display: grid;
   width: 44px;

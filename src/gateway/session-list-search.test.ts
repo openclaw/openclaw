@@ -55,7 +55,7 @@ type ModelSearchRow =
     : never;
 function searchFixture(
   rows: [string, SessionEntry][],
-  overrides: Partial<SessionListFilterParams> = {},
+  overrides: Partial<SessionListFilterParams>,
   extraFacts?: (key: string) => Partial<ModelSearchRow>,
 ) {
   const rowContext = overrides.getRowContext?.() ?? buildSessionListRowMetadataContext({ now });
@@ -113,6 +113,25 @@ test("rejects metadata misses before checking access once model fields cannot ma
   };
   expect(searchKeys(params)).toEqual([visible]);
   expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
+});
+
+test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
+  const rows: [string, SessionEntry][] = Array.from({ length: 32 }, (_, index) => [
+    `agent:main:inventory-${index}`,
+    { sessionId: String(index), updatedAt: now - index, label: "matching inventory" },
+  ]);
+  const { params } = searchFixture(rows, { opts: { search: "matching" } });
+  let checks = 0;
+  params.entryFilter = () => ++checks % 2 === 0;
+  const window = { offset: 3, limit: 4, ownerLimit: 0 };
+  const tool = filterSessionEntries({ ...params, pageOnly: true }, window);
+  expect(checks).toBe(16);
+  expect(tool.totalCount).toBe(8);
+  checks = 0;
+  const roster = filterSessionEntries(params, window);
+  expect(checks).toBe(32);
+  expect(roster.totalCount).toBe(16);
+  expect(tool.entries).toEqual(roster.entries);
 });
 
 test("unchanged goal searches normalize only the query and refresh with the entry revision", () => {

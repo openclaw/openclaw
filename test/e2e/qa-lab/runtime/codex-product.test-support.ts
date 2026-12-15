@@ -43,13 +43,11 @@ export async function createCodexProductInstance({
       OPENCLAW_AGENT_HARNESS_FALLBACK: "none",
       OPENCLAW_QA_CODEX_APP_SERVER_VERSION: CODEX_APP_SERVER_VERSION,
       OPENCLAW_SKIP_PROVIDERS: undefined,
-      // Native turns and auth refresh need the real Gateway process owner.
       OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       ...options.env,
     },
     config: {
       ...(logging ? { logging } : {}),
-      // The route proof owns the catalog responses; do not fetch an unrelated hosted revision.
       ...(openaiCatalog ? { models: { catalogRefresh: { enabled: false } } } : {}),
       plugins: {
         enabled: true,
@@ -75,7 +73,6 @@ export async function createCodexProductInstance({
       agents: {
         defaults: {
           model: { primary: model, fallbacks: [] },
-          // Catalog routing must exercise the default runtime, without an override.
           ...(nativeModel ? { models: { [nativeModel]: { agentRuntime: { id: "codex" } } } } : {}),
           workspace: "~/workspace",
           skipBootstrap: true,

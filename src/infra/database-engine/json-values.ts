@@ -77,7 +77,7 @@ export function jsonValue(
 
 export function jsonOrderedArray(
   db: DatabaseSync | PostgresSqlConnection,
-  value: Expression<string>,
+  value: Expression<unknown>,
   orderBy: readonly Expression<unknown>[],
   nullOrder: "first" | "not-null" = "first",
 ): AliasableExpression<string> {

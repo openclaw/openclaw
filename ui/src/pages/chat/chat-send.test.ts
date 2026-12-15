@@ -843,7 +843,6 @@ describe("handleSendChat", () => {
     expect(host.sessionsResult?.sessions[0]).toEqual(previous);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-    // The send ACK is independent of the optional roster start notification.
     handlePageGatewayEvent(asChatPageHost(host), {
       type: "event",
       event: "chat",
@@ -1743,9 +1742,6 @@ describe("handleSendChat", () => {
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {
-    // Every transcript event re-runs the outbox resume; without the session-row
-    // gate each wakeup issued a 1000-message chat.history only to learn the run
-    // is still active.
     const host = makeChatHost({
       requestHandlers: {
         "chat.history": () => {
@@ -1774,7 +1770,6 @@ describe("handleSendChat", () => {
       text: "wait for the active run",
     });
 
-    // Once the row goes idle the same head reconciles through history again.
     const idleRow = row("agent:main", { hasActiveRun: false, status: "done", updatedAt: 11 });
     host.sessions.reconcile(idleRow);
     host.sessionsResult = createSessionsResult([idleRow]);
@@ -1865,8 +1860,6 @@ describe("handleSendChat", () => {
     const item = queuedMessage("edited-across-panes", "the text being rewritten", {
       sessionKey: "agent:main",
     });
-    // Two panes on one session: the composer holding the edit is pane-local, but
-    // the outbox and the drain lane are shared, and either pane can own the lane.
     const editing = makeChatHost({ client, chatQueue: [item] });
     const peer = makeChatHost({ client, chatQueue: [] });
     const stopEditing = chatOutboxOwner(editing).subscribe(editing);
@@ -1878,7 +1871,6 @@ describe("handleSendChat", () => {
       const recovery = vi
         .spyOn(client, "recoveryScope", "get")
         .mockReturnValue("replacement-recovery-scope");
-      // The peer wakes first; the editing pane has not handled its reconnect yet.
       await resumeStoredChatOutboxes(peer);
 
       expect(requestCalls(request, "chat.send")).toHaveLength(0);
@@ -2825,7 +2817,6 @@ describe("handleSendChat", () => {
           ],
         });
         if (outcome === "interrupted") {
-          // Another completed adoption must not turn a lost ACK into a tight retry.
           const copy = await outboxPayloadStore.writeOutboxPayload(
             {
               ...sourceOwner,
@@ -3323,8 +3314,6 @@ describe("handleSendChat", () => {
           const payload = requireRecord(params, "queued foreground send payload");
           sends.push(payload);
           if (sends.length === 1) {
-            // A fast predecessor can finish before its ACK reaches the browser;
-            // the same drain then retains the foreground submit's leaf binding.
             handleChatGatewayEvent(host, {
               state: "final",
               runId: String(payload.idempotencyKey),
@@ -3414,7 +3403,7 @@ describe("handleSendChat", () => {
 
     expect(host.chatMessage).toBe("");
     expectItems(host.chatQueue, {
-      sendError: "The session switched branches — review and resend.",
+      sendError: "The conversation changed. Check the current branch and try again.",
       sendState: "failed",
     });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
@@ -3744,8 +3733,6 @@ describe("handleSendChat", () => {
     const item = createQueuedLocalCommand("route-switched-command", "/think", {
       sessionKey: "agent:main:first",
     });
-    // The dispatcher reports failure after the operator navigated away, so its
-    // stale-scope guard withholds the inline error.
     executeSlashCommandMock.mockImplementation(async () => {
       host.sessionKey = "agent:main:second";
       return { failed: true, content: "think mode rejected" };
@@ -3808,7 +3795,6 @@ describe("handleSendChat", () => {
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(document.body.textContent).toContain("gateway auth failed"));
-    // Global rows share one key; the toast must borrow the failed agent's label.
     expect(document.body.textContent).toContain("Writer global chat");
     expect(document.body.textContent).not.toContain("Main global chat");
     document.body.replaceChildren();

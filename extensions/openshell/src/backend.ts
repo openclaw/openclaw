@@ -75,15 +75,10 @@ type OpenShellWorkspaceLease = {
   release: () => void;
 };
 
-// Mirror commands own their snapshot until publication; remote runtimes only serialize initialization.
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
-// Prints "0" when every managed root is missing or empty, "1" otherwise. Any
-// content in a managed root means the remote workspace was already seeded (or
-// holds operator data) and re-seeding would destroy remote-canonical state.
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
-// Keep mirror admission and missing-parent policy outside the shared guest engine.
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
 import os, sys
 guest = sys.argv.pop(1)
@@ -215,7 +210,6 @@ export function createOpenShellSandboxBackendManager(params: {
 }
 
 class OpenShellSandboxBackendImpl {
-  // Filesystem bridges must retain the same lifecycle owner returned by the factory.
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
@@ -288,8 +282,6 @@ class OpenShellSandboxBackendImpl {
       syncLocalPathToRemote: (localPath, remotePath) =>
         this.syncLocalPathToRemote(localPath, remotePath),
     });
-    // Hold one lease across validation and both commits, not just the remote step.
-    // Otherwise exec publication can erase a successful file-tool write or expose partial reads.
     return {
       get pathMappings() {
         return bridge.pathMappings;
@@ -327,7 +319,6 @@ class OpenShellSandboxBackendImpl {
   private async acquireWorkspaceLease(): Promise<OpenShellWorkspaceLease> {
     const { config, sandboxName } = this.params.execContext;
     const keys = [
-      // Mirror publication owns the physical directory, so aliases must share its host lease.
       `host:${await canonicalPathFromExistingAncestor(this.params.createParams.workspaceDir)}`,
       `runtime:${JSON.stringify([
         config.gatewayEndpoint ?? "",
@@ -404,8 +395,6 @@ class OpenShellSandboxBackendImpl {
 
   async validateWorkdir(workdir: string): Promise<string | null> {
     if (this.params.execContext.config.mode === "mirror") {
-      // Validate the canonical upload source after any outstanding publication.
-      // Never retain a lease across the caller's env hooks, approvals, or abandonment.
       return await this.runWorkspaceOperation(() => this.validateMirrorWorkdir(workdir));
     }
     await this.ensureSandboxExists();
@@ -414,9 +403,7 @@ class OpenShellSandboxBackendImpl {
       let root = this.params.remoteWorkspaceDir;
       try {
         root = this.resolveRemoteTarget(workdir).root;
-      } catch {
-        // Invalid workdirs are checked against the workspace root by the remote validator.
-      }
+      } catch {}
       const result = await runSshSandboxCommand({
         session: sshSession,
         remoteCommand: buildRemoteWorkdirValidationCommand({
@@ -445,8 +432,6 @@ class OpenShellSandboxBackendImpl {
         owner: "workspace",
       });
     }
-    // Each configured root replaces its subtree. More-specific roots publish
-    // later; equal roots retain the historical agent-root precedence.
     let createdAncestor = false;
     for (const root of roots.toReversed()) {
       if (!isOpenShellRemotePathInside(root.remote, normalized)) {
@@ -684,8 +669,6 @@ class OpenShellSandboxBackendImpl {
         await this.syncSkillsWorkspaceToRemote();
       }
     };
-    // Remote commands must not block later turns that supply their input. Only
-    // discovery, seeding and this turn's skill refresh share the runtime lock.
     this.ensurePromise =
       this.params.execContext.config.mode === "remote"
         ? this.runWorkspaceOperation(initialize)
@@ -725,11 +708,6 @@ class OpenShellSandboxBackendImpl {
           throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
         }
       }
-      // The seed obligation must survive a gateway restart between `sandbox
-      // create` and the first exec: process memory is gone, so adopted remote
-      // sandboxes probe the managed roots instead. Only completely empty roots
-      // arm the seed — the wipe step is then a no-op, so recovery can never
-      // destroy operator content in a remote-canonical workspace.
       if (
         this.params.execContext.config.mode === "remote" &&
         (await this.remoteManagedRootsEmpty())
@@ -803,7 +781,6 @@ class OpenShellSandboxBackendImpl {
           ["sandbox", "create", "--help"],
           "openshell sandbox create capability check failed",
         );
-        // Older supported CLIs run and await trailing commands; newer ones require a live main.
         return /^\s*--detach(?:\s|$)/mu.test(result.stdout);
       })();
       openShellDetachedCreateSupport = { key: cliIdentity, promise: support };
@@ -912,8 +889,6 @@ class OpenShellSandboxBackendImpl {
   private async syncWorkspaceFromRemote(baseline?: Map<string, string>): Promise<void> {
     const roots = this.workspaceUploadRoots();
     for (const [index, root] of roots.entries()) {
-      // The primary workspace is the mirror's canonical download target. Agent roots are
-      // host-owned inputs, including in rw mode, and historically never reconcile back.
       if (root.owner === "agent") {
         continue;
       }
@@ -948,8 +923,6 @@ class OpenShellSandboxBackendImpl {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
       async ({ dir: tmpDir }) => {
-        // Stage a symlink-free snapshot so upload never dereferences host paths
-        // outside the mirrored workspace tree.
         const remoteRootName = path.posix.basename(normalizeRemotePath(remotePath));
         const stagedRoot = path.join(tmpDir, remoteRootName);
         await stageDirectoryContents({
@@ -975,8 +948,6 @@ class OpenShellSandboxBackendImpl {
       script: REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
       args: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
     });
-    // Anything other than an exact "0" reads as non-empty so the seed never
-    // fires on ambiguous probe output.
     return result.stdout.toString("utf8").trim() === "0";
   }
 
@@ -1009,22 +980,16 @@ function resolveOpenShellPluginConfigFromConfig(
 function buildOpenShellSandboxName(scopeKey: string): string {
   const trimmed = scopeKey.trim() || "session";
   if (/:workspace:[a-f0-9]{32}$/i.test(trimmed)) {
-    // OpenShell's 19-character DNS-label cap leaves 16 payload characters.
-    // Base36 retains 80 hash bits within that cap.
     const hash = createHash("sha256").update(trimmed).digest("hex").slice(0, 20);
     const encoded = BigInt(`0x${hash}`).toString(36).padStart(16, "0");
     return `oc-${encoded}`;
   }
-  // OpenShell reserves 19 characters so workspace--sandbox--service remains
-  // a valid DNS label. Keep 64 hash bits to make opaque scope names collision-resistant.
   const hash = createHash("sha256").update(trimmed).digest("hex").slice(0, 16);
   return `oc-${hash}`;
 }
 
 function buildLegacyOpenShellSandboxName(scopeKey: string): string {
   const trimmed = scopeKey.trim() || "session";
-  // Keep this byte-for-byte compatible with the naming contract shipped before
-  // the 19-character OpenShell limit; registered remote workspaces depend on it.
   const safe = normalizeLowercaseStringOrEmpty(trimmed)
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/^-+|-+$/g, "")

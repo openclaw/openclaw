@@ -74,9 +74,7 @@ export type ApplySessionModelSelectionParams = {
   sessionStore: Record<string, SessionEntry>;
   allowCreate?: boolean;
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
-  /** Undefined when the session has no model yet. */
   currentProvider?: string;
   currentModel?: string;
   modelPolicy?: Omit<ModelVisibilityPolicy, "catalog">;
@@ -86,14 +84,12 @@ export type ApplySessionModelSelectionParams = {
   stickyModelSelectionTarget?: AgentModelPrimaryWriteTarget;
   validateAuthProfileSelection?: () => string | undefined;
   request: SessionModelSelectionRequest;
-  /** Raw directive text used only by the existing session patch hook. */
   patchModel?: string;
   markLiveSwitchPending: true;
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Set only by the released SDK adapter for its opaque synchronous validator. */
   nativeCommitValidation?: true;
 };
 
@@ -136,7 +132,6 @@ function rejectNotAllowed(provider: string, model: string): ApplySessionModelSel
   };
 }
 
-/** Applies one validated picker selection to the authoritative live session. */
 export async function applySessionModelSelectionInternal(
   params: InternalApplySessionModelSelectionParams,
 ): Promise<ApplySessionModelSelectionResult> {
@@ -292,7 +287,6 @@ export async function applySessionModelSelectionInternal(
     sessionKey: params.sessionKey,
     entry: nextEntry,
   });
-  // An explicit selection retains the existing persistence and conflict semantics even when idempotent.
   nextEntry.updatedAt = Date.now();
   let persistedEntry: SessionEntry;
   let placementError: string | undefined;
@@ -372,8 +366,6 @@ export async function applySessionModelSelectionInternal(
         message: commitError,
       };
     }
-    // Both metadata and placement preparation can yield. Fence the in-memory
-    // write here, where persisted sessions enforce their lock and identity.
     const currentEntry = params.sessionStore[params.sessionKey] ?? params.sessionEntry;
     if (isModelSelectionLocked(currentEntry)) {
       return { status: "rejected", reason: "locked", message: MODEL_SELECTION_LOCKED_MESSAGE };
@@ -413,8 +405,6 @@ export async function applySessionModelSelectionInternal(
       ? persistStickyModelSelectionBestEffort({
           agentId: params.agentId,
           model: effectiveModelRef,
-          // The shipped SDK opt-in resolves its effective layer inside the config mutation.
-          // Ordinary chat callers supply an authorized target or leave persistence disabled.
           target: params.stickyModelSelectionTarget ?? "effective",
         })
       : undefined;

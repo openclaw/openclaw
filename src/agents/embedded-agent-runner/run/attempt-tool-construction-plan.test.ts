@@ -185,6 +185,15 @@ describe("resolveEmbeddedAttemptToolConstructionPlan", () => {
     );
   });
 
+  it.each(["skills_read", "skills_search"])(
+    "constructs the installed skill tool for %s",
+    (name) => {
+      expectConstructionPlan(resolveEmbeddedAttemptToolConstructionPlan({ toolsAllow: [name] }), {
+        coding: { includeOpenClawTools: true, includeBaseCodingTools: false },
+      });
+    },
+  );
+
   it("materializes OpenClaw tools when a plugin-only allowlist forces message", () => {
     expectConstructionPlan(
       resolveEmbeddedAttemptToolConstructionPlan({

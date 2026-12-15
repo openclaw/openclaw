@@ -1,4 +1,3 @@
-// Real Gateway admission needs the host-only SQLite broker, so this suite uses forked workers.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

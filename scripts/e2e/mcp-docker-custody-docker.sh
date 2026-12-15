@@ -30,7 +30,7 @@ trap cleanup EXIT
 docker_e2e_build_or_reuse "$FUNCTIONAL_IMAGE" mcp-docker-custody
 docker_e2e_docker_cmd pull "$FIXTURE_IMAGE"
 docker_e2e_docker_cmd run --rm "$FIXTURE_IMAGE" true
-# Desktop Docker engines can project a different socket GID than the host sees.
+
 SOCKET_GID="$(docker_e2e_docker_cmd run --rm \
   --label "openclaw.test.mcp-custody=$RUN_ID" \
   -v "$DOCKER_SOCKET:/var/run/docker.sock" "$FIXTURE_IMAGE" \
@@ -51,8 +51,8 @@ docker_build_run mcp-docker-custody-runner \
 cp "$ROOT_DIR/scripts/e2e/lib/mcp-docker-custody/server.cjs" "$SCENARIO_ROOT/server.cjs"
 chmod 0777 "$SCENARIO_ROOT"
 
-# Nested Docker resolves bind sources on the host. Use this one task root at the
-# same path in both containers; the installed app and its dependencies stay /app.
+
+
 docker_e2e_run_logged_print_with_harness mcp-docker-custody \
   --name "$CONTAINER_NAME" \
   --group-add "$SOCKET_GID" \

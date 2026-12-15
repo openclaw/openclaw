@@ -212,7 +212,6 @@ describe("field-scoped config draft cancellation", () => {
     const read = createDeferred<typeof snapshot>();
     request.mockImplementationOnce(() => read.promise);
     const cancel = runtimeConfig.discardFormValue(["count"]);
-    // The applied-revision timer fires while Cancel's config.get is pending.
     await vi.advanceTimersByTimeAsync(250);
     read.reject(new Error("Config read unavailable"));
     await expect(cancel).resolves.toBe(false);

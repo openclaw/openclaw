@@ -411,13 +411,14 @@ export function emitSessionsChanged(
   options: {
     accessChanged?: boolean;
     rowScope?: "runtime";
+    rowAlreadyPublished?: boolean;
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
     catalogOnly?: boolean;
   } = {},
 ): void {
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
-  if (!options.preparedPublication && !catalogOnly) {
+  if (!options.preparedPublication && !options.rowAlreadyPublished && !catalogOnly) {
     sessionChanges.emit(
       payload.sessionKey
         ? {

@@ -67,8 +67,6 @@ describe("first-turn publication", () => {
           key,
           initialRun: { status: "rejected", error: "model unavailable" },
         },
-        // An agent-authored MCP App message sent as a new conversation: the
-        // sessions.create request already claimed widgetPrompt provenance.
         turn: {
           text: "Summarize the weekly report",
           attachments: [],
@@ -100,7 +98,6 @@ describe("first-turn publication", () => {
     });
     try {
       expect(navigatePreview).toHaveBeenCalled();
-      // Acceptance, not lazy route readiness or storage completion, consumes input.
       expect(clearDraft).toHaveBeenCalledOnce();
       expect(context.chatSubmissions.readInitial(key, client)).toBeNull();
     } finally {
@@ -121,8 +118,6 @@ describe("first-turn publication", () => {
       const { key, options, navigate } = preview("agent:main:dashboard:incognito-private");
       const { context, client, clearDraft, instant } = options;
       try {
-        // Settle preview readiness, then invalidate ownership in the microtask
-        // between checking readiness and publishing the first-turn result.
         await instant.waitForReady();
         expect(instant.isCurrent()).toBe(true);
         const auth = context.gateway.snapshot.hello?.auth;

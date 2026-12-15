@@ -7,7 +7,6 @@ import {
   reportBrowserAccessDenied,
 } from "./browser-http.ts";
 
-/** Decode a Gateway JSON response once, preserving validation details and HTTP status. */
 export async function readControlUiJsonResponse(response: Response, signal: AbortSignal) {
   let data: Record<string, unknown> | null = null;
   try {
@@ -42,8 +41,6 @@ export type ControlUiAuthSource = {
   password?: string | null;
 };
 
-// Saved tokens and passwords are Bearer credentials too. Keep them after the
-// live device token so callers can recover from a rejected credential.
 export function resolveControlUiAuthCandidates(source: ControlUiAuthSource): string[] {
   return normalizeUniqueTrimmedStringList([
     source.hello?.auth?.deviceToken,
@@ -59,7 +56,6 @@ export function resolveControlUiAuthToken(source: ControlUiAuthSource): string |
 export function resolveControlUiAvatarAuth(source: ControlUiAuthSource) {
   return {
     authTokens: resolveControlUiAuthCandidates(source),
-    // A completed hello admits avatar reads even without a Bearer token.
     authReady: Boolean(source.hello || source.settings?.token?.trim() || source.password?.trim()),
   };
 }
@@ -90,7 +86,6 @@ export async function fetchWithControlUiAuth(
       false,
     );
     init.signal.throwIfAborted();
-    // Legacy 401s and missing receipts cannot prove a mutation was not executed.
     if (
       index === candidates.length - 1 ||
       (!readOnly && !rejectedGatewayHttpAuthorization(response)) ||

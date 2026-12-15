@@ -17,8 +17,6 @@ function importedClaudeMessage(
   }
   const text = importedText || "[Unsupported Claude chat history item]";
   if (item.type === "userMessage") {
-    // Imported native rows are not OpenClaw-authored; mirrorOrigin excludes them
-    // from self-echo provenance so a repeated native prompt stays observable.
     return {
       role: "user",
       content: text,
@@ -63,7 +61,6 @@ export async function importClaudeHistory(params: {
       if (!imported) {
         continue;
       }
-      // The idempotency key rides on the message so recovery re-imports dedupe.
       const message: AgentMessage & { idempotencyKey: string } = {
         ...imported,
         idempotencyKey: `claude-catalog:${params.threadId}:${item.uuid ?? index}`,

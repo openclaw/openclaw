@@ -1,4 +1,3 @@
-// Writes local build metadata stamps into dist output after build phases.
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +24,6 @@ type BuildMetadataParams = {
 };
 
 function resolveInputsClean(params: BuildMetadataParams, scope: "build" | "runtime") {
-  // HEAD alone cannot identify outputs built before uncommitted edits were reverted.
   const cwd = params.cwd ?? process.cwd();
   const deps = {
     cwd,
@@ -38,7 +36,6 @@ function resolveInputsClean(params: BuildMetadataParams, scope: "build" | "runti
   return dirty === null ? null : !dirty;
 }
 
-/** Resolve the current git HEAD for build stamp metadata. */
 export function resolveGitHead(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const spawnSyncImpl = params.spawnSync ?? spawnSync;
@@ -58,7 +55,6 @@ export function resolveGitHead(params: BuildMetadataParams = {}) {
   }
 }
 
-/** Write the local build stamp containing timestamp and git head. */
 export function writeBuildStamp(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -79,7 +75,6 @@ export function writeBuildStamp(params: BuildMetadataParams = {}) {
   return buildStampPath;
 }
 
-/** Write the runtime postbuild stamp containing sync timestamp and git head. */
 export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
   const cwd = params.cwd ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -110,7 +105,6 @@ export function writeRuntimePostBuildStamp(params: BuildMetadataParams = {}) {
   return stampPath;
 }
 
-/** Restored outputs retain their producer identity; only checkout-relative mtimes change. */
 export function refreshLocalBuildStampTimes(
   params: Pick<BuildMetadataParams, "cwd" | "fs" | "now"> = {},
 ) {
@@ -120,7 +114,6 @@ export function refreshLocalBuildStampTimes(
     try {
       fsImpl.utimesSync(path.join(params.cwd ?? process.cwd(), "dist", name), time, time);
     } catch (error) {
-      // Missing stamps remain missing so the ordinary freshness owner can reject them.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         throw error;
       }

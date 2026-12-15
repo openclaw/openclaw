@@ -4,8 +4,6 @@ import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "openclaw/plugin-sdk/
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OllamaToolCall } from "./stream-messages.js";
 
-// Ollama's Go client caps one streamed line at 8 MB. Keep more than a 2x
-// compatibility margin while preventing newline-free peers from growing memory.
 const OLLAMA_NDJSON_RECORD_MAX_BYTES = 16 * 1024 * 1024;
 
 export interface OllamaChatResponse extends Record<string, unknown> {
@@ -73,7 +71,6 @@ export async function* readOllamaNdjsonLines(
       }
     }
 
-    // Chat rejects incomplete UTF-8; pull keeps its tolerant trailing-byte behavior.
     if (decoder.fatal) {
       buffer += decoder.decode();
     }
@@ -81,8 +78,6 @@ export async function* readOllamaNdjsonLines(
       yield buffer.trim();
     }
   } finally {
-    // Start cancellation best-effort; do not await it — a pending cancel
-    // must not stall releaseLock() and keep the reader locked.
     void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }

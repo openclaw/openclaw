@@ -3,20 +3,24 @@ import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error
 import {
   isPreparedModelRuntimePluginLifecycleFailure,
   isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
 } from "./prepared-model-runtime-admission-errors.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 
 export {
   isPreparedModelRuntimePluginLifecycleFailure,
   isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationOnlySupersededError,
   isPreparedModelRuntimePublicationSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
   PreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
 };
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();

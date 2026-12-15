@@ -60,6 +60,7 @@ export function createLocalWorkspaceManifestReader(params: {
       return undefined;
     }
     params.current();
+    let omissions: LocalWorkspaceStore["omissions"];
     for (const target of targets) {
       markProbe?.(target);
       const selected = row;
@@ -70,6 +71,7 @@ export function createLocalWorkspaceManifestReader(params: {
             return await params.store.manifest(selected, {
               kind: "probe",
               target,
+              omitOversizedFiles: target === "canonical" ? true : undefined,
               canonicalRoot: params.owner.worktree.path,
             });
           } catch {
@@ -83,10 +85,14 @@ export function createLocalWorkspaceManifestReader(params: {
       if (snapshot?.kind !== "scan" || snapshot.resultingRoot !== snapshot.previousRoot) {
         return undefined;
       }
+      if (target === "canonical") {
+        omissions = snapshot.oversizedFiles;
+      }
       if (snapshot.observation) {
         row = await params.accept(snapshot.observation);
       }
     }
+    params.store.omissions = omissions;
     return row.projection_path;
   };
   return {
@@ -130,6 +136,7 @@ export async function readLocalWorkspaceGitExclusions(
   root: string,
   projection: string,
   retainedPaths: ReadonlySet<string>,
+  selectedPath?: string,
 ) {
   const listed = await requireGitBuffer(root, [
     `--work-tree=${projection}`,
@@ -138,10 +145,10 @@ export async function readLocalWorkspaceGitExclusions(
     "--others",
     "--ignored",
     "--exclude-standard",
-    "--directory",
     "-z",
-    "--",
-    ...IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
+    ...(selectedPath === undefined
+      ? ["--directory", "--", ...IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS]
+      : ["--", `:(literal)${selectedPath}`]),
   ]);
   return { paths: new Set(decodeLocalWorkspaceGitPaths(listed)), retainedPaths };
 }

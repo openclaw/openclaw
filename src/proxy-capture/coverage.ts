@@ -1,8 +1,6 @@
 import { resolveDebugProxySettings, type DebugProxySettings } from "./env.js";
 import type { CaptureProtocol } from "./types.js";
 
-// Debug-proxy coverage records which transport seams are fully captured versus
-// merely routed through a proxy, so operators know where packet evidence is weak.
 export type DebugProxyCoverageStatus = "captured" | "proxy-only" | "uncovered";
 
 export type DebugProxyCoverageEntry = {
@@ -138,8 +136,6 @@ export function maybeWarnAboutDebugProxyCoverage(
     return;
   }
   const sessionKey = `${settings.sessionId}:${settings.proxyUrl ?? ""}`;
-  // Warn once per capture session/proxy URL; the gaps are static enough that
-  // repeating them during a run only adds noise.
   if (warnedCoverageSessionKey === sessionKey) {
     return;
   }

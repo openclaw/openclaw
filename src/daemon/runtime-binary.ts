@@ -63,12 +63,14 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
   position: number | { kind: "not-runtime" | "other" } | { kind: "unclassified"; reason: string };
   operands: Array<{ value: string; module: boolean }>;
   sourceIndices: number[];
+  runtimeCwd?: string | null;
 } {
   const operands: Array<{ value: string; module: boolean }> = [];
   const executable = args[0] ?? "";
   const basename = executable.replaceAll("\\", "/").trim().toLowerCase().split("/").at(-1);
   const bun = isBunRuntime(executable);
   const tsx = basename === "tsx" || basename === "tsx.cmd";
+  let runtimeCwd: string | null | undefined;
   let pendingSubcommand: "run" | "watch" | undefined = bun ? "run" : tsx ? "watch" : undefined;
   let unresolved: { kind: "unclassified"; reason: string } | undefined;
   const sourceIndices: number[] = [];
@@ -83,6 +85,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
           position: sourceIndices.length === 0 && args[index + 1] ? index + 1 : { kind: "other" },
           operands,
           sourceIndices,
+          runtimeCwd,
         };
       }
       operands.push(...args.slice(index + 1).map((value) => ({ value, module: false })));
@@ -101,6 +104,9 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       operands.push({ value: arg.slice(2), module: true });
     } else if (RUNTIME_VALUE_OPTIONS.has(option)) {
       const value = equals < 0 ? (args[++index] ?? "") : arg.slice(equals + 1);
+      if (option === "--cwd") {
+        runtimeCwd = bun && runtimeCwd === undefined ? value : null;
+      }
       const builtinReporter =
         !bun && option === "--test-reporter" && /^(?:dot|spec|tap)$/.test(value);
       if (
@@ -127,7 +133,7 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       pendingSubcommand = undefined;
     } else if (sourceIndices.length === 0) {
       if (!unresolved) {
-        return { position: index, operands, sourceIndices };
+        return { position: index, operands, sourceIndices, runtimeCwd };
       }
       pendingSubcommand = undefined;
       operands.push({ value: arg, module: false });

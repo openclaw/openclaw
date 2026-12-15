@@ -1,20 +1,3 @@
-/**
- * Synthetic real-recorder/SQLite proof; complements, never replaces, Gateway stress.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-persistence.ts \
- *   --state-dir "$PWD/.local/trajectory-candidate" --mode timing --turns 30
- * Repeat with --mode allocation in a fresh directory. Allocation sampling includes
- * collected objects; only untraced timing runs gate CPU, flush latency and GC.
- * Baseline: preserve changed source modules under their repository-relative paths
- * in an overlay; set OPENCLAW_BENCH_BASELINE_DIR=/absolute/overlay and add
- * --import ./scripts/perf/worker-retained-heap-preload.ts after the TSX preload.
- * Candidate: omit the overlay. Pass --compare-golden <base>/persisted-normalized.jsonl
- * to require identical persisted bytes, normalizing ONLY envelope timestamps.
- * Use identical --turns and counterbalanced launch order. Fixtures, recorder setup,
- * forced GC and persisted readback are outside capture/flush timing. Allocation
- * covers capture plus flush and measurement bookkeeping, in the main isolate only.
- * Runtime intentionally preserves credential-looking strings; media capture remains
- * redacted. Export credential redaction needs its own proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -295,7 +278,6 @@ try {
     };
   }
   await closeOpenClawAgentDatabasesAsync();
-  // One-shot offline readback outside measurement preserves JSON bytes before parsing.
   const persisted = withOpenClawAgentDatabaseReadOnly(
     (database) => {
       const db = getNodeSqliteKysely<DB>(database.db);

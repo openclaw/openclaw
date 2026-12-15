@@ -52,7 +52,6 @@ type LocalUserMessage = {
   };
 };
 
-/** Bind initial display bytes to their explicit submission, before releasing the draft. */
 export function buildInitialChatSubmission(
   sessionKey: string,
   input: Pick<
@@ -71,7 +70,6 @@ export function buildInitialChatSubmission(
     : null;
 }
 
-/** Canonical local user-turn projection shared by optimistic and acknowledged sends. */
 export function buildLocalUserMessage(
   input: LocalUserMessageInput,
   retention?: "available" | "complete",
@@ -83,8 +81,6 @@ export function buildLocalUserMessage(
     content.push({ type: "text", text });
   }
   for (const attachment of attachments ?? []) {
-    // Retained content owns inline bytes before outbox cleanup releases Blob URLs.
-    // Initial prompts allow available previews; delivered turns require every byte.
     const dataUrl = retention ? getChatAttachmentDataUrl(attachment) : undefined;
     if (retention === "complete" && !dataUrl) {
       return null;

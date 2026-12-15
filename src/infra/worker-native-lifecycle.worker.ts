@@ -18,6 +18,7 @@ import {
   readSqliteDatabaseAdmissions,
   SqliteDatabaseAdmissionRegistry,
 } from "./sqlite-database-admission-record.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 import type { NativeWorkerReply, NativeWorkerRequest } from "./worker-native-lifecycle.types.js";
@@ -174,14 +175,16 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
       childData = { ...options.workerData, [descriptor.workerDataKey]: resourcePorts.port2 };
       workerTransfers = [...request.transferList, resourcePorts.port2];
     }
+    const filename =
+      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value;
     worker = new Worker(
-      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value,
-      {
+      filename,
+      withWorkerRoleName(filename, {
         ...options,
         env: shareEnvironment ? SHARE_ENV : environment,
         workerData: childData,
         transferList: workerTransfers,
-      },
+      }),
     );
   } catch (error) {
     resourcePorts?.port1.close();

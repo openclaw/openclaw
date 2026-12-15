@@ -760,7 +760,6 @@ it("recalls each multiline prompt once per round and restores the unsent draft",
         timestamp: 100 - 2 * index,
       }))
       .toReversed();
-    // The newest prompt is represented twice, with different newline encodings.
     state.chatLocalInputHistoryBySession[state.sessionKey] = [
       { text: expected[0]!, ts: next(2) === 0 ? 99 : 101 },
     ];

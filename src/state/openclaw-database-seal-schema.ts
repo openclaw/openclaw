@@ -8,9 +8,22 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
+import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const integrityPolicyRevision = 3;
+
+export function currentStateDatabaseSealSchema() {
+  const version = OPENCLAW_STATE_SCHEMA_VERSION;
+  const digest = (sql: string) =>
+    createHash("sha256").update(`state${version}`).update(sql).digest("hex");
+  const before = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  return {
+    schema: digest(OPENCLAW_STATE_SCHEMA_SQL),
+    additivePredecessor:
+      before !== OPENCLAW_STATE_SCHEMA_SQL ? { before: digest(before), version } : undefined,
+  };
+}
 
 export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
   requireNodeSqlite();
@@ -39,11 +52,15 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
   if (kind !== "agent") {
     hash.update(String(OPENCLAW_STATE_SCHEMA_VERSION));
     hash.update(OPENCLAW_STATE_SCHEMA_SQL);
-    schema.update(String(OPENCLAW_STATE_SCHEMA_VERSION));
-    schema.update(OPENCLAW_STATE_SCHEMA_SQL);
+    if (kind !== "state") {
+      schema.update(String(OPENCLAW_STATE_SCHEMA_VERSION));
+      schema.update(OPENCLAW_STATE_SCHEMA_SQL);
+    }
   }
+  const stateSchema = kind === "state" ? currentStateDatabaseSealSchema() : undefined;
   return {
     version: kind === "agent" ? OPENCLAW_AGENT_SCHEMA_VERSION : undefined,
+    additivePredecessor: stateSchema?.additivePredecessor,
     schemaIdentity: hash.digest("hex"),
     identity: {
       runtime: JSON.stringify(runtime),
@@ -55,7 +72,7 @@ export function sqliteDatabaseSealSchemaFor(kind: "agent" | "state" | "other") {
           .filter((option) => !option.startsWith("COMPILER="))
           .join(","),
       },
-      schema: schema.digest("hex"),
+      schema: stateSchema?.schema ?? schema.digest("hex"),
       policy: integrityPolicyRevision,
     },
   };

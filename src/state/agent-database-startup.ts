@@ -1,18 +1,25 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { retryAsync } from "../infra/retry.js";
 import {
   getOrLoadSqliteDatabaseAdmissionForPath,
   prepareSqliteDatabaseAdmission,
   readSqliteDatabaseCleanClose,
+  readSqliteDatabaseIntegrityVerification,
 } from "../infra/sqlite-database-admission.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
+import {
+  assertExistingDatabaseIdentity,
+  readDatabasePathIdentitySync,
+} from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { assertionSucceeds } from "../shared/assertion.js";
@@ -67,9 +74,12 @@ import {
 } from "./openclaw-agent-db.paths.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import { withStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 const log = createSubsystemLogger("state/agent-admission");
 const startupAdmission = new AsyncLocalStorage<AgentDatabaseStartupAdmission>();
+
+type SessionImportTarget = { agentId: string; storePath: string; sqlitePath: string };
 
 export class AgentDatabaseStartupSupersededError extends Error {
   constructor(agentId: string, subject: "startup" | "secrets") {
@@ -79,7 +89,10 @@ export class AgentDatabaseStartupSupersededError extends Error {
 }
 
 class AgentDatabaseStartupAdmission {
-  constructor(private readonly deferInspections = true) {}
+  constructor(
+    private readonly deferInspections = true,
+    private readonly requiredAgentId?: string,
+  ) {}
 
   private readonly controller = new AbortController();
   readonly signal = this.controller.signal;
@@ -87,6 +100,7 @@ class AgentDatabaseStartupAdmission {
   private readonly work = new Set<Promise<unknown>>();
   private readonly pending = new Map<string, PendingRecovery>();
   private readonly verifying = createPermitPool(2);
+  private readonly deferredSessionImports = new Map<string, () => void>();
   readonly observation = createAgentDatabaseStartupObservation(
     this.pending,
     this.signal,
@@ -201,6 +215,171 @@ class AgentDatabaseStartupAdmission {
     void work.then(settled, settled);
   }
 
+  hasDeferredSessionImport(
+    env: NodeJS.ProcessEnv,
+    agentId: string,
+    storePath: string,
+    sqlitePath: string,
+  ): boolean {
+    const assertCurrent = this.deferredSessionImports.get(
+      JSON.stringify([resolveOpenClawStateSqlitePath(env), agentId, storePath, sqlitePath]),
+    );
+    return assertCurrent !== undefined && assertionSucceeds(assertCurrent);
+  }
+
+  deferSessionImport<T>(
+    env: NodeJS.ProcessEnv,
+    targets: readonly SessionImportTarget[],
+    unverified: readonly SessionImportTarget[],
+    run: (
+      targets: readonly SessionImportTarget[],
+      authority: { assertCurrent: () => void },
+    ) => Promise<T>,
+    settle: (reports: readonly T[], authority: { assertCurrent: () => void }) => Promise<void>,
+  ): void {
+    const statePath = resolveOpenClawStateSqlitePath(env);
+    const assertPaths = new Map(
+      targets.map((target) => {
+        const { agentId, storePath, sqlitePath } = target;
+        const identity = readDatabasePathIdentitySync(sqlitePath);
+        const assertCurrent = () => {
+          this.signal.throwIfAborted();
+          if (identity.key.startsWith("file:")) {
+            assertExistingDatabaseIdentity(sqlitePath, identity.key, identity.birthtime);
+          }
+        };
+        assertCurrent();
+        return [
+          target,
+          { key: JSON.stringify([statePath, agentId, storePath, sqlitePath]), assertCurrent },
+        ] as const;
+      }),
+    );
+    for (const { key, assertCurrent } of assertPaths.values()) {
+      this.deferredSessionImports.set(key, assertCurrent);
+    }
+    const releaseTargets = (released: readonly SessionImportTarget[]) => {
+      for (const target of released) {
+        const registration = assertPaths.get(target);
+        if (
+          registration &&
+          this.deferredSessionImports.get(registration.key) === registration.assertCurrent
+        ) {
+          this.deferredSessionImports.delete(registration.key);
+        }
+      }
+    };
+    const groups = new Map<string, SessionImportTarget[]>();
+    for (const target of targets) {
+      const directory = path.dirname(target.storePath);
+      const group = groups.get(directory);
+      if (group) {
+        group.push(target);
+      } else {
+        groups.set(directory, [target]);
+      }
+    }
+    const needsVerification = new Set(unverified);
+    this.track(
+      runInDetachedAsyncContext(async () => {
+        const warnPending = (error: unknown) => {
+          if (!this.signal.aborted) {
+            log.warn(`Legacy session import remains pending: ${formatErrorMessage(error)}`);
+          }
+        };
+        try {
+          const activation = await this.activation.promise;
+          if (!activation?.verifyIntegrity || this.stopped) {
+            return;
+          }
+          await racePromiseWithAbortSignal(activation.preparationReady, this.signal);
+          const owner = captureGatewayStateOwner(statePath);
+          if (owner?.role !== "gateway") {
+            throw new Error("Gateway state ownership is unavailable");
+          }
+          const assertGatewayCurrent = () => {
+            this.signal.throwIfAborted();
+            owner.assertCurrent();
+            if (!activation.isCurrent()) {
+              throw new Error("Gateway no longer owns the pending session import");
+            }
+          };
+          assertGatewayCurrent();
+          const ready = racePromiseWithAbortSignal(
+            activation.waitForPostReadyWork?.() ?? Promise.resolve(),
+            this.signal,
+          );
+          let imports = Promise.resolve();
+          const runGroup = async (group: readonly SessionImportTarget[]) => {
+            const selected = group.filter((target) => needsVerification.has(target));
+            const assertCurrent = () => {
+              assertGatewayCurrent();
+              for (const target of group) {
+                assertPaths.get(target)?.assertCurrent();
+              }
+            };
+            assertCurrent();
+            await Promise.all([
+              ready,
+              ...selected.map(async ({ agentId, sqlitePath }) => {
+                const verification = prepareAgentDatabaseStartupVerification(
+                  {
+                    agentId,
+                    paths: [sqlitePath],
+                    env,
+                    signal: this.signal,
+                    configurationBound: false,
+                  },
+                  activation,
+                  this.verifying,
+                );
+                await this.waitForAgentPreparation(agentId, { env });
+                assertCurrent();
+                await verification?.verify();
+              }),
+            ]);
+            const work = imports.then(() => {
+              assertCurrent();
+              if (
+                selected.some(
+                  ({ sqlitePath }) => !readSqliteDatabaseIntegrityVerification(sqlitePath),
+                )
+              ) {
+                throw new Error("Agent database integrity verification did not complete");
+              }
+              return run(group, { assertCurrent });
+            });
+            imports = work.then(
+              () => {},
+              () => {},
+            );
+            return await work;
+          };
+          const reports = await Promise.allSettled(
+            [...groups.values()].map((group) =>
+              runGroup(group).catch((error: unknown) => {
+                releaseTargets(group);
+                warnPending(error);
+                throw error;
+              }),
+            ),
+          );
+          const completed = reports.flatMap((result) =>
+            result.status === "fulfilled" ? [result.value] : [],
+          );
+          if (completed.length === reports.length) {
+            assertGatewayCurrent();
+            await settle(completed, { assertCurrent: assertGatewayCurrent });
+          }
+        } catch (error) {
+          warnPending(error);
+        } finally {
+          releaseTargets(targets);
+        }
+      }),
+    );
+  }
+
   scheduling(
     env: NodeJS.ProcessEnv,
     runtimePaths: readonly string[],
@@ -212,6 +391,7 @@ class AgentDatabaseStartupAdmission {
       canDefer: (target: PendingInspection["target"]) =>
         this.deferInspections &&
         target.agentId !== undefined &&
+        target.agentId !== this.requiredAgentId &&
         runtimeAgentIds.has(target.agentId) &&
         includesOpenClawAgentDatabasePath(runtimePaths, target.path, samePath),
       cleanClose: (target: PendingInspection["target"]) => {
@@ -569,7 +749,9 @@ class AgentDatabaseStartupAdmission {
                   try {
                     assertCurrent();
                     phase("migration");
-                    const migrated = await activation.migrateAgent(input);
+                    const migrated = await startupAdmission.run(this, () =>
+                      activation.migrateAgent(input),
+                    );
                     preparation.maintenance = migrated ? migrated.maintain : undefined;
                     preparation.recoverInputs = migrated ? migrated.recoverInputs : undefined;
                     if (preparation.recoverInputs) {
@@ -714,16 +896,16 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections);
+    new AgentDatabaseStartupAdmission(options.deferInspections, options.requiredAgentId);
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(
         () => admission.observation,
-        () => run(admission),
+        () => withStateStartupVerification(() => run(admission)),
       ),
     );
   } finally {

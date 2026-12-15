@@ -1,6 +1,3 @@
-/* Reasoning reads like a tool row (tool-cards.css shares its type and color):
-   one line that opens into the full thought. The collapsed preview overlays
-   the toggle's middle column. */
 .chat-reasoning {
   display: grid;
   grid-template-columns: 18px minmax(0, auto) 14px;
@@ -13,13 +10,10 @@
   padding: 0;
 }
 
-/* Activity text keeps the row's color and font smoothing, like the tool rows. */
 .chat-thinking {
   grid-column: 2 / -1;
 }
 
-/* The inert collapsed thought clamps to its first line. The negative margin
-   cancels the first block's default 1em top margin inside the clamp. */
 .chat-thinking--preview {
   display: -webkit-box;
   grid-area: 1 / 2;
@@ -34,8 +28,6 @@
 }
 
 .chat-message-disclosure:not(.is-expanded) .chat-message-disclosure__content {
-  /* Legacy line clamp compresses hidden blocks that browser descendant reveal can
-     expose as overlapping text. Clip the natural Markdown layout instead. */
   max-height: var(--chat-disclosure-clamp, calc(var(--chat-text-size) * 1.6 * 5));
   overflow: hidden;
 }
@@ -52,7 +44,6 @@
     rgb(0 0 0 / 35%)
   );
 
-  /* Expand a human message before scrolling code outside its readable preview. */
   .chat-group.user & :where(pre, .code-block-viewport) {
     overflow: clip;
   }
@@ -92,7 +83,6 @@
   top: 3px;
 }
 
-/* Forwarded assistant cards have 13px padding instead of the user's 16px. */
 .chat-group.assistant.chat-group--forwarded
   .chat-message-disclosure
   > .chat-message-disclosure__toggle {
@@ -324,7 +314,6 @@
 .markdown-table-dialog__close {
   color: var(--text);
   position: fixed;
-  /* Keep the whole control above the expanded table's sticky header. */
   z-index: 2;
   top: 8px;
   right: 8px;
@@ -377,12 +366,10 @@
   background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
 }
 
-/* Markdown has no row headers, so the first column keeps the body weight. */
 .chat-text :where(tbody td:first-child) {
   color: var(--text-strong);
 }
 
-/* Auto layout gives prose more space than short values, then wraps it. */
 .markdown-table,
 .markdown-table-dialog.chat-text {
   :where(table) {
@@ -397,9 +384,6 @@
     overflow: visible;
   }
 
-  /* Many-column comparisons keep useful column widths instead of wrapping a
-   notes column into a word per line. Markdown body rows have the header's column
-   count, so inspecting the header avoids searching every row. */
   table:has(> :where(thead) > tr > :nth-child(5)) {
     width: max-content;
     min-width: 100%;
@@ -420,7 +404,6 @@
     border-right: 0;
     border-bottom-color: color-mix(in srgb, var(--border) 42%, transparent);
     min-width: 0;
-    /* Preserve short tokens' intrinsic width; long hashes still wrap at the cap. */
     max-width: 24rem;
     overflow-wrap: break-word;
     white-space: normal;
@@ -433,7 +416,6 @@
     padding-inline-start: 0;
   }
 
-  /* Column labels step back from the data; the strong rule still separates them. */
   :where(th) {
     border-bottom-color: var(--border-strong);
     background: transparent;
@@ -461,22 +443,17 @@
   box-shadow: 0 1px var(--border-strong);
 }
 
-/* Resolve transcript-relative lengths before inheriting into message containers. */
 @property --chat-table-outset {
   syntax: "<length>";
   inherits: true;
   initial-value: 0px;
 }
 
-/* Only top-level assistant tables borrow spare width; prose and nested tables stay put. */
 @container chat-transcript (min-width: 900px) {
   .chat-group.assistant:has(> :is(.chat-avatar, .chat-avatar-slot)) {
     --chat-leading-table-clearance: var(--chat-avatar-column);
   }
 
-  /* A leading breakout table shares the avatar's row. Clear that identity
-     before borrowing its gutter. Reply attribution moves the avatar with the
-     content; it is not clearance. Later content blocks keep their own spacing. */
   .chat-group.assistant
     > .chat-group-messages
     > :is(.chat-bubble:first-child, .chat-reply-attribution + .chat-bubble)
@@ -505,13 +482,11 @@
     );
   }
 
-  /* Bubble surfaces own their width; wide tables scroll inside that surface. */
   .chat--bubbles .chat-virtual-row {
     --chat-table-outset: 0px;
   }
 
   .chat-virtual-row:has(.chat-group.assistant .chat-bubble > .chat-text > .markdown-table) {
-    /* Match the maximum outset: overflow-clip-margin does not support calc(). */
     overflow-clip-margin: 12rem;
   }
 
@@ -521,7 +496,6 @@
     margin-inline: calc(-1 * var(--chat-table-outset));
   }
 
-  /* Keep the existing phone-landscape layout, including its touch controls. */
   @media not all and (max-width: 932px) and (max-height: 500px) {
     .chat-group.assistant .chat-bubble > .chat-text > .markdown-table {
       width: max-content;
@@ -538,7 +512,6 @@
         transform: translateX(50%);
       }
 
-      /* Intrinsic content chooses the width; the pane cap then lets cells wrap. */
       table {
         width: 100%;
         min-width: 100%;
@@ -562,8 +535,6 @@
 
   @supports not (overflow-clip-margin: 12rem) {
     .chat-virtual-row:has(.chat-group.assistant .chat-bubble > .chat-text > .markdown-table) {
-      /* WebKit lacks an adjustable paint clip. Let wide tables extend beyond
-         the row; transcript virtualization still bounds mounted content. */
       content-visibility: visible;
       contain: none;
     }
@@ -574,8 +545,6 @@
 .chat-thinking {
   --chat-markdown-indent: var(--space-6);
   --chat-markdown-marker-gap: var(--space-2);
-  /* Code blocks keep a half-strength outline; a full-strength box competes with
-     the prose around it. */
   --chat-outline: color-mix(
     in srgb,
     var(--inline-code-border, var(--border-strong)) 50%,
@@ -589,8 +558,6 @@
 }
 
 .chat-text :where(ul, ol) {
-  /* Separate item formatting contexts keep WebKit's native selection paint
-     on the text instead of extending it across the list at item boundaries. */
   display: flex;
   flex-direction: column;
 }
@@ -603,9 +570,6 @@
   margin-top: 0.2em;
 }
 
-/* Keep bullets, checkboxes, and numbers in one marker column while their text
-   shares the same start edge. Suppress native bullets on the item itself:
-   Safari does not reliably support content on ::marker. */
 :is(.chat-text, .chat-thinking) :where(ul > li:not(.task-list-item)) {
   list-style: none;
 }
@@ -635,8 +599,6 @@
   font-size: calc(1em + 1px);
 }
 
-/* Authored disclosures stay in the prose flow. Reserving the marker column on
-   the owner also indents expanded content and nested disclosures without boxes. */
 :is(.chat-text, .chat-thinking) :where(details) {
   padding-inline-start: var(--space-6);
 }
@@ -710,8 +672,6 @@
   }
 }
 
-/* Drawn by the shared checkbox (styles/checkbox.css); this only places it on
-   the item's first line. */
 :is(.chat-text, .chat-thinking) :where(.task-list-item-checkbox) {
   position: absolute;
   inset-block-start: calc((1lh - var(--space-4)) / 2);
@@ -730,14 +690,12 @@
   }
 }
 
-/* Independently painted hosts provide the base for opaque sticky code controls. */
 :is(.chat-bubble--tool-shell, .markdown-table-modal, .sidebar-markdown, openclaw-mermaid) {
   --chat-bubble-background: initial;
   --chat-text-link: var(--link);
   --chat-text-link-hover: var(--link-hover);
 }
 
-/* Attachment actions own their color even when rendered inline with Markdown. */
 .chat-text :where(a:not(.chat-assistant-attachment-card__action)) {
   color: var(--chat-text-link, var(--link));
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
@@ -748,7 +706,6 @@
   color: var(--chat-text-link-hover, var(--link-hover));
 }
 
-/* Link labels keep the ink prepared for their actual text surface. */
 .chat-text a:not(.markdown-file-link, .markdown-github-item, .markdown-session-link) > code {
   color: var(--chat-text-link, var(--link));
 }
@@ -802,19 +759,12 @@
   text-decoration: none;
 }
 
-/* GitHub links carry a brand mark or an issue/pull-request icon. Painted as a
-   masked ::before rather than markup: it
-   stays out of the accessibility tree and out of copied text, and currentColor
-   keeps it on the link color in every theme. Sized in em so it tracks
-   --chat-text-size (14px default) and the user's text-scale setting. */
 .chat-text :where(a.markdown-github-link)::before {
   --github-mark: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%23000' d='M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.35.78 1.05.78 2.12 0 1.53-.01 2.76-.01 3.14 0 .3.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z'/></svg>");
 
   content: "";
   position: absolute;
   inset-inline-start: 0;
-  /* vertical-align cannot reach an out-of-flow box, so the baseline shift it
-     used to carry becomes an offset from the first line box's top edge. */
   top: 0.1em;
   width: 1em;
   height: 1em;
@@ -823,27 +773,15 @@
 }
 
 .chat-text :where(a.markdown-github-link) {
-  /* The mark is painted out of flow with its space reserved here, so nothing
-     inside the anchor precedes the label: an in-flow atomic mark carries a soft
-     wrap opportunity after it, so a line could end on the mark alone. The anchor
-     stays inline so the bare-URL rule below can still fill the line a long URL
-     starts on; the file-link chip's `display: inline-block` could not. */
   position: relative;
-  padding-inline-start: 1.3em; /* the mark's 1em box plus the 0.3em gap it had */
+  padding-inline-start: 1.3em;
   text-decoration: none;
 }
 
-/* The inherited `overflow-wrap: anywhere` breaks a word only once every other
-   option is gone, so a long URL is pushed whole onto the next line, leaving the
-   line it should have filled ragged. Unconditional break points make the URL
-   fill the line it starts on; authored labels are excluded so prose still wraps
-   on word boundaries. */
 .chat-text :where(a.markdown-bare-url) {
   line-break: anywhere;
 }
 
-/* Keep status in the ink and preserve each theme's GitHub chip surface.
-   Mixing the ink toward strong text protects light and dark palettes. */
 .chat-text a.markdown-github-item {
   --github-item-tone: var(--muted);
 
@@ -853,14 +791,11 @@
   padding-inline-start: 1.7em;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));
-  /* Unknown, unavailable and draft states remain neutral, not disabled. */
   color: color-mix(in srgb, var(--github-item-tone) 65%, var(--text-strong));
   font-weight: 400;
   line-height: 1.25;
   text-decoration: none;
   vertical-align: baseline;
-  /* Short references remain atomic; qualified repository names can wrap when
-     the chip itself is wider than its mobile or enlarged-text container. */
   white-space: normal;
   overflow-wrap: anywhere;
   line-break: auto;
@@ -899,7 +834,6 @@
   top: calc(0.08em + (1lh - 1em) / 2);
 }
 
-/* GitHub Octicons issue-opened-16 and git-pull-request-16 (MIT). */
 .chat-text a.markdown-github-item[data-github-kind="issue"]::before {
   --github-item-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z'/><path d='M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z'/></svg>");
 }
@@ -926,7 +860,6 @@
   overflow-wrap: anywhere;
   word-break: break-word;
 
-  /* The claw stays with the label without adding accessible or copied text. */
   &::before {
     content: "";
     background: currentColor;
@@ -970,8 +903,6 @@
   height: 100%;
 }
 
-/* Keep the label inline-level so native paragraph selection crosses the chip.
-   Clip only horizontally: visible vertical overflow preserves its text baseline. */
 :is(
     .chat-composer-editor,
     .chat-text,
@@ -987,9 +918,6 @@
   text-overflow: ellipsis;
 }
 
-/* Session and template references share the GitHub chip's opaque neutral
-   surface and regular weight: every reference chip in a message reads the same,
-   and its ink keeps its contrast on any bubble color. */
 .chat-composer-editor span.markdown-session-link,
 .chat-text a.markdown-session-link,
 .chat-text a.markdown-template-link {
@@ -1069,7 +997,6 @@
   box-shadow: none;
 }
 
-/* Keep inline identities visible on mobile without exposing an image's fallback. */
 .chat-reply-attribution__agent-avatar,
 .chat-reply-attribution__agent-avatar > :is(.chat-avatar, .chat-avatar-slot),
 .chat-reply-attribution__agent-avatar > .chat-avatar-slot:not(.is-fallback) > img {
@@ -1084,20 +1011,11 @@
   text-transform: uppercase;
 }
 
-/* Both chat Markdown renderers enable file links — message bubbles (.chat-text)
-   and the Chat Detail Panel (.sidebar-markdown) — and the parser shortens labels
-   for both, so presentation has to follow or the panel shows bare basenames with
-   nothing marking them as files. The anchor class stays outside :where() on
-   purpose: each renderer's own :where(a) and code rules would otherwise win on
-   source order, and sidebar-markdown.css is imported after this file. */
 :is(.chat-text, .sidebar-markdown) a.markdown-file-link {
   position: relative;
   color: var(--chat-text-link, var(--link));
-  /* File links are href-less anchors (driven by data-file-path), so the UA
-     link pointer does not apply; they are content links and keep the hand. */
   cursor: pointer;
   text-decoration: none;
-  /* Keep the glyph and label atomic while long labels wrap inside both renderers. */
   display: inline-block;
   max-width: 100%;
   padding-inline-start: 1.28em;
@@ -1109,14 +1027,6 @@
   text-underline-offset: 3px;
 }
 
-/* A recognized workspace path carries a glyph for its file type, so a file
-   reference is identifiable before its label is read — the label itself is only
-   the basename. Painted as a masked ::before like the GitHub mark above: it
-   stays out of the accessibility tree and out of copied text, and currentColor
-   keeps it on the link color in every theme. Sized in em so it tracks
-   --chat-text-size and the user's text-scale setting. The default glyph is the
-   generic document; kinds below match components/file-kind.ts. Its own concrete
-   paint box keeps WebKit from leaking the mask across inline fragment edges. */
 :is(.chat-text, .sidebar-markdown) a.markdown-file-link::before {
   --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z'/><polyline points='14 2 14 8 20 8'/><line x1='16' x2='8' y1='13' y2='13'/><line x1='16' x2='8' y1='17' y2='17'/><line x1='10' x2='8' y1='9' y2='9'/></svg>");
 
@@ -1163,14 +1073,6 @@
   --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='18' height='18' x='3' y='3' rx='2' ry='2'/><circle cx='9' cy='9' r='2'/><path d='m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/></svg>");
 }
 
-/* The two largest headings are read as titles, so a decorated link inside one
-   keeps only its label: the file and GitHub marks are legible at body size but
-   oversized at h1/h2 scale, and the out-of-flow mark plus its reserved padding
-   break the heading's left edge. Smaller headings sit close to body size and
-   keep their marks. The GitHub mark is bubble-only, so its rules stay on
-   .chat-text; a GitHub item is also a GitHub link, so the mark rule covers both
-   and only the chip's symmetric padding needs its own rule. Favicons are markup,
-   so they are hidden rather than left unpainted. */
 :is(.chat-text, .sidebar-markdown) :is(h1, h2) a.markdown-file-link,
 .chat-text :is(h1, h2) a.markdown-github-link {
   padding-inline-start: 0;
@@ -1189,7 +1091,6 @@
 .chat-text :where(code) {
   font-family: var(--mono);
   font-size: 0.9em;
-  /* Show the characters that were written: => stays two glyphs. */
   font-variant-ligatures: none;
 }
 
@@ -1255,28 +1156,16 @@
   color: var(--chat-text-link-hover, var(--link-hover));
 }
 
-/* Inline-code overrides let palettes separate chips from their host without
-   changing the muted surfaces and strong borders of other components. */
 .chat-text :where(:not(pre, a.markdown-file-link) > code) {
   background: var(--inline-code-bg, var(--bg-muted));
   padding: 0.1em 0.2em;
   border-radius: var(--radius-sm);
-  /* The fill alone marks the chip: a reply can carry a dozen, and a box around
-     each one competes with the prose. A wrapped span keeps its padding and
-     corners on every line. */
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
-/* Classification wins over authoring syntax: once a span is recognized as a
-   workspace path it is a file link, so `README.md` and a bare src/app.ts beside
-   it read as one affordance instead of two. The chip would otherwise double the
-   signal the glyph already carries, and only on the links that happened to be
-   written in backticks. Both chip rules exclude these spans at the selector
-   rather than resetting them here, so no theme override has to be out-specified;
-   this rule only has to undo the separate mono-font declarations. */
 :is(.chat-text, .sidebar-markdown) a.markdown-file-link > code {
   color: var(--chat-text-link, var(--link));
   font-family: inherit;
@@ -1301,8 +1190,6 @@
   background: transparent;
 }
 
-/* Human fences keep the passive block's box; their one control sits in the
-   corner of the first row instead of taking a toolbar row. */
 .code-block-wrapper.code-block-wrapper--wrap-only {
   border-color: var(--border-strong);
   background: var(--user-code-bg);
@@ -1331,7 +1218,6 @@
   height: 14px;
 }
 
-/* Keep the first wrapped row clear of the control. */
 .code-block-wrapper--wrap-only.is-wrapped code::before {
   float: right;
   width: 26px;
@@ -1344,11 +1230,7 @@
   width: 100%;
 }
 
-/* Interactive fences move horizontal scrolling to the viewport so a long line
-   never widens the transcript, and clip to a seven-line preview until revealed. */
 .code-block-viewport {
-  /* CODE_PREVIEW_LINE_COUNT in components/markdown-code-blocks.ts decides how many
-     lines the renderer reports as hidden; the clip below must show the same count. */
   --code-block-preview-lines: 7;
   --code-block-line-height: 18px;
 
@@ -1358,14 +1240,10 @@
   overscroll-behavior-inline: contain;
 }
 
-/* Outrank passive code and sidebar pre rules: the focused viewport must own
-   horizontal scrolling, not a nested pre that keyboard input cannot reach. */
 .code-block-wrapper .code-block-viewport pre {
   overflow: visible;
 }
 
-/* The overflow measurement reads code width against the viewport, so the code box
-   has to size to its content instead of collapsing to the inline box. */
 .code-block-viewport :where(pre code) {
   display: block;
   width: max-content;
@@ -1373,8 +1251,6 @@
   line-height: var(--code-block-line-height);
 }
 
-/* Clip the code itself so surrounding spacing cannot reveal another line.
-   The element-relative line height also preserves compact block-art previews. */
 .code-block-wrapper.is-collapsible:not(.is-expanded) .code-block-viewport :where(pre code) {
   max-height: calc(1lh * var(--code-block-preview-lines));
   overflow: hidden;
@@ -1416,7 +1292,6 @@
   --code-block-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>");
 }
 
-/* Reserve the wrap slot during streaming; hidden controls remain unfocusable. */
 .code-block-wrap {
   display: inline-flex;
   visibility: hidden;
@@ -1441,7 +1316,6 @@
   --code-block-icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M3 6h18M3 12h15a3 3 0 1 1 0 6h-4m2-2-2 2 2 2M3 18h7'/></svg>");
 }
 
-/* Human fences have no wrap control; share wrapped code layout, except aligned block art. */
 .code-block-wrapper.is-wrapped .code-block-viewport :where(pre code),
 .chat-group.user :where(pre code:not(.markdown-block-art)) {
   width: auto;
@@ -1457,8 +1331,6 @@
   mask-image: linear-gradient(to right, black calc(100% - var(--code-block-fade)), transparent);
 }
 
-/* Human fences wrap by default, so the toggle appears only while it changes the
-   layout, and unwrapping must outrank the human-fence wrap rule above. */
 .code-block-wrapper--wrap-only:not(.has-horizontal-overflow) .code-block-wrap {
   visibility: hidden;
 }
@@ -1470,7 +1342,6 @@
   white-space: pre;
 }
 
-/* Include the end padding in the scrollable width so every line can clear the fade. */
 .chat-group.assistant .code-block-wrapper.has-horizontal-overflow:not(.is-wrapped) pre,
 .chat-group.user .code-block-wrapper--wrap-only:not(.is-wrapped) pre {
   width: max-content;
@@ -1506,7 +1377,6 @@
 
 .code-block-expand:focus-visible,
 .code-block-viewport:focus-visible {
-  /* Keep the bottom edge inside the clipped code wrapper. */
   outline-offset: -2px;
 }
 
@@ -1541,7 +1411,6 @@
   position: relative;
   border-inline-start: 0;
   margin-left: 0;
-  /* Follows the ink of the surface it sits on, including tinted bubbles. */
   color: color-mix(in srgb, currentColor 78%, transparent);
   background: transparent;
   padding: 2px 12px;
@@ -1586,19 +1455,15 @@
     max-height: 240px;
   }
 
-  /* Left padding stays 12px so the quote border inset matches desktop. */
   .chat-text :where(blockquote) {
     padding: 2px 10px 2px 12px;
   }
 }
 
-/* Only top-level blocks share message rhythm; list/quote interiors keep their
-   own spacing. Reset edge margins so a first or last block adds no extra gap. */
 .chat-text > * {
   margin-block: 0;
 }
 
-/* renderBody is shared by normal bubbles and expanded tool output. */
 .chat-bubble,
 .chat-tool-msg-body,
 .chat-message-avatar-anchor {
@@ -1629,7 +1494,6 @@
   }
 }
 
-/* Keep media close to its prompt without compressing the prompt's paragraphs. */
 .chat-group.user
   .chat-bubble--with-images
   > .chat-message-images
@@ -1637,13 +1501,10 @@
   margin-block-start: var(--space-2);
 }
 
-/* A display-contents anchor transfers its block gap to the first rendered box. */
 .chat-bubble:not(.chat-bubble--with-images) > .chat-message-avatar-anchor > :first-child {
   margin-block-start: inherit;
 }
 
-/* Put the gap on the preceding block. A heading + * selector can invalidate
-   the entire document when an unrelated tooltip is removed during streaming. */
 .chat-text > :where(:not(:last-child)) {
   margin-block-end: var(--chat-block-gap);
 }
@@ -1652,7 +1513,6 @@
   margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading introduces even another heading; image cards keep a full gap. */
 .chat-text
   > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
   margin-block-end: calc(var(--chat-block-gap) * 0.4);
@@ -1676,17 +1536,14 @@
   font-size: 1.125em;
 }
 
-/* h4 is already body size; h5 and h6 would otherwise render smaller than prose. */
 .chat-text :where(h5, h6) {
   font-size: 1em;
 }
 
-/* Contain the preview's reserved toolbar space within its message block. */
 .chat-bubble > .chat-tool-card__widget-host {
   display: flow-root;
 }
 
-/* Sticky insets start inside the transcript's top padding. */
 .chat-thread .code-block-wrapper--long :is(.code-block-copy, .code-block-wrap) {
   top: calc(4px - var(--chat-thread-padding-top));
 }

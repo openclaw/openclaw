@@ -21,8 +21,6 @@ function sourceName({ url }: ImageBlock): string | undefined {
   if (!url || /^(?:data|blob):/i.test(url)) {
     return undefined;
   }
-  // Same-origin media routes are read as URLs: the label decodes the filename and drops the
-  // ticket query; the link is unchanged. Other absolute paths keep filesystem names.
   const source =
     url.startsWith("/media/") || isSameOriginMediaRoute(url)
       ? `https://openclaw.invalid${url}`
@@ -34,10 +32,6 @@ function sourceName({ url }: ImageBlock): string | undefined {
     : undefined;
 }
 
-/**
- * Session files name an image by its original filename, its description, then a readable
- * source basename. Inline data, hosts, managed routes and opaque ids have no name.
- */
 export function transcriptImageName(image: ImageBlock): string | undefined {
   return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
 }
@@ -64,7 +58,6 @@ export function representedArtifactIds(
   return ids;
 }
 
-/** The catalog and chat fallback share message and media slot identities. */
 export function projectTranscriptAttachments(
   source: ReturnType<typeof readChatTranscriptAttachmentSource>,
   options: MessageMediaOptions & { showMessage?: (id: string) => void },
@@ -146,7 +139,6 @@ export function projectTranscriptAttachments(
       });
     }
   }
-  // Repeated names keep their real text; default list order tells the rows apart.
   const groups = new Map<string, TranscriptAttachmentEntry[]>();
   for (const entry of entries) {
     const key = entry.label.normalize("NFC");

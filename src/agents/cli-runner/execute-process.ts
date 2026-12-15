@@ -35,6 +35,7 @@ import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
@@ -264,7 +265,21 @@ export async function executeCliProcess(params: {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
-        onNativeReplyRejected: params.options?.onNativeReplyRejected,
+        onNativeReplyStreamed: (externalId, cliSessionId, end) => {
+          if (
+            params.events.emitLiveEvents &&
+            !params.toolTracking.shouldSuppressAssistantOutput()
+          ) {
+            (params.events.assistantSource.nativeReplies ??= new Map()).set(externalId, {
+              key: cliNativeReplyKey({ cliSessionId, externalId }),
+              end,
+            });
+          }
+        },
+        onNativeReplyRejected: (externalId) => {
+          params.events.assistantSource.nativeReplies?.delete(externalId);
+          params.options?.onNativeReplyRejected?.(externalId);
+        },
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
@@ -339,12 +354,18 @@ export async function executeCliProcess(params: {
     }
   };
 
-  runParams.onExecutionPhase?.({
-    phase: "process_spawned",
-    provider: runParams.provider,
-    model: context.modelId,
-    backend: context.backendResolved.id,
-  });
+  const signalSpawn = () =>
+    runParams.onExecutionPhase?.({
+      phase: "process_spawned",
+      provider: runParams.provider,
+      model: context.modelId,
+      backend: context.backendResolved.id,
+    });
+  const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
+  const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
+  if (!onLaunch) {
+    signalSpawn();
+  }
   const interruptedOutput = () => {
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
@@ -377,6 +398,7 @@ export async function executeCliProcess(params: {
       await context.preparedBackend.prepareCredentialUse?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
+        onDispatch: onLaunch,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",
@@ -393,9 +415,15 @@ export async function executeCliProcess(params: {
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
+      const { execute } = context.executionTarget;
       result = await executePluginOwnedProcess({
         context,
-        execute: context.executionTarget.execute,
+        execute: (request) => {
+          request.abortSignal?.throwIfAborted();
+          assertLaunchCurrent?.();
+          onLaunch?.();
+          return execute(request);
+        },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
@@ -490,6 +518,8 @@ export async function executeCliProcess(params: {
           supervisor.spawn({
             prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
             prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
+            onInputSubmitted: onLaunch,
+            assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
             scopeKey,
             replaceExistingScope: Boolean(params.useResume && scopeKey),

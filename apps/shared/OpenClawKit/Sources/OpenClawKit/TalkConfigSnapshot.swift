@@ -53,7 +53,6 @@ public struct TalkRealtimeConfigSnapshot: Sendable {
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["model"])
         self.voice = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["voice"])
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["voice"])
-        // macOS accepts speakerVoice; iOS consumes only voice. Keep both projections.
         self.speakerVoice = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["speakerVoice", "voice"])
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["speakerVoice", "voice"])
         self.mode = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["mode"])?.lowercased()

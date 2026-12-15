@@ -215,7 +215,6 @@ describe("composer layout", () => {
       await settled();
       await settled();
       const before = f.editor().clientHeight;
-      // Context chrome must leave room for the editor inside the complete footer.
       f.props.footerContent = (
         <div style={{ height: "560px", "flex-shrink": "0" }}>Visible context</div>
       );
@@ -286,7 +285,6 @@ describe("composer layout", () => {
         Number.parseFloat(f.input().style.getPropertyValue("--chat-composer-editor-height-limit")),
       ).toBeLessThanOrEqual(budget + 1);
       const cap = f.input().style.getPropertyValue("--chat-composer-editor-height-limit");
-      // More page content makes the containing pane scroll independently of the draft.
       scroll.style.overflowY = "auto";
       const trailing = document.createElement("div");
       trailing.style.height = "800px";
@@ -321,7 +319,6 @@ describe("composer layout", () => {
 
   describe("border width control", () => {
     beforeEach(async () => {
-      // Production warms the lazy edge at idle; new-session tests cover intent loading.
       await prepareComposerWidthEdge();
     });
 
@@ -488,7 +485,6 @@ describe("composer layout", () => {
       expect(container.querySelector('[role="separator"]')).toBeNull();
       const stop = container.querySelector(".chat-send-btn--stop svg")!;
       expect(stop.getBoundingClientRect()).toMatchObject({ width: 18, height: 18 });
-      // DOM bounds alone miss a one-device-pixel shift when the SVG paints separately.
       expect(getComputedStyle(stop.closest("button")!).contain).toContain("paint");
       edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       expect(f.width()).toBe("1081px");
@@ -577,7 +573,6 @@ describe("composer layout", () => {
       };
       assertColumn();
       const saved = f.width();
-      // A docked side panel changes the containing region, not the saved preference.
       root.style.width = "1000px";
       await settled();
       await settled();

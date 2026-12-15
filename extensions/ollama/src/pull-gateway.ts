@@ -9,11 +9,6 @@ const OLLAMA_PULL_START_METHOD = "ollama.pull.start";
 const OLLAMA_PULL_CANCEL_METHOD = "ollama.pull.cancel";
 const OLLAMA_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 
-// llmman and Ollama share the `/api/pull` stream, so one pull owner serves both. The llmman
-// default mirrors extensions/llmman/index.ts; a configured provider baseUrl wins for either.
-// Ollama ties a pull to its request, so closing the request stops the download. llmman starts
-// the download on a worker that outlives its request (handle_pull in llmman's
-// src/cmd/serve/ollama.rs), so closing the request only stops this Gateway from watching.
 const PULL_SERVERS = {
   llmman: {
     label: "llmman",
@@ -36,13 +31,6 @@ function invalid(message: string) {
   return { code: "INVALID_REQUEST", message } as const;
 }
 
-/**
- * Registers the Control UI's "Pull a model" methods. A pull is one request that stays open
- * until the server finishes, so nothing outlives its caller: progress goes to the requesting
- * connection only, a dropped request or Gateway connection closes the request, and a pull
- * stays cancellable only by the connection that started it. Closing the request cancels the
- * download on Ollama ("cancelled"); on llmman it only stops watching ("detached").
- */
 export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
   const active = new Map<string, { controller: AbortController; connId: string | undefined }>();
 
@@ -84,8 +72,6 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
 
       const connId = client?.connId;
       const controller = new AbortController();
-      // Admitted plugin methods outlive their WebSocket, so the connection signal is how a
-      // dropped requester stops the download.
       const pullSignal = AbortSignal.any(
         [controller.signal, signal, client?.connectionSignal].filter(
           (candidate) => candidate !== undefined,
@@ -96,7 +82,6 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
       let lastSentAt = 0;
       let lastStatus: string | undefined;
       try {
-        // Setup code stays out of Gateway startup until someone pulls.
         const { pullOllamaModelCore } = await import("./setup-pull.js");
         const result = await pullOllamaModelCore({
           baseUrl,

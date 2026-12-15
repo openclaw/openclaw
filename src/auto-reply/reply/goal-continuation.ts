@@ -10,6 +10,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { GOAL_CONTINUATION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -216,13 +217,29 @@ function isSourceCurrent(params: TurnSource): boolean {
   );
 }
 
+export function hasQueuedGoalTurn(
+  decision: "complete" | "continue",
+  storePath: string,
+  identities: Iterable<string | undefined>,
+  agentId?: string,
+): boolean {
+  return hasSessionControllerQueuedTurn(
+    storePath,
+    identities,
+    agentId,
+    (input) =>
+      commandInputs.has(input) ||
+      (decision === "complete" && input.resolvingControl === "serialized"),
+  );
+}
+
 async function hasPendingWork(params: TurnSource): Promise<boolean> {
   const queued = () =>
-    hasSessionControllerQueuedTurn(
+    hasQueuedGoalTurn(
+      "continue",
       params.storePath,
       [params.sessionKey, params.expectedSession.sessionId],
       params.base.run.agentId,
-      (input) => commandInputs.has(input),
     );
   if (queued()) {
     return true;
@@ -421,7 +438,7 @@ async function maybeContinueGoal(
     {
       prompt:
         "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete. If no work remains or nothing can advance, call update_goal instead of ending the turn without action.",
-      sourceTool: "session_goal_continue",
+      sourceTool: GOAL_CONTINUATION_SOURCE_TOOL,
       goalContinuation: continuation,
       planFollowup: undefined,
       summaryLine: "goal-continuation",
@@ -468,13 +485,20 @@ export async function deliverGoalCommandResult<T>(
   }
 }
 
-export async function resumeParkedGoal(sessionKey: string, runId: string): Promise<void> {
+export async function resumeParkedGoal(
+  sessionKey: string,
+  runIds: string | readonly string[],
+): Promise<void> {
   const parked = parkedGoals.get(sessionKey);
-  const settled = parked?.settled.get(runId);
+  const candidates = new Set(typeof runIds === "string" ? [runIds] : runIds);
+  const settled =
+    parked && [...parked.settled.values()].findLast((result) => candidates.has(result.runId));
   if (!parked || !settled) {
     return;
   }
-  parked.settled.delete(runId);
+  for (const runId of candidates) {
+    parked.settled.delete(runId);
+  }
   if (!settled.succeeded || !endedNormally(settled.result)) {
     return;
   }

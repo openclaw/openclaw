@@ -1,4 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
@@ -72,7 +73,7 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/type
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
-import { recordModelFallbackStop } from "./failover-error.js";
+import { findCliTimeoutError, recordModelFallbackStop } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
@@ -84,6 +85,7 @@ import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -220,8 +222,12 @@ export async function runPreparedCliAgent(
         : meta.agentTerminal?.agentSuccess === "false"
           ? "error"
           : "ok",
-    context.params.abortSignal,
+    { signal: context.params.abortSignal, isAbortedError: isCliTurnCensusAborted },
   );
+}
+
+function isCliTurnCensusAborted(error: unknown): boolean {
+  return isAbortError(error) || findCliTimeoutError(error) !== undefined;
 }
 
 async function runPreparedCliAgentWithCaller(
@@ -296,6 +302,12 @@ async function runPreparedCliAgentOwned(
   });
   const hookContext = {
     runId: params.runId,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: params.sessionEntry?.permissionMode
+        ? { mode: params.sessionEntry.permissionMode }
+        : undefined,
+      participationCeiling: readRunOperatorAuthority(context.params)?.participationCeiling,
+    }),
     jobId: params.jobId,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -327,12 +339,15 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (
+  const finishAgentEndHook = async (
     messages: unknown[],
     error?: string,
     completedTurn?: AgentHarnessHookContext["completedTurn"],
-  ) =>
-    runCliAgentEndHook(params, {
+  ) => {
+    if (params.beforePrompt && hookRunner?.hasHooks("agent_end")) {
+      await params.beforePrompt();
+    }
+    return runCliAgentEndHook(params, {
       event: {
         messages,
         success: error === undefined,
@@ -342,6 +357,7 @@ async function runPreparedCliAgentOwned(
       ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
+  };
   const finishFailedAgentEndHook = (error: unknown) =>
     finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
 
@@ -672,6 +688,8 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
+          // Only a request that sent the reseed records its view; a resumed session saw none.
+          contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
@@ -772,6 +790,9 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
+    if (params.beforePrompt && hookRunner?.hasHooks("before_agent_run")) {
+      await params.beforePrompt();
+    }
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {
@@ -791,6 +812,9 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
+      await params.beforePrompt();
+    }
     runAgentHarnessLlmInputHook({
       event: {
         runId: params.runId,

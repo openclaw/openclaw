@@ -336,13 +336,16 @@ describe("subagent completion turn with its spawning run's model", () => {
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
-    const profilePreparation = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareProvisionalModelProfile");
     const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
     const selected = await fixture.unchanged();
     expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(
       expectDefined(thinkingSelection.mock.invocationCallOrder[0], "thinking selection call"),
     );
-    expect(selected.preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+    expect(
+      expectDefined(selected.preparedModelProfile, "prepared model profile").modelProfile.resolved
+        .context,
+    ).toMatchObject({
       providerId: "custom",
       canonicalModelId: "child",
       wireModelId: "child",

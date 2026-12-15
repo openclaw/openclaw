@@ -109,8 +109,6 @@ it.each(["unchanged", "removed", "replaced", "disabled"] as const)(
   },
 );
 
-// These scenarios used to mock the retired Gateway staging protocol. The package
-// owner now settles activation before the shared installer may continue setup.
 it.each([
   "staging-failure",
   "staging-and-runtime-failure",

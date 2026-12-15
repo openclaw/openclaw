@@ -232,7 +232,6 @@ describe("pending Gateway credentials", () => {
       });
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
-      // Another tab's selection persists without retargeting this mounted connection.
       patchSettings({ gatewayUrl: remoteGatewayUrl });
       expect(loadUiPreferences().gatewayUrl).toBe(remoteGatewayUrl);
       expect(runtime!.context.gateway.connection.gatewayUrl).toBe(originalGatewayUrl);

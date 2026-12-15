@@ -54,16 +54,23 @@ export class AgentHarnessPreflightError extends Error {
   readonly scope?: "harness";
   readonly userMessage?: string;
   readonly desktopMessage?: string;
+  readonly summaryAsTitle?: true;
 
   constructor(
     message: string,
-    options?: ErrorOptions & { scope?: "harness"; userMessage?: string; desktopMessage?: string },
+    options?: ErrorOptions & {
+      scope?: "harness";
+      userMessage?: string;
+      desktopMessage?: string;
+      summaryAsTitle?: true;
+    },
   ) {
     super(message, options);
     this.name = "AgentHarnessPreflightError";
     this.scope = options?.scope;
     this.userMessage = options?.userMessage;
     this.desktopMessage = options?.desktopMessage;
+    this.summaryAsTitle = options?.summaryAsTitle;
   }
 }
 
