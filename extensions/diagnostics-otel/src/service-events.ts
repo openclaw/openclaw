@@ -1,10 +1,16 @@
 import type {
   DiagnosticEventMetadata,
-  InternalDiagnosticEventPayload,
   DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { formatError } from "./service-exporter.js";
 import type { OtelLogger } from "./service-types.js";
+
+type InternalDiagnosticListener = Parameters<
+  NonNullable<
+    import("openclaw/plugin-sdk/plugin-entry").OpenClawPluginServiceContext["internalDiagnostics"]
+  >["onEvent"]
+>[0];
+type InternalDiagnosticEventPayload = Parameters<InternalDiagnosticListener>[0];
 
 type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{

@@ -5,10 +5,7 @@ import {
   nativeHookRelayTesting,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  onInternalDiagnosticEvent,
-  type InternalDiagnosticEventPayload,
-} from "openclaw/plugin-sdk/diagnostic-runtime";
+import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
   createMockPluginRegistry,
@@ -35,6 +32,10 @@ import {
   readCodexAppServerBinding,
   writeCodexAppServerBinding as writeRawCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
 
 setupRunAttemptTestHooks();
 

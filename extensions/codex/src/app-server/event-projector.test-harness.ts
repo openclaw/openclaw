@@ -14,7 +14,6 @@ import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
-  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
   initializeGlobalHookRunner,
@@ -35,6 +34,10 @@ import {
   createCodexTestModel,
   createCodexTestToolTerminalObserver,
 } from "./test-support.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
 
 export { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 

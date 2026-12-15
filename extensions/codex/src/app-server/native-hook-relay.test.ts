@@ -3,7 +3,6 @@ import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agen
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
-  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,6 +33,10 @@ import {
   requireNativeModelSourceCapture as requireCapture,
 } from "./native-subagent-monitor.test-support.js";
 import { isJsonObject } from "./protocol.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
 
 const nativeToolNames = buildCodexNativeToolNames();
 

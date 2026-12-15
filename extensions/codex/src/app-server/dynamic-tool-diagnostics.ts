@@ -1,10 +1,13 @@
 import {
   emitTrustedDiagnosticEvent,
   hasPendingInternalDiagnosticEvent,
-  type InternalDiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { CodexDynamicToolCallParams } from "./protocol.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof hasPendingInternalDiagnosticEvent>[0]
+>[0];
 
 type DynamicToolDiagnosticContext = {
   call: CodexDynamicToolCallParams;

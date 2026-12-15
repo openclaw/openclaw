@@ -72,7 +72,9 @@ function parseOptions(argv: string[], repoRoot = process.cwd()): RuntimeOptions 
   return { artifactBase, repoRoot };
 }
 
-function isTargetModelCallEvent(event: DiagnosticEventPayload): event is ModelCallEvent {
+function isTargetModelCallEvent(
+  event: Parameters<Parameters<typeof onInternalDiagnosticEvent>[0]>[0],
+): event is ModelCallEvent {
   return (
     (event.type === "model.call.started" ||
       event.type === "model.call.completed" ||

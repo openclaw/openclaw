@@ -33,7 +33,6 @@ export { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 export type {
   DiagnosticEventMetadata,
   PublicDiagnosticEventPayload as DiagnosticEventPayload,
-  DiagnosticEventPayload as InternalDiagnosticEventPayload,
   DiagnosticEventPrivateData,
   DiagnosticModelCallContent,
 } from "../infra/diagnostic-events.js";

@@ -6,7 +6,6 @@ import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-r
 import {
   onInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
-  type InternalDiagnosticEventPayload,
   type DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -36,6 +35,10 @@ import {
 } from "./run-attempt-test-harness.js";
 import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
 
 type ReplyBackend = Parameters<
   Parameters<Parameters<typeof withAdmittedSessionTurnForTest>[1]>[0]["attachBackend"]
