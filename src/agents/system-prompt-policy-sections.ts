@@ -31,22 +31,40 @@ export function buildRuntimeContextSection(): string[] {
   ];
 }
 
-export function buildToolCallStyleSection(): string[] {
+export function buildToolCallStyleSection(hasTools: boolean): string[] {
   return [
     "## Tool Call Style",
     '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
-    "- Use a tool yourself before asking the user to run an equivalent command.",
+    ...(hasTools
+      ? ["- Use a tool yourself before asking the user to run an equivalent command."]
+      : []),
     "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.",
     "",
   ];
 }
 
-export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
+export function buildCareSection(
+  availableTools: ReadonlySet<string>,
+  backendOwnsTools = false,
+): string[] {
+  const hasExec = backendOwnsTools || availableTools.has("exec");
+  const canEdit =
+    hasExec || ["edit", "write", "apply_patch"].some((name) => availableTools.has(name));
   return [
     "## Care",
-    "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
-    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
-    buildCredentialSafetyPrompt(params),
+    ...(canEdit
+      ? [
+          "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
+        ]
+      : []),
+    ...(hasExec
+      ? [
+          "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
+        ]
+      : []),
+    buildCredentialSafetyPrompt({
+      controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    }),
     "",
   ];
 }

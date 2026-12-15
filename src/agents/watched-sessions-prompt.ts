@@ -48,7 +48,7 @@ function resolveWatchedSessionsPromptAccess(params: WatchedSessionsPromptParams)
     return undefined;
   }
   const availableTools = new Set(
-    [...params.toolNames, ...(params.capabilityToolNames ?? [])]
+    [...(params.capabilityToolNames ?? params.toolNames)]
       .map((tool) => tool.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -105,7 +105,7 @@ export async function prepareWatchedSessionsPromptAsync(
   const input = {
     ...params,
     toolNames: [...params.toolNames],
-    capabilityToolNames: [...(params.capabilityToolNames ?? [])],
+    capabilityToolNames: params.capabilityToolNames && [...params.capabilityToolNames],
   };
   const access = resolveWatchedSessionsPromptAccess(input);
   if (!access) {

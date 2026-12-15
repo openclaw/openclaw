@@ -233,11 +233,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       visibleTools.set(normalized, name);
     }
   });
-  const availableTools = new Set([
-    ...visibleTools.keys(),
-    ...normalizeStringEntriesLower(params.capabilityToolNames),
-  ]);
-  const presentationTools = new Set(
+  const availableTools = new Set(
     normalizeStringEntriesLower(params.capabilityToolNames ?? [...visibleTools.keys()]),
   );
   const resolveToolName = (normalized: string) => visibleTools.get(normalized) ?? normalized;
@@ -261,6 +257,10 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
 
   const hasExec = availableTools.has("exec");
+  const hasFileTools =
+    ["read", "write", "edit", "apply_patch", "find", "grep", "ls"].some((name) =>
+      availableTools.has(name),
+    ) || promptSurface === "cli_backend";
   const hasProcess = availableTools.has("process");
   const hasGateway = availableTools.has("gateway");
   const hasOpenClaw = availableTools.has("openclaw");
@@ -282,8 +282,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       .filter(([, value]) => Boolean(value)),
   ) as Partial<Record<ProviderSystemPromptSectionId, string>>;
   const isMinimal = promptMode === "minimal";
+  const hasTools = availableTools.size > 0 || promptSurface === "cli_backend";
   const includeToolGuidance =
-    !isMinimal || availableTools.size > 0 || promptSurface === "cli_backend";
+    !isMinimal || hasTools || toolLines.length > 0 || Boolean(toolSchemaDirectoryPrompt);
   const ownerDisplay = params.ownerDisplay === "hash" ? "hash" : "raw";
   const ownerLine = isMinimal
     ? undefined
@@ -340,10 +341,19 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? sanitizedSandboxContainerWorkspace
       : sanitizedWorkspaceDir;
-  const workspaceGuidance =
+  const workspaceGuidance = [
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
-      ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
-      : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
+      ? [
+          hasFileTools && `File tools use host workspace ${sanitizedWorkspaceDir}.`,
+          hasExec &&
+            `exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths.${hasFileTools ? " Prefer relative paths for both." : ""}`,
+        ]
+      : hasFileTools && "File tools share one workspace unless told otherwise.",
+    "In replies, relative file paths resolve from the working directory; write other paths as absolute.",
+  ]
+    .flat()
+    .filter(Boolean)
+    .join(" ");
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
       ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
@@ -355,9 +365,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         `Agent workspace: ${sanitizedWorkspaceDir} (AGENTS.md/SOUL.md, other agent instructions, MEMORY.md/memory only; use absolute paths).`,
       ]
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
-  const careSection = buildCareSection({
-    controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
-  });
+  const careSection = buildCareSection(
+    availableTools,
+    promptSurface === "cli_backend" ||
+      (params.toolNames === undefined && params.capabilityToolNames === undefined),
+  );
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
     readToolName,
@@ -388,7 +400,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         docsPath: params.docsPath,
         sourcePath: params.sourcePath,
         readToolName:
-          visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
+          availableTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
         sandboxed: sandboxedRuntime,
       });
@@ -458,7 +470,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
           waitHints.length > 0 &&
           `Waiting on a command: end the turn if its exit wakes you, else use ${waitHints.join(" or ")}.`,
         sessionsSpawnHint,
-        presentationTools.has("screen") &&
+        availableTools.has("screen") &&
           `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
         hasAutomations && [
           `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
@@ -476,8 +488,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       buildMediaGenerationToolLines(availableTools),
     ],
     tool_call_style: () =>
-      includeToolGuidance &&
-      (providerSectionOverrides.tool_call_style || buildToolCallStyleSection()),
+      (!isMinimal || hasTools) &&
+      (providerSectionOverrides.tool_call_style || buildToolCallStyleSection(hasTools)),
     care: () => careSection,
     openclaw_control: () =>
       buildOpenClawControlSection({
@@ -587,15 +599,15 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     ui_presentation: () =>
       !isMinimal &&
       buildUiPresentationPrompt({
-        screenToolName: presentationTools.has("screen") ? resolveToolName("screen") : undefined,
-        messageTool: presentationTools.has("message") ? params.messageTool : undefined,
-        showWidgetToolName: presentationTools.has("show_widget")
+        screenToolName: availableTools.has("screen") ? resolveToolName("screen") : undefined,
+        messageTool: availableTools.has("message") ? params.messageTool : undefined,
+        showWidgetToolName: availableTools.has("show_widget")
           ? resolveToolName("show_widget")
           : undefined,
-        dashboardToolName: presentationTools.has("dashboard")
+        dashboardToolName: availableTools.has("dashboard")
           ? resolveToolName("dashboard")
           : undefined,
-        portalToolName: presentationTools.has("portal") ? resolveToolName("portal") : undefined,
+        portalToolName: availableTools.has("portal") ? resolveToolName("portal") : undefined,
       }),
     control_ui: () =>
       !isMinimal &&

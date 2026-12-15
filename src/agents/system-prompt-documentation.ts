@@ -10,14 +10,17 @@ export function buildDocumentationSection(params: {
   const webRetrieval = ["web_fetch", "web_search", "browser"].some((name) =>
     params.availableTools.has(name),
   );
-  const docsUnavailable = params.sandboxed && !docsPath && !webRetrieval;
+  const localDocs =
+    docsPath &&
+    (params.readToolName || params.availableTools.has("exec") || params.availableTools.has("grep"));
+  const docsUnavailable = !localDocs && !webRetrieval && (params.sandboxed || Boolean(docsPath));
   const capabilityChecks = [
     params.availableTools.has("session_status")
       ? "`session_status` with `capabilities=true`"
       : undefined,
     webRetrieval
       ? "the docs index https://docs.openclaw.ai/llms.txt"
-      : docsPath
+      : localDocs
         ? "the local docs"
         : undefined,
   ].filter((check): check is string => check !== undefined);
@@ -28,7 +31,7 @@ export function buildDocumentationSection(params: {
       : "Docs: https://docs.openclaw.ai",
     sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
     "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
-    docsPath
+    localDocs
       ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : docsUnavailable
         ? "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."

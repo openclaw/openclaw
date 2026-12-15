@@ -497,7 +497,43 @@ describe("buildAgentSystemPrompt", () => {
         callable.includes("screen"),
       );
     }
-    expect(prompts[0]).toContain("- screen: Drive operator web UI");
+    expect(prompts[0]?.includes("- screen: Drive operator web UI")).toBe(
+      callable.includes("screen"),
+    );
+  });
+
+  it("uses a callable reader instead of a visible but denied skill tool", () => {
+    const params = { toolNames: ["read", "skills_read"], skillsPrompt: SKILLS };
+    expectPromptText(
+      renderPrompt({ ...params, capabilityToolNames: ["read"] }),
+      ["read exact `<location>` with `read`"],
+      ["skills_read"],
+    );
+    expect(renderPrompt(params)).toContain("by using `skills_read` with its exact name");
+  });
+
+  it("keeps safety and manual recovery without recommending unavailable actions", () => {
+    expectPromptText(
+      renderPrompt({
+        toolNames: ["exec", "message", "read"],
+        capabilityToolNames: [],
+        docsPath: "/docs",
+      }),
+      [
+        "Permission blocks:",
+        "save a rollback copy",
+        "Owners can also send `/update`",
+        "Final text normally goes",
+      ],
+      [
+        "Tools allowed by policy",
+        "Use a tool yourself",
+        "Reuse repo checkouts",
+        "check the local docs",
+        "Use OpenClaw messaging tools",
+        "## Exec Approvals",
+      ],
+    );
   });
 
   it("includes bootstrap instructions in system prompt when bootstrap is pending", () => {
@@ -883,7 +919,8 @@ describe("system prompt memory and runtime cache boundary", () => {
     const prepare = vi.fn(async () => ["## Memory Recall", recall]);
     registerMemoryPromptPreparation("memory-wiki", prepare);
     const params = {
-      toolNames: ["WIKI_SEARCH"],
+      toolNames: ["WIKI_SEARCH", "read"],
+      capabilityToolNames: ["WIKI_SEARCH"],
       agentId: "main",
       agentSessionKey: "agent:main:main",
     };
@@ -891,6 +928,7 @@ describe("system prompt memory and runtime cache boundary", () => {
       buildPromptParts({
         preparedMemoryPrompt: await prepareAgentMemoryPrompt({ enabled: true, ...params }),
         toolNames: params.toolNames,
+        capabilityToolNames: params.capabilityToolNames,
         runtimeInfo: { agentId: params.agentId, sessionKey: params.agentSessionKey },
       });
     const first = await buildMemoryPrompt();

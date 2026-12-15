@@ -65,10 +65,7 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
     renderParams.promptMode !== "minimal" && renderParams.promptMode !== "none";
-  if (
-    renderParams.toolNames?.includes("session_project") ||
-    renderParams.capabilityToolNames?.includes("session_project")
-  ) {
+  if ((renderParams.capabilityToolNames ?? renderParams.toolNames)?.includes("session_project")) {
     renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
   }
   return buildAgentSystemPrompt({

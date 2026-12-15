@@ -32,7 +32,7 @@ export function buildSkillsSection(params: {
   const installedSkillRead = availableTools.has("skills_read");
   const canAccess = params.codeModeActive
     ? visibleTools.has("exec") && installedSkillRead
-    : visibleTools.has("read") || installedSkillRead || params.promptSurface === "cli_backend";
+    : availableTools.has("read") || installedSkillRead || params.promptSurface === "cli_backend";
   const installedSkillSearch = availableTools.has("skills_search");
   const skillsPrompt =
     canAccess && !(params.codeModeActive && installedSkillSearch)
@@ -50,8 +50,8 @@ export function buildSkillsSection(params: {
     !params.deferredToolsDirectlyCallable && visibleTools.has(TOOL_CALL_RAW_TOOL_NAME);
   const readCall =
     dispatchDeferredSkills && !visibleTools.has("skills_read")
-      ? `call \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_read","args":{"name":"<name>"}}\``
-      : "use `skills_read` with its exact name";
+      ? `calling \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"skills_read","args":{"name":"<name>"}}\``
+      : "using `skills_read` with its exact name";
   const searchCall = params.codeModeActive
     ? "with `skills.search(query)` inside `exec`"
     : dispatchDeferredSkills && !visibleTools.has("skills_search")

@@ -124,6 +124,7 @@ it.each([
   { sessionKey: "agent:main:subagent:worker" },
   { sessionKey: groupKey() },
   { toolNames: ["sessions_list"] },
+  { capabilityToolNames: [] },
   { sessionKey: "agent:other:main" },
 ])("omits inaccessible or unwatched sessions: %j", async (input) => {
   await watchGroup();

@@ -61,11 +61,9 @@ export function buildAgentHarnessBasePrompt(params: {
     normalizeProviderPromptBlock(overrides?.tool_call_style)
       ? [normalizeProviderPromptBlock(overrides?.tool_call_style)]
       : !isMinimal || availableTools.size > 0
-        ? buildToolCallStyleSection()
+        ? buildToolCallStyleSection(availableTools.size > 0)
         : [],
-    buildCareSection({
-      controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
-    }),
+    buildCareSection(availableTools),
     buildOpenClawControlSection({
       setupIssue: params.config ? describeSystemAgentConfigConflict(params.config) : undefined,
       hasOpenClaw: availableTools.has("openclaw"),

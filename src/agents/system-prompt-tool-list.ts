@@ -1,5 +1,6 @@
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { buildOpenClawToolFallbackText } from "./prompt-surface.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 type SystemPromptToolListParams = {
@@ -76,11 +77,18 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
 
   const extraTools = [...visibleTools.keys()].filter((tool) => !toolOrder.includes(tool));
   const enabledTools = toolOrder.filter((tool) => visibleTools.has(tool));
-  return [...enabledTools, ...extraTools.toSorted()].map((tool) => {
-    const summary = summaries[tool];
-    const name = visibleTools.get(tool) ?? tool;
-    return summary ? `- ${name}: ${summary}` : `- ${name}`;
-  });
+  return [...enabledTools, ...extraTools.toSorted()]
+    .filter(
+      (tool) =>
+        availableTools.has(tool) ||
+        TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool) ||
+        (params.codeModeActive && (tool === "exec" || tool === "wait")),
+    )
+    .map((tool) => {
+      const summary = summaries[tool];
+      const name = visibleTools.get(tool) ?? tool;
+      return summary ? `- ${name}: ${summary}` : `- ${name}`;
+    });
 }
 
 export function buildSystemPromptToolingSection(params: {
@@ -104,12 +112,11 @@ export function buildSystemPromptToolingSection(params: {
     ...(includeToolGuidance
       ? [
           "## Tooling",
-          "Tools allowed by policy. Call each by its exact name.",
-          toolLines.length > 0
-            ? toolLines.join("\n")
-            : buildOpenClawToolFallbackText({
-                surface: promptSurface,
-              }),
+          ...(toolLines.length > 0
+            ? ["Tools allowed by policy. Call each by its exact name.", toolLines.join("\n")]
+            : availableTools.size > 0 || promptSurface === "cli_backend"
+              ? [buildOpenClawToolFallbackText({ surface: promptSurface })]
+              : []),
           ...(toolSchemaDirectoryPrompt
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),

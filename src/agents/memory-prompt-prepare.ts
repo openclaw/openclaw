@@ -18,7 +18,7 @@ export async function prepareAgentMemoryPrompt(params: {
     return undefined;
   }
   const availableTools = new Set(
-    [...params.toolNames, ...(params.capabilityToolNames ?? [])]
+    [...(params.capabilityToolNames ?? params.toolNames)]
       .map((tool) => tool.trim().toLowerCase())
       .filter(Boolean),
   );
