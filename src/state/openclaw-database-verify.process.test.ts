@@ -96,10 +96,7 @@ it.each([
     close();
     throw Object.assign(new Error("close failed"), { code: "EIO", errcode: 10 });
   });
-  const guidance = terminal
-    ? ". Stop the Gateway and preserve the database together with any -wal and -shm files before attempting recovery. If Doctor cannot repair the damage, restore a verified backup."
-    : "";
-  const expected = `SqliteIntegrityError: SQLite quick_check failed for fixture: scan failed${guidance} (code=ERR_SQLITE_ERROR, errcode=${errcode})`;
+  const expected = `SqliteIntegrityError: SQLite quick_check failed for fixture: scan failed (code=ERR_SQLITE_ERROR, errcode=${errcode})`;
   try {
     expect(await verifyOpenClawDatabase(target)).toEqual(failed(expected, terminal));
     expect(database.isOpen).toBe(false);

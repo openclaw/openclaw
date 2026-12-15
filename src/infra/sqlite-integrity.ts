@@ -456,9 +456,7 @@ export class SqliteIntegrityError extends Error {
     super(
       cause === undefined
         ? `${message}. Stop the Gateway, run "openclaw doctor --fix" to inspect and repair this database, and restart. Only if Doctor still cannot repair the offline database, preserve the database and WAL and restore a verified backup.`
-        : isSqliteCorruptionError(cause)
-          ? `${message}. Stop the Gateway and preserve the database together with any -wal and -shm files before attempting recovery. If Doctor cannot repair the damage, restore a verified backup.`
-          : message,
+        : message,
       cause === undefined ? undefined : { cause },
     );
     this.name = "SqliteIntegrityError";

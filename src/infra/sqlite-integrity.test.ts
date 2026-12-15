@@ -610,14 +610,7 @@ describe("captured maintenance integrity", () => {
             check: "quick",
             tables: ["touched"],
           }),
-        ).toThrow(
-          expect.objectContaining({
-            name: "SqliteIntegrityError",
-            message: expect.stringMatching(
-              /quick_check failed for migration source: .*Stop the Gateway.*preserve.*-wal.*-shm.*restore a verified backup/i,
-            ),
-          }),
-        );
+        ).toThrow(expect.objectContaining({ name: "SqliteIntegrityError" }));
       }
       await expect(capture()).rejects.toThrow(/malformed|quick_check/);
     });
