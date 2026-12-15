@@ -14,7 +14,9 @@ import {
   WorktreeRecordNotFoundError,
   WorktreeRestoreError,
 } from "./errors.js";
+import { splitNullBuffer } from "./git-path-inventory.js";
 import {
+  requireGitBuffer,
   requireGit,
   worktreePathExists,
   commandError,
@@ -51,7 +53,7 @@ import {
   type ExactStateRetirement,
 } from "./snapshot-exact-state-contract.js";
 import { readExactStateSnapshot, type ExactStateSnapshot } from "./snapshot-exact-state.js";
-import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { gitlinkSnapshotPrefix, worktreeSnapshotBase } from "./snapshot-ref.js";
 import {
   clearCompletedExactRestoreReceipt,
   readExactRestoreReceipt,
@@ -89,6 +91,69 @@ type RestoreContext = Omit<RestoreDependencies, "admitCapacity"> & {
   recoveryClaim?: string;
   pendingId?: string;
 };
+
+async function restoreSnapshotGitlinksToIndex(
+  input: { checkoutPath: string; repoRoot: string; parent: string; snapshot: string },
+  options: Parameters<typeof runGit>[2],
+): Promise<void> {
+  const changes = splitNullBuffer(
+    await requireGitBuffer(
+      input.repoRoot,
+      [
+        "diff-tree",
+        "--raw",
+        "--no-commit-id",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-r",
+        "-z",
+        input.parent,
+        input.snapshot,
+      ],
+      options,
+    ),
+  );
+  if (changes.length % 2 !== 0) {
+    throw new Error("Git snapshot diff contains an invalid raw entry");
+  }
+  const changedGitlinks: { mode: string; oid: string; path: Buffer }[] = [];
+  const deletedGitlinks: Buffer[] = [];
+  for (let index = 0; index < changes.length; index += 2) {
+    const metadata = /^:(\d{6}) (\d{6}) [a-f0-9]+ ([a-f0-9]+) [A-Z][0-9]*$/u.exec(
+      changes[index]!.toString("ascii"),
+    );
+    if (!metadata) {
+      throw new Error("Git snapshot diff contains an invalid raw entry");
+    }
+    const [, oldMode, mode, oid] = metadata;
+    if (mode === "160000") {
+      if (!oid) {
+        throw new Error("Git snapshot diff contains a gitlink without an object ID");
+      }
+      changedGitlinks.push({ mode, oid, path: changes[index + 1]! });
+    } else if (oldMode === "160000" && mode === "000000") {
+      deletedGitlinks.push(changes[index + 1]!);
+    }
+  }
+  if (deletedGitlinks.length > 0) {
+    await requireGit(input.checkoutPath, ["update-index", "--force-remove", "-z", "--stdin"], {
+      ...options,
+      input: Buffer.concat(deletedGitlinks.flatMap((entry) => [entry, Buffer.from([0])])),
+    });
+  }
+  if (changedGitlinks.length === 0) {
+    return;
+  }
+  const indexInfo = Buffer.concat(
+    changedGitlinks.map((entry) =>
+      Buffer.concat([Buffer.from(`${entry.mode} ${entry.oid} 0\t`), entry.path, Buffer.from([0])]),
+    ),
+  );
+  await requireGit(input.checkoutPath, ["update-index", "--add", "-z", "--index-info"], {
+    ...options,
+    input: indexInfo,
+  });
+}
 
 export async function restoreManagedWorktreeSnapshot(
   input: RestoreInput,
@@ -655,6 +720,12 @@ async function restoreSnapshot(
     );
     if (materialized.code !== 0) {
       throw commandError("git read-tree", materialized);
+    }
+    if (record.snapshotRef?.startsWith(gitlinkSnapshotPrefix)) {
+      await restoreSnapshotGitlinksToIndex(
+        { checkoutPath: record.path, repoRoot: record.repoRoot, parent, snapshot },
+        gitOptions,
+      );
     }
 
     params.commitGuard?.();
