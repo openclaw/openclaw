@@ -37,6 +37,18 @@ export type {
   MemoryProviderFlushPlanResolver,
 } from "../plugins/memory-state.js";
 export {
+  captureMemoryReadSource,
+  listMemoryArtifactProvenance,
+  memoryRecallResult,
+  normalizeMemoryArtifactRelativePath,
+  readMemoryArtifactProvenance,
+  recordCuratedMemoryArtifactRewrite,
+} from "../memory/memory-artifact-provenance-deprecated.js";
+export type {
+  MemoryArtifactOriginClass,
+  MemoryArtifactProvenance,
+} from "../memory/memory-artifact-provenance-deprecated.js";
+export {
   clearMemoryPluginState,
   listMemoryCorpusSupplements,
   registerMemoryCapability,

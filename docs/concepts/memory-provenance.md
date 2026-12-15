@@ -290,6 +290,19 @@ memories, handle transcript and archive retention separately, and rerun the
 preview. Add an admission rule if future sessions from that source should
 also stay out of dreaming ingestion and session backfill.
 
+## Upgrading from memory quarantine
+
+Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
+daily memory files out of dreaming promotion, after an agent wrote them in a
+turn that read network content. That quarantine is gone: those files load and
+promote normally again with no action needed. `openclaw doctor` reports how many files were quarantined
+before. Their old records stay in the database and are no longer read.
+
+Upgrading does not rebuild the search index. Chunks indexed while a file was
+quarantined keep the `untrusted` class until the file changes, so
+`memory_search` and `memory_get` still return them but automatic recall skips
+them. Any edit to the file reclassifies it on the next index sync.
+
 ## Related
 
 - [`memory forget` command reference](/cli/memory#memory-forget)

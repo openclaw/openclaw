@@ -452,6 +452,15 @@ export function resolveFinalDoctorHealthContributions(params: {
         await noteBootstrapFileSize(ctx.cfg);
       },
     }),
+    createDoctorHealthContribution("doctor:memory-quarantine-removed", "Memory quarantine", {
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      async run(ctx) {
+        const { noteRemovedMemoryQuarantine } =
+          await import("../commands/doctor-memory-quarantine-removed.js");
+        await noteRemovedMemoryQuarantine(ctx.env);
+      },
+    }),
     createDoctorHealthContribution(
       "doctor:heartbeat-cadence-migration",
       "Heartbeat cadence migration",
