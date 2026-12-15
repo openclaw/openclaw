@@ -142,7 +142,7 @@ it("calls declared builders without supplying a provider-specific optional argum
   };
   const catalog = {
     baseUrl: "https://builder.example/v1",
-    models: [createModel("default", "Custom")],
+    models: [createModel("custom", "Custom"), createModel("default", "Exact")],
   };
   const buildProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
   const buildStaticProvider = vi.fn((apiKey = "provider-key") => ({ ...catalog, apiKey }));
@@ -157,6 +157,7 @@ it("calls declared builders without supplying a provider-specific optional argum
   expect(live).toEqual({ provider: { ...catalog, apiKey: "test-key" } });
   expect(offline).toEqual({ provider: { ...catalog, apiKey: "provider-key" } });
   expect(catalog.models[0]?.compat?.defaultThinkingLevel).toBeUndefined();
+  expect(catalog.models[1]?.compat?.defaultThinkingLevel).toBeUndefined();
 });
 
 it("lets custom catalog hooks pass captured defaults to their own builder", async () => {
