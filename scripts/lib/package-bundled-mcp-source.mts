@@ -8,7 +8,11 @@ import { isRecord } from "./record-shared.mjs";
 const ORIGINAL_PATCH = "1512760e206b35bf417387b18d4c1a5d0f68e2ffeef994cb733c9e02ba4eba92";
 const CURRENT_PATCH = "f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44";
 
-export function readQualificationMcpSource(sha: string, cwd = process.cwd()) {
+export function readQualificationMcpSource(
+  sha: string,
+  cwd = process.cwd(),
+  mode: "checkout" | "artifact" = "checkout",
+) {
   const git = (...args: string[]) =>
     execFileSync("git", ["--no-replace-objects", ...args], {
       cwd,
@@ -17,7 +21,9 @@ export function readQualificationMcpSource(sha: string, cwd = process.cwd()) {
     });
   if (
     !/^[0-9a-f]{40}$/u.test(sha) ||
-    git("rev-parse", "--verify", "HEAD").toString().trim() !== sha
+    git("rev-parse", "--verify", mode === "checkout" ? "HEAD" : `${sha}^{commit}`)
+      .toString()
+      .trim() !== sha
   ) {
     throw new Error("Qualification source SHA must match the selected checkout");
   }

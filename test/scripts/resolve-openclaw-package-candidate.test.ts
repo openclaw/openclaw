@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -1108,6 +1109,44 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
     expect(response.destroyed).toBe(true);
     await expect(missing(target)).resolves.toBe(true);
     await expect(missing(`${target}.tmp`)).resolves.toBe(true);
+  });
+
+  it("only forwards the selected qualification commit after authenticating the artifact", async () => {
+    const sha = "a".repeat(40);
+    const fixture = await createArtifactFixture("openclaw-qualified-", {
+      buildInfo: { commit: sha },
+    });
+    const digest = createHash("sha256")
+      .update(await readFile(path.join(fixture.artifactDir, "openclaw.tgz")))
+      .digest("hex");
+    const args = [...fixture.args, "--output-dir", path.join(fixture.dir, "output")];
+    const qualified = [...args, "--qualification-source-sha", sha];
+    await withArtifactFixtureCommands(fixture, async () => {
+      await expect(main(qualified)).rejects.toThrow("SHA-256");
+      await expect(main([...qualified, "--package-sha256", "0".repeat(64)])).rejects.toThrow(
+        "SHA-256 mismatch",
+      );
+      await expect(
+        main([...args, "--qualification-source-sha", "b".repeat(40), "--package-sha256", digest]),
+      ).rejects.toThrow("build commit differs");
+      await expect(
+        main([
+          ...qualified,
+          "--package-sha256",
+          digest,
+          "--plugin-registry-output-dir",
+          fixture.registryDir,
+        ]),
+      ).rejects.toThrow("no registry build");
+      expect(await missing(fixture.nodeLog)).toBe(true);
+      await main([...args, "--package-sha256", digest]);
+      expect(await readFile(fixture.nodeLog, "utf8")).not.toContain("--qualification");
+      await main([...qualified, "--package-sha256", digest]);
+      expect(await readFile(fixture.nodeLog, "utf8")).toContain(
+        `--qualification-artifact=${sha}:${digest}`,
+      );
+    });
+    expect(await missing(fixture.gitLog)).toBe(true);
   });
 
   it("rejects artifact provenance mismatches before registry side effects", async () => {

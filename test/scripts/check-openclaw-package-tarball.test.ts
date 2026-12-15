@@ -217,6 +217,22 @@ describe("check-openclaw-package-tarball", () => {
     expect(extra.stderr).not.toContain("OpenClaw package tarball does not exist");
   });
 
+  it("authenticates the qualification snapshot before looking up source or inspecting tar entries", () => {
+    const tarball = join(tempDirs.make("openclaw-qualification-"), "input.tgz");
+    writeFileSync(tarball, "changed");
+    const result = spawnSync(
+      process.execPath,
+      [
+        PUBLIC_CHECK_SCRIPT,
+        tarball,
+        `--qualification-artifact=${"0".repeat(40)}:${"0".repeat(64)}`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("snapshot digest/size mismatch");
+  });
+
   it("rejects owner-only tar entry modes", () => {
     checkCraftedTarball(
       [

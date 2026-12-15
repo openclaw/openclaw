@@ -118,6 +118,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      qualification_source_sha:
+        description: Exact source selected independently of the FRV candidate artifact
+        required: false
+        default: ""
+        type: string
       ref:
         description: Public OpenClaw ref to validate (tag, branch, or full commit SHA)
         required: true
@@ -615,11 +620,18 @@ jobs:
           INPUT_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           INPUT_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           INPUT_CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          QUALIFICATION_SOURCE_SHA: ${{ inputs.qualification_source_sha }}
           CANDIDATE_JSON: ${{ runner.temp }}/openclaw-cross-os-release-checks/prepare/candidate.json
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --dir workflow exec node --import tsx scripts/resolve-openclaw-package-candidate.mts \
+          set --
+          if [[ -n "${QUALIFICATION_SOURCE_SHA:-}" ]]; then
+            [[ "$QUALIFICATION_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$QUALIFICATION_SOURCE_SHA" == "$INPUT_CANDIDATE_SOURCE_SHA" ]] || exit 1
+            git -C workflow fetch --no-tags --no-recurse-submodules --depth=1 --refetch --no-filter origin "$QUALIFICATION_SOURCE_SHA"
+            set -- "$@" --qualification-source-sha "$QUALIFICATION_SOURCE_SHA"
+          fi
+          pnpm --dir workflow exec node --import tsx scripts/resolve-openclaw-package-candidate.mts "$@" \
             --source artifact \
             --artifact-dir "$INPUT_DIR" \
             --package-sha256 "$INPUT_CANDIDATE_SHA256" \

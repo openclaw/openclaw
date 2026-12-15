@@ -176,6 +176,7 @@ it("binds the patch and lock to the selected commit, not working files", () => {
   });
   const unknown = commit();
   expect(() => readQualificationMcpSource(selected, cwd)).toThrow("selected checkout");
+  expect(readQualificationMcpSource(selected, cwd, "artifact").sha).toBe(selected);
   expect(() => readQualificationMcpSource(unknown, cwd)).toThrow("Unknown qualification source");
   copyFileSync(patch, join(cwd, patch));
   writeFileSync(join(cwd, "pnpm-lock.yaml"), "patchedDependencies: {}\n");

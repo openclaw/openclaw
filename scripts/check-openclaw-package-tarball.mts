@@ -88,6 +88,7 @@ function parseArgs(argv: string[]) {
   }
   let requireBundledWorkspaceDeps = false;
   let qualificationSha: string | undefined;
+  let qualificationDigest: string | undefined;
   let tarball = "";
   for (const rawArg of args) {
     const arg = rawArg?.trim() ?? "";
@@ -98,11 +99,22 @@ function parseArgs(argv: string[]) {
       requireBundledWorkspaceDeps = true;
       continue;
     }
-    if (arg.startsWith("--qualification-source-sha=")) {
+    if (
+      arg.startsWith("--qualification-source-sha=") ||
+      arg.startsWith("--qualification-artifact=")
+    ) {
       if (qualificationSha !== undefined) {
         throw new Error("Duplicate qualification source SHA");
       }
-      qualificationSha = arg.slice("--qualification-source-sha=".length);
+      const binding = arg.slice(arg.indexOf("=") + 1);
+      if (arg.startsWith("--qualification-artifact=")) {
+        if (!/^[a-f0-9]{40}:[a-f0-9]{64}$/u.test(binding)) {
+          throw new Error("Invalid qualification artifact binding");
+        }
+        [qualificationSha, qualificationDigest] = binding.split(":");
+      } else {
+        qualificationSha = binding;
+      }
       continue;
     }
     if (arg.startsWith("-")) {
@@ -122,6 +134,7 @@ function parseArgs(argv: string[]) {
     tarball,
     extraction: undefined,
     qualificationSha,
+    qualificationDigest,
   };
 }
 
@@ -140,11 +153,6 @@ const { tarball } = cliArgs;
 if (!fs.existsSync(tarball)) {
   fail(`OpenClaw package tarball does not exist: ${tarball}`);
 }
-
-const qualification =
-  cliArgs.qualificationSha === undefined
-    ? undefined
-    : readQualificationMcpSource(cliArgs.qualificationSha);
 
 const PACKAGE_DEPENDENCY_SECTIONS = [
   "dependencies",
@@ -498,25 +506,30 @@ try {
       mode: 0o400,
       maxBytes: 1024 ** 3,
     });
+  } else {
+    fs.chmodSync(archiveRoot, 0o700);
+    fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(archiveSnapshot, 0o400);
+  }
+  const expectedDigest = cliArgs.extraction?.sha256 ?? cliArgs.qualificationDigest;
+  if (expectedDigest) {
     const hash = createHash("sha256");
     for await (const chunk of fs.createReadStream(archiveSnapshot)) {
       hash.update(chunk);
     }
     if (
-      fs.statSync(archiveSnapshot).size !== cliArgs.extraction.bytes ||
-      hash.digest("hex") !== cliArgs.extraction.sha256
+      (cliArgs.extraction && fs.statSync(archiveSnapshot).size !== cliArgs.extraction.bytes) ||
+      hash.digest("hex") !== expectedDigest
     ) {
       throw new Error("Portable package snapshot digest/size mismatch");
     }
+  }
+  if (cliArgs.extraction) {
     await inspectTarArchive({
       archivePath: archiveSnapshot,
       timeoutMs: 120_000,
       limits: { maxEntries: 150_000, maxExtractedBytes: 2 * 1024 ** 3, maxArchiveBytes: 1024 ** 3 },
     });
-  } else {
-    fs.chmodSync(archiveRoot, 0o700);
-    fs.copyFileSync(tarball, archiveSnapshot, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(archiveSnapshot, 0o400);
   }
   ({ entries: normalized, files: tarFileEntries } = await scanTarball(archiveSnapshot));
   fs.mkdirSync(extractDir);
@@ -544,6 +557,15 @@ try {
 if (cliArgs.extraction) {
   process.exit(0);
 }
+const qualification =
+  cliArgs.qualificationSha === undefined
+    ? undefined
+    : readQualificationMcpSource(
+        cliArgs.qualificationSha,
+        process.cwd(),
+        cliArgs.qualificationDigest ? "artifact" : "checkout",
+      );
+
 const entrySet = new Set(normalized);
 const errors: string[] = [];
 const warnings: string[] = [];

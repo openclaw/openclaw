@@ -80,6 +80,7 @@ type PackageCandidateOptions = {
   outputName: string;
   packageRef: string;
   packageSha256: string;
+  qualificationSourceSha: string;
   packageSpec: string;
   packageUrl: string;
   pluginRegistryOutputDir: string;
@@ -111,7 +112,6 @@ type PackageDownloadOptions = {
   timeoutMs?: unknown;
   trustedSource?: TrustedPackageSource;
 };
-type ArtifactMetadata = Record<string, unknown>;
 
 const ACTIVE_CHILD_KILLERS = new Set<ChildKiller>();
 const SIGNAL_EXIT_CODES = {
@@ -162,6 +162,7 @@ Options:
   --trusted-source-id <id>    Named trusted URL policy for source=trusted-url.
   --trusted-source-policy <file>
                               Repo-controlled trusted URL source policy. Default: ${TRUSTED_PACKAGE_SOURCE_POLICY}
+  --qualification-source-sha <sha>  FRV artifact only; requires an independent --package-sha256 and fetched source commit.
   --artifact-dir <dir>        Directory containing exactly one .tgz for source=artifact.
   --output-name <name>        Output tarball filename. Default: ${DEFAULT_OUTPUT_NAME}
   --metadata <file>           Write package metadata JSON.
@@ -181,6 +182,7 @@ export function parseArgs(argv: readonly string[]) {
     outputName: DEFAULT_OUTPUT_NAME,
     packageRef: "",
     packageSha256: "",
+    qualificationSourceSha: "",
     packageSpec: "",
     packageUrl: "",
     pluginRegistryOutputDir: "",
@@ -196,6 +198,7 @@ export function parseArgs(argv: readonly string[]) {
       ...(
         [
           ["--artifact-dir", "artifactDir"],
+          ["--qualification-source-sha", "qualificationSourceSha"],
           ["--github-output", "githubOutput"],
           ["--metadata", "metadata"],
           ["--output-dir", "outputDir"],
@@ -238,6 +241,16 @@ export function parseArgs(argv: readonly string[]) {
       },
     },
   );
+  if (options.qualificationSourceSha) {
+    if (
+      options.source !== "artifact" ||
+      !/^[a-f0-9]{40}$/u.test(options.qualificationSourceSha) ||
+      options.pluginRegistryOutputDir
+    ) {
+      throw new Error("Qualification requires an exact artifact source SHA and no registry build");
+    }
+    assertSha256(options.packageSha256);
+  }
   validatePackedTarballOutputName(options.outputName);
   return options;
 }
@@ -1418,7 +1431,7 @@ async function resolveCandidate(options: PackageCandidateOptions) {
   let packageWorktreeDir = "";
   let packageBuildSourceSha: string | undefined;
   let pluginRegistrySource: Awaited<ReturnType<typeof preparePackageSourceWorktree>> | undefined;
-  let artifactMetadata: ArtifactMetadata = {};
+  let digest: string | undefined;
   let pluginRegistryIdentity:
     | { candidateVersion: string; manifestSha256: string; sourceSha: string }
     | undefined;
@@ -1483,7 +1496,7 @@ async function resolveCandidate(options: PackageCandidateOptions) {
       if (!options.artifactDir) {
         throw new Error("source=artifact requires --artifact-dir");
       }
-      artifactMetadata = await readArtifactPackageCandidateMetadata(options.artifactDir);
+      const artifactMetadata = await readArtifactPackageCandidateMetadata(options.artifactDir);
       packageRef =
         typeof artifactMetadata.packageRef === "string" ? artifactMetadata.packageRef : "";
       packageSourceSha =
@@ -1496,7 +1509,16 @@ async function resolveCandidate(options: PackageCandidateOptions) {
           : "";
       const input = await findSingleTarball(options.artifactDir);
       await fs.copyFile(input, target);
+      const artifactSha256 =
+        typeof artifactMetadata.sha256 === "string" ? artifactMetadata.sha256 : "";
+      digest = await assertExpectedSha256(target, options.packageSha256 || artifactSha256);
       packageBuildSourceSha = await readPackageBuildSourceSha(target);
+      if (
+        options.qualificationSourceSha &&
+        packageBuildSourceSha !== options.qualificationSourceSha
+      ) {
+        throw new Error("Artifact build commit differs from the selected qualification source");
+      }
       if (packageSourceSha && packageBuildSourceSha && packageSourceSha !== packageBuildSourceSha) {
         throw new Error(
           `artifact packageSourceSha ${packageSourceSha} does not match package build-info commit ${packageBuildSourceSha}`,
@@ -1561,13 +1583,22 @@ async function resolveCandidate(options: PackageCandidateOptions) {
     }
   }
 
-  const artifactSha256 = typeof artifactMetadata.sha256 === "string" ? artifactMetadata.sha256 : "";
-  const digest = await assertExpectedSha256(target, options.packageSha256 || artifactSha256);
+  digest ??= await assertExpectedSha256(target, options.packageSha256);
   console.error(`Checking OpenClaw package tarball: ${target}`);
   const checkStartedAt = Date.now();
-  await run("node", ["scripts/check-openclaw-package-tarball.mjs", target], {
-    timeoutMs: 5 * 60 * 1000,
-  });
+  await run(
+    "node",
+    [
+      "scripts/check-openclaw-package-tarball.mjs",
+      target,
+      ...(options.qualificationSourceSha
+        ? [`--qualification-artifact=${options.qualificationSourceSha}:${digest}`]
+        : []),
+    ],
+    {
+      timeoutMs: 5 * 60 * 1000,
+    },
+  );
   console.error(
     `OpenClaw package tarball check finished in ${Math.round((Date.now() - checkStartedAt) / 1000)}s`,
   );
