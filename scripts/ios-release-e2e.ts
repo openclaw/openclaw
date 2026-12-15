@@ -79,12 +79,20 @@ export function summarizeXcodeFailure(output: string): string[] {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  const errors = lines.filter((line) =>
+  const generalLines = lines.filter((line) => !line.includes("OPENCLAW_CAPABILITY_RESULT"));
+  const errors = generalLines.filter((line) =>
     /error:|fatal:|failed|recorded an issue|could not|unable/iu.test(line),
   );
+  const capabilityResults = lines.flatMap((line) => {
+    const result = line.match(
+      /\bOPENCLAW_CAPABILITY_RESULT (?:network|notifications) (?:passed|unexpected|failed:(?:loopback-input|network-path|loopback-response|authorization|authorization-denied|authorization-status|schedule-control|schedule-delivery|delivery|targeted-removal|cleanup|cancelled|probe))(?=\s|$)/u,
+    );
+    return result ? [result[0]] : [];
+  });
   return [
-    ...new Set(
-      (errors.length ? errors : lines).slice(-8).map((line) =>
+    ...new Set([
+      ...capabilityResults,
+      ...(errors.length ? errors : generalLines).slice(-8).map((line) =>
         redactSupportDiagnosticLine(
           line
             .replace(
@@ -97,8 +105,10 @@ export function summarizeXcodeFailure(output: string): string[] {
           300,
         ),
       ),
-    ),
-  ].map((line) => `xcode-message:${line}`);
+    ]),
+  ]
+    .slice(0, 8)
+    .map((line) => `xcode-message:${line}`);
 }
 
 export class OperationError extends Error {

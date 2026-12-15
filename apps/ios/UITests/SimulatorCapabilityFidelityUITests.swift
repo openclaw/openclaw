@@ -42,7 +42,16 @@ final class SimulatorCapabilityFidelityUITests: XCTestCase {
             for: NSPredicate(format: "value == %@ OR value BEGINSWITH %@", "passed", "failed:"),
             evaluatedWith: result)
         waitForExpectations(timeout: 90)
-        XCTAssertEqual(result.value as? String, "passed")
+        let value = result.value as? String ?? "unexpected"
+        let knownResults: Set = [
+            "passed", "failed:loopback-input", "failed:network-path", "failed:loopback-response",
+            "failed:authorization", "failed:authorization-denied", "failed:authorization-status",
+            "failed:schedule-control", "failed:schedule-delivery", "failed:delivery",
+            "failed:targeted-removal", "failed:cleanup", "failed:cancelled", "failed:probe",
+        ]
+        let reported = knownResults.contains(value) ? value : "unexpected"
+        print("OPENCLAW_CAPABILITY_RESULT \(mode) \(reported)")
+        XCTAssertEqual(value, "passed")
     }
 }
 #endif

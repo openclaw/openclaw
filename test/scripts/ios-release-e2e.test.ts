@@ -20,6 +20,7 @@ import {
   OperationError,
   parseMeasurement,
   runTrials,
+  summarizeXcodeFailure,
   summarizeMeasurements,
   type TestIdentity,
   type Trial,
@@ -1092,6 +1093,28 @@ it("redacts unclassified Xcode errors and bounds their retained output", () => {
   ]);
 });
 
+it("retains only fixed capability outcomes ahead of path-redacted assertion lines", () => {
+  const summary = summarizeXcodeFailure(
+    "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n" +
+      "OPENCLAW_CAPABILITY_RESULT notifications failed:private-value\n" +
+      "/Users/example/project/Test.swift:51: error: private assertion\n" +
+      Array.from({ length: 20 }, (_, index) => `error: diagnostic ${index}`).join("\n"),
+  );
+  expect(summary[0]).toBe(
+    "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
+  );
+  expect(summary).toHaveLength(8);
+  expect(summary.join("\n")).not.toMatch(/private-value|Users\/example/);
+  expect(
+    summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:private-value"),
+  ).toEqual([]);
+  expect(
+    summarizeXcodeFailure(
+      "OPENCLAW_CAPABILITY_RESULT notifications failed:delivery private-trailing-value",
+    ),
+  ).toEqual(["xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:delivery"]);
+});
+
 it.each(["buildOnly", "gatewayOnly"] as const)(
   "rejects capability mode combined with %s before creating resources",
   async (mode) => {
@@ -1641,7 +1664,8 @@ it.each([
       selectedTest = testArgument.slice("-only-testing:".length);
       if (scenario.startsWith("capability-test-")) {
         stdout.write(
-          "SimulatorCapabilityFidelityUITests.swift:15: Expectation failed: synthetic check\n",
+          "SimulatorCapabilityFidelityUITests.swift:15: Expectation failed: synthetic check\n" +
+            "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n",
         );
         stderr.write("fatal: Authorization: Bearer private-native-token\n");
         return 65;
@@ -2007,7 +2031,10 @@ it.each([
               operation: "native-test",
               code: "exit",
               exitCode: 65,
-              context: containing([expect.stringContaining("Expectation failed: synthetic check")]),
+              context: containing([
+                expect.stringContaining("Expectation failed: synthetic check"),
+                "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
+              ]),
             },
           });
           expect(JSON.stringify(failure)).not.toContain("private-native-token");
