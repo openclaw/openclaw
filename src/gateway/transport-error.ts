@@ -162,7 +162,7 @@ export function createGatewayUnreachableTransportError(params: {
   return new GatewayTransportError({
     kind: "closed",
     reason: firstGatewayErrorLine(params.cause.message),
-    ...(code === undefined ? {} : { socketCode: code }),
+    socketCode: code,
     connectionDetails: params.connectionDetails,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,

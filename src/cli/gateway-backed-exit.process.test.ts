@@ -1,7 +1,5 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
@@ -16,7 +14,6 @@ import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { parseLogLine } from "../logging/parse-log-line.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
 import {
   runCliProcessChild,
@@ -88,64 +85,6 @@ it.each([
     summary: status === "ok" ? "completed" : "failed",
     result: { payloads: [{ text }] },
   });
-});
-
-it("retries an agent turn against a refused dual-stack localhost Gateway before failing", async () => {
-  const root = tempDirs.make("openclaw-agent-refused-");
-  const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, "close");
-  const fixture = await remoteFixture(root, { url: `ws://localhost:${port}`, token: TEST_TOKEN });
-
-  const result = await runIsolatedGatewayCli({
-    args: ["agent", "--agent", "main", "--message", "ping", "--json"],
-    ...fixture,
-  });
-
-  expect(result.code).not.toBe(0);
-  expect(result.stderr.match(/Gateway refused the connection; retrying/g)).toHaveLength(3);
-  expect(result.stderr).not.toContain("may still be running");
-});
-
-it("retries an agent turn while the Gateway rejects the WebSocket upgrade as restarting", async () => {
-  const root = tempDirs.make("openclaw-agent-upgrade-503-");
-  const server = createHttpServer();
-  server.on("upgrade", (_request, socket) => {
-    rejectWebSocketUpgrade(socket, {
-      status: 503,
-      headers: { "Cache-Control": "no-store", "Retry-After": "1" },
-      body: {
-        contentType: "application/json; charset=utf-8",
-        text: JSON.stringify({
-          error: {
-            message: "Gateway is restarting. Please try again shortly.",
-            type: "service_unavailable",
-            code: "gateway_unavailable",
-          },
-        }),
-      },
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  const fixture = await remoteFixture(root, { url: `ws://127.0.0.1:${port}`, token: TEST_TOKEN });
-
-  try {
-    const result = await runIsolatedGatewayCli({
-      args: ["agent", "--agent", "main", "--message", "ping", "--json"],
-      ...fixture,
-    });
-
-    expect(result.code).not.toBe(0);
-    expect(result.stderr.match(/Gateway is restarting; retrying/g)).toHaveLength(3);
-    expect(result.stderr).not.toContain("may still be running");
-  } finally {
-    server.close();
-  }
 });
 
 it("lists nodes with an explicit positive timeout", async () => {

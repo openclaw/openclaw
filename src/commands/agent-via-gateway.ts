@@ -66,7 +66,10 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
-const GATEWAY_UNAVAILABLE_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
+// A refused connect or a restart 503 fails before the agent request is sent. Retry it through
+// the first three delays (~8 s): long enough for a Gateway restart, short enough that a stopped
+// Gateway still fails promptly.
+const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 3;
 
 type AgentCliOpts = {
   message?: string;
@@ -228,19 +231,12 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
 }
 
 function isRefusedGatewayAgentConnect(err: unknown): boolean {
-  return (
-    isGatewayTransportError(err) &&
-    err.kind === "closed" &&
-    err.code === undefined &&
-    err.socketCode === "ECONNREFUSED"
-  );
+  return isGatewayTransportError(err) && err.socketCode === "ECONNREFUSED";
 }
 
 function isRestartingGatewayAgentUpgrade(err: unknown): boolean {
-  if (!(err instanceof GatewayProtocolRequestError) || !err.retryable) {
-    return false;
-  }
-  const details = asOptionalRecord(err.details);
+  const details =
+    err instanceof GatewayProtocolRequestError ? asOptionalRecord(err.details) : undefined;
   return (
     details?.reason === "websocket-upgrade-rejected" &&
     details.httpStatus === 503 &&
@@ -730,35 +726,34 @@ async function agentViaGatewayCommandWithTransientRetries(
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
-  let closedRetries = 0;
-  let unavailableRetries = 0;
-  for (;;) {
+  for (const [attempt, retryDelayMs] of [
+    ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
+    0,
+  ].entries()) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
     } catch (err) {
       if (isAbortError(err)) {
         throw err;
       }
-      const refused = isRefusedGatewayAgentConnect(err);
-      const unavailable = refused || isRestartingGatewayAgentUpgrade(err);
-      const retryDelayMs = unavailable
-        ? GATEWAY_UNAVAILABLE_CONNECT_RETRY_DELAYS_MS[unavailableRetries++]
-        : isTransientGatewayAgentConnectClose(err)
-          ? GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[closedRetries++]
-          : undefined;
-      if (retryDelayMs === undefined) {
+      // Once a run was accepted, only the existing idempotent handshake retry may resend it.
+      const unavailableRetry =
+        attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !runContext.accepted;
+      const failure = isTransientGatewayAgentConnectClose(err)
+        ? "Gateway agent connection closed during handshake"
+        : unavailableRetry && isRefusedGatewayAgentConnect(err)
+          ? "Gateway refused the connection"
+          : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
+            ? "Gateway is restarting"
+            : undefined;
+      if (attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length || !failure) {
         throw err;
       }
-      runtime.error?.(
-        refused
-          ? `Gateway refused the connection; retrying in ${retryDelayMs}ms before failing.`
-          : unavailable
-            ? `Gateway is restarting; retrying in ${retryDelayMs}ms before failing.`
-            : `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
-      );
+      runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
       await sleep(retryDelayMs, signalBridge.signal);
     }
   }
+  throw new Error("Gateway agent retry loop exhausted unexpectedly.");
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
@@ -841,13 +836,13 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       );
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     } catch (err) {
+      const acceptedRun = readCliGatewayRunFailure(err);
       if (
         !isAbortError(err) &&
         isGatewayTransportError(err) &&
-        !isRefusedGatewayAgentConnect(err)
+        (acceptedRun || !isRefusedGatewayAgentConnect(err))
       ) {
         const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
-        const acceptedRun = readCliGatewayRunFailure(err);
         const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
         const diagnosticMessage =
           `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +

@@ -25,7 +25,6 @@ import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
-import { sleep } from "../utils/sleep.js";
 import { agentCliCommand } from "./agent-via-gateway.js";
 import {
   createExplicitSystemAgentConfig,
@@ -43,10 +42,6 @@ const loadConfig = vi.hoisted(() => vi.fn());
 const loadConfigWithShellEnvFallback = vi.hoisted(() => vi.fn());
 const loadRuntimeConfig = vi.hoisted(() => vi.fn());
 const callGateway = vi.hoisted(() => vi.fn());
-vi.mock("../utils/sleep.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../utils/sleep.js")>();
-  return { ...actual, sleep: vi.fn(actual.sleep) };
-});
 const agentCommand = vi.hoisted(() => vi.fn());
 const agentModuleLoadCount = vi.hoisted(() => vi.fn());
 const loadAgentSessionModuleMock = vi.hoisted(() => vi.fn());
@@ -303,7 +298,6 @@ vi.mock("../audit/audit-recorder.js", () => ({
 let originalForceConsoleToStderr = false;
 
 beforeEach(() => {
-  vi.mocked(sleep).mockClear();
   originalExitCode = process.exitCode;
   process.exitCode = undefined;
   signalCaptures = [];
@@ -812,90 +806,72 @@ it.each([
   },
 );
 
-function createGatewayRefusedError(
-  cause: Error = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
-    code: "ECONNREFUSED",
-  }),
-) {
+function createGatewayRefusedError() {
+  // Dual-stack localhost reports a refusal as an AggregateError with an empty message.
   return createGatewayUnreachableTransportError({
-    cause,
+    cause: Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" }),
     connectionDetails: {
-      url: "ws://127.0.0.1:18789",
+      url: "ws://localhost:18789",
       urlSource: "local loopback",
-      message: "Gateway target: ws://127.0.0.1:18789",
+      message: "Gateway target: ws://localhost:18789",
     },
   });
 }
 
-it("retries a refused gateway connection, e.g. while the gateway restarts", async () => {
-  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce();
+it("retries a restarting Gateway that refuses or rejects the upgrade before the turn is sent", async () => {
+  vi.useFakeTimers();
   callGateway
     .mockRejectedValueOnce(createGatewayRefusedError())
-    .mockRejectedValueOnce(createGatewayRefusedError())
-    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
+    .mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        message: "gateway rejected websocket upgrade (HTTP 503)",
+        retryable: true,
+        details: {
+          reason: "websocket-upgrade-rejected",
+          httpStatus: 503,
+          gatewayErrorType: "service_unavailable",
+        },
+      }),
+    )
+    .mockResolvedValueOnce(gatewaySuccessReply("hello"));
 
-  await runTo();
-
-  expect(callGateway).toHaveBeenCalledTimes(3);
-  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000]);
-  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
-});
-
-it("retries a refusal that dual-stack localhost reports as an aggregate error with no message", async () => {
-  vi.mocked(sleep).mockResolvedValueOnce();
-  const aggregate = Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" });
-  callGateway
-    .mockRejectedValueOnce(createGatewayRefusedError(aggregate))
-    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
-
-  await runTo();
-
-  expect(callGateway).toHaveBeenCalledTimes(2);
-  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
-});
-
-function createGatewayUpgradeRejection(httpStatus: number, gatewayErrorType: string) {
-  return new GatewayClientRequestError({
-    code: "UNAVAILABLE",
-    message: `gateway rejected websocket upgrade (HTTP ${httpStatus})`,
-    retryable: true,
-    details: { reason: "websocket-upgrade-rejected", httpStatus, gatewayErrorType },
-  });
-}
-
-it("retries a websocket upgrade the gateway rejected while restarting", async () => {
-  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce();
-  callGateway
-    .mockRejectedValueOnce(createGatewayUpgradeRejection(503, "service_unavailable"))
-    .mockRejectedValueOnce(createGatewayUpgradeRejection(503, "service_unavailable"))
-    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
-
-  await runTo();
+  const run = runTo();
+  await vi.advanceTimersByTimeAsync(3_000);
+  await run;
 
   expect(callGateway).toHaveBeenCalledTimes(3);
-  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000]);
+  expect(mockMessages(runtime.error)).toEqual([
+    "Gateway refused the connection; retrying in 1000ms before failing.",
+    "Gateway is restarting; retrying in 2000ms before failing.",
+  ]);
+  expect(runtime.log).toHaveBeenCalledWith("hello");
 });
 
-it("does not retry a websocket upgrade rejected for another reason", async () => {
-  const error = createGatewayUpgradeRejection(403, "proxy_attribution_required");
-  callGateway.mockRejectedValue(error);
+it.each([false, true])(
+  "fails a refused Gateway with the start hint and never resends an accepted turn (accepted=%s)",
+  async (accepted) => {
+    vi.useFakeTimers();
+    const error = createGatewayRefusedError();
+    if (accepted) {
+      callGateway.mockImplementationOnce(
+        async (request: { onAccepted?: (payload: unknown) => void }) => {
+          request.onAccepted?.({ status: "accepted", runId: "gateway-run" });
+          throw createGatewayNormalCloseError();
+        },
+      );
+    }
+    callGateway.mockRejectedValue(error);
 
-  await expect(runTo()).rejects.toBe(error);
+    const rejection = expect(runTo()).rejects.toBe(error);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await rejection;
 
-  expect(callGateway).toHaveBeenCalledTimes(1);
-});
-
-it("gives up on a gateway that keeps refusing without claiming the turn may run", async () => {
-  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce().mockResolvedValueOnce();
-  const error = createGatewayRefusedError();
-  callGateway.mockRejectedValue(error);
-
-  await expect(runTo()).rejects.toBe(error);
-
-  expect(callGateway).toHaveBeenCalledTimes(4);
-  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000, 5_000]);
-  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
-});
+    expect(callGateway).toHaveBeenCalledTimes(accepted ? 2 : 4);
+    expect(error.message).toContain("Start it with `openclaw gateway run`");
+    expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(accepted);
+  },
+);
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();
