@@ -1,4 +1,3 @@
-// Coverage for embedded attempt tool construction and runtime allowlists.
 import { describe, expect, it } from "vitest";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import {
@@ -110,8 +109,6 @@ describe("applyEmbeddedAttemptToolsAllow", () => {
   });
 
   it("filters bundled runtime tools by explicit tool name and bundled plugin id", () => {
-    // Bundled MCP/LSP tools are plugin-owned tools, so allowlists can target
-    // either exact tool names or bundled plugin ids.
     const tools = namedTools(
       "strict__strict_probe",
       "loose__extra_probe",

@@ -7,7 +7,6 @@ import { hasActiveCronJobsForAgent, isCronReplyOperationWaitingForIdle } from ".
 import { resolveCronDeliverySessionKey } from "./session-target.js";
 import type { CronJob } from "./types.js";
 
-/** Recovery and session queues belong to ordinary reply admission; this is its ambient idle policy. */
 export function isCronExecutionIdle(
   cfg: OpenClawConfig,
   job: CronJob,

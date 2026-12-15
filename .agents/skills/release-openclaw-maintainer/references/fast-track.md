@@ -19,8 +19,8 @@ release use.
 There is no separate fast-track approval service, Firebase record, chat/group
 conversation, issue comment, approval URL, or manually supplied approver/time.
 Do not ask the requester to create one. Agents may prepare exception evidence
-and dispatch within their task authority, but must never approve the GitHub
-environment using a human's token. Leave that approval to the release manager.
+and dispatch within their task authority, but never approve this run's initial
+`npm-release` gate; leave it to the release manager.
 
 ## Prepare a request
 
@@ -52,10 +52,13 @@ Persist the exact packet with release evidence; a digest alone is not approval.
   `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`,
   `yarn.lock`, `bun.lock` or `bun.lockb` at any depth from LOC. All commits still
   count, including dependency-only commits. Count other generated files. Blob
-  integrity checks still cover excluded files. Reject binary, submodule and otherwise unmeasurable
-  changes or shallow history. A previous fast-track cannot reset the baseline.
-  The Git-backed helper recomputes the delta; a typed reference assertion is not
-  authenticated evidence.
+  integrity checks still cover excluded files. Reject binary, submodule and otherwise
+  unmeasurable changes. A previous fast-track cannot reset the baseline. Publisher
+  checkouts start at depth 1. To recompute the stable delta, fetch the exact candidate
+  to at most depth 21 (20 new commits plus the reference), prove the reference is an
+  ancestor, and reject any shallow boundary inside the measured range. An exact-SHA
+  GitHub comparison also corroborates the commit count from the complete graph. A
+  typed reference assertion is not authenticated evidence.
 
   **Beta prereleases** (`vYYYY.M.P-beta.N`) have no commit/LOC ceiling and need
   no preceding non-fast-tracked beta or other reference release. Omit

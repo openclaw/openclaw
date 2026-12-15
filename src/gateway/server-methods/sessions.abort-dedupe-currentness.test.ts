@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -106,7 +105,6 @@ it.each([
     const emitFinal = vi.fn();
     try {
       dispatchMocks.agentCommand.mockImplementationOnce(async (options) => {
-        // Actor and visibility come only from dispatch's registered owner, never tool defaults.
         const tool = createLazyExecTool({
           ...scope,
           runId,
@@ -120,7 +118,6 @@ it.each([
           notifyOnExit: false,
           preparedStoreEnvironment: {},
         });
-        // A native watcher keeps the real command alive without test sleeps or polling.
         const result = await tool.execute(
           "residual-command",
           {

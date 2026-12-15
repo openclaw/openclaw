@@ -75,7 +75,6 @@ import { createDoctorRehearsalDatabaseCoverage } from "./doctor-rehearsal-databa
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
 
-/** A standalone retirement needs a fresh snapshot from the same source transaction. */
 export function captureFreshDoctorMigrationTables(
   db: DatabaseSync,
   options: { path: string; env: NodeJS.ProcessEnv; tables: readonly string[] },
@@ -147,7 +146,6 @@ export function captureFreshDoctorMigrationTables(
   };
 }
 
-/** Doctor backs up the shared state database before a repair its schema needs. */
 export async function needsSharedStateMigrationBackup(sharedPath: string): Promise<boolean> {
   return (
     !isStatePostgres() &&
@@ -156,16 +154,13 @@ export async function needsSharedStateMigrationBackup(sharedPath: string): Promi
   );
 }
 
-/** Preserve the old database generation before Doctor advances its schemas. */
 export async function backupDoctorMigrationDatabases(params: {
   env: NodeJS.ProcessEnv;
   pendingDatabasePaths: readonly string[];
   pendingMigrations?: OpenClawDatabaseSchemaPreflight["pendingMigrations"];
   agentDatabaseTargets?: readonly AgentDatabaseMigrationTarget[];
-  /** Complete discovery keeps the retry group stable after some migrations finish. */
   databasePaths: readonly string[];
   verifiedSnapshots?: readonly BackupSqliteSnapshotFact[];
-  /** Only the version-phase owner may select a table-scoped checkpoint. */
   versionMigrationsOnly?: boolean;
   check?: "quick" | "full";
   repair?: { key: string; validate?: (database: DatabaseSync) => void };
@@ -187,8 +182,6 @@ export async function backupDoctorMigrationDatabases(params: {
   if (!maintenance?.ownsSchemaMaintenance) {
     throw new Error("Pre-migration SQLite backups require Doctor maintenance ownership.");
   }
-  // A fresh credential capture falls back to Doctor's own shared image (legacy
-  // STAT4 on runtimes without it). Archive-only and rehearsal coverage cannot serve it.
   const retainSharedImage =
     !hasUpdateDoctorMigrationCapture() &&
     params.pendingMigrations?.some(
@@ -211,16 +204,18 @@ export async function backupDoctorMigrationDatabases(params: {
       migration?.kind === "agent" &&
       params.agentDatabaseTargets?.some((target) => target.path === pathname)
     ) {
-      // This custody checks current bytes once, before its version and additive phases.
-      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname, {
+        keepFullVerification: true,
+      });
     }
     const integrity = migration
-      ? resolveSchemaMigrationIntegrityCheck(migration, params.check)
+      ? resolveSchemaMigrationIntegrityCheck(
+          { ...migration, versionMigrationOnly: params.versionMigrationsOnly },
+          params.check,
+        )
       : params.versionMigrationsOnly && !pending.has(pathname)
         ? { check: params.check ?? "quick" }
         : undefined;
-    // Heartbeat preparation can reuse the original group left by the version phase.
-    // Preserve canonical derived FTS indexes in that group; agent maintenance owns repair.
     if (!params.repair && pathname !== sharedPath) {
       integrityChecks.set(realpathSync.native(pathname), {
         ...integrity,
@@ -271,7 +266,6 @@ export async function backupDoctorMigrationDatabases(params: {
     };
   }
   const migrationTables = new Map<string, readonly string[]>();
-  // Shipped updater checkpoints and general Doctor repairs keep full images.
   if (params.versionMigrationsOnly && !isStatePostgres() && !isUpdateDoctorLintPass(params.env)) {
     for (const pathname of pending) {
       const migration = params.pendingMigrations?.find((entry) => entry.path === pathname);
@@ -282,15 +276,12 @@ export async function backupDoctorMigrationDatabases(params: {
       }
       migrationTables.set(realpathSync.native(pathname), tables);
     }
-    // Agent migration receipts and registry changes are outside an agent's scope.
     if ([...pending].some((pathname) => pathname !== sharedPath) && existsSync(sharedPath)) {
       migrationTables.delete(realpathSync.native(sharedPath));
     }
   }
   const backup = async () => {
     if (migrationTables.size > 0) {
-      // Admit the whole group before capture: orphan recovery must preserve its
-      // original history before any declared version migration can commit.
       await withSqliteIntegrityWorkerScope(
         () => maintenance.assertAdmission(),
         async () => {
@@ -363,7 +354,6 @@ export async function backupDoctorMigrationDatabases(params: {
   };
 }
 
-/** Schema and same-schema repairs share verified snapshots under their existing Doctor owner. */
 export async function backupDoctorSqliteDatabases(params: {
   env: NodeJS.ProcessEnv;
   pendingDatabasePaths: readonly string[];
@@ -374,16 +364,13 @@ export async function backupDoctorSqliteDatabases(params: {
   migrationTables?: ReadonlyMap<string, readonly string[]>;
   integrityChecks?: ReadonlyMap<string, SqliteIntegrityCheckOptions>;
   stateFamilyBackedUp?: true;
-  /** Recovery must retain its own verified originals, including on disposable rehearsals. */
   requireSnapshots?: true;
-  /** Fresh credential capture needs the shared image, including on disposable rehearsals. */
   retainSharedImage?: boolean;
 }): Promise<MigrationMessages & { snapshots?: readonly { sourcePath: string; path: string }[] }> {
   const pending = new Set(params.pendingDatabasePaths);
   if (pending.size === 0) {
     return { changes: [], warnings: [] };
   }
-  // The registry and migration receipts must roll back with their agent databases.
   const sharedPath = resolveOpenClawStateSqlitePath(params.env);
   if (existsSync(sharedPath)) {
     if (isStatePostgres() && !params.stateFamilyBackedUp) {
@@ -443,13 +430,10 @@ export async function backupDoctorSqliteDatabases(params: {
   ]
     .toSorted()
     .map((pathname) => ({ path: pathname, identity: statSync(pathname, { bigint: true }) }));
-  // File identity and target schemas survive in-place migration; timestamps do not.
-  // Preserve the first group, including when a retry has fewer pending databases.
   const backupDigest = createHash("sha256")
     .update(
       JSON.stringify([
         ...(params.repair ? [params.repair.key] : []),
-        // Full-only repair/update consumers must never reuse a scoped schema group.
         ...(params.migrationTables ? ["declared-schema-migrations"] : []),
         VERSION,
         resolveRuntimeServiceBuildId(),
@@ -460,7 +444,6 @@ export async function backupDoctorSqliteDatabases(params: {
       ]),
     )
     .digest("hex");
-  // Preserve the existing UUID-shaped backup names with a deterministic v8 ID.
   const backupId = [
     backupDigest.slice(0, 8),
     backupDigest.slice(8, 12),
@@ -493,13 +476,10 @@ export async function backupDoctorSqliteDatabases(params: {
     ) {
       throw new Error(`Ambiguous pre-migration backup group for ${sourcePath}`);
     }
-    // A retry keeps the original format, even after a migration changed its scope.
     targets.set(sourcePath, lstatSync(scoped, { throwIfNoEntry: false }) ? scoped : full);
   }
   const targetFor = (sourcePath: string) => targets.get(sourcePath)!;
   const anchor = existsSync(sharedPath) ? realpathSync.native(sharedPath) : inventory[0]!.path;
-  // This backup artifact is durably removed before migration can start. A missing
-  // snapshot alone cannot prove that a surviving rollback group is incomplete.
   const capturePath = `${fullTargetFor(anchor)}.capturing`;
   let capture = lstatSync(capturePath, { bigint: true, throwIfNoEntry: false });
   const hasSnapshots = inventory.some(
@@ -592,7 +572,6 @@ export async function backupDoctorSqliteDatabases(params: {
   for (const { path: sourcePath } of inventory) {
     assertCapture();
     const targetPath = targetFor(sourcePath);
-    // Narrow source admission never weakens certification of the retained backup image.
     const sourceIntegrity = params.integrityChecks?.get(sourcePath);
     const backupIntegrity = sourceIntegrity?.schemaOnly
       ? { ...sourceIntegrity, schemaOnly: undefined }
@@ -674,7 +653,6 @@ export async function backupDoctorSqliteDatabases(params: {
   if (capture) {
     unlinkSync(capturePath);
   }
-  // Reuse must finish any prior attempt's failed sync after marker removal too.
   syncCaptureDirectory();
   assertInventory();
   if (lstatSync(capturePath, { throwIfNoEntry: false })) {

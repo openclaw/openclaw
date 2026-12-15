@@ -29,7 +29,6 @@ import type { GatewayClient } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
-// Close discovery watchers before deleting roots or entering another file's fake clock.
 afterEach(() => closeSkillsWatchers(true));
 
 function writeWorkspaceSkill(workspace: string, name: string, metadata?: object) {
@@ -104,6 +103,9 @@ it("reads remote skill status, cards and binary requirements through the workspa
           { name: "missing", eligible: false, missing: { bins: ["absent-tool"] } },
         ],
       },
+    });
+    expect((await call("skills.status", { projection: "names" })).response).toEqual({
+      skills: [{ name: "available" }, { name: "installer" }, { name: "missing" }],
     });
     expect(JSON.stringify(status.response)).not.toContain("# Remote card");
     expect(await call("skills.skillCard", { skillKey: "available" })).toMatchObject({

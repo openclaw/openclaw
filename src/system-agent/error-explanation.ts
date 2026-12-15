@@ -26,7 +26,6 @@ const explanations = [
     next: "Check that the client is pointing at the intended Gateway before changing any credentials.",
   },
   {
-    // Limit the runtime's overflow heuristics to explicit error lines, not prose about limits.
     matches: (line: string) =>
       /^(?:context overflow:|context length exceeded\b|context_window_exceeded\b|prompt is too long\b)/iu.test(
         line,
@@ -40,7 +39,6 @@ export function systemAgentErrorPasteOffset(input: string): number | undefined {
   return EXPLAIN_ERROR_PREFIX.exec(input)?.[0].length;
 }
 
-/** An explicit, presentation-only turn. Returns fixed guidance without running a check. */
 export function explainPastedSystemAgentError(input: string | undefined): string | undefined {
   if (input === undefined) {
     return undefined;
@@ -60,7 +58,6 @@ export function explainSystemAgentError(error: string): string {
     .split(/\r?\n/u)
     .map((line) => line.trim().replace(/^(?:Error|InvalidConfigError):[ \t]*/u, ""))
     .filter(Boolean);
-  // A recognizable line later in a log may belong to a different attempt.
   const match = headline ? explanations.find(({ matches }) => matches(headline)) : undefined;
   if (!match) {
     return "There isn't enough information to identify the cause. For a local check, send `explain error:` followed by the exact error line, without secrets. For further troubleshooting, note what you were doing and your OpenClaw version.";

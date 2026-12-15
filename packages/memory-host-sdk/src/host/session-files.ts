@@ -62,20 +62,14 @@ export type SessionFileEntry = {
   path: string;
   absPath: string;
   mtimeMs: number;
-  /** Canonical SQLite mutation watermark, independent of source activity. */
   revisionMs?: number;
   size: number;
   hash: string;
   content: string;
-  /** Maps each content line (0-indexed) to its 1-indexed JSONL source line. */
   lineMap: number[];
-  /** Maps each content line (0-indexed) to epoch ms; 0 means unknown timestamp. */
   messageTimestampsMs: number[];
-  /** Provenance aligned one-for-one with exported content lines. */
   lineProvenance: MemoryEntryProvenance[];
-  /** True when this transcript belongs to an internal dreaming narrative run. */
   generatedByDreamingNarrative?: boolean;
-  /** True when this transcript belongs to an isolated cron run session. */
   generatedByCronRun?: boolean;
   sessionKind: MemorySessionKind;
 };
@@ -85,60 +79,45 @@ export type SessionFileState = Pick<
   "path" | "absPath" | "mtimeMs" | "revisionMs" | "size"
 >;
 
-/** Consecutive exported lines; `startLine` is the zero-based index of the first. */
 export type SessionEntryPage = {
   startLine: number;
   lines: string[];
-  /** 1-indexed JSONL source line per exported line. */
+  corpusLines?: Record<number, string>;
   lineMap: number[];
-  /** Original transcript entry ID for each line, when present on the record. */
   entryIds?: Array<string | null>;
-  /** Epoch ms per exported line; 0 means unknown timestamp. */
   messageTimestampsMs: number[];
   lineProvenance: MemoryEntryProvenance[];
 };
 
-/** A streamed export without its content; the reset recall cutoff is attached like entries. */
 export type SessionEntrySummary = SessionFileState &
   Pick<
     SessionFileEntry,
     "hash" | "generatedByDreamingNarrative" | "generatedByCronRun" | "sessionKind"
   > & {
     lineCount: number;
-    /** Distinct origin classes of the exported lines. */
     lineOriginClasses: MemoryOriginClass[];
-    /** Hash of the first `prefixLineCount` lines, when the export had that many. */
     prefixHash?: string;
   };
 
 export type SessionEntryStream = {
-  /** Also compute `prefixHash` over the first N exported lines. */
   prefixLineCount?: number;
-  /** Receives bounded pages; the next page is requested only after this settles. */
   onPage?: (page: SessionEntryPage) => void | Promise<void>;
-  /** Earlier pages no longer belong to the export; pages restart at line 0. */
   onReset?: () => void | Promise<void>;
 };
 
 export type { SessionEntrySnapshot } from "./openclaw-runtime-session.js";
 
 export type BuildSessionEntryOptions = {
-  /** Optional preclassification from a caller-managed dreaming transcript lookup. */
   generatedByDreamingNarrative?: boolean;
-  /** Optional preclassification from a caller-managed cron transcript lookup. */
   generatedByCronRun?: boolean;
   sessionKind?: MemorySessionKind;
-  /** Session key for identity-backed transcript readers. */
   sessionKey?: string;
-  /** Direct SQLite identity for live runtime transcripts. */
   agentId?: string;
   sessionId?: string;
   storePath?: string;
-  /** Activity timestamp for transcript sources that do not have filesystem stats. */
   updatedAtMs?: number;
-  /** Override for tests or specialized callers that need a tighter parse yield cadence. */
+  forIngestion?: boolean;
   parseYieldEveryLines?: number;
-  /** Observe persisted messages before memory indexing drops tool-only content. */
   onTranscriptMessage?: (message: unknown, observedAt: number) => void;
 };
 
@@ -154,22 +133,15 @@ type SessionTranscriptStoreEntry = {
 
 function shouldSkipTranscriptFileForDreaming(absPath: string): boolean {
   const fileName = path.basename(absPath);
-  // Compaction checkpoints are always skipped: they are derived snapshots of an
-  // active session and would double-index the same content.
   if (isCompactionCheckpointTranscriptFileName(fileName)) {
     return true;
   }
-  // Legacy backups and `.jsonl.bak.<iso>` rotations are opaque pre-archive
-  // copies, not a user-facing session artifact; skip them too.
   if (
     isSessionArchiveArtifactName(fileName) &&
     !isUsageCountedSessionTranscriptFileName(fileName)
   ) {
     return true;
   }
-  // Usage-counted archives (`.jsonl.reset.<iso>` / `.jsonl.deleted.<iso>`) are
-  // the rotated-but-retained copies of real sessions and must stay indexed so
-  // `memory_search` can surface hits on post-reset / post-delete history.
   return false;
 }
 
@@ -293,10 +265,6 @@ export function sessionPathForFile(absPath: string): string {
     .replace(/\\/g, "/");
 }
 
-/**
- * Parses a deprecated path-shaped memory sync hint only when it points at an
- * OpenClaw-owned usage-counted transcript in the canonical agent sessions dir.
- */
 export function parseCanonicalSessionSyncTargetFromPath(
   sessionFile: string,
 ): MemorySessionSyncTarget | null {
@@ -359,7 +327,6 @@ export function statSessionEntrySync(
     : null;
 }
 
-/** Read transcript metadata through its worker without loading transcript bodies. */
 export async function statSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -387,10 +354,6 @@ function renderSink(stream: SessionEntryStream | undefined): SessionEntryRenderS
   };
 }
 
-/**
- * Stream one transcript's memory export in bounded pages. The summary carries the persisted
- * entry hash; pages delivered before an `onReset` no longer belong to the export.
- */
 export async function streamSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -400,7 +363,6 @@ export async function streamSessionEntry(
   return summary ?? null;
 }
 
-/** Stream a bounded group through one background transcript-worker request. */
 export async function streamSessionEntries(
   inputs: readonly SessionEntryStreamInput[],
 ): Promise<(SessionEntrySummary | null)[]> {
@@ -426,8 +388,6 @@ export async function streamSessionEntries(
   }
   const streamWorkerEntries = async (indexes: readonly number[]) => {
     const workerInputs = indexes.map((index) => inputs[index]!);
-    // Legacy observers cannot retract callbacks. Retain only their original messages until
-    // this entry settles; ordinary page consumers remain bounded and receive resets directly.
     const pendingMessages = workerInputs.map(
       (): NonNullable<SessionEntryRenderedPage["messages"]> => [],
     );
@@ -477,11 +437,9 @@ export async function streamSessionEntries(
       return;
     }
     const prepared = await streamWorkerEntries(workerIndexes);
-    // Cold transcripts restore one at a time; the worker reset any pages it delivered first.
     for (const [offset, result] of prepared.entries()) {
       const index = workerIndexes[offset]!;
       if (!("cold" in result)) {
-        // Structured clone drops the summary's non-enumerable reset boundary.
         results[index] =
           result.summary &&
           attachSessionEntryResetRecallCutoff(result.summary, result.resetRecallCutoff);
@@ -505,7 +463,6 @@ export async function streamSessionEntries(
   return results;
 }
 
-/** Collects a streamed export into the complete entry shape. */
 function collectSessionEntry() {
   let content: string[] = [];
   let lineMap: number[] = [];
@@ -552,7 +509,6 @@ function collectSessionEntry() {
   };
 }
 
-/** Builds the complete export; memory owners stream pages with `streamSessionEntry` instead. */
 export async function buildSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
@@ -561,7 +517,6 @@ export async function buildSessionEntry(
   return entry ?? null;
 }
 
-/** Builds complete exports for a bounded group through one background transcript-worker request. */
 export async function buildSessionEntries(
   inputs: readonly { absPath: string; options?: BuildSessionEntryOptions }[],
 ): Promise<(SessionFileEntry | null)[]> {
@@ -572,7 +527,6 @@ export async function buildSessionEntries(
   return summaries.map((summary, index) => collectors[index]!.finish(summary));
 }
 
-/** Project an actor-owned snapshot without reopening its physical store on the caller. */
 export async function buildSessionEntryFromSnapshot(
   absPath: string,
   opts: BuildSessionEntryOptions & {
@@ -601,7 +555,6 @@ export async function buildSessionEntryFromSnapshot(
     snapshot,
     {
       ...sink,
-      // Each page and reset is a disclosure; a consumer may revoke authority mid-stream.
       page: sink.page
         ? (page) => {
             assertCurrent();
@@ -620,7 +573,6 @@ export async function buildSessionEntryFromSnapshot(
   return result;
 }
 
-/** Archived and foreign JSONL transcripts render in-process from their file. */
 async function buildSessionEntryFromSource(
   absPath: string,
   opts: BuildSessionEntryOptions,
@@ -669,6 +621,5 @@ async function buildSessionEntryFromSource(
     createSubsystemLogger("memory").debug(`Failed reading session file ${absPath}: ${String(err)}`);
     return null;
   }
-  // Consumer page failures belong to the caller; only unreadable files collapse to null.
   return await renderSessionEntry(absPath, opts, source, sink);
 }

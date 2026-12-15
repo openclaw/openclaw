@@ -106,8 +106,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const requestedKeyAgentId = scopedRequestedKey
       ? resolveSessionKeyAgentId(scopedRequestedKey, cfg)
       : undefined;
-    // A run ID without its physical target is inference only: duplicate protocol IDs can be
-    // active in independent stores, and the index deliberately fails closed in that case.
     const inferredSources = requestedRunId
       ? scopedSources().filter(([runId]) => runId === requestedRunId)
       : [];
@@ -166,8 +164,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const requestedGlobalAgent = resolveRequestedGlobalAgentId(
       cfg,
       key,
-      // An inferred canonical-key owner is not an explicit configured-agent request.
-      // The exact live/persisted target check below also admits retired owners.
       requestedParamAgentId ?? (parseAgentSessionKey(key) ? undefined : requestedRunAgentId),
     );
     if (!requestedGlobalAgent.ok) {
@@ -180,8 +176,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ? []
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
-    // Avoid opening a fallback store for a retired owner. A unique live source already carries
-    // its exact physical target; configured or persisted owners can be resolved from storage.
     const loadedSession =
       configuredTarget || existingTargets.length > 0
         ? await withGatewaySessionEntry(
@@ -205,8 +199,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       (!requestedParamAgentId || sessionKeyBelongsToAgent(requestedKey, requestedParamAgentId, cfg))
         ? [requestedKey]
         : undefined;
-    // The chat is addressed by its keys only: a transcript id as an alias would also select
-    // another chat that shares it.
     const inferredTarget = inferredActiveRun?.input.target;
     const activeRunTarget = loadedSession
       ? captureSessionTarget({
@@ -318,7 +310,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       commandSource: "gateway:sessions.abort",
       senderId: requester.deviceId ?? requester.connId,
     };
-    // Controller-backed runs must keep the requester checks and lifecycle cleanup below.
     if (
       embeddedRun &&
       !activeRun &&
@@ -350,8 +341,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       }
       return;
     }
-    // Snapshot before abort can remove controllers. Agent run IDs are idempotency
-    // keys, so preserve their dedupe namespace instead of colliding with chat.send.
     const persistedSessionId = sessionEntry?.sessionId;
     const abortTarget = loadedSession
       ? captureSessionTarget({
@@ -530,8 +519,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
               const runKind = preAbortRuns.get(firstAbortedRunId)?.adapter.kind;
               const dedupePrefix = runKind === "agent" ? "agent" : "chat";
               const dedupeKey = `${dedupePrefix}:${firstAbortedRunId}`;
-              // Nested cancellation can yield after the old controller ends. A new
-              // receipt owns its outcome; this supplemental timeout must not replace it.
               if (context.dedupe.get(dedupeKey) !== preAbortDedupe.get(dedupeKey)) {
                 return;
               }
@@ -558,6 +545,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ),
       {
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
+        ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),
         yieldedRequesterRunId: nativeYieldedCandidate?.runId,
         hookContext: stopHookContext,
         onDescendantsCancelled: (result) => {

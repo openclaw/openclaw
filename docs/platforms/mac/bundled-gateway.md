@@ -23,7 +23,7 @@ This page covers local hosting, updates, recovery, and runtime details.
 
 <a id="automatic-setup" />
 
-On a fresh setup, choose **Use this Mac** on the welcome screen. The app
+On a fresh setup, leave **On this Mac** selected and choose **Next**. The app
 prepares its runtime, starts the Gateway, and continues to AI setup.
 
 - **Getting things ready** shows each step. If a step fails, the error stays on
@@ -487,6 +487,13 @@ Local connections prefer configured `gateway.auth.token` or
 `gateway.auth.password` credentials over the app's environment variables,
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
+
+If your token comes from a file, a command, or the secret store, the Mac app
+may say it can’t read the token even though the Gateway is running. To reconnect,
+make the same token available to both the app and the Gateway in an environment
+variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to
+that variable (`"${LOCAL_GATEWAY_TOKEN}"`), then reopen the app. Setting the
+variable alone won’t override the old source.
 
 If token authentication is selected or implicit and no credentials exist in
 config or the child environment, the app saves a token before starting its

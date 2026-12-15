@@ -1,8 +1,10 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import * as providerRuntime from "../../../plugins/provider-runtime.js";
+import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
@@ -27,6 +29,7 @@ import {
   getApiKeyForModelCore,
 } from "../../model-auth.js";
 import * as modelProfiles from "../../model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../model-profile-thinking.test-support.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as modelResolver from "../model.js";
@@ -180,6 +183,7 @@ it.each([
   "canceled",
   "post-auth",
   "returned",
+  "profile-thinking",
   "transport-refresh",
   "admission",
   "admitted",
@@ -204,15 +208,33 @@ it.each([
           },
         });
       }
-      const model = authState.models.runtime;
+      const profileThinking = scenario === "profile-thinking";
+      const model = profileThinking
+        ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
+        : authState.models.runtime;
+      const preparedModelProfile = profileThinking
+        ? prepareThinkingProfileFixture({
+            provider,
+            modelId: model.id,
+            wireModelId: model.id,
+            level: "high",
+          })
+        : undefined;
+      if (profileThinking) {
+        vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockImplementation(
+          ({ context }) => ({
+            levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+            defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+            requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+          }),
+        );
+      }
       const harness = {
         id: "openclaw",
         label: "Startup fixture",
         supports: () => ({ supported: true as const }),
         runAttempt: vi.fn(),
       };
-      // Model selection and installation precede the lifecycle under test. Keep
-      // auth planning, controller creation, capture, writer facts and disposal real.
       const discovery = modelResolver.createEmptyAgentDiscoveryStores();
       vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
         model,
@@ -340,7 +362,8 @@ it.each([
                 }
               : { plugins: { enabled: false } },
             abortSignal: abort.signal,
-            thinkLevel: "off",
+            thinkLevel: profileThinking ? undefined : "off",
+            preparedModelProfile,
           },
           provider,
           modelId: model.id,
@@ -427,6 +450,7 @@ it.each([
         }
         if (
           scenario === "returned" ||
+          scenario === "profile-thinking" ||
           scenario === "admitted" ||
           scenario === "transport-refresh"
         ) {
@@ -439,11 +463,31 @@ it.each([
               getProviderRequestAuth((admittedRuntime ?? runtime)!.snapshot().effectiveModel),
             ).toBeDefined();
           }
+          if (profileThinking) {
+            expect(runtime!.snapshot()).toMatchObject({
+              preparedModelProfile,
+              thinkLevel: "medium",
+            });
+          }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,
@@ -500,7 +544,6 @@ it.each([
           await lease.dispose();
         }
         admission.close();
-        // A red run must release its real resources after the assertions, too.
         for (const { handle } of captures) {
           handle.dispose();
         }
@@ -521,7 +564,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
             const stream = createAssistantMessageEventStream();
             void (async () => {
               try {
-                // The external transport consumes the optional host capability.
                 const auth = await factory.requestAuth?.resolve({ signal: options?.signal });
                 auth?.assertCurrent();
                 requests.push(auth ? auth.apiKey : (options?.apiKey ?? ""));
@@ -574,7 +616,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
         refresh: "synthetic-refresh-after",
         accountId: "account-a",
       });
-      // An independent native owner publishes a refresh, preserving authorization.
       const rotation = {
         ...credential,
         access: "synthetic-canonical-rotation",
@@ -646,7 +687,6 @@ it.each(["during-prepare", "after-resolve"] as const)(
       } else {
         await pending;
       }
-      // Explicit reconnect retires authorization even when credential/account bytes match.
       await upsertAuthProfileWithLockOrThrow({ profileId, credential, agentDir: state.agentDir() });
       release.resolve();
       const result = await outcome;

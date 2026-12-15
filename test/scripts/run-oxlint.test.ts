@@ -506,6 +506,30 @@ describe("run-oxlint", () => {
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
   });
 
+  it("keeps native Gateway file coverage disjoint when splitting the full owner", () => {
+    const gateway = {
+      name: "core:gateway",
+      args: ["--tsconfig", "config/tsconfig/oxlint.core.json", "src/gateway"],
+    };
+    const inventory = (args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(process.cwd(), "node_modules/oxlint/bin/oxlint"), "--debug", "files", ...args],
+        { encoding: "utf8", maxBuffer: 4 * 1024 ** 2 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split(/\r?\n/u);
+    };
+    const files = inventory(gateway.args);
+    const parts = selectCoreOxlintStripe(
+      [gateway],
+      { index: 1, total: 1 },
+      { isolateLargeTargets: true, splitGateway: true },
+    ).map(({ args }) => inventory(args));
+    expect(parts.every((part) => part.length > 0 && part.length < files.length)).toBe(true);
+    expect(parts.flat().toSorted()).toEqual(files.toSorted());
+  });
+
   it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
     const shards = [
       "alpha",

@@ -32,8 +32,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
     for (const filename of ["package.json", ...vitestWorkerRuntimeAssets]) {
       await fs.copyFile(path.join(repoRoot, filename), path.join(installedRoot, filename));
     }
-    // A source checkout discovers external plugins beside dist. Copy the built
-    // distribution with its package exclusions so discovery sees a clean install.
     await fs.cp(sourceDist, path.join(installedRoot, "dist"), {
       recursive: true,
       mode: constants.COPYFILE_FICLONE,
@@ -52,8 +50,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
     const input = `code-mode-${randomUUID()}\n`;
     await fs.writeFile(path.join(workspace, "input.txt"), input);
 
-    // Exercise production discovery: no inherited test shortcuts, authored
-    // config, installed harness, external CLI credentials, or runtime override.
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
@@ -99,8 +95,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
         },
       ));
     } catch (error) {
-      // Child-process failures retain stdout/stderr; never attach that raw
-      // error as a cause because live credentials could appear in diagnostics.
       const message = error instanceof Error ? error.message : String(error);
       // eslint-disable-next-line preserve-caught-error -- The raw cause can expose live credentials.
       throw new Error(message.replaceAll(openAiApiKey, "[REDACTED]"));
@@ -113,7 +107,6 @@ describeLive("agent exec clean-install Code Mode with environment authentication
       status: "ok",
       provider: "openai",
       model: "gpt-5.6-luna",
-      // The clean install falls back to OpenClaw; this model prefers Code Mode.
       codeModeEngaged: true,
       final: "DONE",
     });

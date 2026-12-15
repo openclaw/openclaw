@@ -245,7 +245,6 @@ it("does not let an unavailable required agent hide a newer required database", 
   const unavailablePath = openAgentDb({ agentId: "openclaw", env }).path;
   const newerPath = openAgentDb({ agentId: "worker", env }).path;
   closeDatabases();
-  // The registered path exists but cannot be opened as a database; no schema fact is available.
   fs.unlinkSync(unavailablePath);
   fs.mkdirSync(unavailablePath);
   mutateDatabase(newerPath, `PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1}`);

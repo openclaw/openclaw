@@ -25,7 +25,6 @@ export function createSessionObserverDigestPersister(params: {
     if (!final && !due) {
       return;
     }
-    // The writer owns outcome reconciliation; a failed reply never authorizes replay.
     try {
       const accepted = await params.persistDigest({
         ...(state.reader ? { reader: state.reader } : {}),

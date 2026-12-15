@@ -11,7 +11,6 @@ type CronJob = { state: { consecutiveErrors?: number; lastError?: string } };
 type CronRun = { status?: string; error?: string; errorReason?: string };
 type History = { sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
 
-// Real Gateway: a session-targeted cron turn held at the model is that chat's run.
 it(
   "shows a cron turn in its chat as the chat's run and stops it from that chat only",
   { timeout: 180_000 },
@@ -36,7 +35,6 @@ it(
           if (event === "cron" && value?.action === "finished" && value.jobId === jobId) {
             finished.resolve();
           }
-          // The chat learns the turn's run id from its live events, as the Control UI does.
           if (value?.sessionKey === watchedChat && typeof value.runId === "string") {
             cronRunId ??= value.runId;
           }
@@ -97,13 +95,11 @@ it(
 
           await fixture.client.request("sessions.messages.subscribe", { key: chat });
 
-          // Stop routes: the session Stop, and the Control UI's exact Stop for this turn.
           for (const stop of ["chat.abort", "sessions.abort", "sessions.abort runId"] as const) {
             await startHeldCronTurn(chat);
             expect((await activeRun(chat))?.hasActiveRun).toBe(true);
             expect((await activeRun(otherChat))?.hasActiveRun).not.toBe(true);
 
-            // Stop in another chat of the same agent leaves the cron turn running.
             await fixture.client.request(
               stop === "chat.abort" ? "chat.abort" : "sessions.abort",
               stop === "chat.abort" ? { sessionKey: otherChat } : { key: otherChat },
@@ -125,7 +121,6 @@ it(
             ).toBe(true);
             const { run, job, evidence } = await settled();
             expect(run?.error, evidence).toBeDefined();
-            // A Stop is a cancellation, not a counted failure.
             expect(run?.errorReason, evidence).toBeUndefined();
             expect(job.state.consecutiveErrors ?? 0, evidence).toBe(0);
             release.resolve();

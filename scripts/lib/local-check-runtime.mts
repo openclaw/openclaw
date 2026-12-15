@@ -1,4 +1,3 @@
-// Applies resource policy for expensive local and CI check commands.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -15,13 +14,10 @@ const DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES = 48 * GIB;
 const DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS = 12;
 const CI_PARALLEL_MIN_CPUS = 8;
 const DECLARATION_PATH_CACHE_LIMIT = 16_384;
-// Native compilers ship their platform binary behind the package's own getExePath.
-// tsgo retains declaration emit and Go profiling; tsrs is the default type checker.
 export const NATIVE_COMPILER_PACKAGES = new Map([
   ["tsgo", "typescript"],
   ["tsrs", "tsrs"],
 ]);
-// tsrs publishes no Windows or Intel macOS binary yet; those hosts keep type checking with tsgo.
 const TSRS_PLATFORMS = new Set(["darwin-arm64", "linux-arm64", "linux-x64"]);
 export const CI_PARALLEL_MIN_MEMORY_BYTES = 24 * GIB;
 
@@ -62,7 +58,6 @@ type NodeModulesLinkOptions = Pick<RepoToolOptions, "cwd" | "fileExists"> & {
   platform?: NodeJS.Platform;
 };
 
-/** Return whether local check safeguards are enabled for an environment. */
 export function isLocalCheckEnabled(env: Env) {
   const raw = env.OPENCLAW_LOCAL_CHECK?.trim().toLowerCase();
   return raw !== "0" && raw !== "false";
@@ -75,8 +70,6 @@ function isCiLikeEnv(env: Env = process.env) {
 export function resolveCheckMemoryCapacityBytes(
   resources: Pick<Resources, "totalMemoryBytes" | "memoryCapacityBytes">,
 ) {
-  // Omitted capacity is a physical-only caller; null means discovery was unresolved.
-  // A known ancestor ceiling, or unknown ownership, must not select a roomy workload.
   return Math.min(
     resources.totalMemoryBytes,
     resources.memoryCapacityBytes === undefined
@@ -85,7 +78,6 @@ export function resolveCheckMemoryCapacityBytes(
   );
 }
 
-// Small CI runners share one constraint check for shard concurrency and Go memory policy.
 export function isConstrainedCiCheckHost(hostResources: Resources) {
   return !(
     resolveCheckMemoryCapacityBytes(hostResources) >= CI_PARALLEL_MIN_MEMORY_BYTES &&
@@ -93,7 +85,6 @@ export function isConstrainedCiCheckHost(hostResources: Resources) {
   );
 }
 
-/** Ensure local check runs opt into safeguard environment outside CI. */
 export function resolveLocalCheckEnv(env: Env = process.env) {
   if (isCiLikeEnv(env) || isLocalCheckEnabled(env)) {
     return env;
@@ -120,7 +111,6 @@ export function createDeclarationInputBoundary(cwd: string) {
   const root = fs.realpathSync.native(declared);
   const resolvedPaths = new Map<string, string>();
   const containedPaths = new Map<string, boolean>();
-  // Cache lexical membership; assert still resolves the current filesystem path each time.
   const contains = (absolute: string) => {
     const cached = containedPaths.get(absolute);
     if (cached !== undefined) {
@@ -132,10 +122,7 @@ export function createDeclarationInputBoundary(cwd: string) {
     }
     return contained;
   };
-  // Runtimes differ on whether realpath preserves a case-only symlink target.
-  // Translate only declared checkout spellings; never canonicalize outside candidates into scope.
   const resolve = (file: string) => {
-    // Drive-relative paths can depend on the current directory on Windows.
     const cacheable = path.isAbsolute(file) || !/^[a-z]:/iu.test(file);
     const cached = cacheable ? resolvedPaths.get(file) : undefined;
     if (cached !== undefined) {
@@ -144,7 +131,6 @@ export function createDeclarationInputBoundary(cwd: string) {
     const absolute = path.resolve(declared, file);
     const prefix = prefixes.find((candidate) => withinRoot(candidate, absolute));
     const resolved = prefix ? path.resolve(root, path.relative(prefix, absolute)) : absolute;
-    // Watch builds can retain this boundary; cache lexical results, never filesystem checks.
     if (cacheable && resolvedPaths.size < DECLARATION_PATH_CACHE_LIMIT) {
       resolvedPaths.set(file, resolved);
     }
@@ -155,7 +141,6 @@ export function createDeclarationInputBoundary(cwd: string) {
     resolve,
     assert(file: string) {
       const absolute = resolve(file);
-      // Generated declaration IDs do not exist yet, but their source directory does.
       let existing = absolute;
       while (!fs.existsSync(existing) && path.dirname(existing) !== existing) {
         existing = path.dirname(existing);
@@ -170,11 +155,6 @@ export function createDeclarationInputBoundary(cwd: string) {
   };
 }
 
-/**
- * Select tsrs by default, retaining tsgo for unsupported platforms and Go profiling.
- * OPENCLAW_TYPECHECKER=tsgo forces the tsgo fallback (full release validation
- * uses it to re-check the release with tsgo).
- */
 export function resolveTypeCheckTool(
   platform = process.platform,
   arch = process.arch,
@@ -203,7 +183,27 @@ export function resolveTypeCheckTool(
   return "tsrs";
 }
 
-/** Resolve a repo tool from this worktree or the primary checkout's installed toolchain. */
+const launchableCompilerPaths = new Map<string, string>();
+
+export function launchableCompilerPath(executable: string) {
+  if (!executable.startsWith("\\\\?\\")) {
+    return executable;
+  }
+  let shortPath = launchableCompilerPaths.get(executable);
+  if (!shortPath) {
+    const link = path.join(
+      os.tmpdir(),
+      `openclaw-tsc-${process.pid}-${launchableCompilerPaths.size}`,
+    );
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.dirname(executable.slice(4)), link, "junction");
+    process.once("exit", () => fs.rmSync(link, { force: true }));
+    shortPath = path.join(link, path.basename(executable));
+    launchableCompilerPaths.set(executable, shortPath);
+  }
+  return shortPath;
+}
+
 export function resolveRepoToolBinPath(
   toolName: string,
   {
@@ -214,7 +214,6 @@ export function resolveRepoToolBinPath(
 ) {
   const nativePackage = NATIVE_COMPILER_PACKAGES.get(toolName);
   if (nativePackage) {
-    // Resolve this checkout's native compiler independently of the ambient bin links.
     const require = createRequire(import.meta.url);
     const inputs = createDeclarationInputBoundary(cwd);
     const fromCheckout = createRequire(path.join(inputs.root, "package.json"));
@@ -225,9 +224,8 @@ export function resolveRepoToolBinPath(
       inputs.assert(path.join(nativeRoot, "lib/getExePath.js")),
     );
     const executable = getExePath.default();
-    // Windows launches need the extended-length prefix; normalize only for admission.
     inputs.assert(fileURLToPath(pathToFileURL(executable)));
-    return executable;
+    return launchableCompilerPath(executable);
   }
   const localPath = path.resolve(cwd, "node_modules", ".bin", toolName);
   if (fileExists(localPath)) {
@@ -239,13 +237,10 @@ export function resolveRepoToolBinPath(
     return localPath;
   }
 
-  // Linked worktrees share the primary checkout's .git directory. Its parent
-  // owns the installed toolchain that dependency-less worktrees can reuse.
   const primaryPath = path.join(path.dirname(commonDir), "node_modules", ".bin", toolName);
   return fileExists(primaryPath) ? primaryPath : localPath;
 }
 
-/** Link explicitly provisioned dependencies for hydration or relocated declarations. */
 export function ensureRepoNodeModulesLink(
   modulesDir: string,
   {
@@ -263,11 +258,8 @@ export function ensureRepoNodeModulesLink(
     return null;
   }
   try {
-    // Keep existing checkout dependencies locally owned; only absent modules
-    // reuse the selected installed toolchain, without reconciling dependencies.
     symlink(modulesDir, localNodeModules, platform === "win32" ? "junction" : "dir");
   } catch (error) {
-    // Another local runner may have installed the same stable link concurrently.
     if (!fileExists(localNodeModules)) {
       throw error;
     }
@@ -290,7 +282,6 @@ function hasOxlintFormatArg(args: string[]) {
   );
 }
 
-/** Apply the shared memory and scheduler limits for Go-backed check helpers. */
 function applyThrottledGoRuntimeEnv(env: Env, hostResources: Resources) {
   if (!env.GOMAXPROCS) {
     env.GOMAXPROCS = String(
@@ -305,8 +296,12 @@ function applyThrottledGoRuntimeEnv(env: Env, hostResources: Resources) {
   }
 }
 
-/** Apply local tsgo defaults for declaration skipping, caching, throttling, and profiling. */
-export function applyLocalTsgoPolicy(args: string[], env: Env, hostResources: Resources) {
+export function applyLocalTsgoPolicy(
+  args: string[],
+  env: Env,
+  hostResources: Resources,
+  coreProject = false,
+) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
   const defaultProjectRun = nextArgs.length === 0;
@@ -325,23 +320,29 @@ export function applyLocalTsgoPolicy(args: string[], env: Env, hostResources: Re
     );
   }
 
-  const resolvedHostResources = resolveHostResources(hostResources);
+  if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
+    insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
+  }
+  const coreTsrs =
+    coreProject &&
+    resolveTypeCheckTool(process.platform, process.arch, nextEnv, nextArgs) === "tsrs";
   if (
-    shouldThrottleLocalChecks(nextEnv, resolvedHostResources, "auto") ||
-    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(resolvedHostResources))
+    shouldThrottleLocalChecks(
+      nextEnv,
+      hostResources,
+      "auto",
+      coreTsrs ? CI_PARALLEL_MIN_MEMORY_BYTES : DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
+    ) ||
+    (isCiLikeEnv(nextEnv) && isConstrainedCiCheckHost(hostResources))
   ) {
     insertBeforeSeparator(nextArgs, "--singleThreaded");
     insertBeforeSeparator(nextArgs, "--checkers", "1");
-    applyThrottledGoRuntimeEnv(nextEnv, resolvedHostResources);
-  }
-  if (localCheckEnabled && nextEnv.OPENCLAW_TSGO_PPROF_DIR && !hasFlag(nextArgs, "--pprofDir")) {
-    insertBeforeSeparator(nextArgs, "--pprofDir", nextEnv.OPENCLAW_TSGO_PPROF_DIR);
+    applyThrottledGoRuntimeEnv(nextEnv, hostResources);
   }
 
   return { env: nextEnv, args: nextArgs };
 }
 
-/** Apply oxlint defaults for type-aware checking and throttled worker settings. */
 export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: Resources) {
   const nextEnv = { ...env };
   const nextArgs = [...args];
@@ -383,9 +384,6 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
       threads === "1" ||
       threads === "2");
   if (balancedCiShard) {
-    // The batch owner admits only bounded targets and one checker child.
-    // A 3-GiB Go target repeatedly collects a larger live graph; keep one child
-    // and give its compiler four CPUs instead of duplicating it in parallel.
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=2");
     }
@@ -399,7 +397,6 @@ export function applyLocalOxlintPolicy(args: string[], env: Env, hostResources: 
     if (!hasFlag(nextArgs, "--threads")) {
       insertBeforeSeparator(nextArgs, "--threads=1");
     }
-    // Oxlint's thread flag does not govern the Go tsgolint helper.
     applyThrottledGoRuntimeEnv(nextEnv, hostResources);
   }
 
@@ -410,6 +407,7 @@ function shouldThrottleLocalChecks(
   env: Env,
   hostResources: Resources | undefined,
   defaultMode: LocalCheckMode = "throttled",
+  minimumMemoryBytes = DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES,
 ) {
   if (!isLocalCheckEnabled(env)) {
     return false;
@@ -425,8 +423,7 @@ function shouldThrottleLocalChecks(
 
   const resolvedHostResources = resolveHostResources(hostResources);
   return (
-    resolveCheckMemoryCapacityBytes(resolvedHostResources) <
-      DEFAULT_FAST_LOCAL_CHECK_MIN_MEMORY_BYTES ||
+    resolveCheckMemoryCapacityBytes(resolvedHostResources) < minimumMemoryBytes ||
     resolvedHostResources.logicalCpuCount < DEFAULT_FAST_LOCAL_CHECK_MIN_CPUS
   );
 }

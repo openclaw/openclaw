@@ -94,9 +94,6 @@ it("refuses a current symlink redirected to another generation", async () => {
   );
 });
 
-// Native manager mutation is covered by systemd-service-identity.test; this fixture
-// exercises the immutable generation, process and preservation boundary above it.
-
 vi.mock("../daemon/service-operation-lock.js", () => ({
   withGatewayServiceOperationLock: async (
     _env: unknown,
@@ -196,7 +193,6 @@ describe("immutable activation service", () => {
     });
     const lstat = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((file, ...args) => {
-      // The fake PID can coincide with an unrelated process on the test host.
       if ([pid, currentPid].some((candidate) => String(file) === `/proc/${candidate}`)) {
         return alive ? lstat(root, ...args) : undefined;
       }

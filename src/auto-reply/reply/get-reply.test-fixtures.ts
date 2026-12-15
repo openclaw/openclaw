@@ -1,4 +1,3 @@
-// Shared get-reply test fixtures for sessions, directives, and mocked runtimes.
 import { expect, vi, type Mock } from "vitest";
 import type { FinalizedRuntimeMsgContext, MsgContext } from "../templating.js";
 import type { ReasoningLevel, ThinkLevel } from "../thinking.js";
@@ -79,6 +78,8 @@ export function createGetReplySessionState(overrides: Record<string, unknown> = 
     triggerBodyNormalized: "",
     bodyStripped: "",
     ...overrides,
+    runtimePolicySessionKey:
+      overrides.runtimePolicySessionKey ?? overrides.sessionKey ?? "agent:main:telegram:123",
   };
 }
 
@@ -167,6 +168,13 @@ export function createGetReplyContinueDirectivesResult(params: {
       modelState: {
         allowedModelCatalog: [],
         resolveDefaultThinkingLevel: async () => "off",
+        resolvePreparedThinkingDefault: async (
+          _selection: unknown,
+          preparedModelProfile: unknown,
+        ) => ({
+          level: "off",
+          preparedModelProfile,
+        }),
         resolveDefaultReasoningLevel: async () => "off",
         resolveThinkingCatalog: async () => [],
       },

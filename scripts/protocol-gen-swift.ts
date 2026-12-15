@@ -69,8 +69,6 @@ function safeName(name: string) {
   return cc;
 }
 
-// Canonical initializer labels must match stored properties; compatibility initializers
-// declare legacy labels separately.
 function swiftStoredPropertyName(structName: string, key: string): string {
   if (structName === "WizardStartParams" && key === "installDaemon") {
     return "installDaemon";
@@ -97,13 +95,10 @@ function swiftCompatibilityPropertyLines(structName: string, key: string): strin
   return [];
 }
 
-// filled later once schemas are loaded
 const schemaNameByObject = new Map<object, string>();
 const schemaNameBySignature = new Map<string, string | undefined>();
 const schemaNamesByIdentity = new Map<symbol, Map<string, string | undefined>>();
 
-// These names already appear in generated public field types. Registry ordering
-// must not choose a different nominal type when schemas share the same object.
 const CANONICAL_SCHEMA_ALIASES = new Set([
   "ArtifactsDownloadParams",
   "DevicePairSetupDeliveryUncertainEvent",
@@ -194,7 +189,6 @@ function swiftType(schema: JsonSchema, required: boolean, allowStructuralNamed =
   const t = normalizedSchema.type;
   const isOptional = !required;
   let base: string;
-  // Normalization spreads the schema, so retain its hidden identity before copying.
   const identity = schema["~openclawClosedObjectIdentity"];
   let named = namedSchema(normalizedSchema, allowStructuralNamed, identity);
   if (!named && nullableTypeArray && (normalizedSchema.anyOf || normalizedSchema.oneOf)) {
@@ -340,7 +334,6 @@ function emitStruct(
               const literalType = swiftType(propSchema, true, true);
               const decodedName = `decoded${capitalizedPropName}`;
               const decode = `try container.decode(${literalType}.self, forKey: .${propName})`;
-              // Optional literals retain presence; decodeIfPresent would silently accept forbidden null.
               const decodedValue = required.has(key)
                 ? decode
                 : `container.contains(.${propName})\n            ? ${decode}\n            : nil`;
@@ -383,8 +376,6 @@ function emitStruct(
       properties
         .map((property) => {
           if (name === "AgentsUpdateParams" && property.key === "model") {
-            // Keep the raw nullable value explicit so the source-compatible initializer stays
-            // unambiguous when callers omit model.
             return "        modelvalue: AnyCodable?";
           }
           return `        ${swiftInitializerParam(property)}`;
@@ -423,8 +414,6 @@ function emitBoardEventParamsModels(schema: JsonSchema): string {
   if (!legacy || !ticket) {
     throw new Error("BoardEventParams must retain legacy and ticket object variants");
   }
-  // BoardEventParams shipped as the legacy struct before the schema became a
-  // union. Preserve that source API and expose the ticket form separately.
   return `${emitStruct("BoardEventParams", legacy)}\n${emitStruct("BoardTicketEventParams", ticket)}`;
 }
 
@@ -439,8 +428,6 @@ function emitStructCustomCodable(
   const decodedProperties = Object.entries(props).map(([key, propSchema]) => {
     const propName = swiftStoredPropertyName(name, key);
     if (key === "model") {
-      // decodeIfPresent collapses an explicit JSON null into nil. Presence-aware decoding
-      // preserves the Gateway patch distinction between clearing and omitting the model.
       return `        self.${propName} = container.contains(.${propName})\n            ? try container.decode(AnyCodable.self, forKey: .${propName})\n            : nil`;
     }
     const decode = required.has(key) ? "decode" : "decodeIfPresent";
@@ -568,8 +555,6 @@ function emitDiscriminatedUnionCompatibility(
   if (name !== "GatewayErrorDetails") {
     return [];
   }
-  // GatewayErrorDetails shipped as the missing-scope struct before it gained an expiry variant.
-  // Keep its initializer and property access source-compatible while the enum carries both cases.
   return [
     "    public init(code: String, missingscope: String, requiredscopes: [String]) {",
     "        self = .missingScope(",
@@ -626,7 +611,6 @@ function emitDiscriminatedUnion(name: string, schema: JsonSchema): string | unde
         return property ? literalSchemaValue(property) : undefined;
       });
       const literal = literals[0];
-      // A named nested union can share one outer tag while selecting its own variants.
       if (literal === undefined || literals.some((value) => value !== literal)) {
         return undefined;
       }
@@ -634,7 +618,6 @@ function emitDiscriminatedUnion(name: string, schema: JsonSchema): string | unde
       const occurrence = (caseCounts.get(baseCaseName) ?? 0) + 1;
       caseCounts.set(baseCaseName, occurrence);
       const caseName = occurrence === 1 ? baseCaseName : `${baseCaseName}${occurrence}`;
-      // Union cases retain their established structural names; properties use nominal identity.
       const registeredName = namedSchema(branch, true);
       const branchName =
         registeredName ?? `${name}${caseName.charAt(0).toUpperCase()}${caseName.slice(1)}`;
@@ -678,8 +661,6 @@ function emitDiscriminatedUnion(name: string, schema: JsonSchema): string | unde
     ) {
       continue;
     }
-    // Shared tags are safe only with strict branch decoders: synthesized Codable
-    // would otherwise accept extra fields and silently choose a different variant.
     for (const entry of repeatedCases) {
       entry.registeredName = undefined;
       entry.branchName = `${name}${entry.caseName.charAt(0).toUpperCase()}${entry.caseName.slice(1)}`;
@@ -718,7 +699,6 @@ function emitDiscriminatedUnion(name: string, schema: JsonSchema): string | unde
       );
     }
     return [
-      // Inline union branches need declarations too; only registered schemas have an external owner.
       ...resolvedCases.flatMap((entry) => {
         if (entry.registeredName) {
           return [];
@@ -832,7 +812,6 @@ export function generateSwiftProtocol(): string {
   const parts: string[] = [];
   parts.push(header);
 
-  // Named enums and value structs
   for (const [name, schema] of definitions) {
     if (name === "GatewayFrame") {
       continue;
@@ -865,7 +844,6 @@ export function generateSwiftProtocol(): string {
     }
   }
 
-  // Frame enum must come after payload structs
   parts.push(emitGatewayFrame());
 
   return parts.join("\n");

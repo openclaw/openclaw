@@ -22,8 +22,6 @@ async function serve(handler: RequestListener) {
   const closed: Promise<unknown>[] = [];
   server = createServer((request, response) => {
     if (request.method !== "POST") {
-      // Bounded reads cancel oversized bodies, so the client may reset the socket
-      // while streamBody still writes. Wait for close; never reject on that error.
       closed.push(
         new Promise((resolve) => {
           request.socket.once("close", resolve);

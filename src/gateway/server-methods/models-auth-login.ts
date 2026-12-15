@@ -8,6 +8,7 @@ import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
@@ -57,8 +58,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
       let assertOwner: (() => void) | undefined;
       if (params.expectedOwnerId) {
         try {
-          // A wizard publishes its own config changes; bind each effect to the
-          // same physical owner without pinning the pre-login config snapshot.
           const expectedOwnerId = params.expectedOwnerId;
           assertOwner = () => captureLocalStateMutationGuard(expectedOwnerId, options)();
           assertOwner();
@@ -103,10 +102,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           throw new Error("That provider login is no longer available.");
         }
       };
-      // An agent without a chosen model gets the model the sign-in recommends (as
-      // `openclaw onboard` applies it), else the catalog's recommended model, else the
-      // first available one, verified and selected by the saved-sign-in activation owner.
-      // A primary set by the operator, before or during sign-in, is never replaced.
       const resolveFirstModel = async (profileId: string, signInModel: string | undefined) => {
         const config = context.getRuntimeConfig();
         const agentId = params.agentId ?? resolveDefaultAgentId(config);
@@ -117,9 +112,12 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const { models } = await buildModelsListResult({
           source: { kind: "gateway", context },
           agentId,
-          // Discover the new account's own catalog before choosing from it.
+          waitForCatalogRefresh: true,
           params: { agentId, provider: choice.providerId, refresh: true },
         });
+        if (resolveNativeModelPrimary(context.getRuntimeConfig(), agentId)) {
+          return undefined;
+        }
         const usable = models
           .filter(
             (model) =>
@@ -170,8 +168,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      // The sign-in outlives its socket: the user leaves for the provider's page and
-      // comes back on a new connection. The retained grant still stops it on revocation.
       await startGatewayWizard({
         request: options,
         sessionId: params.sessionId,
@@ -258,22 +254,23 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               const profileId = result.profiles[0]?.profileId;
               const activation =
                 params.selectModel === true && profileId
-                  ? await resolveFirstModel(profileId, result.defaultModel)
+                  ? await racePromiseWithAbortSignal(() => {
+                      runner.finishPreparation();
+                      return resolveFirstModel(profileId, result.defaultModel);
+                    }, signal)
                   : undefined;
               if (activation) {
                 try {
                   await runSetupActivation({
-                    activation,
+                    activation: { ...activation, requireUnconfiguredPrimary: true },
                     isLocalClient: client.internal?.isLocalClient === true,
                     prompter,
                     signal,
                     runnerSession: runner,
-                    // The browser callback closed with sign-in; activation needs only the session.
                     assertCurrent,
                   });
                 } catch (error) {
                   signal.throwIfAborted();
-                  // Activation's message already says the sign-in is saved and why the check failed.
                   throw new ProviderCredentialsSavedError(formatErrorMessage(error), {
                     cause: error,
                   });

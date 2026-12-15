@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   fetchWithSsrFGuard: vi.fn(),
   resolveLlamaCppDataDir: vi.fn(),
+  warn: vi.fn(),
 }));
 
 vi.mock("node:child_process", () => ({ execFile: mocks.execFile }));
@@ -25,6 +26,16 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuard,
 }));
+vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => ({
+      ...actual.createSubsystemLogger(name),
+      warn: mocks.warn,
+    }),
+  };
+});
 vi.mock("./defaults.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./defaults.js")>()),
   resolveLlamaCppDataDir: mocks.resolveLlamaCppDataDir,
@@ -124,11 +135,13 @@ function download(
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   mocks.execFile.mockReset();
   vi.unstubAllEnvs();
   mocks.fetchWithSsrFGuard.mockReset();
   mocks.resolveLlamaCppDataDir.mockReset();
+  mocks.warn.mockReset();
   await Promise.all(
     tempRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })),
   );
@@ -193,6 +206,37 @@ function mockDownload(payload: Buffer): ReturnType<typeof vi.fn> {
   return release;
 }
 
+async function mockStreamingDownload() {
+  const { fetchWithSsrFGuard } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/ssrf-runtime")
+  >("openclaw/plugin-sdk/ssrf-runtime");
+  const started = createDeferred<{
+    body: ReadableStreamDefaultController<Uint8Array>;
+    signal: AbortSignal;
+  }>();
+  mocks.fetchWithSsrFGuard.mockImplementation((params) =>
+    fetchWithSsrFGuard({
+      ...params,
+      capture: false,
+      pinDns: false,
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async (_url, init) => {
+        const signal = init?.signal;
+        assert(signal);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(body) {
+              signal.addEventListener("abort", () => body.error(signal.reason), { once: true });
+              started.resolve({ body, signal });
+            },
+          }),
+        );
+      },
+    }),
+  );
+  return started;
+}
+
 function injectFileHandle(customize: (handle: FileHandle) => void): void {
   const actualOpen = fs.open.bind(fs);
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -233,7 +277,6 @@ async function archiveFixture(
   const asset = {
     ...selectLlamaServerAsset(options.zip ? "win32" : "linux", "x64"),
     regularFileAliases: options.aliases ?? [],
-    // Isolate archive admission from the host's glibc/macOS floor.
     platform: "win32" as const,
     dependencies: [],
   };
@@ -256,8 +299,7 @@ async function archiveFixture(
           path.posix.join(TEST_ARCHIVE_ROOT, file),
         )
       : [TEST_ARCHIVE_ROOT];
-    // node-tar's async hard-link queue can close gzip twice for tiny fixtures.
-    tar.c({ file: archivePath, cwd: stage, gzip: true, sync: true }, entries);
+    tar.createSync({ file: archivePath, cwd: stage, gzip: true }, entries);
     bytes = await fs.readFile(archivePath);
   }
   const destDir = path.join(root, "dest");
@@ -277,6 +319,61 @@ async function archiveFixture(
 }
 
 describe("managed installer archive admission", () => {
+  it("removes stale runtime staging but preserves recent work and unrelated entries", async () => {
+    const { destDir, command, install } = await archiveFixture();
+    const archiveName = selectLlamaServerAsset("linux", "x64").name;
+    const stale = [
+      `.download-${randomUUID()}-${archiveName}`,
+      `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
+      `.extract-${randomUUID()}`,
+    ];
+    const fresh = [
+      `.download-${randomUUID()}-${archiveName}`,
+      `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
+      `.extract-${randomUUID()}`,
+    ];
+    const unrelated = [
+      ".download-not-a-uuid-llama-b10809-bin-ubuntu-x64.tar.gz",
+      `.download-${randomUUID()}-notes.tar.gz`,
+      ".extract-not-a-uuid",
+      `.extract-${randomUUID()}.bak`,
+      "models.ini",
+    ];
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const name of [...stale, ...fresh, ...unrelated]) {
+      const target = path.join(destDir, name);
+      if (name.startsWith(".extract-")) {
+        await fs.mkdir(target);
+        await fs.writeFile(path.join(target, "in-progress"), "bytes");
+        await fs.utimes(path.join(target, "in-progress"), old, old);
+      } else {
+        await fs.writeFile(target, "bytes");
+      }
+      if (!fresh.includes(name)) {
+        await fs.utimes(target, old, old);
+      }
+    }
+    const activeTree = path.join(destDir, `.extract-${randomUUID()}`);
+    await fs.mkdir(path.join(activeTree, "nested"), { recursive: true });
+    await fs.writeFile(path.join(activeTree, "nested", "active"), "bytes");
+    await fs.utimes(path.join(activeTree, "nested"), old, old);
+    await fs.utimes(activeTree, old, old);
+    const fetch = mocks.fetchWithSsrFGuard.getMockImplementation()!;
+    mocks.fetchWithSsrFGuard.mockImplementation(async (...args) => {
+      for (const name of stale) {
+        await expectMissing(path.join(destDir, name));
+      }
+      return await fetch(...args);
+    });
+
+    await expect(install()).resolves.toEqual({ command });
+
+    for (const name of [...fresh, ...unrelated, path.basename(activeTree)]) {
+      await expect(fs.lstat(path.join(destDir, name))).resolves.toBeDefined();
+    }
+    await expectFile(command, "binary");
+  });
+
   it("materializes the pinned SONAME manifest as regular files", async () => {
     const aliases = selectLlamaServerAsset("linux", "x64").regularFileAliases;
     const { install, command, installDir } = await archiveFixture({
@@ -396,7 +493,7 @@ describe("runtime download failures", () => {
         stage === "server" ? "github.com" : "download.visualstudio.microsoft.com",
       );
       await expect(result).rejects.toThrow("If this source is unreachable, check");
-      await expect(result).rejects.toThrow("localService.command");
+      await expect(result).rejects.toThrow("/plugins/llama-cpp#use-your-own-llama-server-build");
       await expect(result).rejects.toThrow("upstream connection refused");
       await expect(fs.stat(resolveManagedLlamaServerPaths(asset).command)).rejects.toMatchObject({
         code: "ENOENT",
@@ -430,7 +527,6 @@ describe("cached file integrity", () => {
     expect(await sha256File(destination)).toBe(expectedDigest);
     expect(await sha256File(destination)).toBe(expectedDigest);
     expect(scans).toHaveBeenCalledTimes(1);
-    // Preserve length and mtime: inode/ctime changes must still invalidate verification.
     const previous = await fs.stat(destination);
     const replacement = `${destination}.replacement`;
     await fs.writeFile(replacement, "GGUFcorrupt!");
@@ -485,6 +581,146 @@ describe("cached file integrity", () => {
 });
 
 describe("downloadVerifiedFile", () => {
+  it("removes only stale partials for this destination before starting a download", async () => {
+    const { destination, root } = await createDestination();
+    const stale = `${destination}.partial-${randomUUID()}`;
+    const preserved = [
+      `${destination}.partial-${randomUUID()}`,
+      `${destination}.partial-not-a-uuid`,
+      `${destination}.partial-${randomUUID()}.bak`,
+      path.join(root, `other.gguf.partial-${randomUUID()}`),
+      destination,
+    ];
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const file of [stale, ...preserved]) {
+      await fs.writeFile(file, "previous");
+      if (file !== preserved[0]) {
+        await fs.utimes(file, old, old);
+      }
+    }
+    const payload = Buffer.from("GGUFnew");
+    mocks.fetchWithSsrFGuard.mockImplementation(async () => {
+      await expectMissing(stale);
+      for (const file of preserved) {
+        await expectFile(file, "previous");
+      }
+      return { response: new Response(new Uint8Array(payload)), release: vi.fn() };
+    });
+
+    await download(destination, payload);
+
+    await expectFile(destination, payload);
+    await expectEntries(
+      root,
+      preserved.map((file) => path.basename(file)),
+    );
+  });
+
+  it("warns on failed stale cleanup and still downloads and cleans other leftovers", async () => {
+    const { destination } = await createDestination();
+    const blocked = `${destination}.partial-${randomUUID()}`;
+    const removable = `${destination}.partial-${randomUUID()}`;
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const file of [blocked, removable]) {
+      await fs.writeFile(file, "leftover");
+      await fs.utimes(file, old, old);
+    }
+    const remove = fs.rm.bind(fs);
+    vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (file === blocked) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return await remove(file, options);
+    });
+    const payload = Buffer.from("GGUFnew");
+    mockDownload(payload);
+
+    await download(destination, payload);
+
+    await expectFile(destination, payload);
+    await expectFile(blocked, "leftover");
+    await expectMissing(removable);
+    expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining(blocked));
+    expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining("permission denied"));
+  });
+
+  it("verifies a progressing download that takes forty minutes", async () => {
+    const { destination, root } = await createDestination();
+    const started = await mockStreamingDownload();
+    const chunks = Array.from({ length: 40 }, (_, index) => Buffer.from(`chunk ${index}\n`));
+    const payload = Buffer.concat(chunks);
+    let progress = createDeferred<void>();
+    const onProgress = vi.fn(() => progress.resolve());
+    vi.useFakeTimers();
+    const pending = download(destination, payload, {
+      expectedSize: payload.byteLength,
+      onProgress,
+    });
+    const result = pending.catch((error: unknown) => error);
+    const { body, signal } = await started.promise;
+    for (const chunk of chunks) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (signal.aborted) {
+        break;
+      }
+      progress = createDeferred<void>();
+      body.enqueue(chunk);
+      await Promise.race([progress.promise, pending]);
+    }
+    if (!signal.aborted) {
+      body.close();
+    }
+    expect(await result).toBeUndefined();
+    await expectFile(destination, payload);
+    expect(await sha256File(destination)).toBe(digest(payload));
+    expect(onProgress).toHaveBeenCalledTimes(40);
+    expect(onProgress).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        downloadedSize: payload.byteLength,
+        totalSize: payload.byteLength,
+      }),
+    );
+    await expectEntries(root, ["model.gguf"]);
+  });
+
+  it("aborts after five idle minutes and removes the partial download", async () => {
+    const { destination, root } = await createDestination();
+    const started = await mockStreamingDownload();
+    const payload = Buffer.from("complete model");
+    const chunk = payload.subarray(0, 4);
+    const progress = createDeferred<void>();
+    const caller = new AbortController();
+    vi.useFakeTimers();
+    const pending = download(destination, payload, {
+      expectedSize: payload.byteLength,
+      signal: caller.signal,
+      onProgress: () => progress.resolve(),
+    });
+    const result = pending.catch((error: unknown) => error);
+    try {
+      const { body, signal } = await started.promise;
+      await vi.advanceTimersByTimeAsync(60_000);
+      body.enqueue(chunk);
+      await Promise.race([progress.promise, pending]);
+
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(signal.aborted).toBe(false);
+      const entries = await fs.readdir(root);
+      expect(entries).toEqual([expect.stringMatching(/^model\.gguf\.partial-/u)]);
+      await expectFile(path.join(root, entries[0]!), chunk);
+      await expectMissing(destination);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect(await result).toMatchObject({ name: "TimeoutError" });
+      expect(caller.signal.aborted).toBe(false);
+      await expectEntries(root);
+    } finally {
+      caller.abort();
+      await result;
+    }
+  });
+
   it.each(["partial", "unavailable", "cancelled"] as const)(
     "preserves the previous artifact and removes partial bytes after %s, then permits retry",
     async (outcome) => {
@@ -703,7 +939,6 @@ describe("ensureLlamaServerInstalled", () => {
     const started = createDeferred<void>();
     const versionReply = createDeferred<string>();
     mockCommand((file) => {
-      // macOS hosts probe the product version first; hold only the server probe.
       if (file === "/usr/bin/sw_vers") {
         return "26.0\n";
       }
@@ -728,7 +963,6 @@ describe("ensureLlamaServerInstalled", () => {
     const { command: publishedCommand } = resolveManagedLlamaServerPaths(asset);
     mockCommand(async (command, args, options) => {
       calls.push([command === publishedCommand, args, options.timeout]);
-      // Measured Metal initialization took 23 seconds even for an installed runtime.
       if (options.timeout !== undefined && options.timeout < 23_000) {
         throw Object.assign(new Error("version initialization timed out"), {
           cmd: [command, ...args].join(" "),
@@ -950,8 +1184,9 @@ describe("macOS runtime floor", () => {
       } else if (productVersion === "12.7.6") {
         await expect(install).rejects.toBeInstanceOf(UnsupportedLlamaServerHostError);
         if (installed === "none") {
+          await expect(install).rejects.toThrow("requires macOS 13.3+; this Mac runs macOS 12.7.6");
           await expect(install).rejects.toThrow(
-            "requires macOS 13.3+; this Mac runs macOS 12.7.6. Build llama-server for this Mac and set models.providers.llama-cpp.localService.command",
+            "/plugins/llama-cpp#use-your-own-llama-server-build",
           );
         } else {
           await expect(install).rejects.toMatchObject({
@@ -976,6 +1211,24 @@ describe("macOS runtime floor", () => {
 });
 
 describe("CUDA runtime selection", () => {
+  it("selects the pinned Linux runtime only for the speed-up with its required driver", () => {
+    const device = { driverVersion: "570.26", computeCapability: 8.9 };
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device] }),
+    ).toThrow(/Setup can't use your NVIDIA graphics card/u);
+    expect(
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device], speedUp: true })
+        .name,
+    ).toContain("ubuntu-cuda-12.8-x64");
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", {
+        kind: "cuda",
+        devices: [{ ...device, driverVersion: "570.25" }],
+        speedUp: true,
+      }),
+    ).toThrow(/driver 570\.26/u);
+  });
+
   it("checks the upstream driver and device contract", () => {
     expect(() =>
       selectLlamaServerAsset("win32", "x64", {
@@ -983,6 +1236,12 @@ describe("CUDA runtime selection", () => {
         devices: [{ driverVersion: "551.77", computeCapability: 8.6 }],
       }),
     ).toThrow(/driver 551\.78/u);
+    expect(() =>
+      selectLlamaServerAsset("win32", "x64", {
+        kind: "cuda",
+        devices: [{ driverVersion: "580.65", computeCapability: 3.5 }],
+      }),
+    ).toThrow(/graphics card is too old.*set up your own llama\.cpp server/u);
   });
 
   it("does not silently replace unavailable CUDA on Windows arm64 with CPU", () => {
@@ -991,6 +1250,6 @@ describe("CUDA runtime selection", () => {
         kind: "cuda",
         devices: [{ driverVersion: "580.1" }],
       }),
-    ).toThrow(/No verified CUDA/u);
+    ).toThrow(/can't use your NVIDIA graphics card/u);
   });
 });

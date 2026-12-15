@@ -59,7 +59,6 @@ export function createFinalizeMocks() {
       scheduled: outcome === "scheduled",
     }),
     resetFinalizeMocks: () => {
-      // mockReset restores vi.fn's original implementation; these retain overrides.
       const clearOnly = new Set([
         "runTui",
         "restoreTerminalState",

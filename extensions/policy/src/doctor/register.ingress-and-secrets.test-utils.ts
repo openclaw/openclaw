@@ -1,4 +1,3 @@
-// Imported by register.test.ts to keep its mocked suite in one Vitest module graph.
 import { runDoctorLintChecks, type OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";

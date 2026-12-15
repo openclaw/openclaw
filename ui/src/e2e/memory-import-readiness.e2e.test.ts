@@ -128,7 +128,6 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "memory-import");
         const section = page.locator('[data-provider-id="claude"]');
-        // The recovery location is a detail, not a compact list label.
         const lastCharacterFits = (el: Element) => {
           const text = el.firstChild!;
           const range = document.createRange();

@@ -19,6 +19,7 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { resolveGatewayAuthForConfig, type ResolvedGatewayAuth } from "./auth-resolve.js";
 import { applyHttpOperatorRoleScopeCeiling, resolveHttpProfile } from "./http-auth-user-profile.js";
 import type { AuthorizedControlUiReadRequest } from "./http-auth-utils.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
@@ -27,6 +28,11 @@ import {
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  preparePairedDeviceAccess,
+  type PairedDeviceAccessReference,
+} from "./person-device-token.js";
+import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { createProfileSessionEntryFilter } from "./session-sharing.js";
@@ -47,7 +53,6 @@ export function assertAssistantMediaPolicyCurrent(
   hasAllowance: boolean,
 ) {
   policy.assertCurrent?.();
-  // Ordinary session activity changes the global access epoch without revoking media tickets.
   const current = resolvePreparedAssistantMediaPolicy(
     { ...selection, reader: policy.reader },
     policy.readSession(),
@@ -89,6 +94,7 @@ type AssistantMediaReader = Pick<
   "authMethod" | "operatorScopes" | "openclawIdPrincipal"
 > & {
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 function resolveAssistantMediaReaderAuth(
@@ -100,7 +106,6 @@ function resolveAssistantMediaReaderAuth(
     if (
       (reader.openclawIdPrincipal &&
         !isOpenClawIdTunnelPrincipalCurrent(reader.openclawIdPrincipal)) ||
-      // Member session visibility and access policies require a durable person.
       (reader.openclawIdPrincipal?.kind === "member" && !reader.profileId)
     ) {
       return undefined;
@@ -129,6 +134,7 @@ function resolveAssistantMediaReaderAuth(
 
 type AssistantMediaPolicyParams = {
   config: OpenClawConfig;
+  auth?: ResolvedGatewayAuth;
   sessionKey?: string;
   messageId?: string;
   agentId?: string;
@@ -179,8 +185,6 @@ async function resolveAssistantMediaSessionPolicy(params: AssistantMediaPolicyPa
         const durable = await retainGatewaySessionEntryReadOnly(
           params.sessionKey,
           owner.agentId,
-          // The media policy below checks current permissions and roots; unrelated
-          // transcript activity must not turn an evicted row cache into revocation.
           () => true,
           getRuntimeConfig(),
           { exactRead: true },
@@ -253,7 +257,6 @@ function resolvePreparedAssistantMediaPolicy(
   if (params.sessionKey && !loaded?.entry?.sessionId) {
     return undefined;
   }
-  // Session storage reads the committed runtime config, including a reload during file preparation.
   const config = loaded?.cfg ?? params.config;
   const reader =
     params.reader ??
@@ -261,7 +264,7 @@ function resolvePreparedAssistantMediaPolicy(
       ? {
           authMethod: params.requestAuth.authMethod,
           operatorScopes: params.requestAuth.operatorScopes,
-          // Tickets retain the device's membership ceiling independently of its linked profile.
+          pairedDeviceAccess: params.requestAuth.pairedDeviceAccess,
           openclawIdPrincipal: params.requestAuth.openclawIdPrincipal,
           ...(params.requestAuth.authenticatedUserProfile
             ? { profileId: params.requestAuth.authenticatedUserProfile.profileId }
@@ -313,8 +316,6 @@ function resolvePreparedAssistantMediaPolicy(
     if (!auth.operatorScopes.includes("operator.admin")) {
       const profileId = auth.authenticatedUserProfile?.profileId;
       if (profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
-        // Match artifact reads: named people cannot read incognito; named roles
-        // additionally apply the session catalog's creator/visibility ceiling.
         if (entry.incognito || isIncognitoSessionKey(loaded.canonicalKey)) {
           return undefined;
         }
@@ -346,7 +347,6 @@ function resolvePreparedAssistantMediaPolicy(
         });
         const sandbox = resolveSandboxConfigForAgent(config, agentId);
         if (runtime.sandboxed && (sandbox.backend === "docker" || sandbox.backend === "podman")) {
-          // Managed local sandboxes checkpoint into this session's canonical worktree.
           sandboxWorkspace = {
             hostRoot: sessionRoot,
             containerRoot: sandbox.docker.workdir,
@@ -368,7 +368,6 @@ function resolvePreparedAssistantMediaPolicy(
       ? getDefaultMediaLocalRoots()
       : getAgentScopedMediaLocalRoots(config, agentId, workspaceOnly ? sessionRoot : undefined)),
   ];
-  // Full Access retains established agent-workspace downloads alongside the selected project.
   if (sessionRoot && !localRoots.includes(sessionRoot)) {
     localRoots.push(sessionRoot);
   }
@@ -389,6 +388,36 @@ function resolvePreparedAssistantMediaPolicy(
 }
 
 export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyParams) {
+  const reader = params.reader;
+  if (reader?.pairedDeviceAccess) {
+    const access = reader.pairedDeviceAccess;
+    const auth =
+      params.auth ??
+      resolveGatewayAuthForConfig({
+        config: params.config,
+        tailscaleMode: params.config.gateway?.tailscale?.mode,
+      });
+    const grant = await preparePairedDeviceAccess(
+      access,
+      resolveSharedGatewaySessionGeneration(auth, params.config.gateway?.trustedProxies),
+    );
+    if (!grant) {
+      return undefined;
+    }
+    if (grant.person) {
+      try {
+        if (
+          reader.profileId !== grant.person.profileId ||
+          resolveHttpProfile(grant.person.profileId, params.config, reader.openclawIdPrincipal)
+            .authenticatedUserProfile.profileId !== grant.person.profileId
+        ) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
   if (params.reader?.openclawIdPrincipal) {
     try {
       await prepareOpenClawIdTunnelPrincipal(params.reader.openclawIdPrincipal);
@@ -414,7 +443,6 @@ export async function resolveAssistantMediaPolicy(params: AssistantMediaPolicyPa
       const placement = placementRead
         ? placementRead.current()
         : await readSessionWorkerPlacementAsync({ context, sessionId: policy.session.sessionId });
-      // Cloud placement owns its filesystem independently of the session exec-node setting.
       policy.remote ||= isCloudWorkerPlacementState(placement?.state);
     }
     return {
@@ -454,7 +482,6 @@ function signAssistantMediaTicketPayload(encodedPayload: string): string {
     .digest("base64url");
 }
 
-/** Bind virtual paths to their current workspace without exposing its host path. */
 export function resolveAssistantMediaWorkspaceTicketKey(
   source: string,
   policy: NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>,
@@ -481,6 +508,15 @@ export function createAssistantMediaTicket(
   const payload: AssistantMediaTicketPayload = {
     scope: CONTROL_UI_ASSISTANT_MEDIA_TICKET_SCOPE,
     ...payloadFields,
+    reader: payloadFields.reader.pairedDeviceAccess
+      ? {
+          ...payloadFields.reader,
+          pairedDeviceAccess: {
+            identity: payloadFields.reader.pairedDeviceAccess.identity,
+            scopes: payloadFields.reader.pairedDeviceAccess.scopes,
+          },
+        }
+      : payloadFields.reader,
     exp,
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");

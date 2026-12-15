@@ -6,7 +6,6 @@ type DeliveryQueueRetentionColumns = {
   retention_max_entries: number | null;
 };
 
-/** Match the historical SQLite policy predicate, including its scalar coercions. */
 export function deriveDeliveryQueueRetentionColumns(
   id: string,
   entryJson: string,
@@ -30,7 +29,6 @@ export function deriveDeliveryQueueRetentionColumns(
         : undefined;
     const prefix = typeof parsedPrefix === "string" ? parsedPrefix : undefined;
     const integer = (raw: string | undefined): number | undefined => {
-      // json_extract(true) is INTEGER 1, but JSON 1.0 and 1e0 are REAL.
       const value = raw === "true" ? 1 : raw && /^-?\d+$/u.test(raw) ? Number(raw) : Number.NaN;
       return Number.isSafeInteger(value) && value >= 1 ? value : undefined;
     };

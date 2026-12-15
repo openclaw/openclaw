@@ -19,7 +19,6 @@ import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.j
 import type { resolveSessionResetTarget } from "./session-reset-target.js";
 import { buildResetWorkspaceFields } from "./session-reset-workspace.js";
 
-/** Reset authorization is checked before cleanup and again at each lifecycle fence. */
 export function resolveSessionResetAuthorizationError(
   entry: SessionEntry | undefined,
   params: GatewaySessionResetParams,

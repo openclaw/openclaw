@@ -215,7 +215,6 @@ it.each([
       };
       const previousPath = writePlugin("1.0.0");
       const candidatePath = writePlugin("2.0.0");
-      // An artifact-free package (like @openclaw/typesafe) has nothing for Doctor to inspect.
       if (scenario !== "artifact-free") {
         fs.writeFileSync(
           path.join(candidatePath, "doctor-contract-api.mjs"),

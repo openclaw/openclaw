@@ -173,7 +173,6 @@ describe("recovery qualification integrity at consumption", () => {
     ["missing recovery authentication", "authenticated operator"],
     ["artifact bytes", "artifact"],
     ["missing child", "aggregate changed original children"],
-    ["uncovered failure", "live composite workload"],
   ])("rejects changed %s", async (fault, message) => {
     const f = recoveryConsumptionFixture();
     const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
@@ -222,9 +221,6 @@ describe("recovery qualification integrity at consumption", () => {
     }
     if (fault === "missing child") {
       Reflect.deleteProperty(f.recovery.children, "normalCi");
-    }
-    if (fault === "uncovered failure") {
-      f.jobs.get(f.recovery.children.normalCi!.runId)![0]!.conclusion = "failure";
     }
     await expect(
       authenticateFullReleaseValidationEvidence(

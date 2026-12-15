@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -12,8 +13,13 @@ import type { ReplyPayload } from "../types.js";
 import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import { createDefaults, createTurn as createBaseTurn } from "./followup-delivery.test-helpers.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import {
+  createAccounting,
+  createDefaults,
+  createSettledExecution,
+  createTurn as createBaseTurn,
+} from "./followup-delivery.test-helpers.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: ChannelPlugin }>({
   pluginId: "a2a",
@@ -23,11 +29,18 @@ const { a2aChannelPlugin } = await loadBundledPluginFacade<{ a2aChannelPlugin: C
 const channelState = vi.hoisted(() => ({
   outcomes: [] as Array<"delivered" | "failed" | "held" | "ambiguous">,
   deliver: vi.fn(),
+  adoptSubagentProgressDraft: vi.fn((..._args: unknown[]) => true),
 }));
 
 // mock-isolation: channel custody tests provide the follow-up route without loading model or auth plans.
 vi.mock("../../agents/runtime-plan/build.js", () => ({
   buildAgentRuntimeDeliveryPlan: () => ({ resolveFollowupRoute: () => undefined }),
+}));
+
+// mock-isolation: the yielding turn's children own its progress draft; the subagent registry is not under test here.
+vi.mock("../../agents/subagents/registry/subagent-progress-draft.js", () => ({
+  adoptSubagentProgressDraft: (...args: unknown[]) =>
+    channelState.adoptSubagentProgressDraft(...args),
 }));
 
 vi.mock("../../infra/outbound/deliver.js", () => ({
@@ -220,6 +233,165 @@ describe("follow-up delivery channel boundary", () => {
       expect(observed).toHaveBeenCalledTimes(visible ? 1 : 0);
     },
   );
+  it.each(["tool", "block", "final"] as const)(
+    "reports terminal evidence for routed %s delivery",
+    async (kind) => {
+      channelState.outcomes = ["delivered"];
+      const observed = vi.fn();
+      await sendToOrigin(createTurn("slack"), [{ text: "visible" }], {
+        kind,
+        onObservedReplyDelivery: observed,
+      });
+      expect(observed).toHaveBeenCalledExactlyOnceWith(kind === "final");
+    },
+  );
+  it.each([
+    { offered: "kept", adopted: true },
+    { offered: "declined", adopted: false },
+    { offered: "not offered", adopted: undefined },
+  ] as const)(
+    "offers a queued waiting reply's progress draft to the channel before routing it ($offered)",
+    async ({ adopted }) => {
+      const adopt = vi.fn(() => true);
+      const close = vi.fn();
+      const waiting = setReplyPayloadMetadata(
+        { text: "Started 3 sub-agents; results follow when they finish." },
+        { progressContinuation: { adopt, close } },
+      );
+      const adoptQueuedFollowupProgressDraft = vi.fn(
+        async (_payload: ReplyPayload, offer: ProgressContinuationCapability["adopt"]) =>
+          adopted === true && offer({ push: () => {}, retire: () => {} }),
+      );
+      const delivered = vi.fn();
+      const observed = vi.fn();
+      const turn = createTurn("slack");
+      turn.queued.deliveryCorrelations = [{ begin() {}, onReplyDelivered: delivered }];
+      channelState.outcomes = ["delivered"];
+      const onBlockReply = vi.fn(async () => {});
+      const defaults = createDefaults(onBlockReply);
+
+      const result = await sendToOrigin(turn, [waiting], {
+        defaults:
+          adopted === undefined
+            ? defaults
+            : { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+        onObservedReplyDelivery: observed,
+      });
+
+      expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledTimes(adopted === undefined ? 0 : 1);
+      if (adopted !== undefined) {
+        expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledWith(waiting, adopt);
+      }
+      expect(channelState.deliver).toHaveBeenCalledTimes(adopted ? 0 : 1);
+      expect(onBlockReply).not.toHaveBeenCalled();
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(observed).toHaveBeenCalledOnce();
+      expect(adopt).toHaveBeenCalledTimes(adopted ? 1 : 0);
+      expect(close).not.toHaveBeenCalled();
+      expect(result).toEqual({ kind: "completed", payloads: [] });
+    },
+  );
+
+  it.each([
+    { name: "suppressed by every source policy", suppressed: true, routable: true },
+    { name: "not routable to its origin", suppressed: false, routable: false },
+  ])("does not offer the progress draft for a final $name", async ({ suppressed, routable }) => {
+    const adoptQueuedFollowupProgressDraft = vi.fn(async () => true);
+    const waiting = setReplyPayloadMetadata(
+      { text: "Started 3 sub-agents; results follow when they finish." },
+      { progressContinuation: { adopt: () => true, close: () => {} } },
+    );
+    const turn = createTurn("slack");
+    if (!routable) {
+      turn.queued.originatingTo = undefined;
+    }
+    turn.queued.deliveryCorrelations = [{ begin() {}, shouldSuppressReply: () => suppressed }];
+    channelState.outcomes = ["delivered"];
+    const onBlockReply = vi.fn(async () => {});
+    const defaults = createDefaults(onBlockReply);
+
+    await sendToOrigin(turn, [waiting], {
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
+    expect(channelState.deliver).not.toHaveBeenCalled();
+    expect(onBlockReply).toHaveBeenCalledTimes(routable ? 0 : 1);
+  });
+
+  it("offers the progress draft for finals only", async () => {
+    const adoptQueuedFollowupProgressDraft = vi.fn(async () => true);
+    const block = setReplyPayloadMetadata(
+      { text: "progress block" },
+      { progressContinuation: { adopt: () => true, close: () => {} } },
+    );
+    channelState.outcomes = ["delivered"];
+    const defaults = createDefaults(vi.fn(async () => {}));
+
+    await sendToOrigin(createTurn("slack"), [block], {
+      kind: "block",
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).not.toHaveBeenCalled();
+    expect(channelState.deliver).toHaveBeenCalledOnce();
+  });
+
+  it("offers a queued yield's waiting reply, with its children's progress draft, to the channel", async () => {
+    const spawns = [
+      {
+        runId: "child-a",
+        childSessionKey: "agent:main:subagent:a",
+        expectsCompletionMessage: true,
+      },
+      {
+        runId: "child-b",
+        childSessionKey: "agent:main:subagent:b",
+        expectsCompletionMessage: true,
+      },
+    ];
+    const turn = createBaseTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "slack";
+    turn.queued.run.terminalReplyExpectation = "required";
+    const execution = createSettledExecution();
+    Object.assign(execution.outcome.result, {
+      acceptedSessionSpawns: spawns,
+      meta: {
+        durationMs: 0,
+        yielded: true,
+        yieldAcknowledgment: "Two helpers are running; I will report back.",
+      },
+    });
+    const draft = { push: () => {}, retire: () => {} };
+    const adoptQueuedFollowupProgressDraft = vi.fn(
+      async (_payload: ReplyPayload, adopt: ProgressContinuationCapability["adopt"]) =>
+        adopt(draft),
+    );
+    channelState.adoptSubagentProgressDraft.mockClear();
+    const defaults = createDefaults(vi.fn(async () => {}));
+
+    const decision = await resolveFollowupDeliveryDecision({
+      turn,
+      execution,
+      accounting: createAccounting(),
+    });
+    expect(decision).toMatchObject({
+      kind: "deliver",
+      payloads: [{ text: "Two helpers are running; I will report back." }],
+    });
+    await deliverFollowupDecision({
+      decision,
+      turn,
+      defaults: { ...defaults, opts: { ...defaults.opts, adoptQueuedFollowupProgressDraft } },
+      runId: "run-1",
+      runFollowup: vi.fn(async () => {}),
+    });
+
+    expect(adoptQueuedFollowupProgressDraft).toHaveBeenCalledOnce();
+    expect(channelState.adoptSubagentProgressDraft).toHaveBeenCalledExactlyOnceWith(spawns, draft);
+    expect(channelState.deliver).not.toHaveBeenCalled();
+  });
+
   it.each(["a2a", "slack"])(
     "delivers queued terminal content and keeps host notices specific to human channels: %s",
     async (channel) => {
@@ -306,39 +478,132 @@ describe("follow-up delivery channel boundary", () => {
   it.each<{
     name: string;
     provenance?: AdmittedFollowupTurn["queued"]["run"]["inputProvenance"];
-    sourceChannel?: string;
-    expectedReply: string | null;
+    origin?: string;
+    source?: string;
+    sentinelAnchor?: string;
+    idChannel?: AdmittedFollowupTurn["queued"]["messageIdChannel"];
+    mode?: AdmittedFollowupTurn["queued"]["originatingReplyToMode"];
+    policy?: AdmittedFollowupTurn["queued"]["originatingReplyThreading"];
+    explicit?: boolean;
+    legacyUnknownIdChannel?: boolean;
+    expected: string | null;
   }>([
-    { name: "implicit current inbound", expectedReply: "new-inbound" },
+    { name: "queued Telegram message", provenance: { kind: "external_user" }, expected: "11" },
     {
-      name: "restart sentinel",
-      provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
-      expectedReply: null,
+      name: "Tlon group disallows implicit replies",
+      origin: "tlon",
+      policy: { implicitCurrentMessage: "deny" },
+      expected: null,
     },
-    { name: "different source channel", sourceChannel: "discord", expectedReply: null },
-  ])("passes queued origin message facts to the channel resolver: $name", async (testCase) => {
-    const source = createChannelPlugin("slack");
-    source.threading = {
+    {
+      name: "Telegram batched turn allows implicit replies",
+      mode: "batched",
+      policy: { implicitCurrentMessage: "allow" },
+      expected: "11",
+    },
+    {
+      name: "explicit Telegram reply with implicit replies denied",
+      policy: { implicitCurrentMessage: "deny" },
+      explicit: true,
+      expected: "11",
+    },
+    { name: "WebChat message routed to Telegram", idChannel: "webchat", expected: null },
+    {
+      name: "WebChat current-reply directive routed to Telegram",
+      idChannel: "webchat",
+      explicit: true,
+      expected: null,
+    },
+    { name: "queued Telegram message without input provenance", expected: "11" },
+    {
+      name: "old Telegram queue entry with no recorded ID channel",
+      legacyUnknownIdChannel: true,
+      expected: null,
+    },
+    { name: "different source channel", source: "discord", expected: null },
+    { name: "inter-session announcement", provenance: { kind: "inter_session" }, expected: null },
+    {
+      name: "restart sentinel with a channel anchor",
+      provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      sentinelAnchor: "10",
+      expected: "10",
+    },
+    {
+      name: "restart sentinel without a channel anchor",
+      provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      expected: null,
+    },
+    { name: "channel-owned reply policy", origin: "imessage", expected: "thread-11" },
+    {
+      name: "old Slack queue entry retains its prepared anchor",
+      origin: "slack",
+      legacyUnknownIdChannel: true,
+      expected: "11",
+    },
+    {
+      name: "old WhatsApp queue entry retains its allowed reply anchor",
+      origin: "whatsapp",
+      mode: "batched",
+      policy: { implicitCurrentMessage: "allow" },
+      legacyUnknownIdChannel: true,
+      expected: "11",
+    },
+    {
+      name: "channel-owned policy with a foreign ID",
+      origin: "imessage",
+      source: "discord",
+      expected: null,
+    },
+    {
+      name: "channel-owned policy with a synthetic ID",
+      origin: "imessage",
+      provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
+      expected: null,
+    },
+  ])("routes the queued final without a live dispatcher: $name", async (testCase) => {
+    const owned = createChannelPlugin("imessage");
+    owned.threading = {
       resolveReplyTransport: ({ currentMessageId, replyToId }) => ({
-        replyToId: replyToId ?? currentMessageId,
+        replyToId: replyToId ?? (currentMessageId ? `thread-${currentMessageId}` : null),
       }),
     };
-    register(source, createChannelPlugin("imessage"));
-    const channel = "slack";
-    const turn = createTurn(testCase.sourceChannel ?? channel, channel);
-    turn.queued.originatingTo = "dm:qa-peer";
-    turn.queued.messageId = "new-inbound";
-    turn.queued.originatingChatType = "direct";
+    const slack = createChannelPlugin("slack");
+    slack.threading = owned.threading;
+    register(
+      owned,
+      slack,
+      createChannelPlugin("telegram"),
+      createChannelPlugin("tlon"),
+      createChannelPlugin("whatsapp"),
+    );
+    const channel = testCase.origin ?? "telegram";
+    const turn = createTurn(testCase.source ?? channel, channel);
+    turn.queued.originatingTo = "123";
+    turn.queued.messageId = testCase.idChannel === "webchat" ? "gateway-id" : "11";
+    turn.queued.messageIdChannel = testCase.legacyUnknownIdChannel
+      ? undefined
+      : (testCase.idChannel ?? testCase.source ?? channel);
+    turn.queued.originatingChatType = channel === "tlon" ? "group" : "direct";
+    turn.queued.originatingReplyToMode = testCase.mode ?? "all";
+    turn.queued.originatingReplyThreading = testCase.policy;
+    turn.queued.originatingReplyToId = testCase.sentinelAnchor;
     turn.queued.run.inputProvenance = testCase.provenance;
-    const payload = { text: "queued answer" };
+    const text = testCase.explicit ? "[[reply_to_current]] queued answer" : "queued answer";
+    const decision = await resolveFollowupDeliveryDecision({
+      turn,
+      execution: createSettledExecution(text),
+      accounting: createAccounting([{ text }]),
+    });
     channelState.outcomes = ["delivered"];
-    await sendToOrigin(turn, [payload]);
+    await deliverFollowupDecision({
+      turn,
+      decision,
+      defaults: { ...createDefaults(vi.fn()), opts: undefined },
+      runId: turn.runId,
+      runFollowup: vi.fn(),
+    });
     expect(channelState.deliver).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        channel,
-        to: "dm:qa-peer",
-        replyToId: testCase.expectedReply,
-      }),
+      expect.objectContaining({ channel, to: "123", replyToId: testCase.expected }),
       undefined,
       undefined,
     );
@@ -434,7 +699,6 @@ describe("follow-up delivery channel boundary", () => {
     slack.threading = {
       resolveReplyTransport: ({ threadId, replyToId, replyToIsExplicit }) => {
         const inheritedThread = threadId == null ? undefined : String(threadId);
-        // First-mode can clear replyToId; Slack still falls back to the inherited thread.
         return {
           threadId: null,
           replyToId:

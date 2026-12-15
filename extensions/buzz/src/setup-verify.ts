@@ -41,9 +41,6 @@ export async function verifyBuzzAfterSetup(params: {
 }): Promise<void> {
   try {
     const { callGatewayFromCli } = await import("openclaw/plugin-sdk/gateway-runtime");
-    // The reload budget is consumed by sleep polls on the monotonic clock; the
-    // deadline must live there too, or a wall-clock step (NTP correction, VM
-    // resume) keeps polling the Gateway past the configured reload window.
     const reloadDeadline = performance.now() + GATEWAY_RELOAD_WAIT_MS;
     let reloadPending = false;
     while (true) {
@@ -68,8 +65,6 @@ export async function verifyBuzzAfterSetup(params: {
           reloadPending = true;
         }
       } catch (error) {
-        // A listener handoff is expected only after the Gateway has confirmed
-        // that the saved revision is newer than its active runtime revision.
         if (!reloadPending || !isGatewayNotRunningError(error)) {
           throw error;
         }

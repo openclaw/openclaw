@@ -53,6 +53,7 @@ import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { capturePresenceToolAuthority } from "../../agents/tools/presence-tool-authority.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
@@ -74,7 +75,6 @@ import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { parseWorkerRuntimeResult } from "../../worker/worker-process-protocol.js";
 import {
   measureAgentRuntimeIdentityTokenBytes,
-  mintAgentRuntimeIdentityToken,
   type AgentRuntimeIdentityTokenParams,
 } from "../agent-runtime-identity-token.js";
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
@@ -82,6 +82,7 @@ import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
 import type { WorkerTurnProcessResult } from "./tunnel-contract.js";
+import { workerApprovalTurnSource } from "./worker-approval-turn-source.js";
 import type { WorkerReplyMediaPreparer } from "./worker-reply-media.types.js";
 import { WorkerTurnExecutionError } from "./worker-turn-failure.js";
 import type { prepareWorkerTurnPrompt } from "./worker-turn-prompt.js";
@@ -114,7 +115,6 @@ type PrepareWorkerAgentRuntimeIdentityParams = {
   assertSourceCurrent: () => void;
 };
 
-/** Keep input admission ordered before placement and transcript source checks. */
 export function captureWorkerTurnInputAuthority(params: {
   transcriptTarget: BoundAgentRunSessionTarget;
   recorder: SessionPlacementTurnParams["userTurnTranscriptRecorder"];
@@ -177,8 +177,6 @@ export async function prepareWorkerAgentRuntimeIdentity(
     delegatedAuthority: getAdmittedRunDelegatedAuthority(admittedRunContext),
     assertCurrent: assertActive,
   });
-  // Stop closes the operational run before its placement claim finishes draining.
-  // Worker tools must retain both owners even when audit collection is disabled.
   const { capability, takeFinishingOutcome } = await bindWorkerTurnOwner(
     params.placements,
     params.turnClaim,
@@ -193,8 +191,6 @@ export async function prepareWorkerAgentRuntimeIdentity(
     requesterOrigin,
   );
   capability.receiptAuthority();
-  // Worker-local process keys isolate ephemeral state only. The signed caller
-  // identity retains the host-owned session and route used by approvals.
   const runtimeIdentity = await capability.run((owner) => {
     const { turn } = params;
     return {
@@ -202,10 +198,7 @@ export async function prepareWorkerAgentRuntimeIdentity(
       sessionKey: params.sessionKey,
       operationalRunInstance: admittedRunContext.operationalRunInstance,
       executionIdentityToken: admittedRunContext.executionIdentityToken,
-      turnSourceChannel: turn.messageChannel ?? turn.messageProvider,
-      turnSourceTo: turn.currentMessagingTarget ?? turn.currentChannelId,
-      turnSourceAccountId: turn.agentAccountId,
-      turnSourceThreadId: turn.currentThreadTs,
+      ...workerApprovalTurnSource(turn),
       gatewayUiCommandTarget: turn.gatewayUiCommandTarget,
       workerTurnClaim: owner.turnClaim,
       approvalAuthority: owner.delegatedAuthority,
@@ -276,11 +269,11 @@ type WorkerLaunchFit =
       limitBytes: number;
     };
 
-/** Fits replay context before minting the exact worker-bound identity bearer. */
 export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   build: (identityToken: string, messages: WorkerTranscriptMessage[]) => WorkerLaunchPlan;
   messages: WorkerTranscriptMessage[];
   runtimeIdentity: AgentRuntimeIdentityTokenParams;
+  mintToken: (identity: AgentRuntimeIdentityTokenParams) => Promise<string>;
   measure: (plan: WorkerLaunchPlan) => number;
 }): Promise<WorkerLaunchFit> {
   const tokenBytes = measureAgentRuntimeIdentityTokenBytes(params.runtimeIdentity);
@@ -292,7 +285,7 @@ export async function fitLaunchDescriptorWithRuntimeIdentity(params: {
   if (plan.kind !== "launch") {
     return plan;
   }
-  const token = await mintAgentRuntimeIdentityToken(params.runtimeIdentity);
+  const token = await params.mintToken(params.runtimeIdentity);
   if (Buffer.byteLength(token, "utf8") !== tokenBytes) {
     throw new Error("Agent runtime identity changed while preparing worker launch");
   }
@@ -310,8 +303,15 @@ function fitLaunchDescriptor(
   messages: WorkerTranscriptMessage[],
   measure: (plan: WorkerLaunchPlan) => number,
 ): WorkerLaunchFit {
+  const originalPlan = build(messages);
+  const originalBytes = measure(originalPlan);
+  if (originalBytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+    return { kind: "launch", plan: originalPlan };
+  }
   let initialMessages =
-    fitWorkerReplayImages(messages, (candidate) => measure(build(candidate))) ?? messages;
+    fitWorkerReplayImages(messages, (candidate) =>
+      candidate === messages ? originalBytes : measure(build(candidate)),
+    ) ?? messages;
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);
@@ -332,8 +332,6 @@ function fitLaunchDescriptor(
     const nextTurn = initialMessages.findIndex(
       (message, index) => index > 0 && message.role === "user",
     );
-    // A replay owner is a valid context start because its checkpoint replaces
-    // the discarded prefix; never advance past it to reach a later user turn.
     const nextStart =
       replayIndex > 0 && (nextTurn < 0 || nextTurn > replayIndex) ? replayIndex : nextTurn;
     if (nextStart < 0) {
@@ -348,7 +346,6 @@ function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
     throw processResult.nodeLoss;
   }
   if (processResult.code !== 0 || processResult.signal !== null || processResult.killed) {
-    // Boxes are destroyed on failure, so the redacted stderr tail is the only forensics.
     const detail = truncateUtf16Safe(
       redactSensitiveText(processResult.stderr, { mode: "tools" }).replace(/\s+/gu, " ").trim(),
       400,
@@ -375,7 +372,6 @@ function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
   return result;
 }
 
-/** Delivers the committed reply while its result owner continues workspace settlement. */
 export async function finalizeWorkerTurnResult(
   params: Parameters<typeof reconcileWorkspaceAfterTurn>[0] & {
     turn: SessionPlacementTurnParams;
@@ -395,11 +391,9 @@ export async function finalizeWorkerTurnResult(
 ) {
   const { turn, placement, transcriptTarget, promptContext } = params;
   const runtimeResult = parseWorkerTurnProcessResult(params.processResult);
-  // Report launch failures before enforcing admission for transcript-backed results.
   params.assertInputAdmitted();
   const workerTurnFailed = runtimeResult.status === "failed";
 
-  // A terminal result settles under its pending-result owner, even after execution ends.
   const completed = await withSessionTranscriptHydrationCaller("worker-result", () =>
     SessionManager.openAsync(transcriptTarget),
   );
@@ -428,14 +422,12 @@ export async function finalizeWorkerTurnResult(
   if (!terminal || terminal.type !== "message" || terminal.message.role !== "assistant") {
     throw new Error("Cloud worker completed without a terminal assistant transcript message");
   }
-  // The turn's rows, including any prompt delta on its user row, are committed: advance the series.
   if (promptContext.commitSystemPrompt) {
     await promptContext.commitSystemPrompt(completed, (run) =>
       withSessionTranscriptWriteAssertion(resultTarget, assertResultCurrent, run),
     );
     assertResultCurrent();
   }
-  // Reply accounting needs the admitted writer even when this turn did not compact.
   if (transcriptTarget.expectedWriterRunId !== undefined) {
     turn.onCompactionAccounting?.({
       kind: "durable",
@@ -465,7 +457,6 @@ export async function finalizeWorkerTurnResult(
     .getBranch()
     .slice(baseIndex + 1)
     .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-  // Consume and mark before reconciliation releases the exact finishing-ACK owner.
   const finishing = workerTurnFailed ? params.takeFinishingOutcome() : undefined;
   const workerFailure = workerTurnFailed
     ? new WorkerTurnExecutionError(finishing?.error ?? "Cloud worker turn failed")
@@ -483,6 +474,11 @@ export async function finalizeWorkerTurnResult(
         ...(parsedReply.replyToCurrent ? { replyToCurrent: true } : {}),
         ...(parsedReply.replyToTag ? { replyToTag: true } : {}),
       });
+  if (!workerFailure && parsedReply.mediaUrls?.length) {
+    setReplyPayloadMetadata(reply, {
+      assistantTranscriptSource: { committedMessageId: terminal.id },
+    });
+  }
   const aborted = params.signal.aborted;
   const finalizeContext = async () => {
     const finalizationManager = turn.onContextEngineTurnCandidate
@@ -533,7 +529,6 @@ export async function finalizeWorkerTurnResult(
   if (turn.onContextEngineTurnCandidate) {
     await finalizeContext();
   }
-  // The exact result claim owns these writes after the caller closes its reply writer.
   const settleWorkspace = () =>
     runWithoutOwnedSessionTranscriptWrites(() =>
       reconcileWorkspaceAfterTurn({
@@ -578,6 +573,10 @@ export async function finalizeWorkerTurnResult(
     ...params.modelRef,
     assistant: lastAssistant,
   });
+  const toolResults = workerMessages.filter(
+    (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
+      message.role === "toolResult",
+  );
   const result: EmbeddedAgentRunResult = {
     ...(reply.text || reply.mediaUrl || reply.mediaUrls?.length ? { payloads: [reply] } : {}),
     meta: {
@@ -594,10 +593,17 @@ export async function finalizeWorkerTurnResult(
       finalAssistantVisibleText: rawText === undefined ? undefined : text,
       finalAssistantRawText: rawText,
       terminalReply: preparedReply.terminalReply,
+      ...(toolResults.length
+        ? {
+            toolSummary: {
+              calls: toolResults.length,
+              tools: [...new Set(toolResults.map((message) => message.toolName))],
+            },
+          }
+        : {}),
     },
   };
   assertResultCurrent();
-  // The terminal reply is committed; retained workspace cleanup still owns settlement.
   turn.replyOperation?.freezeAbort();
   params.onReply(result);
   await settleWorkspace();
@@ -638,7 +644,6 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams) {
   return modelRef;
 }
 
-/** Carry the prepared execution posture and source facts required by the remote process owner. */
 export function prepareWorkerExecutionAssignment(params: {
   operator: ReturnType<typeof readAdmittedRunOperatorAuthority>;
   protocolFeatures: readonly string[];

@@ -278,7 +278,6 @@ it.each([
           ? { status: "confirmed" }
           : { status: "uncertain", reason: certification },
       );
-      // Join after the run has retired, alongside a policy that permits uncertainty.
       await expect(transportCleanup()).resolves.toBeUndefined();
       if (requiresTree && certification !== "confirmed") {
         await expect(cleanup()).rejects.toMatchObject({

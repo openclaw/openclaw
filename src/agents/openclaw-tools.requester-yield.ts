@@ -14,7 +14,6 @@ import type {
 const SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR =
   "Collector runs cannot use sessions_yield because their results are collected explicitly instead of announced. Finish this turn so the collected result is recorded for whoever waits on this run.";
 
-/** Automation turns end on yield; the scheduler, not a requester continuation, owns child output. */
 export function isSchedulerOwnedRequesterYield(params: {
   requesterSessionKey?: string;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
@@ -40,30 +39,41 @@ export function createRequesterYieldCallback(params: {
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
 }): YieldCompletionClaim | undefined {
   const participationCeiling = params.pluginExecutionAuthority?.participationCeiling;
-  // A collector result is read by an explicit wait, never delivered by a requester
-  // continuation, so a collector yield can only park the run its waiter is blocked
-  // on. Reject before any claim source runs so no durable yield intent is recorded.
   if (params.swarmCollector === true) {
     return () => ({ error: SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR });
   }
-  // The scheduler owns child output and delivery for every automation placement.
-  // End the model turn without arming an interactive requester continuation.
   if (!participationCeiling && isSchedulerOwnedRequesterYield(params)) {
-    // The cron run executor resumes a yield on this run chat's wake-armed commands in place.
-    const resumesInPlace = isCronRunSessionKey(params.requesterSessionKey);
-    return () => {
-      const execs =
-        resumesInPlace && params.requesterSessionKey
-          ? listYieldAwaitableExecs({
-              agentId: params.requesterAgentId,
-              sessionKey: params.requesterSessionKey,
-            })
-          : [];
-      if (execs.length === 0) {
+    const requesterChat = params.requesterSessionKey
+      ? { agentId: params.requesterAgentId, sessionKey: params.requesterSessionKey }
+      : undefined;
+    return async () => {
+      const execs = listYieldAwaitableExecs(requesterChat);
+      if (execs.length > 0) {
+        awaitExecsForYield(execs);
+        return isCronRunSessionKey(params.requesterSessionKey)
+          ? { resumesInPlace: true }
+          : { execWakeArmed: true };
+      }
+      const runtimeClaim = (await params.claimYieldCompletion?.()) ?? false;
+      if (runtimeClaim === true) {
         return { schedulerOwned: true };
       }
-      awaitExecsForYield(execs);
-      return { resumesInPlace: true };
+      if (typeof runtimeClaim === "object" && runtimeClaim.pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      if (!params.requesterSessionKey) {
+        return { schedulerOwned: true };
+      }
+      const { listUnsettledRequesterChildren } =
+        await import("./subagents/registry/subagent-registry.js");
+      const pendingChildren = await listUnsettledRequesterChildren({
+        requesterSessionKey: params.requesterSessionKey,
+        requesterAgentId: params.requesterAgentId,
+      });
+      if (pendingChildren.length > 0) {
+        return { schedulerOwned: true };
+      }
+      return false;
     };
   }
   const requesterSessionKey = params.requesterSessionKey?.trim() || undefined;
@@ -80,13 +90,16 @@ export function createRequesterYieldCallback(params: {
     sessionKey: params.requesterSessionKey,
     agentId: params.requesterAgentId,
   });
+  const hasRunningExec = () =>
+    listRunningSessions().some((session) => session.scopeKey === processScopeKey);
+  const listUncollectedExits = () =>
+    listFinishedSessions().filter(
+      (session) => session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
+    );
   return async (intent) => {
-    // Runtime claims are observational. Check them before durable registry state
-    // so a runtime failure cannot record a yield that never reaches onYield.
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
-    // The chat's wake-armed commands resume it on exit, bounded by their deadlines.
     const runtimeClaimed =
       runtimeClaim === true ||
       (!participationCeiling && listYieldAwaitableExecs(requesterChat).length > 0);
@@ -103,58 +116,51 @@ export function createRequesterYieldCallback(params: {
       registryClaimed =
         (await (withCronAuthority ? withCronAuthority(markYielded) : markYielded())) > 0;
     }
-    // A participant only hands off this turn's accepted children. Session-wide
-    // runtime wakes, prior turns' children, and message waits have separate owners.
     if (participationCeiling) {
       return registryClaimed;
     }
     const completionClaimed = runtimeClaimed || registryClaimed;
+    let taskChildrenPending = false;
     if (requesterSessionKey && params.requesterTurnRunId) {
       const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
       const claim = await claimSubagentYield({
         runId: params.requesterTurnRunId,
         sessionKey: requesterSessionKey,
         agentId: params.requesterAgentId,
-        // Owned child or runtime completions resume this session; they are not an
-        // inbound continuation, so a message wait would publish a false pause notice.
         waitForMessage: intent?.waitFor === "message" && !completionClaimed,
         acknowledgment: intent?.acknowledgment,
-        // Exec completion cannot resume a self-paused task. An independently
-        // owned runtime/child completion can, and retains its existing claim.
         hasPendingWork: () =>
-          !completionClaimed &&
-          (listRunningSessions().some((session) => session.scopeKey === processScopeKey) ||
-            listFinishedSessions().some(
-              (session) =>
-                session.scopeKey === processScopeKey && session.terminalPollObserved !== true,
-            )),
+          !completionClaimed && (hasRunningExec() || listUncollectedExits().length > 0),
       });
       if (claim === "pending-work") {
+        const exited = hasRunningExec() ? [] : listUncollectedExits();
+        if (exited.length > 0) {
+          const { collectFinishedProcess } = await import("./bash-tools.process.js");
+          const reader = { agentId: params.requesterAgentId, sessionKey: requesterSessionKey };
+          return {
+            exitedExecs: exited.map((session) => collectFinishedProcess(session, reader)),
+          };
+        }
         return {
           error:
-            "Background exec is still running or has an uncollected result in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
+            "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
         };
       }
-      if (claim !== "nothing-pending") {
+      taskChildrenPending = claim === "task-children-pending";
+      if (claim !== "task-children-pending" && claim !== "nothing-pending") {
         return claim;
       }
     }
-    if (completionClaimed) {
-      // Recheck at commit: a command that exited meanwhile already reported its exit.
+    if (completionClaimed || taskChildrenPending) {
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
         awaitExecsForYield(execs);
-        // The armed exit wake is this turn's continuation; report it so the runner sees it.
         return { execWakeArmed: true };
       }
-      if (runtimeClaim === true || registryClaimed) {
+      if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
         return true;
       }
     }
-    // This turn owns no claim, but an earlier turn of the same session may still
-    // await its children: their completion resumes the session on its own, so
-    // report them instead of telling the model the work is finished. The runtime
-    // reports its own native children; the registry reports OpenClaw children.
     const pendingChildren =
       typeof runtimeClaim === "object" ? [...runtimeClaim.pendingChildren] : [];
     if (requesterSessionKey) {

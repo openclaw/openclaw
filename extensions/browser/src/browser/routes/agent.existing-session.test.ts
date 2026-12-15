@@ -28,7 +28,6 @@ vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
   return {
     ...actual,
-    // Drive both route sleeps and synthetic MCP work with the test's global clock.
     setTimeout: <T = void>(
       delay?: number,
       value?: T,
@@ -147,6 +146,7 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Route screenshots through the synthetic MCP target used by this suite.
 vi.mock("../chrome-mcp-actions.js", () => ({
   takeChromeMcpScreenshotOnTarget: async (params: unknown) => await screenshotMock(params),
+  takeChromeMcpSnapshotOnTarget: async () => await snapshotMock(),
 }));
 
 vi.mock("../chrome-mcp-routing.js", async (importOriginal) => ({
@@ -478,6 +478,7 @@ describe("existing-session browser routes", () => {
     } else {
       expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
         url,
+        signal: expect.any(AbortSignal),
         ssrfPolicy: policy,
       });
     }

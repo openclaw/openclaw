@@ -72,7 +72,6 @@ it.each(["success", "dynamic"] as const)(
         expect(sessions.state.result?.sessions[0]?.permissionMode).toBe("workspace"),
       );
       if (outcome === "dynamic") {
-        // The selection supplier is live when the queued request drains.
         state.selectedId = "writer";
         harness.emitEvent({
           type: "event",

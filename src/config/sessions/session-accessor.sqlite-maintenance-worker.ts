@@ -79,7 +79,6 @@ export function runSessionMaintenanceMetadataInWorker(params: {
             ? openDatabase
             : undefined;
         if (!result) {
-          // A commit receipt can invalidate rows without recovering the lost planning result.
           if (database) {
             invalidateSessionEntryMaintenanceAgeFact(database.db);
           }

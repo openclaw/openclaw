@@ -84,8 +84,6 @@ function createFixture(
     },
   } satisfies OpenClawConfig;
 
-  // Only the final HTTP boundary is replaced; registration, preparation,
-  // authentication, signing, and the guarded-fetch request check remain real.
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

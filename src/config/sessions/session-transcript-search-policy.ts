@@ -6,9 +6,6 @@ import type {
 } from "./session-transcript-search.types.js";
 
 export const SESSION_SEARCH_SNIPPET_TOKENS = 48;
-// A control cannot start a unicode61 token, and an ASCII letter immediately after
-// its last character would still be part of the token. Both insertions therefore
-// differ from the plain excerpt at the boundary, even if it contains these bytes.
 export const SESSION_SEARCH_MATCH_MARKERS = { start: "\u0001", end: "A" } as const;
 export const SESSION_SEARCH_SNIPPET_MAX_CHARS = 500;
 const SEARCH_LIMIT_MAX = 25;
@@ -25,8 +22,7 @@ export function validateSessionTranscriptSearchQuery(input: string): string {
   return query;
 }
 
-/** Each whitespace term is one literal phrase; only its final token may be a prefix. */
-export function sessionTranscriptSearchTerms(input: string): string[] {
+function sessionTranscriptSearchTerms(input: string): string[] {
   return validateSessionTranscriptSearchQuery(input).split(/\s+/u);
 }
 
@@ -34,7 +30,6 @@ export function sessionTranscriptSearchFtsQuery(
   query: string,
   match: SessionTranscriptSearchParams["match"],
 ) {
-  // Implicit AND lets FTS5 discard empty phrases using its own tokenizer.
   return {
     kind: "all",
     clauses: sessionTranscriptSearchTerms(query).map((text, index, tokens) => ({
@@ -45,13 +40,16 @@ export function sessionTranscriptSearchFtsQuery(
   } satisfies TextQuery;
 }
 
+export function isTranscriptSearchSubstringTerm(term: string): boolean {
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term);
+}
+
 export function sessionTranscriptSearchLimit(limit?: number): number {
   return Math.min(Math.max(1, limit ?? 10), SEARCH_LIMIT_MAX);
 }
 
 type MatchRange = { start: number; end: number };
 
-/** Compare rather than split on marker strings: source prose can contain either marker. */
 function sqliteMatchRanges(plain: string, marked: string, all: boolean): MatchRange[] {
   const ranges: MatchRange[] = [];
   let source = 0;
@@ -62,8 +60,6 @@ function sqliteMatchRanges(plain: string, marked: string, all: boolean): MatchRa
       annotated++;
       continue;
     }
-    // The start marker cannot be the first character of a token, and the end
-    // marker cannot immediately follow a token in the unmarked text (see above).
     const start = source;
     if (marked[annotated] !== SESSION_SEARCH_MATCH_MARKERS.start) {
       return [];
@@ -85,7 +81,6 @@ function sqliteMatchRanges(plain: string, marked: string, all: boolean): MatchRa
   return ranges;
 }
 
-/** Count line feeds without materializing the (possibly long) omitted prefix as an array. */
 export function transcriptLineAt(text: string, offset: number): number {
   let line = 0;
   for (let i = 0; i < offset; i++) {
@@ -103,11 +98,11 @@ export function boundSessionTranscriptSearchSnippet(
     | { markedSnippet: string }
     | { ranges: MatchRange[] },
   firstLine?: number,
+  maxChars = SESSION_SEARCH_SNIPPET_MAX_CHARS,
 ): Pick<SessionTranscriptSearchResult["hits"][number], "snippet" | "matchLines"> {
   const scalar = focus && "scalarPosition" in focus ? focus : undefined;
   let ranges: MatchRange[] = [];
   if (scalar) {
-    // Positions from instr/strpos count Unicode scalars, not UTF-16 units.
     let start = 0;
     let position = 1;
     for (const value of text) {
@@ -120,29 +115,21 @@ export function boundSessionTranscriptSearchSnippet(
   } else if (
     focus &&
     "markedSnippet" in focus &&
-    (firstLine !== undefined || text.length > SESSION_SEARCH_SNIPPET_MAX_CHARS)
+    (firstLine !== undefined || text.length > maxChars)
   ) {
     ranges = sqliteMatchRanges(text, focus.markedSnippet, firstLine !== undefined);
   } else if (focus && "ranges" in focus) {
     ranges = focus.ranges;
   }
   const first = ranges[0];
-  const prefix =
-    first && first.end - first.start <= SESSION_SEARCH_SNIPPET_MAX_CHARS - 2 ? "… " : "";
+  const prefix = first && first.end - first.start <= maxChars - 2 ? "… " : "";
   const start =
-    first && (scalar || first.end > SESSION_SEARCH_SNIPPET_MAX_CHARS)
-      ? Math.min(
-          first.start,
-          Math.max(
-            0,
-            first.start - 160,
-            first.end - SESSION_SEARCH_SNIPPET_MAX_CHARS + prefix.length,
-          ),
-        )
+    first && (scalar || first.end > maxChars)
+      ? Math.min(first.start, Math.max(0, first.start - 160, first.end - maxChars + prefix.length))
       : 0;
   const source = start > 0 ? sliceUtf16Safe(text, start) : text;
   const displayed = start > 0 ? prefix + source : source;
-  const visible = truncateUtf16Safe(displayed, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  const visible = truncateUtf16Safe(displayed, maxChars);
   const snippet = visible.length < displayed.length ? visible + "…" : visible;
   if (
     firstLine === undefined ||

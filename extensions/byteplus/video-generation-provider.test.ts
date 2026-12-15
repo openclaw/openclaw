@@ -192,7 +192,6 @@ it.each([
   ["submit", "BytePlus video generation failed"],
   ["poll", "BytePlus video status request failed"],
 ])("bounds the %s JSON body and cancels an oversized stream", async (stage, label) => {
-  // Twice the shared 16 MiB cap proves cancellation before the stream ends.
   const stream = oversizedJsonResponse({ chunkCount: 32, chunkSize: 1024 * 1024 });
   const release = vi.fn(async () => {});
   if (stage === "submit") {

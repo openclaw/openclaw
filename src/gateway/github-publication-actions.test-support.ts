@@ -15,7 +15,7 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
@@ -81,12 +81,11 @@ export async function createPublicationActionFixture(
       profileId: f.guestProfile,
       scopes: f.guest.snapshot.scopes,
     });
-    const transferred = await prepareGitHubPublicationTaskRequester(
-      original.requester,
-      f.guestSource.session,
+    const transferred = await admitGitHubPublicationRequester(f.guestSource.session, {
+      transfer: original.requester,
       origin,
-      original.context.getCommittedRuntimeConfig,
-    );
+      getCommittedRuntimeConfig: original.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(transferred.release);
     requester = transferred.requester;
   }

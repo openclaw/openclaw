@@ -51,7 +51,6 @@ function applyFacts(
   }
 }
 
-/** A request-scoped projection of the publication owner, retaining every possible winner. */
 export function retainConversationBindingFacts(
   conversationRefs: readonly string[],
   databasePath: string,
@@ -87,7 +86,6 @@ export function retainConversationBindingFacts(
       if (!sameSource(change)) {
         return;
       }
-      // An absent store has only its captured path until its first committed publication.
       source ??= change.source;
       if ([...change.facts.values()].some((fact) => fact.kind === "unknown")) {
         known = false;
@@ -180,15 +178,11 @@ export function retainConversationBindingFacts(
       }
       const staged = readStagedConversationPublications().filter(sameSource);
       const current = staged.length ? new Map(facts) : facts;
-      // Managed native transactions expose tentative writes only to their synchronous owner.
       for (const receipt of staged) {
         applyFacts(current, receipt.facts);
       }
       const catalogue = current.get(factKey("catalogue", conversationRef));
-      if (
-        catalogue?.kind !== "catalogue" ||
-        !["channel", "direct", "group"].includes(catalogue.row.kind)
-      ) {
+      if (catalogue?.kind !== "catalogue" || !catalogue.row.bindable) {
         return null;
       }
       let selected: { key: string; seen: number; updated: number } | undefined;

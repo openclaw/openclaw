@@ -2,7 +2,6 @@ import type { SessionCompanionExchange } from "../../packages/gateway-protocol/s
 import { SESSION_COMPANION_MAX_EXCHANGE_BYTES } from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 
-/** Side chat threads belong to one requester within one session scope. */
 export function sessionCompanionThreadKey(
   sessionKey: string,
   agentId: string,
@@ -11,7 +10,6 @@ export function sessionCompanionThreadKey(
   return `${sessionCompanionScopePrefix(sessionKey, agentId)}${ownerId}`;
 }
 
-/** Prefix shared by every requester's thread for one session scope. */
 export function sessionCompanionScopePrefix(sessionKey: string, agentId: string): string {
   return `${sessionObserverScopeKey(sessionKey, agentId)}\u0000`;
 }
@@ -62,13 +60,11 @@ function exchangeBytes(exchange: SessionCompanionExchange): number {
 
 export function trimSessionCompanionExchanges(exchanges: SessionCompanionExchange[]): void {
   let bytes = exchanges.reduce((total, exchange) => total + exchangeBytes(exchange), 0);
-  // Dropping the oldest exchange intentionally breaks the replay byte prefix;
-  // the count and byte caps take priority once a long-lived thread is bounded.
   while (
     exchanges.length > SESSION_COMPANION_MAX_EXCHANGES ||
     bytes > SESSION_COMPANION_MAX_EXCHANGE_BYTES
   ) {
-    const removed = exchanges.shift();
-    bytes -= removed ? exchangeBytes(removed) : 0;
+    const oldestExchange = exchanges.shift();
+    bytes -= oldestExchange ? exchangeBytes(oldestExchange) : 0;
   }
 }

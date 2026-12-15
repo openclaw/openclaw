@@ -32,7 +32,6 @@ describe("telegram target resolution", () => {
       cfg,
       accountId: "default",
       inputs: ["@testchannel"],
-      // Generic target detection classifies @names before Telegram resolves the chat type.
       kind: "user",
       runtime: createNonExitingRuntimeEnv(),
     });

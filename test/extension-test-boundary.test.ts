@@ -60,18 +60,14 @@ const coreTests = (directories = ["src", "test", "packages"]) =>
     );
 
 function findExtensionImports(source: SourceFile): string[] {
-  return (
-    collectModuleReferencesFromSource(source, {
-      acceptSpecifier: (specifier) => /^(?:\.\.\/)+extensions\//u.test(specifier),
-    })
-      // This guard owns import specifiers, not URL construction for fixture roots or manifests.
-      .filter(({ kind }) => kind !== "import-meta-url")
-      .map(({ specifier }) => specifier)
-  );
+  return collectModuleReferencesFromSource(source, {
+    acceptSpecifier: (specifier) => /^(?:\.\.\/)+extensions\//u.test(specifier),
+  })
+    .filter(({ kind }) => kind !== "import-meta-url")
+    .map(({ specifier }) => specifier);
 }
 
 function isExtensionImportSource({ text }: NativeTypeScriptSource): boolean {
-  // Escapes can spell an extension path without the literal substring.
   return text.includes("extensions") || text.includes("\\");
 }
 
@@ -201,7 +197,6 @@ describe("non-extension test boundaries", () => {
     const testFiles = coreTests();
 
     const offenders: { file: string; imports: string[] }[] = [];
-    // Batch only relevant sources so sparse matches do not trigger small project reloads.
     const batchSize = 128;
     const sources: NativeTypeScriptSource[] = [];
     const inspectSources = () => {
@@ -313,9 +308,6 @@ describe("non-extension test boundaries", () => {
 
   it("keeps bundled extension sources on the canonical channel config schema facade", () => {
     const files = walkCode(path.join(repoRoot, "extensions"));
-    // The legacy/primitives shells stay export-compatible for third-party
-    // plugins only; bundled code imports channel-config-schema, plus the
-    // bundled facade strictly for retained bundled provider schemas.
     const bannedSpecifiers = [
       "openclaw/plugin-sdk/channel-config-schema-legacy",
       "openclaw/plugin-sdk/channel-config-primitives",

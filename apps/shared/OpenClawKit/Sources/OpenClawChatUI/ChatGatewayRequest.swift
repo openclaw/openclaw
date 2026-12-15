@@ -126,6 +126,10 @@ public enum OpenClawChatGatewayRequests {
         OpenClawChatGatewayRequest(method: "config.get", timeoutMs: self.defaultTimeoutMs)
     }
 
+    public static func composerMcpAuthStatus() -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequest(method: "mcp.authStatus", timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func composerToolsEffective(
         sessionKey: String,
         agentID: String?) -> OpenClawChatGatewayRequest
@@ -154,7 +158,8 @@ public enum OpenClawChatGatewayRequests {
     public static func chatMetadata(
         sessionKey: String,
         fallbackAgentID: String?,
-        includeSessionKey: Bool = false) -> OpenClawChatGatewayRequest
+        includeSessionKey: Bool = false,
+        includeModels: Bool = true) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [:]
         self.add(
@@ -163,6 +168,9 @@ public enum OpenClawChatGatewayRequests {
             key: "agentId")
         if includeSessionKey {
             self.add(sessionKey, to: &params, key: "sessionKey")
+        }
+        if !includeModels {
+            params["includeModels"] = AnyCodable(false)
         }
         return OpenClawChatGatewayRequest(
             method: "chat.metadata",
@@ -780,7 +788,8 @@ public enum OpenClawChatGatewayRequests {
                     "type": attachment.type,
                     "mimeType": attachment.mimeType,
                     "fileName": attachment.fileName,
-                    "content": attachment.content,
+                    attachment.videoUploadID == nil ? "content" : "videoUploadId": attachment
+                        .videoUploadID ?? attachment.content,
                 ]
             }
             params["attachments"] = AnyCodable(encoded)

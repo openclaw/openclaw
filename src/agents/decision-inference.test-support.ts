@@ -110,7 +110,6 @@ export function prepareDecisionRuntime(
   modelId: string,
   agentId = resolveDefaultAgentId(config),
 ) {
-  // Retain the same agent workspace and purpose that withPreparedModelInference acquires.
   return acquireAgentRunPreparedModelRuntime(
     {
       config,
@@ -187,7 +186,6 @@ export function withDecisionServer(
           headers.set(name, value);
         }
       }
-      // Count physical dispatch before body completion, including aborted requests.
       const captured: DecisionRequest = {
         url: `http://${request.headers.host}${request.url}`,
         headers,

@@ -47,8 +47,8 @@ it.afterAll(() => preparedCompiler.cleanup());
 let receipts: FixtureReceiptChannel;
 it.beforeAll(async () => {
   receipts = await openFixtureReceiptChannel();
+  return () => receipts.close();
 });
-it.afterAll(() => receipts.close());
 
 const compilerModule = "scripts/lib/vitest-worker-run.mts";
 const compilerEntry = "scripts/lib/vitest-worker-compiler.mts";
@@ -109,6 +109,8 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
             assert(native.ok,'source-host SDK must load natively: '+sdk);
             const imported=await import(sdk);
             assert.equal(native.moduleExport,imported,'source SDK must retain one module identity');
+            const alias='openclaw/plugin-sdk/'+sdk.slice(sdk.lastIndexOf('/')+1,-3);
+            assert.equal(await import(alias),imported,'source SDK aliases must retain native identity');
           }
           parentPort.postMessage('native-sdk-ready');
           parentPort.close();
@@ -278,9 +280,13 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
       expect(fs.existsSync(directory)).toBe(false);
     }));
 
-  it.for([false, true])(
-    "publishes one verified compiler manifest (altered output: %s)",
-    (alterOutput, { workerArtifacts }) =>
+  it.for([
+    { preset: "full", alterOutput: false },
+    { preset: "full", alterOutput: true },
+    { preset: "tooling", alterOutput: false },
+  ])(
+    "publishes one verified $preset compiler manifest (altered output: $alterOutput)",
+    ({ preset, alterOutput }, { workerArtifacts }) =>
       workerArtifacts.fixtureLifetime.run(async () => {
         const { node } = workerArtifacts.createFixtureCommands();
         const directory = workerArtifacts.fixtureDirectory();
@@ -328,6 +334,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
             ...fixturePreloadArgs(preload),
             path.join(root, compilerEntry),
             owner.descriptor.directory,
+            ...(preset === "tooling" ? ["--preset=tooling"] : []),
           ]);
           const publication: { publications: number[]; serializations: number } = JSON.parse(
             fs.readFileSync(writes, "utf8"),
@@ -346,6 +353,27 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               publications: [fs.statSync(manifestPath).size],
               serializations: 1,
             });
+            // Run the copied bootstrap: its source imports must survive both asset inventories.
+            const bootstrap = path.join(
+              owner.descriptor.directory,
+              "dist/legacy-finalizer/scripts/lib/vitest-worker-bootstrap.mts",
+            );
+            for (const prior of [undefined, 7]) {
+              const cli = writeFixture(
+                directory,
+                "broken-cli.mjs",
+                `${prior === undefined ? "" : `process.exitCode = ${prior};\n`}throw new Error("owned copied CLI failure");\n`,
+              );
+              const failed = await node([
+                bootstrap,
+                owner.descriptor.directory,
+                ...(preset === "tooling" ? ["--worker-preset=tooling"] : []),
+                cli,
+              ]);
+              expect(failed.code, failed.stderr).toBe(prior ?? 2);
+              expect(failed.stderr).toContain("owned copied CLI failure");
+              expect(failed.stderr.match(/^\[.*\] FAILED \(exit \d+\)$/gmu) ?? []).toEqual([]);
+            }
           }
         } finally {
           await owner.dispose();

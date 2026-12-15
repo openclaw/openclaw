@@ -109,7 +109,6 @@ function drawThread(props: ReturnType<typeof threadProps>) {
         flush();
         expect(transcript.isPositionSettled).toBe(true);
       });
-      // The measured viewport paints before ordinary overscan resumes.
       frame();
       flush();
       frame();
@@ -136,6 +135,40 @@ describe("transcript projection", () => {
   afterEach(() => {
     cleanupTranscripts();
     vi.useRealTimers();
+  });
+
+  it("adds, changes, and clears a yielded wait without showing the working claw", async () => {
+    const props = threadProps("background-wait", undefined, [
+      { role: "user", content: "Wait for the command.", timestamp: 1 },
+    ]);
+    const thread = drawThread(props);
+    const selected = {
+      key: props.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: false,
+    };
+    const refresh = async (
+      yieldWaitReasons?: NonNullable<typeof props.selectedSession>["yieldWaitReasons"],
+    ) => {
+      props.selectedSession = { ...selected, yieldWaitReasons };
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    await refresh(["background-command"]);
+    const command = thread.query('.chat-group--working [role="status"]');
+    expect(command?.textContent).toBe("Waiting for a background command");
+    expect(command?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(command?.querySelector("button, a, summary")).toBeNull();
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh(["message"]);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query('[role="status"] svg')).toBeNull();
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
   it("parks hidden live text without projecting rows and catches up on return", async () => {
@@ -200,7 +233,6 @@ describe("transcript projection", () => {
     expect(currentBubble()).toBe(bubble);
     expect(bubble.textContent).toContain("Hidden reply is complete.");
 
-    // A sibling projection update replaces the live resolver's reactive owner.
     updateContext(true);
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
@@ -501,7 +533,6 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    // A new run has its own initial presentation hold.
     await vi.advanceTimersByTimeAsync(200);
     expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;
@@ -592,7 +623,11 @@ describe("transcript projection", () => {
   it("opens the visible forwarded disclosure when replying across search after a prepend", async () => {
     const forwarded = (id: string, content: string, timestamp: number) => ({
       role: "assistant",
-      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSummary: `Preview for ${id}`,
+      },
       senderSession: { sessionKey: "agent:other:main", agentId: "other", label: "Other" },
       content,
       timestamp,
@@ -616,10 +651,12 @@ describe("transcript projection", () => {
     await view.settle();
 
     expect(state.search.snapshot.open).toBe(false);
-    expect(view.container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(
-      true,
+    const opened = view.container.querySelector(
+      ".chat-message-disclosure--description.is-expanded",
     );
-    expect(view.container.textContent).toContain("Hidden original");
+    expect(opened?.querySelector(".chat-message-disclosure__original")?.textContent).toContain(
+      "Hidden original",
+    );
   });
 });
 

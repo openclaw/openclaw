@@ -15,7 +15,6 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const log = createSubsystemLogger("agents/subagent-typing");
 
-/** Detached work borrows its captured requester authority, never a later session's route. */
 export async function startSubagentTyping(
   entry: SubagentRunRecord,
   source: SubagentCompletionCustody["authority"] | undefined,

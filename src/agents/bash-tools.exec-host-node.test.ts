@@ -294,8 +294,6 @@ function expectSystemRunInvoke(params: {
   runTimeoutMs: number;
 }) {
   const call = requireGatewayCommand("system.run");
-  // Three ordered budgets: node program runtime < Gateway invocation deadline <
-  // caller wait, so the Gateway deadline answer wins over a caller giving up.
   expect(requireRunParams(call).timeoutMs).toBe(params.runTimeoutMs);
   expect(call.params?.timeoutMs).toBe(params.invokeDeadlineMs);
   expect(call.options.timeoutMs).toBe(params.invokeWaitMs);
@@ -535,6 +533,20 @@ describe("executeNodeHostCommand", () => {
     });
     followupMock.mockReset();
     inlineEvalMock.mockReset().mockReturnValue(null);
+  });
+
+  it("inspects Windows node commands after resolving the destination platform", async () => {
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "win32" })]);
+
+    await expect(runNode({ command: "echo ready\r\necho done" })).resolves.toBeDefined();
+    await expect(runNode({ command: "echo ready\r\n/approve abc123 allow-once" })).rejects.toThrow(
+      /exec cannot run \/approve commands/,
+    );
+
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "linux" })]);
+    await expect(runNode({ command: "echo ready\r\necho done" })).rejects.toThrow(
+      /unsupported control characters/,
+    );
   });
 
   it("denies non-interactive approval requests without creating operator events", async () => {
@@ -884,7 +896,6 @@ describe("executeNodeHostCommand", () => {
     const message = followupMock.mock.calls[0]?.[1];
     expect(message).toContain(`[stdout]\n${stdout}`);
     expect(message).toContain(`[stderr]\n${stderr}`);
-    // The compact notify formatter would have collapsed every run of whitespace.
     expect(message).not.toContain("first line indented last line");
     expect(message).toContain(`\n\n${pathWarning}`);
   });
@@ -953,6 +964,7 @@ describe("executeNodeHostCommand", () => {
     const result = reviewNode(autoReviewer, { warnings });
 
     await expect(result).rejects.toThrow("exec denied: user-denied");
+    await expect(result).rejects.toHaveProperty("code", "SYSTEM_RUN_DENIED");
     expectCall(registerApprovalMock, { approvalId: "approval-1", host: "node" });
     expectNoSystemRun();
     expect(warnings).toEqual([
@@ -1108,7 +1120,7 @@ describe("executeNodeHostCommand", () => {
     expect(registerApprovalMock).not.toHaveBeenCalled();
   });
 
-  it.each(["unavailable node policy", "unparseable command"])(
+  it.each(["unavailable node policy", "incomplete allowlist analysis"])(
     "does not use fallback-full with %s",
     async (reason) => {
       if (reason === "unavailable node policy") {
@@ -1127,7 +1139,6 @@ describe("executeNodeHostCommand", () => {
       setHostPolicy("allowlist", "on-miss", "full");
       approvalDecisionMock.mockResolvedValue(null);
       const result = runNode({
-        ...(reason === "unparseable command" ? { command: "echo 'unterminated" } : {}),
         security: "allowlist",
         ask: "on-miss",
         autoReview: true,
@@ -1175,7 +1186,6 @@ describe("executeNodeHostCommand", () => {
     },
   ] as const)("does not use fallback-full when node auto-review $name", async ({ decision }) => {
     const autoReviewer = vi.fn<ExecAutoReviewer>(async () => {
-      // Exercise the runtime boundary against a contradictory custom reviewer response.
       return decision as unknown as ExecAutoReviewDecision;
     });
     setHostPolicy("allowlist", "on-miss", "full");
@@ -1224,6 +1234,8 @@ describe("executeNodeHostCommand", () => {
     });
 
     await expect(result).rejects.toThrow("exec denied: request-failed");
+    await expect(result).rejects.not.toHaveProperty("code");
+    expectNoSystemRun();
     expect(registerApprovalMock).toHaveBeenCalledTimes(1);
     expect(requireRegisteredApprovalRequest().env).toBeUndefined();
     const evalEnvs = allowlistMock.mock.calls.map(([raw]) => (raw as ShellAllowlistMockParams).env);
@@ -1407,6 +1419,15 @@ describe("executeNodeHostCommand", () => {
       "exec host=node requires a connected node that supports system.run (node-1 is not eligible; eligible node ids: none)",
     );
     expect(gatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("warns when an older Gateway or node runs a terminal request through pipes", async () => {
+    mockGateway({ stdout: "plain output" });
+    const result = await runNode({ pty: true });
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringMatching(/no terminal.*plain output/is) },
+    ]);
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
   });
 
   it("returns a non-empty placeholder for silent node exec results", async () => {

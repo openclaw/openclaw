@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
@@ -16,6 +17,7 @@ import {
   type DiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { expandHomePrefix } from "../infra/home-dir.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
@@ -31,15 +33,15 @@ import { canUseNodeFs, formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-fil
 import { serializeFileLogRecord, type FileLogMessagePart } from "./logger-file-message.js";
 import { fileLogTransport } from "./logger-file-transport.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
-import { APPLIED_LOGGING_CONFIG_UNOWNED, loggingState } from "./state.js";
+import { APPLIED_LOGGING_CONFIG_UNOWNED, isFileLoggingSuppressed, loggingState } from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
 import type { LoggerSettings } from "./types.js";
 export type { LoggerSettings } from "./types.js";
 
 const DEFAULT_LOG_DIR = DEFAULT_POSIX_TMP_ROOT;
-const DEFAULT_LOG_FILE = `${DEFAULT_LOG_DIR}/openclaw.log`; // legacy single-file path
+const DEFAULT_LOG_FILE = `${DEFAULT_LOG_DIR}/openclaw.log`;
 
-const DEFAULT_MAX_LOG_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
+const DEFAULT_MAX_LOG_FILE_BYTES = 100 * 1024 * 1024;
 let cachedHostname: string | null = null;
 
 type LogObj = { date?: Date } & Record<string, unknown>;
@@ -51,10 +53,10 @@ type ResolvedSettings = {
 };
 type ResolvedRuntimeSettings = ResolvedSettings & {
   rolling: boolean;
+  fileRetired?: boolean;
   defaultRoot?: boolean;
   target?: ReturnType<typeof fileLogTransport.prepareTarget>;
 };
-/** `file` is absent when the default log directory cannot be resolved. */
 export type LoggerResolvedSettings = Omit<ResolvedSettings, "file"> & { file?: string };
 type TsLogRecord = Record<string, unknown>;
 
@@ -67,7 +69,6 @@ function invalidateLoggerSettings(): void {
   loggingState.cachedConsoleSettings = null;
 }
 
-/** Publishes authoritative config-derived logging state for the active runtime. */
 export function applyLoggingConfig(config: OpenClawConfig["logging"] | undefined): void {
   initializeLoggerSourceMapPolicy();
   loggingState.appliedConfig = config;
@@ -227,9 +228,7 @@ function extractLogBindingPrefix(numericArgs: unknown[]): {
           args: numericArgs.slice(1),
         };
       }
-    } catch {
-      // ignore malformed json bindings
-    }
+    } catch {}
   }
   return { args: numericArgs };
 }
@@ -256,7 +255,6 @@ function prepareFileLogRecord(logObj: TsLogRecord): {
 } {
   const entries = getSortedNumericLogEntries(logObj);
   const { bindings, args } = extractLogBindingPrefix(entries.map(([, value]) => value));
-  // Capture context and display roles before native conversion can invoke caller code.
   const { trace } = resolveLogTraceContext(bindings, args);
   const structuredArg = isPlainLogRecordObject(args[0]) ? args[0] : undefined;
   const sources = [structuredArg, bindings, logObj];
@@ -386,9 +384,7 @@ function attachDiagnosticEventTransport(logger: TsLogger<LogObj>): void {
           ? emitDiagnosticEventWithTrustedTraceContext
           : emitDiagnosticEvent;
         emit(record.event);
-      } catch {
-        // never block on logging failures
-      }
+      } catch {}
     },
   });
 }
@@ -425,8 +421,6 @@ function resolveSettings(): ResolvedRuntimeSettings {
   }
 
   const envLevel = resolveEnvLogLevelOverride();
-  // Test runs default file logs to silent. Skip config reads and fallback load in the
-  // common case to avoid pulling heavy config/schema stacks on startup.
   if (canUseSilentVitestFileLogFastPath(envLevel)) {
     return {
       level: "silent",
@@ -500,13 +494,10 @@ function inheritLogLevel(logger: TsLogger<LogObj>, getLevel: () => number): void
 class RuntimeLogger extends TsLogger<LogObj> {
   override getSubLogger(settings?: SubLoggerSettings, logObj?: LogObj): TsLogger<LogObj> {
     const minLevel = settings?.minLevel ?? this.settings.minLevel;
-    // tslog rejects Infinity at construction, but its runtime filter supports silent.
     const child = super.getSubLogger(
       { ...settings, minLevel: minLevel === Infinity ? levelToMinLevel("fatal") : minLevel },
       logObj,
     );
-    // tslog copies settings; retain the parent's policy unless the caller supplies its own.
-    // Assigning settings.minLevel later still replaces that inherited policy.
     if (settings?.minLevel == null) {
       inheritLogLevel(child, () => this.settings.minLevel);
     } else if (minLevel === Infinity) {
@@ -517,7 +508,6 @@ class RuntimeLogger extends TsLogger<LogObj> {
 }
 
 function initializeLoggerSourceMapPolicy(): void {
-  // Publish the default with logging config before runtime workers capture the environment.
   if (typeof process !== "undefined" && process.env) {
     process.env.TSLOG_SOURCE_MAPS ??= "off";
   }
@@ -530,16 +520,18 @@ function buildLogger(): TsLogger<LogObj> {
     mask: { keys: [] },
     meta: { property: "_meta" },
     minLevel: levelToMinLevel("fatal"),
-    type: "hidden", // no ansi formatting
+    type: "hidden",
   });
   inheritLogLevel(logger, () => levelToMinLevel(getRuntimeSettings().level));
   logger.attachTransport({
-    // OpenClaw owns JSON serialization; tslog's formatted line is unused.
     format: () => "",
     write: (logObj: LogObj) => {
       try {
+        if (isFileLoggingSuppressed()) {
+          return;
+        }
         const settings = getRuntimeSettings();
-        if (settings.level === "silent") {
+        if (settings.level === "silent" || settings.fileRetired) {
           return;
         }
         const targetPreparation = getRuntimeFileTarget(settings);
@@ -561,9 +553,7 @@ function buildLogger(): TsLogger<LogObj> {
           maxFileBytes: settings.maxFileBytes,
           payload: `${line}\n`,
         });
-      } catch {
-        // never block on logging failures
-      }
+      } catch {}
     },
   });
   attachDiagnosticEventTransport(logger);
@@ -602,7 +592,6 @@ export function getChildLogger(
   });
 }
 
-// Preserve variadic, object-first consumers through tslog's generic log entrypoint.
 export function toPinoLikeLogger(logger: TsLogger<LogObj>, level: LogLevel): PinoLikeLogger {
   return {
     level,
@@ -635,11 +624,6 @@ export type PinoLikeLogger = {
   fatal: (...args: unknown[]) => void;
 };
 
-/**
- * `file` is absent when the default log directory cannot be resolved. The file
- * transport then drops records with a warning that names the cause; readers
- * report the path as unavailable instead of failing.
- */
 export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSettings> {
   const settings = getRuntimeSettings();
   const target = getRuntimeFileTarget(settings);
@@ -650,12 +634,26 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
   };
 }
 
-/** Flushes queued file logs before a graceful owner exits the process. */
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
 }
 
-// Test helpers
+export async function retireFileLogForStateRemoval(
+  requestedStateDir: string,
+  stateDir: string,
+): Promise<void> {
+  const settings = getRuntimeSettings();
+  if (
+    settings.defaultRoot ||
+    isPathInside(requestedStateDir, settings.file) ||
+    isPathInside(stateDir, settings.file) ||
+    isPathInside(stateDir, resolveIdentityPathViaExistingAncestorSync(path.dirname(settings.file)))
+  ) {
+    settings.fileRetired = true;
+  }
+  await flushLogger();
+}
+
 export function setLoggerOverride(settings: LoggerSettings | null) {
   loggingState.overrideSettings = settings;
   invalidateLoggerSettings();

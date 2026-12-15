@@ -1,18 +1,24 @@
-// Public recovery-use history is committed with admission, never with an unverified mailbox hint.
 import { fingerprint } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { retainMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import { describeMemberDevices } from "./membership-views.js";
 
-/** Retains each accepted kit use even after the member, browser, or kit is removed. */
 export async function retainMemberRecoveryUses(
   previous: StoredClaw | undefined,
   candidate: StoredClaw,
   profiles: OpenClawIdMemberProfiles,
   memberRolesEnabled: () => boolean,
-): Promise<{ record: StoredClaw; assertCurrent: () => void }> {
-  const retained = await retainMemberProfiles(previous, candidate, profiles, memberRolesEnabled);
+  requestedRoles?: ReadonlyMap<string, string>,
+): Promise<{ record: StoredClaw; roles: PreparedMemberRole[]; assertCurrent: () => void }> {
+  const retained = await retainMemberProfiles(
+    previous,
+    candidate,
+    profiles,
+    memberRolesEnabled,
+    requestedRoles,
+  );
   const next = retained.record;
   const state = next.authority;
   if (!state) {

@@ -6,11 +6,9 @@ import { createLifecycleTypingManager } from "../lifecycle-typing.js";
 
 let f: ReturnType<typeof fixture>;
 beforeAll(async () => {
-  // Resolve the real lazy dependency before fake timers can stall its initialization.
   await import("../../agents/agent-scope-config.js");
 });
 beforeEach(() => {
-  // Keep module-loader and transport immediates real while advancing typing deadlines.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });

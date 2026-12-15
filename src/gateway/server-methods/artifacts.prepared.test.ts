@@ -173,7 +173,7 @@ it("admits session-only artifact readers with current session visibility and pre
         );
       }
     }
-    expect(prepare).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(3 * rounds);
     const readArtifacts = artifactReads.readSessionArtifacts;
     vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementationOnce(async (...args) => {
       const result = await readArtifacts(...args);

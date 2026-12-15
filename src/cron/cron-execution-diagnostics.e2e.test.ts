@@ -24,7 +24,6 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { cronStoreKey } from "./store/key.js";
-// Keep lazy execution imports outside cron's setup deadline.
 import "./isolated-agent/run-executor.runtime.js";
 
 vi.doUnmock("./isolated-agent/model-preflight.runtime.js");
@@ -164,7 +163,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       let drained: Awaited<ReturnType<typeof abortAndDrainEmbeddedAgentRun>> | undefined;
       removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
         const sessionId = sessionKey.slice(sessionKey.lastIndexOf(":run:") + 5);
-        // Exercise the native deletion drain with a virtual deadline, without a paid provider.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         try {
           const cleanup = abortAndDrainEmbeddedAgentRun({ sessionId, settleMs: 100 });
@@ -341,6 +339,32 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
         summary: unresolvedTool,
         ...diagnostic("tool", "error", unresolvedTool, "exec"),
       },
+    });
+  });
+
+  it("records a configured MCP tool the server no longer offers as the run's error", async () => {
+    agentReply(
+      {
+        terminalToolFailure: {
+          source: "tool",
+          toolName: "dispatch_action",
+          code: "UNKNOWN_TOOL_ID",
+          configuredToolName: "granola__list_meetings",
+        },
+      },
+      [{ text: "⚠️ Granola List Meetings failed", isError: true, toolName: "dispatch_action" }],
+    );
+    const cause =
+      "MCP tool granola__list_meetings is in this automation's toolsAllow, but its MCP server no longer offers it or the server's toolFilter.include hides it. Replace the name in both lists with the server's current tool name.";
+
+    const { finished, history, lastError } = await runCase("renamed mcp tool");
+
+    expect(lastError).toBe(cause);
+    expectOutcomes([finished, history], {
+      status: "error",
+      error: cause,
+      summary: cause,
+      diagnostics: { summary: cause, ...diagnostic("tool", "error", cause, "dispatch_action") },
     });
   });
 });

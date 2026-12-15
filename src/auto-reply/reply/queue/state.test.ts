@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { prepareCandidateModelProfile } from "../../../agents/model-profile-selection.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
@@ -28,7 +29,6 @@ import type { FollowupRun, InternalFollowupRun } from "./types.js";
 const QUEUE_KEY = "agent:main:dm:test";
 
 async function clearOwnedQueues() {
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const queues = [...sessionControllerMailboxes()].filter((queue) =>
     queue.owner.aliases.has(QUEUE_KEY),
   );
@@ -37,7 +37,6 @@ async function clearOwnedQueues() {
       ...queue.entries.flatMap((input) => (input.source ? [input.source] : [])),
       ...queue.summarySources,
     ];
-    // Bind synthetic summaries to their exact owner before retiring them.
     for (const source of sources.filter((candidate) => !candidate.controllerInput)) {
       const input = reserveSessionControllerSource(queue.key, {
         target: queue.owner.target,
@@ -118,7 +117,6 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
     if (change === "session") {
       refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
     } else if (change === "model") {
-      // Fallback accounting can retarget without supplying thinking metadata.
       refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
     } else {
       refresh({
@@ -284,7 +282,7 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
-    { requested: "default", stored: "off", expected: ["high", "off", "low"] },
+    { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(
     "retains requested thinking $requested across repeated queued model switches",
@@ -309,6 +307,7 @@ describe("refreshQueuedFollowupSession", () => {
             authProfileIdSource: undefined,
           });
           expect(run.thinkLevel).toBe(expected[index]);
+          expect(run.thinkingExplicit).toBe(expected[index] !== undefined);
           expect(run.thinkLevelOverride).toBe(requested);
           expect(run.thinkingCatalog?.[0]?.id).toBe(model);
         }
@@ -317,19 +316,23 @@ describe("refreshQueuedFollowupSession", () => {
   );
 
   it.each([undefined, "default"] as const)("resets implicit thinking (%s)", (override) => {
-    const run = retarget(
-      { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
-      {
-        nextProvider: "openai",
-        nextModel: "gpt-5.6-sol",
-        nextThinking: {
-          agentRuntime: "codex",
-          level: override === "default" ? "high" : undefined,
+    const run = expectDefined(
+      retarget(
+        { thinkLevel: "ultra", thinkingExplicit: true, thinkLevelOverride: override },
+        {
+          nextProvider: "openai",
+          nextModel: "gpt-5.6-sol",
+          nextThinking: {
+            agentRuntime: "codex",
+            level: override === "default" ? "high" : undefined,
+          },
         },
-      },
+      ),
+      "retargeted queued run",
     );
 
-    expect(run).toMatchObject({ thinkLevel: "medium", thinkingExplicit: false });
+    expect(run.thinkingExplicit).toBe(false);
+    expect(run.thinkLevel).toBeUndefined();
   });
 });
 

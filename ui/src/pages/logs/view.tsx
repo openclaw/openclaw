@@ -41,12 +41,10 @@ import { LOG_LEVELS, type LogEntry, type LogLevel } from "./log-lines.ts";
 
 registerEnglishCatalog(registerLogsEnglish);
 
-// Matches the phone rules in logs.css.
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
+const estimateDesktopRowSize = () => 20;
 const STREAM_PADDING_PX = 8;
-// A reader this far above the end has left the live tail; a row of wheel jitter has not.
 const FOLLOW_RELEASE_PX = 24;
-// Momentum keeps delivering scroll events after the last wheel or touch input.
 const READER_INTENT_MS = 200;
 
 export type LogsReadCompletion = {
@@ -74,7 +72,6 @@ export type LogsProps = {
   onExport: (lines: string[], label: string) => void;
 };
 
-/** Column width for this locale's clock; CJK day periods are about two cells each. */
 function logTimeColumnWidth(formatter: Intl.DateTimeFormat) {
   const sample = formatter.format(new Date(2026, 11, 31, 22, 22, 22));
   let cells = 0;
@@ -118,7 +115,6 @@ export function LogsView(props: LogsProps) {
     <PanelRefreshStatus status={props.status} className="logs-refresh-status" />
   );
   const needle = createMemo(() => logSearchKey(props.filterText));
-  // The page assigns consecutive IDs to immutable receipts and only drops a prefix.
   const filtered = createMemo<{
     filter: string;
     nextId: number;
@@ -142,7 +138,6 @@ export function LogsView(props: LogsProps) {
     const firstId = entries.at(0)?.id ?? 0;
     const nextId = firstId + entries.length;
     if (!matches) {
-      // Capture this range: the virtualizer may still hold keys from before a trim.
       return {
         filter,
         nextId,
@@ -187,11 +182,9 @@ export function LogsView(props: LogsProps) {
     };
   });
   const rows = createMemo(() => filtered().rows ?? props.entries);
-  // Check system timezone on row updates without invalidating unchanged rows' timestamps.
   const timeFormatter = createMemo(
     () => {
       filtered();
-      // Lines arrive seconds apart; a fixed-width clock also keeps the columns aligned.
       return new Intl.DateTimeFormat(getLocale(), {
         hour: "2-digit",
         minute: "2-digit",
@@ -253,20 +246,19 @@ export function LogsView(props: LogsProps) {
     scrolling: boolean,
     autoFollow = props.autoFollow,
   ) => {
-    // Measurement writes interrupt WebKit's wheel travel. Keep idle reader anchoring.
     const reading = scrolling && !autoFollow;
     instance.shouldAdjustScrollPositionOnItemSizeChange = reading ? skipSizeAdjustment : undefined;
-    // The end anchor bypasses the size predicate; a negative distance disarms it during travel.
     const scrollEndThreshold = autoFollow ? 120 : reading ? -1 : 0;
     if (instance.options.scrollEndThreshold !== scrollEndThreshold) {
       instance.setOptions({ ...instance.options, scrollEndThreshold });
     }
   };
+  const estimateRowSize = createMemo(() => (phone() ? () => 44 : estimateDesktopRowSize));
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => stream,
     initialOffset: () => stream.scrollTop,
-    estimateSize: () => (phone() ? 44 : 20),
+    estimateSize: estimateDesktopRowSize,
     paddingStart: STREAM_PADDING_PX,
     paddingEnd: STREAM_PADDING_PX,
     observeElementRect,
@@ -283,15 +275,12 @@ export function LogsView(props: LogsProps) {
     },
     scrollToFn: elementScroll,
     overscan: 6,
-    // The library retains the reader's keyed row when the oldest lines are trimmed.
     anchorTo: "end",
     scrollEndThreshold: 120,
-    // Measure outside observer delivery so synchronous compensation can publish safely.
     useAnimationFrameWithResizeObserver: true,
     onChange: publish,
   });
   let appliedFilter: string | undefined;
-  // Only the reader's own scrolling moves the switch; appends, trims and measurements never do.
   let readerIntent = false;
   let readerHoldsPointer = false;
   let readerLeftEnd = false;
@@ -311,8 +300,6 @@ export function LogsView(props: LogsProps) {
   };
   const beginReaderScroll = (event?: Event) => {
     const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-    // Native offsets can precede/coalesce scroll events while an incoming batch renders.
-    // A return gesture starting above the tail must not depend on that earlier event.
     readerLeftEnd ||= distance >= 2;
     cancelLayout(scrollRequest);
     readerScrollPending = true;
@@ -321,9 +308,6 @@ export function LogsView(props: LogsProps) {
     readerIntent = true;
     clearTimeout(readerIntentTimer);
     cancelLayout(readerInputFrame);
-    // WebKit scrolls a wheel off the main thread and can deliver its scroll event many frames
-    // later. A vertical wheel with room to travel keeps intent until its first scroll event,
-    // which starts the idle window.
     if (
       event instanceof WheelEvent &&
       Math.abs(event.deltaY) > Math.abs(event.deltaX) &&
@@ -331,8 +315,6 @@ export function LogsView(props: LogsProps) {
     ) {
       return;
     }
-    // Keep input intent through its first frame even if a busy task delays scrolling.
-    // Once the browser can apply the input, the normal idle window bounds it.
     scheduleLayout(readerInputFrame, armReaderIdleTimer);
   };
   let stopPointerListeners: (() => void) | undefined;
@@ -351,7 +333,6 @@ export function LogsView(props: LogsProps) {
     };
     const stopUp = listen(view, "pointerup", release);
     const stopCancel = listen(view, "pointercancel", release);
-    // A press on a scrollbar may never deliver its release.
     const stopMove = listen(view, "pointermove", release);
     stopPointerListeners = () => {
       stopUp();
@@ -364,7 +345,6 @@ export function LogsView(props: LogsProps) {
     const movedUp = element.scrollTop < lastScrollTop;
     lastScrollTop = element.scrollTop;
     if (readerIntent) {
-      // Native completion owns active scrolling; a loaded WebKit can pause between events.
       if ("onscrollend" in element) {
         cancelLayout(readerInputFrame);
         clearTimeout(readerIntentTimer);
@@ -373,7 +353,6 @@ export function LogsView(props: LogsProps) {
       }
     }
     if (Math.abs(distance) < 2) {
-      // Reaching the estimated bottom must survive the next wrapped-row measurements.
       virtualizer.scrollToEnd();
       if (readerIntent && readerLeftEnd && !props.autoFollow) {
         props.onToggleAutoFollow(true);
@@ -403,14 +382,13 @@ export function LogsView(props: LogsProps) {
       indexOfKey: filtered().indexOfKey,
       filter: filtered().filter,
       getItemKey: filtered().getItemKey,
+      estimateSize: estimateRowSize(),
       autoFollow: props.autoFollow,
     }),
     (next) => {
       if (!next) {
         return;
       }
-      // WebKit can expose a wheel offset before delivering its scroll event.
-      // Anchor a trim to the reader's current position, not the previous event.
       if (readerScrollPending) {
         readerScrollPending = false;
         synchronizeScrollOffset?.(true);
@@ -425,10 +403,10 @@ export function LogsView(props: LogsProps) {
         ...virtualizer.options,
         count: next.count,
         getItemKey: next.getItemKey,
+        estimateSize: next.estimateSize,
         followOnAppend: next.autoFollow,
       });
       publish();
-      // A filter swaps the rows under the end anchor, so following has to find the end again.
       if (next.filter !== appliedFilter) {
         if (appliedFilter !== undefined && next.autoFollow) {
           scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd());
@@ -443,17 +421,14 @@ export function LogsView(props: LogsProps) {
   createLayoutMeasurement(
     () => [windowHeight(), windowItemKey()],
     () => {
-      // Apply append/trim anchors after Solid commits their spacer and row window.
       const { _willUpdate: updateVirtualizer } = virtualizer;
       updateVirtualizer();
-      // A retried compensation must be read back before another row measures from the old offset.
       synchronizeScrollOffset?.(virtualizer.isScrolling);
     },
     { targets: () => [stream], changeTiming: "sync" },
   );
   const rendered = createMemo(() =>
     window().items.flatMap((item) => {
-      // A filter/trim can settle before its next measured range. Keep surviving keys only.
       const current = filtered();
       const index = current.indexOfKey(item.key);
       return index === undefined ? [] : [{ row: rows().at(index)!, index, top: item.start }];
@@ -598,7 +573,6 @@ export function LogsView(props: LogsProps) {
     );
   }
 
-  // Keep the fill-height flex chain from the workspace through the log stream.
   return (
     <>
       <SettingsPageHeader
@@ -658,7 +632,6 @@ export function LogsView(props: LogsProps) {
                 tabindex={0}
                 onScroll={(event) => followReader(event.currentTarget)}
                 onScrollEnd={() => {
-                  // A previous gesture can finish before the next input starts moving.
                   if (!readerScrollPending) {
                     clearTimeout(readerIntentTimer);
                     readerIntent = readerHoldsPointer;
@@ -666,7 +639,6 @@ export function LogsView(props: LogsProps) {
                 }}
                 onWheel={beginReaderScroll}
                 onTouchStart={beginReaderScroll}
-                // Scrollbar and selection drags scroll with no wheel or touch to announce them.
                 onPointerDown={holdPointer}
                 onKeyDown={(event) => {
                   if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home"].includes(event.key)) {
@@ -679,7 +651,6 @@ export function LogsView(props: LogsProps) {
                     !event.metaKey &&
                     !event.shiftKey
                   ) {
-                    // Native End stops at the old height while wrapped rows are measured.
                     event.preventDefault();
                     virtualizer.scrollToEnd();
                     if (!props.autoFollow) {
@@ -688,7 +659,7 @@ export function LogsView(props: LogsProps) {
                   }
                 }}
               >
-                {/* Keep empty-result feedback live without announcing incoming log rows. */}
+                {}
                 <div role="status">
                   <Show when={props.status.hasLoaded && rows().length === 0}>
                     <SettingsEmpty
@@ -708,7 +679,7 @@ export function LogsView(props: LogsProps) {
                     </Loading>
                   }
                 >
-                  {/* Rows must not extend the native scroll range before their spacer commits. */}
+                  {}
                   <div
                     role="list"
                     style={{

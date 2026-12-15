@@ -1,14 +1,3 @@
-/**
- * Synthetic native update-finish retention proof; never use operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/migration-backup-retention-measure.ts seed .local/retention 35840
- * node --import ./scripts/tsx.mjs scripts/perf/migration-backup-retention-measure.ts run .local/retention label [allocation]
- * Compare pinned checkouts with five interleaved pairs and separate A/A controls.
- * Setup uses real Doctor backup/verification owners outside the measured window.
- * The native receipt is a synthetic external-supervisor input: migration completed,
- * candidate accepted, rollback journal retired. No health verification is fabricated.
- * Acceptance: eligible backup bytes reclaimed, source unchanged, summary recorded.
- * Report the added finish latency/CPU/allocation; this is reclamation, not a speedup.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -195,7 +184,6 @@ if (mode === "seed") {
   };
   fs.writeFileSync(path.join(root, `${argument}.json`), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
-  // Only these synthetic originals belong to this measurement; never scan by suffix.
   for (const backup of backups) {
     fs.rmSync(backup.path, { force: true });
   }

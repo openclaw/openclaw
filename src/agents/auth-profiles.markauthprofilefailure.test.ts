@@ -189,7 +189,6 @@ describe("provider-driven rate-limit cooldowns", () => {
     await fail(2 * hour);
     const extended = reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil;
     expect(extended).toBeGreaterThanOrEqual(before + 2 * hour);
-    // A shorter answer for another concurrent request cannot reopen the window early.
     await fail(1_000);
     expect(reload(auth.agentDir).usageStats?.[profileId]?.cooldownUntil).toBe(extended);
     await fail(1_000, "sibling");
@@ -211,7 +210,6 @@ describe("provider-driven rate-limit cooldowns", () => {
       failureCounts: { rate_limit: 14 },
       lastFailureAt: now - 60_000,
     };
-    // Raw rows bypass the current writer, exactly as an older release left them.
     writePersistedAuthProfileStateRaw(
       { version: 1, usageStats: { [profileId]: legacy, "local:default": legacy } },
       auth.agentDir,
@@ -223,7 +221,6 @@ describe("provider-driven rate-limit cooldowns", () => {
       lastRateLimitAt: now - 60_000,
     });
 
-    // The first provider-timed failure after upgrade is not held to the old window.
     await markFailure({
       ...auth,
       store: upgraded,
@@ -278,7 +275,6 @@ describe("ClawRouter capacity ownership", () => {
     "openai/gpt-6.2-sol",
     "openai/gpt-6-astra",
   ];
-  // The policy comes from the bundled manifest, not a fixture declaration.
   const withBundledClawRouter = (run: () => Promise<void>) =>
     withPluginMetadataSnapshotScope(
       createPluginMetadataSnapshotFixture(
@@ -313,8 +309,6 @@ describe("ClawRouter capacity ownership", () => {
     const agentDir = clawRouterFixture();
     await withBundledClawRouter(async () => {
       const store = loadStore(agentDir);
-      // A second model's 429 inside the first window would widen a local
-      // cooldown to the shared profile and refuse every OpenAI model.
       for (const modelId of models.slice(0, 2)) {
         await markFailure({
           store,
@@ -331,7 +325,6 @@ describe("ClawRouter capacity ownership", () => {
     expect(readPersistedAuthProfileStateRaw(agentDir)).toBeNull();
   });
 
-  // Raw rows bypass the current writer, exactly as an earlier release left them.
   const storedClawRouterFixture = (stats: ProfileUsageStats) => {
     const agentDir = clawRouterFixture();
     writePersistedAuthProfileStateRaw(
@@ -364,7 +357,6 @@ describe("ClawRouter capacity ownership", () => {
     });
   });
 
-  // A timeout counted two failures before a capacity failure took over the shared window.
   it.each([
     { stored: "active rate-limit", reason: "rate_limit", untilOffsetMs: 98_971_000 },
     { stored: "active overload", reason: "overloaded", untilOffsetMs: 5 * 60_000 },
@@ -382,7 +374,6 @@ describe("ClawRouter capacity ownership", () => {
       });
       await withBundledClawRouter(async () => {
         const { failedAt, stats } = await failRouterKey(agentDir);
-        // Neither the stored deadline nor the stale count carries into the auth window.
         expect(stats).toMatchObject({
           cooldownReason: "auth",
           errorCount: 1,

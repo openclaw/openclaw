@@ -18,6 +18,7 @@ enum LiveActivityPreference {
 @MainActor
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
+    var onPreferenceChange: (() -> Void)?
 
     private let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "LiveActivity")
     /// An ending stays on the Lock Screen this long after it leaves the island.
@@ -34,6 +35,7 @@ final class LiveActivityManager {
     private var voice: LiveActivityVoiceInput?
     private var identity = LiveActivityIdentity(agentName: "OpenClaw", badge: "OC", avatarFile: nil)
     private var avatarSource: ObjectIdentifier?
+    private var avatarStore = OpenClawActivityAvatarStore()
     /// The agent's avatar as the activity shows it; the Settings preview reuses it.
     private(set) var avatar: UIImage?
     private var tracker = LiveActivityTurnTracker()
@@ -45,11 +47,11 @@ final class LiveActivityManager {
     private var pendingUpdate: (content: ActivityContent<OpenClawActivityAttributes.ContentState>, alert: Bool)?
     private var updateTask: Task<Void, Never>?
     private var terminalTask: Task<Void, Never>?
-    private var voiceSampleBuffer = LiveActivityVoiceSampleBuffer()
-    private var voiceSampleTask: Task<Void, Never>?
+    private(set) var voiceSampleBuffer = LiveActivityVoiceSampleBuffer()
+    private(set) var voiceSampleTask: Task<Void, Never>?
 
-    private init() {
-        self.hydrateCurrentAndPruneDuplicates()
+    init(restoreExistingActivity: Bool = true) {
+        if restoreExistingActivity { self.hydrateCurrentAndPruneDuplicates() }
     }
 
     var isEnabled: Bool {
@@ -58,11 +60,13 @@ final class LiveActivityManager {
 
     /// Settings turned the feature on or off. Off ends every activity right away.
     func preferenceChanged() {
+        if !self.isEnabled {
+            self.endAll(reason: "disabled")
+        }
+        self.onPreferenceChange?()
         if self.isEnabled {
             self.scheduleTerminalExpiry()
             self.reconcile(reason: "enabled")
-        } else {
-            self.endAll(reason: "disabled")
         }
     }
 
@@ -70,6 +74,12 @@ final class LiveActivityManager {
         guard contextChanged || input != self.turn || !self.hasReceivedInput else { return }
         if let terminal = self.tracker.terminal, terminal.sessionKey != input?.turn.sessionKey {
             self.endCurrentActivity(reason: "session_changed", final: nil, dismissal: .immediate)
+        }
+        if input?.isBusy == true, self.turn?.isBusy != true {
+            self.voiceSampleTask?.cancel()
+            self.voiceSampleTask = nil
+            self.voiceSampleBuffer.reset()
+            self.voice?.samples = nil
         }
         self.turn = input
         self.hasReceivedInput = true
@@ -79,6 +89,7 @@ final class LiveActivityManager {
     }
 
     func updateVoice(_ input: LiveActivityVoiceInput?) {
+        guard self.isEnabled else { return }
         guard input != self.voice else { return }
         if input == nil { self.voiceSampleBuffer.reset() }
         var input = input
@@ -90,15 +101,16 @@ final class LiveActivityManager {
 
     /// Coalesces the audio meter to two updates a second. The bars follow the real level.
     func updateVoiceLevel(_ level: Double?) {
-        guard self.voice != nil, self.voice?.isMuted == false,
+        guard self.isEnabled, self.turn?.isBusy != true, self.voice?.isMuted == false,
               let sample = LiveActivityVoiceSampleBuffer.quantize(level)
         else { return }
         self.voiceSampleBuffer.append(sample)
         guard self.voiceSampleTask == nil else { return }
         self.voiceSampleTask = Task {
             try? await Task.sleep(for: self.voiceSamplePublishDelay)
+            guard !Task.isCancelled else { return }
             self.voiceSampleTask = nil
-            guard !Task.isCancelled, var voice = self.voice else { return }
+            guard var voice = self.voice else { return }
             voice.samples = self.voiceSampleBuffer.payload
             self.voice = voice
             self.reconcile(reason: "voice_level")
@@ -113,6 +125,7 @@ final class LiveActivityManager {
         avatar: UIImage?,
         agentID: String)
     {
+        guard self.isEnabled else { return }
         let previous = self.identity
         let agentChanged = self.identityAgentID != agentID
         if agentChanged {
@@ -127,7 +140,7 @@ final class LiveActivityManager {
         if source != self.avatarSource {
             self.avatarSource = source
             self.avatar = avatar
-            identity.avatarFile = avatar.flatMap { OpenClawActivityAvatarStore.store($0, key: agentID) }
+            identity.avatarFile = avatar.flatMap { self.avatarStore.store($0, key: agentID) }
         }
         self.identity = identity
         self.updateTurn(turn, contextChanged: agentChanged || previous != identity)
@@ -393,6 +406,11 @@ final class LiveActivityManager {
 
     /// Ends every activity this app owns, including ones an earlier launch left behind.
     private func endAll(reason: String) {
+        self.producerCanRenew = false
+        self.voiceSampleTask?.cancel()
+        self.voiceSampleTask = nil
+        self.voiceSampleBuffer.reset()
+        self.voice = nil
         self.endCurrentActivity(reason: reason, final: nil, dismissal: .immediate)
         for activity in Activity<OpenClawActivityAttributes>.activities {
             Task { await activity.end(nil, dismissalPolicy: .immediate) }

@@ -155,8 +155,6 @@ async function requestCallback(
   url: string,
   agent: Agent,
 ): Promise<{ headers: IncomingHttpHeaders; body: string }> {
-  // A container's client DNS hints can omit IPv6 even when listen("localhost")
-  // selects ::1. Keep the fixture client on the listener's resolved family.
   const { family } = await lookup(resolveOpenAICallbackHost());
   return new Promise((resolve, reject) => {
     const request = get(url, { agent, family }, (response) => {
@@ -408,7 +406,6 @@ describe("OpenAI Codex OAuth flow", () => {
       );
       await closed;
       expect(socket.destroyed).toBe(true);
-      // Forced callback shutdown may reset a preconnected socket instead of sending FIN.
       for (const error of socketErrors) {
         expect(error).toMatchObject({ code: "ECONNRESET" });
       }
@@ -647,7 +644,6 @@ describe("OpenAI Codex OAuth flow", () => {
           expect(stop).toHaveBeenCalledExactlyOnceWith(undefined);
         } else {
           await expect(login).rejects.toMatchObject({ reason: "provider_unavailable" });
-          // Core prints the failure once; the progress line ends without echoing it.
           expect(stop).toHaveBeenCalledExactlyOnceWith(undefined);
         }
       } finally {
@@ -758,14 +754,12 @@ describe("OpenAI Codex OAuth flow", () => {
       signal: controller.signal,
     });
     try {
-      // No fake time passes: nothing can arrive on the port, so nothing should wait for it.
       await vi.waitFor(() => expect(onPrompt).toHaveBeenCalledOnce());
       await expect(login).resolves.toMatchObject({ accountId: "busy-port-account" });
       expect(onPrompt).toHaveBeenCalledWith(
         expect.objectContaining({ message: expect.any(String) }),
         expect.any(AbortSignal),
       );
-      // Said after the prompt opened, so setup apps show it beside the paste field.
       expect(update).toHaveBeenCalledWith(
         "The sign-in callback could not start because its port is in use.",
         "callback_port_busy",
@@ -853,7 +847,6 @@ describe("OpenAI model-account credential ownership", () => {
       expect(
         method?.matchesPersonalAccount?.(incoming, {
           ...credential(accountId, userId),
-          // Identical stored metadata must not substitute for the actual token identity.
           accountId: "workspace-1",
         }),
       ).toBe(matches);
@@ -932,7 +925,7 @@ describe("OpenAI Codex OAuth bounded token response reads", () => {
   );
 
   it("rejects oversized token exchange responses from a real loopback HTTP server", async () => {
-    const oversizedPayload = "o".repeat(2 * 1024 * 1024); // 2 MiB > 1 MiB cap
+    const oversizedPayload = "o".repeat(2 * 1024 * 1024);
     const result = await withLoopbackTokenResponse(oversizedPayload);
     expect(result).toMatchObject({ type: "failed", summary: expect.stringContaining("too large") });
   });

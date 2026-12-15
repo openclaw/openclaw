@@ -6,7 +6,6 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginPackageChannel } from "../plugins/manifest.js";
 
-/** Resolve configured open scopes once, using the selected channel metadata's DM precedence. */
 export function listConfiguredOpenInboundPolicyPaths(
   cfg: OpenClawConfig,
   channels: readonly PluginPackageChannel[] = [],

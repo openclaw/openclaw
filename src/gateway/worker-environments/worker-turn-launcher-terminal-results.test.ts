@@ -192,7 +192,6 @@ describe("worker turn launcher terminal results", () => {
       const launchedModels: string[] = [];
       const reconciliationError = new NodeWorkerWorkspaceTransferError("workspace transfer failed");
       const runId = "run-finishing-cleanup";
-      // Real dispatch supplies the session-bound outer context before worker admission.
       const dispatchClaim = claimAgentRunContext(
         runId,
         {
@@ -230,7 +229,6 @@ describe("worker turn launcher terminal results", () => {
             await fs.appendFile(effectFile, "effect\n");
           }
           if (launchedModels.length > 1) {
-            // The second launch is the assertion boundary; do not replay its live-event stream.
             throw new WorkerTurnExecutionError("Unexpected second worker execution");
           }
           const leafId = await (
@@ -361,7 +359,6 @@ describe("worker turn launcher terminal results", () => {
               preparation: { kind: "direct" },
               resolveRuntimeOverride: () => "openclaw",
             },
-            // Use the command/RPC producer, not a test veto derived from the answer.
             behavior: {
               kind: "command-rpc",
               hasCommittedSideEffect: () =>
@@ -535,8 +532,6 @@ describe("worker turn launcher terminal results", () => {
       expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
       worker.release();
       await targetedAdmission.promise;
-      // An unrelated completed dispatch gives admitted recovery a deterministic progress
-      // boundary; a Stop that reserved this session too early leaves recovery unentered.
       await dispatch.dispatch({ ...REQUEST, sessionId: "unrelated" });
       expect(targetRecovery).toHaveBeenCalledOnce();
       await expect(running).resolves.toMatchObject({
@@ -546,7 +541,6 @@ describe("worker turn launcher terminal results", () => {
       expect(stopCleanup).toHaveBeenCalledOnce();
     } finally {
       worker.release();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, stopping]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -575,7 +569,6 @@ describe("worker turn launcher terminal results", () => {
       },
       target: { kind: "gateway" as const },
     };
-    // The exact retry joins the prior Move intent while the worker retains its original claim.
     const worker = recoveringWorker({
       retry: true,
       beforeAck: () => fx.placements.beginPlacementMove(request),
@@ -723,7 +716,6 @@ describe("worker turn launcher terminal results", () => {
     } finally {
       worker.release();
       startBarrier.resolve();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, moving]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -821,10 +813,10 @@ describe("worker turn launcher terminal results", () => {
         sessionId: fx.SESSION_ID,
         sessionKey: fx.SESSION_KEY,
       });
-      // Code Mode presents wrappers around the permitted read tool.
       expect(result.meta.systemPromptReport?.tools.entries.map(({ name }) => name)).toEqual([
         "exec",
         "wait",
+        "openclaw",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

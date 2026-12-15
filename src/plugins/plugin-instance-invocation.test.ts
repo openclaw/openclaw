@@ -80,7 +80,6 @@ it("expires only the CLI inspection and still joins and reports actual cleanup",
   try {
     const report = await runCliPluginInspection(instance, async (expire) => {
       raw = callback();
-      // The command reports its timeout without the returned promise settling.
       await Promise.resolve();
       expire();
       return "timed out";

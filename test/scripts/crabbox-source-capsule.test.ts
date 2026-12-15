@@ -437,6 +437,22 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     }
   });
 
+  it("stays warm after native sync writes the transport index tree", () => {
+    const f = fixture();
+    const first = f.prepare();
+    // Crabbox's SSH sync records the checkout's index tree before rsync.
+    f.git(first.directory, "write-tree");
+    first.cleanup();
+    writeFileSync(join(f.repository, "change.txt"), "edited bytes\n");
+    const second = f.prepare();
+    try {
+      expect(second.directory).toBe(first.directory);
+      expect(readFileSync(join(second.directory, "change.txt"), "utf8")).toBe("edited bytes\n");
+    } finally {
+      second.cleanup();
+    }
+  });
+
   it.each(["commit", "ref", "Git directory"] as const)(
     "updates the retained source %s with the required mirror identity",
     (identity) => {

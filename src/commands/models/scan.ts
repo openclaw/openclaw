@@ -163,8 +163,6 @@ export async function modelsScanCommand(
           "Cannot apply metadata-only OpenRouter scan results. Configure OPENROUTER_API_KEY and rerun with checks before changing defaults.",
         );
       }
-      // Without a key, keep the command useful as catalog discovery only; writes
-      // stay blocked because metadata-only rows have not proven runtime support.
       probe = false;
     }
   }

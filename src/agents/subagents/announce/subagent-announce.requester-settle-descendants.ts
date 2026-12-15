@@ -39,7 +39,6 @@ export function createRequesterDescendantReader(params: {
     if (!isCurrent()) {
       return undefined;
     }
-    // Settlement needs topology and delivery facts, never retained task/result text.
     const runs = getSubagentSessionListRunsSnapshotForSessions(subagentRuns, [
       params.requesterSessionKey,
     ]);
@@ -62,8 +61,6 @@ export function createRequesterDescendantReader(params: {
       params.settledBefore,
     );
     const active = index.countActiveDescendantRuns(params.requesterSessionKey);
-    // Terminal delivery gets one bounded grace period, derived from durable end
-    // times so neither sweeps nor a Gateway restart recharge the wait.
     const deliveryWaitUntil =
       unsettled && active === 0
         ? index

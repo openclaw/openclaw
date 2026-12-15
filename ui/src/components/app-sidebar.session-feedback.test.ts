@@ -44,6 +44,14 @@ import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 const hint = "No active sessions match this filter";
 const pagination = ".sidebar-session-pagination--roster button";
 type Roster = Awaited<ReturnType<typeof mountRoster>>;
+const localPageButton = (sidebar: HTMLElement) =>
+  vi.waitFor(() => {
+    const button = sidebar.querySelector<HTMLButtonElement>(
+      '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+    );
+    expect(button).not.toBeNull();
+    return button!;
+  });
 
 async function expectHint(sidebar: Roster["sidebar"], visible = false) {
   await settleLitElement(sidebar);
@@ -90,8 +98,6 @@ function matchingCatalog(): SessionsCatalogListResult {
   return page;
 }
 
-// Roster mode renders the owner filter from the roster's own list. Let that first
-// load settle so the Filter & sort owner picker is not replaced while in use.
 async function useSidebarMode(
   sidebar: Roster["sidebar"],
   context: Roster["context"],
@@ -296,6 +302,11 @@ describe("sidebar session feedback", () => {
     sidebar.activeRouteId = "chat";
     sidebar.sessionKey = keys.at(-1)!;
     await settleLitElement(sidebar);
+    const localMore = await localPageButton(sidebar);
+    expect(sidebar.querySelector(pagination)).toBeNull();
+    localMore.click();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
     const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
     const focusedButton = button();
@@ -309,25 +320,15 @@ describe("sidebar session feedback", () => {
     harness.list.mockImplementation(async () => await pending.promise);
     expect(button().disabled).toBe(false);
     button().click();
-    button().click(); // The owner is already pending before the renderer applies disabled.
+    button().click();
     await settleLitElement(sidebar);
     expect(button().disabled).toBe(true);
     expect(button().getAttribute("aria-busy")).toBe("true");
     button().click();
     await sidebar.sessionData.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
-    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(SIDEBAR_SESSION_PAGE_SIZE);
-    expect(button().textContent).toContain("Loading");
-    // Show more renders once its lazy module loads.
-    const localMore = await vi.waitFor(() => {
-      const more = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-      expect(more).not.toBeNull();
-      return more!;
-    });
-    expect(localMore.disabled).toBe(false);
-    localMore.click();
-    await settleLitElement(sidebar);
     expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
+    expect(button().textContent).toContain("Loading");
     pending.reject(new Error("Fixture page failed"));
     await vi.waitFor(() => expect(button().disabled).toBe(false));
     expect(button().textContent).toContain("Load more sessions");
@@ -361,11 +362,12 @@ describe("sidebar session feedback", () => {
       harness.sessions,
     );
     await selectFilter(sidebar, "status:all");
-    // Flat view may auto-load the visible page before the click; either path
-    // must wait on this pending page.
     const pending = createDeferred<typeof harness.sessions.state.result>();
     harness.list.mockImplementation(async () => (await pending.promise)!);
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    await settleLitElement(sidebar);
+    const reveal = await localPageButton(sidebar);
+    reveal.click();
     await settleLitElement(sidebar);
     sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
     setSessionsGrouping(sidebar.sessionOrganizer, "category");

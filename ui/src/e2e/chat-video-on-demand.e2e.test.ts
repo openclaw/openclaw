@@ -179,7 +179,6 @@ suite.define(() => {
           await expectBrowser(tile.getByRole("button", { name: /Play/ })).toBeVisible();
           await page.setViewportSize({ width: 390, height: 844 });
           await capture("mobile-idle");
-          // Wait for responsive layout even when proof capture is disabled.
           await expect
             .poll(async () => {
               const bounds = await tile.boundingBox();

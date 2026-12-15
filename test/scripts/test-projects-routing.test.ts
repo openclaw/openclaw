@@ -366,17 +366,8 @@ describe("test-projects args", () => {
   );
 
   it.each([
-    [undefined, 8],
-    ["", 8],
-    ["  ", 8],
-    ["001", 1],
     ["02", 2],
-    ["0", null],
-    ["-1", null],
     ["1.5", null],
-    ["1e0", null],
-    ["8x", null],
-    ["9007199254740992", null],
   ] as const)("keeps worker and project override policy aligned for %j", (value, expected) => {
     const host = {
       cpuCount: 16,

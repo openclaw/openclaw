@@ -2,7 +2,6 @@ import {
   embeddedAgentLog,
   type CodexBundleMcpThreadConfig,
   type ExecApprovalDecision,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   formatMcpCodexApprovalRemedy,
@@ -13,6 +12,7 @@ import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
 import { codexAppIdentityKey } from "./app-identity.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   createCodexElicitationResponse,
   type CodexElicitationResponse,
@@ -40,6 +40,7 @@ type ApprovalPropertyContext = {
 type BridgeableApprovalElicitation = {
   title: string;
   description: string;
+  reviewEvidence?: string;
   requestedSchema: JsonObject;
   meta: JsonObject;
   persistHintsMode?: "legacy" | "explicit";
@@ -85,7 +86,7 @@ const DISPLAY_TEXT_SCAN_MAX_LENGTH = 4096;
 
 export async function routeCodexAppServerElicitationRequest(params: {
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   threadId: string;
   turnId: string;
   pluginAppPolicyContext?: PluginAppPolicyContext;
@@ -108,8 +109,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
     meta?.[MCP_TOOL_APPROVAL_KIND_KEY] === MCP_TOOL_APPROVAL_KIND ||
     (params.computerUseMcpServerName !== undefined &&
       readNonBlankString(requestParams.serverName) === params.computerUseMcpServerName);
-  // Plugin ownership identifies which approval policy applies; it does not turn
-  // ordinary MCP forms or OAuth URLs into destructive-action approvals.
   if (!approvalShaped) {
     return { kind: "not-mine" };
   }
@@ -160,8 +159,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
       >
     | undefined;
   if (!computerUsePrompt) {
-    // App elicitation delegation changes Codex's policy; custom MCP servers still
-    // follow the original operator posture unless their server config overrides it.
     const server = serverName ? params.paramsForRun.config?.mcp?.servers?.[serverName] : undefined;
     const mode = serverName
       ? resolveProjectedMcpCodexToolApprovalMode(
@@ -174,7 +171,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
       params.paramsForRun.hostCapabilities.assertActive();
       return handled(buildElicitationResponse(approvalPrompt, "approved-once"));
     }
-    // Explicit prompt is per-call consent, even if stale persistence hints arrive.
     if (mode === "prompt") {
       approvalPrompt.allowedDecisions = ["allow-once", "deny"];
     } else if (
@@ -195,8 +191,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
         persistence = {
           mcpTool: { server: serverName, tool: item.tool },
           toolCallId: item.id,
-          // Recheck at the gateway's mint boundary: another call may start or
-          // this item may finish while the operator's approval card is pending.
           isMcpToolApprovalActive: () => {
             const current = resolveItem();
             return current?.id === item.id && current.tool === item.tool;
@@ -210,6 +204,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,
+    reviewEvidence: approvalPrompt.reviewEvidence,
     allowedDecisions: approvalPrompt.allowedDecisions,
     toolName: "codex_mcp_tool_approval",
     ...persistence,
@@ -371,16 +366,13 @@ function normalizePluginIdentityText(value: string): string {
 async function buildPluginPolicyElicitationResponse(params: {
   entry: CodexAppPolicyContextEntry;
   requestParams: JsonObject;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   signal?: AbortSignal;
 }): Promise<CodexElicitationResponse> {
   const mode =
     params.entry.destructiveApprovalMode ??
     (params.entry.allowDestructiveActions ? "allow" : "deny");
   const meta = isJsonObject(params.requestParams._meta) ? params.requestParams._meta : {};
-  // Hosted apps have their destructive ceiling enforced in the thread's tool
-  // config before dispatch. A remaining native prompt can require consent for
-  // an allowed read; plugin-provided MCP servers still use the decline policy.
   if (mode === "deny" && !isCodexConnectorApprovalElicitation(params.requestParams, meta)) {
     logPluginElicitationDecline("destructive_actions_disabled", params.requestParams);
     return createCodexElicitationResponse("decline");
@@ -409,6 +401,7 @@ async function buildPluginPolicyElicitationResponse(params: {
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
     description: approvalPrompt.description,
+    reviewEvidence: approvalPrompt.reviewEvidence,
     allowedDecisions:
       mode === "ask"
         ? allowedDecisions.filter((decision) => decision !== "allow-always")
@@ -445,6 +438,18 @@ function readApprovalElicitation(
   }
 
   const meta = isJsonObject(requestParams["_meta"]) ? requestParams["_meta"] : {};
+  const reviewEvidence =
+    typeof requestParams.serverName === "string" && typeof meta.tool_name === "string"
+      ? JSON.stringify(
+          {
+            server: requestParams.serverName,
+            tool: meta.tool_name,
+            ...(Object.hasOwn(meta, "tool_params") ? { arguments: meta.tool_params } : {}),
+          },
+          null,
+          2,
+        )
+      : undefined;
   const title =
     sanitizeDisplayText(readNonBlankString(requestParams.message) ?? "") ||
     (source.kind === "plugin"
@@ -467,10 +472,11 @@ function readApprovalElicitation(
       meta: descriptionMeta,
       requestedSchema,
       serverName: sanitizeOptionalDisplayText(serverName),
-      // Plugin and computer-use prompts have their own policies, not an MCP config remedy.
+      hasReviewEvidence: reviewEvidence !== undefined,
       remedy:
         source.kind === "mcp" && serverName ? formatMcpCodexApprovalRemedy(serverName) : undefined,
     }),
+    ...(reviewEvidence !== undefined ? { reviewEvidence } : {}),
     requestedSchema,
     meta,
     ...(source.kind !== "computer-use"
@@ -517,6 +523,7 @@ function buildApprovalDescription(params: {
   meta: JsonObject;
   requestedSchema: JsonObject;
   serverName: string | undefined;
+  hasReviewEvidence: boolean;
   remedy?: string;
 }): string {
   const connectorName = sanitizeOptionalDisplayText(
@@ -532,12 +539,10 @@ function buildApprovalDescription(params: {
     connectorName && `App: ${connectorName}`,
     toolTitle && `Tool: ${toolTitle}`,
     params.serverName && `MCP server: ${params.serverName}`,
-    // Before the tool description: card text is truncated at 256 chars and the
-    // remedy is the line the operator must not lose.
     params.remedy,
     toolDescription,
   ].filter((line): line is string => Boolean(line));
-  const paramLines = readDisplayParamLines(params.meta);
+  const paramLines = params.hasReviewEvidence ? [] : readDisplayParamLines(params.meta);
   const propertyLines = readPropertyDescriptionLines(params.requestedSchema);
   return [
     params.title,
@@ -663,8 +668,6 @@ function buildElicitationResponse(
   if (outcome === "cancelled") {
     return createCodexElicitationResponse("cancel");
   }
-  // Codex reads no response meta on decline (0.151.0 maps every decline to
-  // "user rejected MCP tool call"), so remedy text belongs on the operator card.
   if (outcome === "timed-out" || outcome === "denied" || outcome === "unavailable") {
     return createCodexElicitationResponse("decline");
   }

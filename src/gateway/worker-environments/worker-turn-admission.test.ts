@@ -121,7 +121,6 @@ describe("worker-side before_agent_run admission", () => {
         : undefined;
       let messagesAtGate: unknown[] | undefined;
       const handler = vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
-        // Both Gateway persistence owners must wait for the policy decision.
         messagesAtGate = (await openSessionManager()).buildSessionContext().messages;
         expect(event.images).toEqual([image]);
         event.images![0]!.data = "hook mutation";
@@ -399,7 +398,7 @@ describe("worker-side before_agent_run admission", () => {
       execute,
       store: createWorkerInferenceStore({ path: database.path }),
     });
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => input.config });
+    const committer = createWorkerTranscriptCommitter();
     const applyLiveEvent = vi.fn<
       NonNullable<Parameters<typeof createWorkerTurnRpc>[0]["liveEvents"]>["apply"]
     >(async ({ request }) => ({ ok: true, result: { ackedSeq: request.seq } }));
@@ -414,7 +413,7 @@ describe("worker-side before_agent_run admission", () => {
       },
       isStopping: () => false,
       now: Date.now,
-      withLock: async (_key, task) => await task(),
+      withTurnLock: async (_key, task) => await task(),
     });
     const admissionError =
       "Worker turn input admission is required before persistence or inference";
@@ -530,7 +529,6 @@ describe("worker-side before_agent_run admission", () => {
           kind: "lifecycle",
           payload: { phase: "finishing", endedAt: 1, aborted: true },
         });
-        // A valid successful result must not let finalization persist unapproved input.
         return createCommandResult({
           stdout: JSON.stringify({
             status: "completed",
@@ -543,7 +541,6 @@ describe("worker-side before_agent_run admission", () => {
     try {
       await expect(
         executeTurn(input, environment, launch, {
-          // The scrubbed terminal ACK hands recovery back to this external lifecycle owner.
           reconcileActivePlacement: async () => {},
         }),
       ).rejects.toThrow(admissionError);

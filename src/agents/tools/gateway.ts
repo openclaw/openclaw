@@ -27,6 +27,7 @@ import {
   type OperatorScope,
 } from "../../gateway/method-scopes.js";
 import { getOperatorApprovalRuntimeToken } from "../../gateway/operator-approval-runtime-token.js";
+import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import {
   claimAgentRunApprovalAuthority,
   getActiveAgentRunDelegatedAuthority,
@@ -52,9 +53,9 @@ export type GatewayCallOptions = {
   timeoutMs?: number;
 };
 
-/** Presentation hint from the admitted operator source; RPC admission remains authoritative. */
 export function readGatewayToolOperatorScopes(): readonly string[] | undefined {
-  const authority = getGatewayToolCallerIdentity()?.operatorAuthority;
+  const authority =
+    getGatewayToolCallerIdentity()?.operatorAuthority ?? readOperatorToolGatewayAuthority();
   return authority ? [...authority.scopes] : undefined;
 }
 
@@ -69,8 +70,6 @@ function resolveDefaultGatewayTarget(params: {
   envGatewayUrl?: string;
 }): GatewayTarget {
   if (params.envGatewayUrl) {
-    // Match operator-approvals-client: env-selected URLs may be tunnels or other gateways,
-    // so loopback alone must not grant local approval-runtime authority.
     return "remote";
   }
   if (
@@ -203,17 +202,10 @@ async function resolveApprovalRequesterDeviceIdentityForGatewayTool(params: {
     return undefined;
   }
   if (params.approvalRuntimeToken !== undefined) {
-    // The approval-runtime token already proves this is the local approval bridge, and
-    // the gateway grants record visibility from it. Sending the shared device identity
-    // too would put the connect back under that device's paired role/scope baseline,
-    // so an operator paired before operator.approvals existed can never reach the
-    // prompt that would re-pair it. Same rule as the operator approvals client.
     return undefined;
   }
   try {
     if (isNodeApprovalReplay) {
-      // Replay must reuse the identity present when the approval was registered.
-      // Creating one here could turn a device-less record into a different identity.
       const identity = await loadDeviceIdentityIfPresentAsync();
       if (!identity) {
         throw new Error("device identity is not persisted");
@@ -266,7 +258,6 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   }
   const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   if (params.target !== "local") {
-    // Optional provenance must never turn a supported remote call into an auth failure.
     if (optionalLocalIdentity && !params.required) {
       return undefined;
     }
@@ -282,11 +273,8 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     if (!verified) {
       throw new Error("invalid agent runtime identity token");
     }
-    // The current host knows this exact invocation. A worker's opaque run token
-    // cannot attest to a specific call and is never rewritten for a wire request.
     return nodeInvokeToolCallId ? { ...verified, nodeInvokeToolCallId } : verified;
   }
-  // Independent CLI runs have local claims, not authority in the target Gateway.
   if (optionalLocalIdentity && !params.required && !identity.gatewayContextResolver) {
     return undefined;
   }
@@ -323,7 +311,6 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     if (executionLineage && !lineageHandoff) {
       throw new Error("execution lineage handoff could not bind the parent admission");
     }
-    // A request lifetime narrows inherited tool lifetimes; neither may replace the other.
     const approvalSignals =
       params.method === "exec.approval.request" || params.method === "plugin.approval.request"
         ? [...(identity.approvalSignals ?? []), ...(params.signal ? [params.signal] : [])]
@@ -415,8 +402,6 @@ async function resolveMessageActionIdentity<T>(
     throw new Error("terminal source reply requires source-turn correlation");
   }
   if (usesUntrustedGatewayContext) {
-    // Remote gateways cannot trust caller-supplied turn metadata. Keep source
-    // completion authority in the originating agent process.
     return undefined;
   }
   if (!identity.operationalRunInstance) {
@@ -469,7 +454,6 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     expectFinal?: boolean;
     scopes?: OperatorScope[];
     requireAgentRuntimeIdentity?: boolean;
-    /** Host-owned provenance. Never copy this value from node.invoke params. */
     nodeInvokeToolCallId?: string;
     signal?: AbortSignal;
     onHelloOk?: CallGatewayOptions["onHelloOk"];
@@ -484,6 +468,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     throw new Error("Gateway dispatch authority requires version 2 and a synchronous assertion");
   }
   const inProcess = hasInProcessGatewayToolCaller();
+  if (!inProcess && readOperatorToolGatewayAuthority()) {
+    throw new Error(`The Gateway that admitted this tool call is unavailable for ${method}.`);
+  }
   const gateway = resolveGatewayOptions(opts);
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);
@@ -561,7 +548,6 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     scopes,
   };
   const dispatch = (options: typeof callOptions) => {
-    // Token minting and a prior RPC may await; never downgrade a retired owner.
     if (resolveGatewayContext && !resolveGatewayContext()) {
       throw new Error("The admitting Gateway is no longer available. Retry from a new agent run.");
     }

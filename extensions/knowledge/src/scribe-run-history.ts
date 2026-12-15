@@ -25,19 +25,18 @@ export const statusChip = (status: ScribeStatus) => {
   }
   return node;
 };
-/** "Oct 26, 3:52 AM" in the viewer's locale. */
 export const when = (ms: number) => {
   const at = new Date(ms);
   return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${clock(at.toISOString())}`;
 };
-// Count copy with one and other forms under `key`.
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
-/** A run that errored, or was skipped because it could not complete. */
-const runFailed = (run: ScribeRun) => run.status === "error" || run.completionStatus === "failed";
+const schedulerFailed = (run: ScribeRun) =>
+  run.status === "error" || run.completionStatus === "failed";
+const reportedFailed = (run: ScribeRun) => statusFromText(run.summary ?? "")?.state === "failed";
+const runFailed = (run: ScribeRun) => schedulerFailed(run) || reportedFailed(run);
 
-// "3 recent runs, all succeeded" / "1 of 3 recent runs failed" from run history.
 export function runsSummary(runs: ScribeRun[]) {
   if (!runs.length) {
     return "";
@@ -73,12 +72,10 @@ export function resultSummary(snapshot: ScribeSnapshot) {
   return plural(`knowledge.scribes.${key}.${savedRecords.kind}`, savedRecords.count);
 }
 
-// Keep diagnostic failure details in the run’s own view.
 function runText(run: ScribeRun) {
   if (run.status === "skipped") {
     return t("knowledge.scribes.runs.skippedRun");
   }
-  // A scribe run's summary is its final reply; its status line holds the one-sentence summary.
   return run.summary
     ? t("knowledge.scribes.reported", {
         summary: statusFromText(run.summary)?.summary || run.summary,
@@ -110,9 +107,7 @@ export function renderScribeRunHistory(
     if (failed) {
       end.append(statusChip("failing"));
     }
-    // A run in its own session keeps its chat history there, not in the scribe’s parent session;
-    // the Automations page shows it, also after that session is cleaned up.
-    let summary: string | HTMLElement = failed ? "" : runText(run);
+    let summary: string | HTMLElement = schedulerFailed(run) ? "" : runText(run);
     if (job && run.runId && run.sessionKey && run.sessionKey !== session?.key) {
       const params = new URLSearchParams({ job: job.id, run: run.runId });
       const href = `${basePath}/automations?${params}`;
@@ -123,7 +118,7 @@ export function renderScribeRunHistory(
           "knowledge-quiet knowledge-small",
         ),
       );
-    } else if (failed) {
+    } else if (schedulerFailed(run)) {
       const diagnostic = run.error ? redact(run.error).trim() : "";
       if (diagnostic) {
         const disclosure = el("details");

@@ -9,7 +9,6 @@ export type RunInspectorSelector = { kind: "run" | "execution"; id: string };
 
 export type ActivityRouteData =
   | { mode: "sessions"; filters: SessionActivityFilters; selector: null }
-  | { mode: "live"; selector: null }
   | {
       mode: "run";
       selector: RunInspectorSelector | null;
@@ -48,9 +47,6 @@ export function resolveActivityRouteData(
   pathPersonId?: string | null,
 ): ActivityRouteData {
   const params = new URLSearchParams(search);
-  if (params.get("view") === "live") {
-    return { mode: "live", selector: null };
-  }
   if (params.get("view") !== "run") {
     return {
       mode: "sessions",

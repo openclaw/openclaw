@@ -80,59 +80,33 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   | "allowGatewaySubagentBinding"
   | "oneShotCliRun"
 > & {
-  /** Explicit session owner captured before fallback agent resolution. */
   contextEngineAgentId?: string;
   runId?: string;
-  /** Host-resolved memory partition inherited from the compacted session. */
   memoryAudience?: import("../../plugins/memory-provider-types.js").MemoryAudience;
-  /** Host-resolved sandbox fact paired with the compacted session authority. */
   memorySandboxed?: boolean;
-  /** Trusted sender id from inbound context for scoped message-tool discovery. */
   senderId?: string;
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;
-  /** Host-resolved provider credential for native harness compaction. */
   resolvedApiKey?: string;
-  /** Host-resolved ambient native-tool boundary for this compaction operation. */
   nativeToolSurface?: "unrestricted" | "host-isolated";
+  pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
   sessionFile: string;
-  /** Optional caller-observed live prompt tokens used for compaction diagnostics. */
   currentTokenCount?: number;
-  /** Caller-resolved model/provider shape used by native harness compactors. */
   runtimeModel?: Model;
-  /** Optional caller-resolved context engine for harness-owned compaction. */
   contextEngine?: ContextEngine;
-  /** Optional caller-resolved runtime context for harness-owned context-engine compaction. */
   contextEngineRuntimeContext?: ContextEngineRuntimeContext;
-  /** Resumable native CLI session targeted by an explicit manual compaction. */
   cliSessionId?: string;
-  /** Complete persisted CLI binding targeted by an explicit manual compaction. */
   cliSessionBinding?: CliSessionBinding;
-  /** Owning session facts required for placement and runtime preparation. */
   sessionEntry?: SessionEntry;
-  /** OpenClaw-owned runtime policy prepared for this compaction path. */
   runtimePlan?: AgentRuntimePlan;
-  /** Host-prepared route and credential selection for native harness compaction. */
   runtimeAuthPlan?: AgentRuntimeAuthPlan;
   execOverrides?: Pick<ExecToolDefaults, "host" | "mode" | "security" | "ask" | "node" | "nodeCwd">;
   customInstructions?: string;
   tokenBudget?: number;
   force?: boolean;
-  /** Force compaction because the caller already determined this turn must compact before prompt submission. */
-  forcePreflight?: boolean;
-  /** Alias for forcePreflight used by preflight budget gates. */
-  preflightRequired?: boolean;
-  /** Diagnostic trigger that made preflight compaction mandatory. */
-  preflightCompactionTrigger?: "tokens" | "transcript_bytes";
   trigger?: "budget" | "overflow" | "manual";
-  /** Source-turn urgency survives replacing its trigger with a compaction reason. */
   modelCallUrgency?: ModelCallUrgency;
-  /**
-   * Preflight callers can allow native/current-session harness compaction but
-   * move plugin-owned budget compaction onto background turn maintenance.
-   */
-  deferOwningContextEngineCompaction?: boolean;
   diagId?: string;
   attempt?: number;
   maxAttempts?: number;
@@ -153,28 +127,22 @@ export type CompactEmbeddedAgentSessionRuntimeParams = Omit<
   "sessionFile"
 > & {
   pluginExecutionAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
-  /** Deprecated file-backed artifact target. Prefer sessionTarget for new callers. */
   sessionFile?: string;
 };
 
 type QueuedCompactionHostCommit = {
   entry: AcceptedCompactionSuccessor["entry"];
   tokensAfter?: number;
-  compactionKind: "context-engine" | "server-endpoint";
 };
 
-/** Host-only bookkeeping, deliberately separate from plugin compaction parameters. */
 export type QueuedCompactionHostOptions = CompactionRequestConstraints & {
-  /** Exact in-band turn, never forwarded as plugin authority. */
   replyOperation?: ReplyOperation;
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
-  /** The connection that asked for this compaction; Stop authorizes other devices against it. */
   requester?: SessionControllerSourceAdapter["requester"];
   assertActive?: SessionSourceAssertion;
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   onCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
-  /** The transcript commit itself, on every path; a later Stop must not undo or relabel it. */
   onTranscriptCommitted?: () => void;
   onHostCompactionCommitted?: (commit: QueuedCompactionHostCommit) => Promise<void> | void;
 };

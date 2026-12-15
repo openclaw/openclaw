@@ -110,7 +110,6 @@ function createRequesterWakeReceiptHolds(
   const runWorker = stateWorker.runOpenClawStateWorkerOperation;
   vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementation(
     (context, operation, workerOptions) => {
-      // The worker owner restores its admitted async context after this boundary.
       const capturedMutation = mutationScope.getStore();
       return runWorker(
         context,
@@ -286,7 +285,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
     const beforeCleanup = Date.now();
     await waitForDeliveredCleanup(alpha.runId, { allowPendingRequesterSettleWake: true });
     expect(Date.now(), "cleanup observation must not spend the retry clock").toBe(beforeCleanup);
-    // Join the ordinary singleton retirement before installing holds for the yielded cohort.
     await flushOwnedWork();
     const modelRouteChange = "Model route changed: requested/model → actual/model.";
     emitCompleted(beta.runId, beta.childSessionKey, "beta complete", modelRouteChange);
@@ -374,13 +372,10 @@ export function registerRequesterWakeReceiptBoundaryTests({
       ).not.toHaveProperty("requesterRunId");
     }
     if (!rejectRequesterWake) {
-      // Beta’s held delivery must outlive the five-minute grace period before the
-      // yielded batch can dispatch. Move wall time without running unrelated retries.
       vi.setSystemTime(Date.now() + 5 * 60_000);
     }
     await settleTurn(requesterTurnRunId, [alpha, beta]);
     if (stableReceipt) {
-      // Replace the writer after handoff failure but before its lifecycle effect.
       await stableReceipt.outcome.entered.promise;
       const entry = loadExactSessionEntryReadOnly(requesterScope)!.entry;
       await replaceSessionEntry(requesterScope, {
@@ -424,8 +419,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
           member.wake,
         );
         const database = openOpenClawStateDatabase();
-        // Beta's queued metadata write and the later settled outcome remain allowed.
-        // The isolated test database owns trigger cleanup after its workers drain.
         database.db.exec(
           "CREATE TRIGGER reject_wake_replay BEFORE UPDATE ON subagent_runs WHEN NEW.run_id = 'run-alpha' AND json_extract(NEW.payload_json, '$.requesterSettleWake.status') = 'dispatching' BEGIN SELECT RAISE(ABORT, 'requester wake write replayed'); END",
         );
@@ -453,7 +446,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
       const successor = driftCompletionCleanup(member.entry);
       void successor.catch(() => {});
       const database = openOpenClawStateDatabase();
-      // Guard the committed outcome through cleanup; database teardown removes the trigger.
       database.db.exec(
         "CREATE TRIGGER reject_outcome_replay BEFORE UPDATE ON subagent_runs WHEN NEW.run_id = 'run-alpha' BEGIN SELECT RAISE(ABORT, 'requester outcome write replayed'); END",
       );
@@ -473,8 +465,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
     });
     expect(getRequesterWakeCalls()).toHaveLength(rejectRequesterWake ? 0 : 1);
     if (rejectPersistence) {
-      // Alpha was already delivered before yield. Join the rejected wake owner
-      // before observing recovery; delivered cleanup does not imply it settled.
       await settleWakeOwner?.(true);
       expectPendingWake(alpha.runId);
       await vi.advanceTimersByTimeAsync(29_999);
@@ -492,8 +482,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
     if (!rejectRequesterWake) {
       const wakeMessage = getRequesterWakeCalls()[0]?.params?.message;
       expect(wakeMessage).toContain(modelRouteChange);
-      // Yielded batches must retain the same outcome/blocked boundary as
-      // individual completions, not downgrade failed checks to a final update.
       expect(wakeMessage).toContain(
         "Reviews, failed checks, and other in-scope fixable blockers require continued work",
       );
@@ -512,7 +500,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
       expect(entry?.requesterSettleWake).toBeUndefined();
     }
     if (rejectRequesterWake) {
-      // Cohort publication precedes its parked-lifecycle projection.
       await settleWakeOwner?.(true);
       const entry = loadExactSessionEntryReadOnly(requesterScope)?.entry;
       expect(entry).toMatchObject(
@@ -545,8 +532,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
     releaseAgentCall(beta.childSessionKey);
     if (receiptDrift || outcomeDrift) {
       heldReceipts?.releaseAll();
-      // The failed completion owner revoked this older child cleanup attempt.
-      // Join its refusal; requester recovery must not require it to mint another wake.
       await flushOwnedWork();
       await registry.testing.sweepOnceForTests();
       await vi.advanceTimersByTimeAsync(30_000);

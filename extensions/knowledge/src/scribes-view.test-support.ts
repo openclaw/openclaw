@@ -1,4 +1,3 @@
-/** Shared fixture for the Scribes tab tests: a fake page host whose Gateway answers from a world. */
 import { vi } from "vitest";
 import type { Page } from "./page-context.js";
 import { scribes } from "./scribes-view.js";
@@ -15,22 +14,7 @@ export const reviewJob = {
   state: { lastRunStatus: "ok", lastRunAtMs: 1_793_000_000_000, nextRunAtMs: 1_793_090_000_000 },
 };
 
-let gateways = 0;
-// A fake page host: Gateway reads answer from `world`; writes are recorded.
-export function fixture(world: {
-  sessions?: Record<
-    string,
-    { key: string; sessionId?: string; displayName: string; archived?: boolean; status?: string }
-  >;
-  jobs?: unknown[];
-  history?: Record<string, unknown[]>;
-  runs?: unknown[];
-  canWrite?: boolean;
-  canAdmin?: boolean;
-  /** plugins.inspect answer for the Granola plugin; absent reads as not installed. */
-  granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
-}) {
-  // HTMLDialogElement is incomplete in jsdom.
+export function installScribeDialogStub() {
   Object.assign(HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) {
       this.open = true;
@@ -39,6 +23,23 @@ export function fixture(world: {
       this.open = false;
     },
   });
+}
+
+let gateways = 0;
+export function fixture(world: {
+  sessions?: Record<
+    string,
+    { key: string; sessionId?: string; displayName: string; archived?: boolean; status?: string }
+  >;
+  jobs?: unknown[];
+  history?: Record<string, unknown[]>;
+  runs?: unknown[];
+  missingTools?: string[];
+  canWrite?: boolean;
+  canAdmin?: boolean;
+  granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
+}) {
+  installScribeDialogStub();
   const calls: Call[] = [];
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
@@ -79,7 +80,6 @@ export function fixture(world: {
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
-      // A declarative add answers `{ created, job }`; an update answers the job.
       case "cron.add":
         return { created: true, job: { id: "job-new", enabled: true, ...params, state: {} } };
       case "cron.update":
@@ -112,14 +112,15 @@ export function fixture(world: {
     canWrite: world.canWrite ?? true,
     canAdmin: world.canAdmin ?? world.canWrite ?? true,
   };
-  // Tried updates are kept per Gateway, by base path: each fixture is its own Gateway.
   const basePath = `/gateway-${++gateways}`;
   const host = { request, connection, sessions: { create, open }, basePath };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
+  const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
   const ui = {
     feature: { invoke },
+    base: { invoke: preflight },
     s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
@@ -138,7 +139,7 @@ export function fixture(world: {
     page.replaceChildren(target);
     return target;
   };
-  return { ui, calls, request, create, open, load, render, page, scribesTab, invoke };
+  return { ui, calls, request, create, open, load, render, page, scribesTab, invoke, preflight };
 }
 export const reviewSession = {
   "Scribe · Knowledge Consolidation": {

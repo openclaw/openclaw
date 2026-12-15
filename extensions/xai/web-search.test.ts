@@ -568,3 +568,51 @@ describe("xai code_execution tool", () => {
     });
   });
 });
+
+describe("xAI Responses tool deadline", () => {
+  const config = xaiPluginConfig({ webSearch: { apiKey: "xai-deadline-key" } });
+
+  it.each([
+    ["web search", () => search("slow grok answer", { config })],
+    [
+      "X search",
+      () => createXSearchTool({ config })?.execute("x-search:slow", { query: "slow grok answer" }),
+    ],
+    [
+      "code execution",
+      () =>
+        createCodeExecutionTool({ ...profileContext("xai-deadline-key"), config })?.execute?.(
+          "code-execution:slow",
+          { task: "slow grok task" },
+        ),
+    ],
+  ])("gives xAI %s 60 seconds, then a typed timeout", async (label, run) => {
+    vi.useFakeTimers();
+    const started = createDeferred<void>();
+    const unanswered = vi.fn((_url: unknown, init?: RequestInit) => {
+      const response = createDeferred<Response>();
+      init?.signal?.addEventListener("abort", () => response.reject(init.signal?.reason), {
+        once: true,
+      });
+      started.resolve();
+      return response.promise;
+    });
+    vi.stubGlobal("fetch", withFetchPreconnect(unanswered));
+    let outcome: unknown = "pending";
+    const running = Promise.resolve(run()).then(
+      (value) => (outcome = value),
+      (error: unknown) => (outcome = error),
+    );
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(outcome).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await running;
+    expect(outcome).toMatchObject({
+      name: "TimeoutError",
+      code: "ETIMEDOUT",
+      timeoutMs: 60_000,
+      message: `xAI ${label} timed out after 60s. Try a simpler request.`,
+    });
+  });
+});

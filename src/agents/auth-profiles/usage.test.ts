@@ -123,8 +123,6 @@ beforeEach(() => {
     async (params: { agentDir?: string }) => params.agentDir,
   );
   resetAuthProfileUsageMocks();
-  // Vitest can bypass manual factories during concurrent lazy imports. Keep both
-  // quota operations on the same mocked export without serializing their work.
   resolveApiKeyForProfileSpy = vi
     .spyOn(oauth, "resolveApiKeyForProfile")
     .mockImplementation(resolveApiKeyForProfileMock);
@@ -712,7 +710,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       expect(stats?.blockedReason).toBe("subscription_limit");
       expect(stats?.cooldownUntil).toBeUndefined();
     } else {
-      // Available quota adds no local burst delay to a rate limit.
       expect(stats?.cooldownUntil).toBe(expectedMs === undefined ? undefined : now + expectedMs);
     }
   });
@@ -813,7 +810,6 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       const reason = failure === "network" ? "unknown" : "rate_limit";
       const store = await markCodexFailureAt({ reason });
       const stats = store.usageStats?.[codexId];
-      // A failed probe supplies no rate-limit deadline; other reasons keep local timing.
       expect(stats?.cooldownUntil).toBe(reason === "rate_limit" ? undefined : testNow + 30_000);
       expect(stats?.blockedUntil).toBeUndefined();
       expect(stats?.lastProbeAt).toBe(testNow);

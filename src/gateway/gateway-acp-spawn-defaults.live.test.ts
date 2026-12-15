@@ -1,6 +1,3 @@
-/**
- * Live tests for default ACP spawn settings used by gateway sessions.
- */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -331,7 +328,6 @@ async function runCodexThinkingControlProof(params: {
       expect.objectContaining({ currentValue: expectedReasoningEffort }),
     );
   } else {
-    // Codex ACP has no disabled effort value. `off` means leave its model default untouched.
     expect(reasoningEffortOption?.currentValue).toBe(baselineReasoningEffort);
   }
   console.info(`[live-acp-spawn-defaults] codex reasoning_effort=${params.thinking} confirmed`);

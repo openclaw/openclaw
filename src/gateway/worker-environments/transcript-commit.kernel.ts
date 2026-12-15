@@ -27,7 +27,6 @@ export function prepareTranscriptCommit(input: TranscriptCommitInput): PreparedT
   );
 }
 
-/** The caller owns one synchronous transaction around validation, append, and metadata. */
 export function applyPreparedTranscriptCommit(
   input: TranscriptCommitInput,
   plan: PreparedTranscriptCommit,

@@ -69,6 +69,7 @@ export async function createFixture(
   scope: OperatorScope,
   useDefaultLoader = false,
   initialSessionPatch: Partial<SessionEntry> = {},
+  others: "view" | "none" = "view",
 ) {
   const clock = createGatewaySchedulerClock(Date.now());
   const scheduler = createTestGatewayScheduler(clock.clock);
@@ -77,7 +78,7 @@ export async function createFixture(
   const profile = ensureProfileForEmail(readerEmail);
   const other = ensureProfileForEmail(`publication-owner-${fixtureId}@example.test`);
   const seeded = new Set<string>();
-  const readerRole = { agents: ["main"], sessions: { others: "view" as const }, scopes: [scope] };
+  const readerRole = { agents: ["main"], sessions: { others }, scopes: [scope] };
   const cfg: OpenClawConfig = {
     gateway: {
       roles: {

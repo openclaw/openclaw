@@ -45,7 +45,6 @@ export type CommandAuthorization = {
    */
   assertOwnerCurrent?: () => void;
   isAuthorizedSender: boolean;
-  /** Retains command-policy admission independently of owner-only authority. */
   assertAuthorizedCurrent?: () => void;
   from?: string;
   to?: string;
@@ -155,7 +154,6 @@ function resolveProviderAllowFromResult(
   result: AllowFromResolutionResult,
 ) {
   const { plugin, cfg, accountId } = params;
-  // An unloaded channel has no trusted allowlist owner unless failed provider inference forces it.
   const providerId = params.forceFallbackResolutionError
     ? (params.providerId ?? plugin?.id)
     : plugin?.id;
@@ -344,8 +342,6 @@ function resolveCommandAuthorizationState(
     accountId: ctx.AccountId,
   });
   const contextCommandOwners = stripWildcardAllowFrom(contextOwnerAllowFromList);
-  // Channel and context lists can authorize commands within one transport, but only the global
-  // owner list grants owner-only command and action authority.
   const commandOwnerCandidates = new Set(
     explicitOwners.length > 0
       ? explicitOwners
@@ -368,7 +364,6 @@ function resolveCommandAuthorizationState(
   const senderId = matchedCommandOwner ?? senderCandidates[0];
 
   const enforceOwner = Boolean(plugin?.commands?.enforceOwnerForCommands);
-  // Trusted only as far as the internal Gateway provider is.
   const turnGrant = isInternalMessageChannel(ctx.Provider) ? ctx.TurnGrant : undefined;
   const ownerAllowlistConfigured = explicitOwners.length > 0;
   const senderIsOwner = readCommandSenderAdmission(ctx, explicitOwners, senderCandidates).grant
@@ -379,8 +374,6 @@ function resolveCommandAuthorizationState(
     : ownerAllowlistConfigured
       ? senderIsOwner
       : senderIsOwner || Boolean(matchedCommandOwner);
-  // Literal turns cannot regain command access through an allowlist; inline
-  // command consumers must preserve their text while owner facts remain intact.
   let access: CommandSenderAccess = "denied";
   if (ctx.CommandInterpretationSuppressed !== true && (!enforceOwner || isOwnerForCommands)) {
     if (
@@ -397,8 +390,6 @@ function resolveCommandAuthorizationState(
             : "denied";
       }
     } else if (commandAuthorized) {
-      // Global ownership does not revoke channel-admitted session resets; explicit
-      // channel owner enforcement and commands.allowFrom have already been applied.
       access = isOwnerForCommands ? "commands" : "reset-only";
     }
   }
@@ -437,8 +428,6 @@ function retainCommandAuthorization(
   return {
     ...authorization,
     assertAuthorizedCurrent: () => {
-      // Channel admission stays with its prepared worker/channel owner. Reuse
-      // that fact while the command-policy owner evaluates the current config.
       const current = resolveCommandAuthorizationState(
         { ...captured, cfg: readConfig() },
         admitted,
@@ -492,7 +481,6 @@ async function prepareCommandAuthorization(params: CommandAuthorizationParams) {
   return { provider, allowFrom };
 }
 
-/** Prepares channel allowlists through their worker-owned runtime before evaluating live authority. */
 export async function resolveCommandAuthorizationAsync(
   params: CommandAuthorizationParams,
 ): Promise<CommandAuthorization> {
@@ -501,7 +489,6 @@ export async function resolveCommandAuthorizationAsync(
   return retainCommandAuthorization(params, prepared, readConfig);
 }
 
-/** Resolves reset admission without granting other command or owner authority. */
 export async function isResetAuthorizedForContext(
   params: CommandAuthorizationParams,
 ): Promise<boolean> {

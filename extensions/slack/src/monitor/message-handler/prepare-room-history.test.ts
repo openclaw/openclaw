@@ -1,5 +1,8 @@
 import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
+import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
@@ -344,6 +347,49 @@ describe("Slack platform-authoritative automatic room history", () => {
     },
   );
 
+  it("prepares a retried mention while its canceled thread root response is still open", async () => {
+    const f = fixture(0);
+    f.ctx.cfg.messages = { ackReactionScope: "off" };
+    const thread = { thread_ts: "15.003" };
+    const held = Promise.withResolvers<ServerResponse>();
+    const requests: string[] = [];
+    await withServer(
+      (request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "application/json" });
+        if (requests.length === 1) {
+          response.flushHeaders();
+          held.resolve(response);
+          return;
+        }
+        const root = { ts: thread.thread_ts, user: "U1", text: "fresh" };
+        response.end(JSON.stringify({ ok: true, messages: [root] }));
+      },
+      async (url) => {
+        const eventScope = {
+          teamId: "T1",
+          client: new WebClient("fixture", { slackApiUrl: `${url}/api/` }),
+        };
+        const controller = new AbortController();
+        const original = f
+          .prepare(thread, { eventScope, abortSignal: controller.signal })
+          .catch((error: unknown) => error);
+        const firstResponse = await held.promise;
+        try {
+          controller.abort(new Error("adoption timed out"));
+          expect(await Promise.race([original, nextTurn("still waiting for Slack")])).toBe(
+            controller.signal.reason,
+          );
+          expect((await f.prepare(thread, { eventScope }))?.ThreadStarterBody).toBe("fresh");
+          expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+        } finally {
+          firstResponse.end(JSON.stringify({ ok: true, messages: [] }));
+          await original;
+        }
+      },
+    );
+  });
+
   it("uses the edited thread root on the next mention with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
@@ -469,17 +515,18 @@ describe("Slack platform-authoritative automatic room history", () => {
       },
       "agent:main:slack:channel:c1:thread:10.000",
     );
+    f.ctx.resolveUserName = async (id) => ({ name: id === "U2" ? "Alice" : id });
     f.setHistory([{ ts: "19.000", user: "U1", text: "other channel discussion" }]);
     f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
       { ts: "11.000", user: "U1", text: "outside thread cap" },
-      { ts: "18.000", user: "U1", text: "thread history one" },
+      { ts: "18.000", user: "U1", text: "ask <@U2> about Friday" },
       { ts: "19.000", user: "U1", text: "thread history two" },
       { ts: "20.000", user: "U1", text: "current request" },
       { ts: "21.000", user: "U1", text: "future thread message" },
     ]);
     const prepared = await f.prepare({ thread_ts: "10.000" });
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual([
-      "thread history one",
+      "ask <@U2> (Alice) about Friday",
       "thread history two",
     ]);
     expect(prepared?.Body).toContain("thread history two");
@@ -501,11 +548,14 @@ describe("Slack platform-authoritative automatic room history", () => {
     const f = fixture(2);
     f.ctx.threadHistoryScope = "channel";
     f.setHistory([{ ts: "19.000", user: "U1", text: "channel-wide decision" }]);
-    f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
+    const root = { ts: "10.000", user: "U1", text: "opening post ".repeat(8) + "decision" };
+    f.setThread(root, [
+      root,
       { ts: "11.000", user: "U1", text: "initial thread note one" },
       { ts: "12.000", user: "U1", text: "initial thread note two" },
     ]);
-    const prepared = await f.prepare({ thread_ts: "10.000" });
+    const prepared = await f.prepare({ thread_ts: root.ts });
+    expect(prepared?.ThreadHistoryBody).toContain(root.text);
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note one");
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note two");
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual(["channel-wide decision"]);

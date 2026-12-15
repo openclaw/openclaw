@@ -71,7 +71,6 @@ describe("session rate-limit fallback stickiness", () => {
 
     vi.setSystemTime(start + minute);
     const { run: second, result: warm } = await expectSelectedModel("sticky-session", "backup");
-    // The skipped selected model keeps the rate-limit reason visible to /status.
     expect(warm.attempts).toMatchObject([
       { model: "primary", reason: "rate_limit", code: MODEL_FALLBACK_SKIPPED_CODE },
     ]);

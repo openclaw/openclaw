@@ -30,7 +30,6 @@ import {
 } from "./tool-result-text-budget.js";
 import { getToolResultSpillDetails, truncateToolResultMessage } from "./tool-result-truncation.js";
 
-// The context guard's weighting of a tool result's visible content.
 const SHAPE: AgentMessage = {
   role: "toolResult",
   toolCallId: "",
@@ -41,13 +40,10 @@ const SHAPE: AgentMessage = {
 };
 const contextChars = (content: unknown[]) => estimateMessageChars(SHAPE, content);
 
-// Context-guard weight of text: estimateMessageChars weighs tool-result text by this floor.
 const WEIGHTED = { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE };
 const ELISION = "\n…\n";
-// A cut page can carry a cursor that points past the omitted text.
 const INCOMPLETE = "Incomplete result; do not follow a continuation cursor in it.";
 
-/** Head and tail of `text` within both remaining budgets, and how many of its chars they keep. */
 function keepEnds(text: string, chars: number, context: number) {
   const roomChars = chars - estimateToolResultTextChars(ELISION);
   const roomContext = context - estimateToolResultTextChars(ELISION, WEIGHTED);
@@ -61,11 +57,6 @@ function keepEnds(text: string, chars: number, context: number) {
   return { text: `${head}${ELISION}${tail}`, kept: head.length + tail.length };
 }
 
-/**
- * Context the guard spends beside the text: every non-text block when they fit the share, else
- * the images it keeps (as many as fit, first ones first) and its image-omission notice. Text
- * bounded to the rest passes the guard uncut, so its frames and notice survive.
- */
 function guardReserve(content: unknown[], share: number): number {
   const isImage = (block: unknown) => isRecord(block) && block.type === "image";
   const images = content.filter(isImage).length;
@@ -83,15 +74,6 @@ function guardReserve(content: unknown[], share: number): number {
   }
 }
 
-/**
- * Bounds a result whose text carries untrusted-content frames (one per text block, or several
- * wrapped values inside one JSON block). It fails closed: text and whole frames are kept in order
- * while they fit; the first piece that does not fit keeps its head and tail (a frame keeps its
- * warning and both markers, and only its body is cut, or is left out whole when even those do
- * not fit); everything after it is left out. One trusted notice with the true omitted count
- * follows the cut, outside every frame, in the last kept text block, so no block is added.
- * A cut JSON block is no longer valid JSON; its frames stay whole.
- */
 function cutFrames<T extends { content: unknown[] }>(
   result: T,
   frames: ExternalContentFrame[][],
@@ -127,7 +109,6 @@ function cutFrames<T extends { content: unknown[] }>(
       omitted += block.text.length;
       return [];
     }
-    // Text between frames, then each frame as [ends before body, body, ends after body].
     const pieces: Array<[string, string, string]> = [];
     let at = 0;
     for (const frame of frames[index] ?? []) {
@@ -149,7 +130,6 @@ function cutFrames<T extends { content: unknown[] }>(
       } else {
         stopped = true;
         if (take(`${open}${close}`)) {
-          // Nothing after this piece is taken but the reserved notice.
           const middle = keepEnds(body, chars, context);
           kept += `${open}${middle.text}${close}`;
           omitted += body.length - middle.kept;
@@ -165,7 +145,6 @@ function cutFrames<T extends { content: unknown[] }>(
   if (omitted === 0) {
     return result;
   }
-  // The notice goes into the block that was cut: the last text block kept.
   const index = content.findLastIndex((block) => isToolResultTextBlock(block));
   const cut = content[index];
   if (isToolResultTextBlock(cut)) {
@@ -180,17 +159,6 @@ function cutFrames<T extends { content: unknown[] }>(
   return { ...result, content };
 }
 
-/**
- * Bounds a fresh tool result once, before its first send, on every route. The budget is the
- * strictest one the result meets later: the per-result cap and the context guard's weighted
- * share (images and other blocks reserved first), so neither re-cuts a bounded result.
- * Text without untrusted-content frames keeps head and tail; text with frames is cut by
- * `cutFrames`, which never leaves untrusted text outside a frame. The full text goes to a
- * private file (a producer's own file is reused). `spill: false` (a reader that cannot open the
- * file) or a failed write keeps the same cut with a size-only notice. `reservedChars` is the text
- * a route adds when it serializes the bounded result (separators, placeholders for blocks it
- * cannot send), so that route's own cap never cuts a bounded result.
- */
 export async function boundToolResult<T extends { content: unknown[]; details?: unknown }>(
   result: T,
   contextWindowTokens: number | undefined,
@@ -202,7 +170,6 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
     maxContextChars: Infinity,
   };
   budget.maxChars = Math.max(0, budget.maxChars - reservedChars);
-  // Fit is judged on the result as sent; only a result that does not fit is cut.
   if (
     truncateToolResultMessage(result, budget.maxChars) === result &&
     contextChars(result.content) <= budget.maxContextChars
@@ -213,8 +180,6 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
   const frames = result.content.map((block) =>
     isToolResultTextBlock(block) ? findExternalContentFrames(block.text) : [],
   );
-  // One text block keeps head and tail at every budget; several blocks keep the truncator's
-  // short-record rules.
   const minKeepChars =
     result.content.filter((block) => isToolResultTextBlock(block)).length === 1 ? 0 : undefined;
   const cut = (suffix: (omittedChars: number) => string) => {
@@ -228,7 +193,6 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
       );
     }
     const loose = truncateToolResultMessage(result, budget.maxChars, { suffix, minKeepChars });
-    // Images that cannot fit at all stay with the context guard, which drops them.
     return contextChars(loose.content) <= budget.maxContextChars ||
       nonText >= budget.maxContextChars
       ? loose
@@ -239,8 +203,7 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
         );
   };
   const sizeOnly = cut(
-    (omitted) =>
-      `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE} The tool already ran: for a read-only page, request a smaller page from the same start; do not repeat a mutation to recover output.]`,
+    (omitted) => `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE}]`,
   );
   if (sizeOnly === result) {
     return result;
@@ -249,7 +212,6 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
   const fullText = result.content
     .flatMap((block) => (isToolResultTextBlock(block) ? [block.text] : []))
     .join("\n");
-  // A reader that cannot open Gateway files gets no path, not even a producer's own file.
   let path = spill === false ? undefined : producerSpill?.path;
   if (!path && spill !== false) {
     try {
@@ -265,7 +227,6 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
   const bounded = cut(
     (omitted) => `[... ${Math.max(1, Math.floor(omitted))} chars omitted. ${INCOMPLETE} ${footer}]`,
   );
-  // A budget too small for the whole path would name a cut path; say only the size.
   if (
     !bounded.content.some(
       (block) => isToolResultTextBlock(block) && block.text.includes(`${footer}]`),

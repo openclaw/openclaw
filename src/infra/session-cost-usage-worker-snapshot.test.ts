@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createUsageCheckpoint,
@@ -55,6 +56,7 @@ vi.mock("./session-cost-usage-refresh-inputs.worker.js", () => ({
         mtimeMs: file.mtimeMs,
         generation: file.generation ?? null,
       })),
+    readLiveForks: async (markers: readonly unknown[]) => markers.map(() => false),
   }),
   usageRefreshInputs: vi.fn(),
 }));
@@ -71,6 +73,10 @@ afterEach(() => vi.resetAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const timestamp = Date.UTC(2026, 8, 18);
+const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
+  session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
+  entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -78,6 +84,17 @@ function cacheDatabase() {
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
+  db.exec(SESSION_NODES_SQL);
+  db.exec(`CREATE TABLE session_windows (
+    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+  ) STRICT;
+  CREATE TABLE transcript_events (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
+  ) STRICT;
+  CREATE TABLE transcript_rewrite_watermarks (
+    session_id TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL
+  ) STRICT;`);
+  ensureSessionUsageTables(db);
   return db;
 }
 function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
@@ -118,7 +135,6 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
   });
 }
 
-/** Commit one rollup with its month partitions and quarter rows, as the cache host does. */
 function writeRollup(
   db: DatabaseSync,
   key: string,
@@ -129,12 +145,31 @@ function writeRollup(
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
   upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  const { source_id: sourceId } = db
+    .prepare(
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
+     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+     RETURNING source_id`,
+    )
+    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+  for (const table of ["tools", "models", "quarters"]) {
+    db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
+  }
   for (const partition of encoded.partitions ?? []) {
     const dated = usageCostPartitionKey(key, partition.date);
     upsert.run(USAGE_COST_PARTITION_SCOPE, dated, partition.valueJson, partition.blob, timestamp);
     const quarters = partition.quarters;
     if (quarters) {
       upsert.run(USAGE_COST_QUARTER_SCOPE, dated, quarters.valueJson, quarters.blob, timestamp);
+    }
+    for (const [table, rows] of Object.entries(partition.rows ?? {})) {
+      for (const row of rows) {
+        const columns = Object.keys(row);
+        db.prepare(
+          `INSERT INTO session_usage_${table} (source_id, ${columns.join(", ")})
+           VALUES (?, ${columns.map(() => "?").join(", ")})`,
+        ).run(sourceId, ...Object.values(row));
+      }
     }
   }
 }
@@ -159,8 +194,17 @@ function execute(
     {
       kind: "usage-cost",
       location: { agentId: "main", databasePath: ":memory:", storePath: ":memory:", env: {} },
-      databases: [{ agentId: "main", path: ":memory:" }],
-      stores: [],
+      databases: [
+        { agentId: "main", path: ":memory:" },
+        { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+      ],
+      stores: [
+        {
+          agentId: "main",
+          storePath: "/synthetic/openclaw-agent.sqlite",
+          database: { agentId: "main", path: "/synthetic/openclaw-agent.sqlite" },
+        },
+      ],
       archiveStorePaths: [],
       operation,
     },
@@ -263,7 +307,6 @@ it("spends the shared decoded budget on complete reports after preparing the sna
   const entries = [17, 23].map((tokens) => {
     const file = reportFile(`/synthetic/report-${tokens}.jsonl`, tokens);
     const entry = reportEntry(file, tokens);
-    // Untimestamped tool counts remain in the body, not its dated partitions.
     appendSessionUsageRollupContribution(entry.rollup, {
       toolNames: Array.from({ length: 32 }, (_, index) => `synthetic-unattributed-tool-${index}`),
       toolResultCounts: { total: 0, errors: 0 },
@@ -324,7 +367,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const file = reportFile("/synthetic/report.jsonl", 2);
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
-  // Borrow one native connection so an independent job can use it while discovery waits.
   borrowDatabase(db);
   const discovering = createDeferredCore();
   const resume = createDeferredCore();
@@ -367,7 +409,6 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  // The rewrite rotated the generation and left fewer events than the cached checkpoint.
   const file: UsageCostTranscriptFile = {
     kind: "sqlite",
     filePath,
@@ -412,10 +453,6 @@ it("refreshes a usage.cost cache written before a shorter SQLite transcript rewr
   }
 });
 
-// Accounting semantics changed with the canonical-navigation repair, so a rollup an
-// older build published must not survive on an unchanged transcript: this side-cursor
-// history billed 0 tokens before, and the displaced reply's 10 tokens return only if
-// the semantic version retires the cached row.
 it("rebuilds a usage rollup published by an older accounting version", async () => {
   const at = (second: number) => new Date(timestamp + second * 1_000).toISOString();
   const filePath = path.join(tempDirs.make("usage-cache-version-"), "side-cursor.jsonl");
@@ -445,10 +482,8 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     inode: stats.ino,
   };
   const db = cacheDatabase();
-  // The cached checkpoint still matches the file exactly, so only the version retires it.
   writeReport(db, file, {
     ...reportEntry(file, 0),
-    // Version 11 shipped before the canonical-navigation accounting repair.
     version: 11,
     checkpoint: {
       ...createUsageCheckpoint(stats.size, stats.mtimeMs, stats.ino),
@@ -466,7 +501,6 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
   } as const;
   try {
-    // The retired row is reported stale, then republished with the spend it really made.
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 0 }, cacheStatus: { staleFiles: 1 } },
     });
@@ -485,6 +519,30 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 10 }, cacheStatus: { staleFiles: 0 } },
     });
+  } finally {
+    db.close();
+  }
+});
+
+it("adds rollup facts to report tables created before them, again after a rollback", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(`CREATE TABLE session_usage_sources (
+      source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
+      pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
+    ) STRICT`);
+    db.exec(SESSION_NODES_SQL);
+    const columns = () =>
+      db
+        .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
+        .all()
+        .map((column) => column.name);
+    db.exec("BEGIN");
+    ensureSessionUsageTables(db);
+    db.exec("ROLLBACK");
+    expect(columns()).not.toContain("rollup_facts");
+    ensureSessionUsageTables(db);
+    expect(columns()).toContain("rollup_facts");
   } finally {
     db.close();
   }

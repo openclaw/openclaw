@@ -13,6 +13,7 @@ import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
   runId?: string | null;
+  soleActiveRunId?: string;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
   stream: string | null;
@@ -21,11 +22,8 @@ export type ChatThreadDisplayProps = {
   searchOpen?: boolean;
   searchQuery?: TranscriptSearchQuery;
   skillCommands?: readonly SlashCommandDef[];
-  /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
-  /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
   replyPeople?: readonly string[];
-  /** Key of the signed-in viewer, who authors local user messages without a sender. */
   replyLocalPerson?: string;
 };
 
@@ -38,7 +36,6 @@ export function groupChatDisplayItems(
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
     projectSessionsYieldItems(source, props.showToolCalls, complete);
-  // Keep real user boundaries even when search hides their rows.
   const completionHidden = hidden ? new Set(hidden) : undefined;
   const items = projectRunFailureStreaks(
     projectSubagentCompletions(
@@ -46,6 +43,7 @@ export function groupChatDisplayItems(
       props.showToolCalls,
       completionHidden,
       hidden ? props.searchQuery?.matches : undefined,
+      props.soleActiveRunId,
     ),
   );
   if (facts) {
@@ -61,7 +59,6 @@ export function groupChatDisplayItems(
   }
   const complete = hidden ? projectYields(coalesceToolActivityMessages(items)) : undefined;
   const projected = projectYields(coalesceToolActivityMessages(items, completionHidden), complete);
-  // Empty streams count as a resumed handoff. Seed only after that projection, without one.
   const onset =
     streamOnset &&
     !complete &&

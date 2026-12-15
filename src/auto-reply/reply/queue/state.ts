@@ -1,4 +1,7 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
@@ -28,7 +31,6 @@ export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
 export const DEFAULT_QUEUE_DROP: QueueDropPolicy = "summarize";
 
-// Retries and compacted sources retain their input and its original dispatch scope.
 export const followupSourceRunners = new WeakMap<
   NonNullable<FollowupRun["controllerInput"]>,
   (run: FollowupRun) => Promise<void>
@@ -66,7 +68,6 @@ export function hasPendingFollowupQueueWork(
       continue;
     }
     seen.add(cleaned);
-    // Keep candidates separate: an alias union can hide multiple queued owners.
     const queue = getExistingFollowupQueue(
       cleaned,
       scope
@@ -118,8 +119,6 @@ export function clearRemovedQueuedAuthProfiles(params: {
     if (!removed?.size) {
       return;
     }
-    // Pending work retains config as well as a selected account. Clear both sources
-    // so a later model switch cannot restore the deleted account from its snapshot.
     run.config = params.rewriteConfig(run.config);
     if (run.authProfileId && removed.has(run.authProfileId)) {
       delete run.authProfileId;
@@ -208,7 +207,6 @@ export function refreshQueuedFollowupSession(params: {
         run.modelOverrideSource = params.nextModelOverrideSource;
         const scheduledAutomation = run.scheduledAutomation;
         if (scheduledAutomation?.modelFallbackPolicy) {
-          // Queued scheduled work now runs the retargeted session selection, not the admitted one.
           run.scheduledAutomation = {
             ...scheduledAutomation,
             modelFallbackPolicy: {
@@ -229,8 +227,13 @@ export function refreshQueuedFollowupSession(params: {
       if (params.nextCyberAccessProgram !== undefined) {
         run.cyberAccessProgram = params.nextCyberAccessProgram ?? undefined;
       }
-      const profileContext = run.preparedModelProfile?.modelProfile.resolved.context;
+      const prepared = run.preparedModelProfile;
+      const profileContext = prepared?.modelProfile.resolved.context;
       const nextRuntime = params.nextThinking?.agentRuntime;
+      const nextThinkingModel =
+        prepared && params.nextThinking
+          ? findModelInCatalog(params.nextThinking.catalog ?? [], run.provider, run.model)
+          : undefined;
       if (
         profileContext &&
         (profileContext.providerId !== run.provider ||
@@ -238,11 +241,10 @@ export function refreshQueuedFollowupSession(params: {
           (nextRuntime !== undefined &&
             profileContext.runtime !== (nextRuntime === "openclaw" ? "embedded" : nextRuntime)) ||
           (params.nextThinking &&
-            profileContext.wireModelId !==
-              findModelInCatalog(params.nextThinking.catalog ?? [], run.provider, run.model)?.id))
+            (profileContext.wireModelId !== nextThinkingModel?.id ||
+              prepared?.catalogCanonicalModelId !==
+                readStringValue(nextThinkingModel?.params?.canonicalModelId))))
       ) {
-        // The writer updates queued facts, not the provider generation. Rebuild
-        // under the actual candidate owner instead of retaining stale callbacks.
         delete run.preparedModelProfile;
       }
       if (params.nextThinking) {
@@ -259,15 +261,17 @@ export function refreshQueuedFollowupSession(params: {
             provider: run.provider,
             model: run.model,
           }) !== undefined;
-        run.thinkLevel = resolveThinkingSelection({
-          cfg: run.config,
-          agentId: run.agentId,
-          provider: run.provider,
-          model: run.model,
-          catalog: params.nextThinking.catalog,
-          agentRuntime: params.nextThinking.agentRuntime,
-          level: explicitLevel,
-        }).requestedLevel;
+        run.thinkLevel = run.thinkingExplicit
+          ? resolveThinkingSelection({
+              cfg: run.config,
+              agentId: run.agentId,
+              provider: run.provider,
+              model: run.model,
+              catalog: params.nextThinking.catalog,
+              agentRuntime: params.nextThinking.agentRuntime,
+              level: explicitLevel,
+            }).requestedLevel
+          : undefined;
       }
     }
   };

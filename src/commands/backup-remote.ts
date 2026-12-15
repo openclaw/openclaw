@@ -82,7 +82,6 @@ export async function createOffsiteBackupArchive(
 ): Promise<OffsiteBackupResult> {
   const namespace = resolveBackupNamespace(opts.namespace);
   const retention = normalizeBackupRetention(opts);
-  // Open and probe before allocating scratch or capturing any source data.
   const location = await openBackupLocation(opts.to, namespace);
   let scratch: BackupScratch | undefined;
   let output: OffsiteBackupResult | undefined;
@@ -95,11 +94,6 @@ export async function createOffsiteBackupArchive(
     const { deviceId } = await loadOrCreateProcessDeviceIdentityAsync();
     await claimBackupNamespace(location, namespace, deviceId, opts.claimNamespace === true);
     if (!opts.output) {
-      // The scratch archive must live outside every backup source; os.tmpdir()
-      // can sit inside the state dir (TMPDIR=~/.openclaw/tmp under the Gateway).
-      // Discover sources only — do not dry-run createBackupArchive here, because
-      // that validates an unused local default output and can reject previously
-      // working layouts (home=workspace=cwd with a safe TMPDIR).
       const { resolveBackupPlanFromDisk } = await import("./backup-shared.js");
       const onlyConfig = Boolean(opts.onlyConfig);
       const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
@@ -109,9 +103,6 @@ export async function createOffsiteBackupArchive(
         nowMs: opts.nowMs,
       });
       const chosenTempRoot = await chooseBackupTempRoot({ assets: plan.included });
-      // Offsite scratch can land outside os.tmpdir() (parent of a nested TMPDIR
-      // source). Maintain that chosen root before allocating so a later run
-      // reclaims abandoned outer scratch Doctor cannot discover from storage:// URLs.
       const maintenance = await maintainBackupScratch({
         roots: [chosenTempRoot],
         repair: true,
@@ -128,8 +119,6 @@ export async function createOffsiteBackupArchive(
       output: scratch ? path.join(scratch.directory, "archive.tar.gz") : opts.output,
     });
     if (scratchWarnings.length) {
-      // Fallback-root maintenance warnings belong in the archive JSON alongside
-      // the warnings createBackupArchive reports for its own scratch root.
       result.warnings = [...scratchWarnings, ...(result.warnings ?? [])];
     }
     const { verifyBackupArchive } = await import("./backup-verify.js");

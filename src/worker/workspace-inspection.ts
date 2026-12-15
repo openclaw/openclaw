@@ -11,7 +11,6 @@ import {
   type WorkspaceInspectionResult,
 } from "./workspace-inspection-protocol.js";
 
-/** The node owns the root; requests cannot select another workspace or host path. */
 export async function inspectSessionWorkspace(
   root: string,
   input: string | undefined,
@@ -50,8 +49,6 @@ export async function inspectSessionWorkspace(
       } else {
         diff = await loadCheckoutDiff({ ...checkout, scope: request.scope });
       }
-      // JSON escaping can exceed the raw patch budget. Keep every changed entry
-      // and its statistics, but omit oversized patches before transport encoding.
       let bytes = Buffer.byteLength(JSON.stringify(diff));
       for (const file of diff.files.toReversed()) {
         if (bytes <= WORKSPACE_INSPECTION_MAX_BYTES) {

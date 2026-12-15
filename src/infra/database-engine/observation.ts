@@ -15,11 +15,6 @@ let statementTiming:
   | ((sql: string, durationMs: number, rows?: number, changes?: number) => void)
   | undefined;
 
-/**
- * Slow holds of these operations name their statements: session, trajectory, audit and
- * knowledge writes hold the writer in front of streaming turns, and long transcript reads
- * hold back WAL checkpoints.
- */
 export function attributesSqliteStatements(operationLabel: string): boolean {
   return (
     operationLabel.startsWith("session.transcript.") ||
@@ -37,11 +32,9 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
   );
 }
 
-/** Synchronous diagnostic scope; hashes identify normalized statements without logging SQL. */
 export function startSqliteStatementTiming(collectGc = false) {
   const previous = statementTiming;
   let callbackGcMs: number | undefined;
-  // Reuse the isolate's GC owner; PerformanceObserver delivers too late for this sync line.
   let stopGc: (() => void) | undefined;
   if (collectGc) {
     try {
@@ -51,9 +44,7 @@ export function startSqliteStatementTiming(collectGc = false) {
         }
       });
       callbackGcMs = stopGc ? 0 : undefined;
-    } catch {
-      // Unavailable diagnostics must not prevent a coherent read.
-    }
+    } catch {}
   }
 
   const statements = new Map<
@@ -101,7 +92,6 @@ export function startSqliteStatementTiming(collectGc = false) {
       totalMs,
       callbackGcMs,
       summarize() {
-        // Only slow holds pay for normalization, hashing and log-shaped allocations.
         const identity = (sql: string) => {
           const normalized = normalizeSql("sqlite", sql);
           return {
@@ -116,7 +106,6 @@ export function startSqliteStatementTiming(collectGc = false) {
           count,
           maxMs,
           slowest: slowestSql === undefined ? undefined : { ...identity(slowestSql), maxMs },
-          // Keep the existing console metadata tail below its 2,048-character budget.
           statements: [...statements]
             .toSorted((left, right) => right[1].totalMs - left[1].totalMs)
             .slice(0, 5)
@@ -324,7 +313,6 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
           return this;
         },
       };
-      // Native iterator helpers and disposal must use the measured next/return methods.
       Object.setPrototypeOf(observed, Object.getPrototypeOf(iterator));
       return observed;
     };
