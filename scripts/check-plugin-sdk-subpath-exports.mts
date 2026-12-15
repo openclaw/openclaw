@@ -163,7 +163,7 @@ async function collectViolations(): Promise<PluginSdkViolation[]> {
           reason: `missing from ${missingFrom.join(" and ")}`,
         });
       },
-      { includeCommonJs: true, includeImportTypes: true },
+      { sourceText, includeCommonJs: true, includeImportTypes: true },
     );
   }
 

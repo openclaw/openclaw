@@ -75,7 +75,7 @@ function isIgnoredTestHelperPath(filePath: string) {
 }
 
 export function findDynamicImportAdvisories(
-  _content: string,
+  content: string,
   _fileName: string,
   sourceFile: ts.SourceFile,
 ) {
@@ -92,29 +92,33 @@ export function findDynamicImportAdvisories(
     }
   };
 
-  visitModuleSpecifiers(sourceFile, ({ kind, node, specifier }) => {
-    if (
-      (ts.isImportDeclaration(node) && !isTypeOnlyImportDeclaration(node)) ||
-      (ts.isExportDeclaration(node) && !isTypeOnlyExportDeclaration(node))
-    ) {
-      addLine(staticRuntimeImports, specifier, toLine(sourceFile, node));
-    }
+  visitModuleSpecifiers(
+    sourceFile,
+    ({ kind, node, specifier }) => {
+      if (
+        (ts.isImportDeclaration(node) && !isTypeOnlyImportDeclaration(node)) ||
+        (ts.isExportDeclaration(node) && !isTypeOnlyExportDeclaration(node))
+      ) {
+        addLine(staticRuntimeImports, specifier, toLine(sourceFile, node));
+      }
 
-    if (kind === "dynamic-import" && specifier) {
-      const line = toLine(sourceFile, node);
-      addLine(dynamicImports, specifier, line);
-      let ancestor: ts.Node | undefined = node;
-      while (ancestor && !isExecuteDeclaration(ancestor)) {
-        ancestor = ancestor.parent;
+      if (kind === "dynamic-import" && specifier) {
+        const line = toLine(sourceFile, node);
+        addLine(dynamicImports, specifier, line);
+        let ancestor: ts.Node | undefined = node;
+        while (ancestor && !isExecuteDeclaration(ancestor)) {
+          ancestor = ancestor.parent;
+        }
+        if (ancestor) {
+          directExecuteImports.push({
+            line,
+            reason: `direct dynamic import of "${specifier}" inside execute path; move it behind a cached loader`,
+          });
+        }
       }
-      if (ancestor) {
-        directExecuteImports.push({
-          line,
-          reason: `direct dynamic import of "${specifier}" inside execute path; move it behind a cached loader`,
-        });
-      }
-    }
-  });
+    },
+    { sourceText: content },
+  );
 
   const advisories = [...directExecuteImports];
   for (const [specifier, dynamicLines] of dynamicImports) {

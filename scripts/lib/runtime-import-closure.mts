@@ -207,7 +207,12 @@ export function createRuntimeImportGraph(
                 resolutionMode: resolutionMode(node, kind),
               });
             },
-            { includeCommonJs, includeImportTypes: includeTypeOnlyImports, includeImportMetaUrl },
+            {
+              sourceText,
+              includeCommonJs,
+              includeImportTypes: includeTypeOnlyImports,
+              includeImportMetaUrl,
+            },
           );
           references.set(resolve(file), selected);
           return selected

@@ -108,19 +108,24 @@ function collectRuntimeStaticImports(
   file: string,
   resolveSource: ReturnType<typeof createSourceResolver>,
   sourceFile: ts.SourceFile,
+  sourceText: string,
 ) {
   const imports: string[] = [];
-  visitModuleSpecifiers(sourceFile, ({ node, specifier }) => {
-    const include =
-      (ts.isImportDeclaration(node) && importDeclarationHasRuntimeEdge(node)) ||
-      (ts.isExportDeclaration(node) && exportDeclarationHasRuntimeEdge(node));
-    if (include && specifier) {
-      const resolved = resolveSource(file, specifier);
-      if (resolved) {
-        imports.push(resolved);
+  visitModuleSpecifiers(
+    sourceFile,
+    ({ node, specifier }) => {
+      const include =
+        (ts.isImportDeclaration(node) && importDeclarationHasRuntimeEdge(node)) ||
+        (ts.isExportDeclaration(node) && exportDeclarationHasRuntimeEdge(node));
+      if (include && specifier) {
+        const resolved = resolveSource(file, specifier);
+        if (resolved) {
+          imports.push(resolved);
+        }
       }
-    }
-  });
+    },
+    { sourceText },
+  );
   return imports.toSorted((left, right) => left.localeCompare(right));
 }
 
@@ -138,15 +143,17 @@ function main(): number {
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const batch = files.slice(offset, offset + batchSize);
-    const sourceFiles = parser.parseSourceFiles(
-      batch.map((file) => ({
-        fileName: file,
-        text: readFileSync(path.join(repoRoot, file), "utf8"),
-      })),
-    );
+    const sources = batch.map((file) => ({
+      fileName: file,
+      text: readFileSync(path.join(repoRoot, file), "utf8"),
+    }));
+    const sourceFiles = parser.parseSourceFiles(sources);
     for (const [index, sourceFile] of sourceFiles.entries()) {
       const file = batch[index]!;
-      graph.set(file, collectRuntimeStaticImports(file, resolveSource, sourceFile));
+      graph.set(
+        file,
+        collectRuntimeStaticImports(file, resolveSource, sourceFile, sources[index]!.text),
+      );
     }
   }
   const components = collectStronglyConnectedComponents(graph);

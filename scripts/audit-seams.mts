@@ -192,29 +192,33 @@ function compareImports(left: ImportEntry, right: ImportEntry) {
   );
 }
 
-function collectFileImports(filePath: string, sourceFile: ts.SourceFile) {
+function collectFileImports(filePath: string, sourceFile: ts.SourceFile, sourceText: string) {
   const inventory: ImportEntry[] = [];
   const optionalClusterStaticLeaks: OptionalClusterImportEntry[] = [];
-  visitModuleSpecifiers(sourceFile, ({ kind, specifierNode, specifier }) => {
-    const resolvedPath = resolveRelativeSpecifier(specifier, filePath);
-    if (!resolvedPath) {
-      return;
-    }
-    const entry = {
-      file: normalizePath(filePath),
-      kind,
-      line: toLine(sourceFile, specifierNode),
-      resolvedPath,
-      specifier,
-    };
-    if (resolvedPath.startsWith("src/plugin-sdk/")) {
-      inventory.push({ family: normalizePluginSdkFamily(resolvedPath), ...entry });
-    }
-    const cluster = resolveOptionalClusterFromPath(resolvedPath);
-    if (kind !== "dynamic-import" && cluster) {
-      optionalClusterStaticLeaks.push({ cluster, ...entry });
-    }
-  });
+  visitModuleSpecifiers(
+    sourceFile,
+    ({ kind, specifierNode, specifier }) => {
+      const resolvedPath = resolveRelativeSpecifier(specifier, filePath);
+      if (!resolvedPath) {
+        return;
+      }
+      const entry = {
+        file: normalizePath(filePath),
+        kind,
+        line: toLine(sourceFile, specifierNode),
+        resolvedPath,
+        specifier,
+      };
+      if (resolvedPath.startsWith("src/plugin-sdk/")) {
+        inventory.push({ family: normalizePluginSdkFamily(resolvedPath), ...entry });
+      }
+      const cluster = resolveOptionalClusterFromPath(resolvedPath);
+      if (kind !== "dynamic-import" && cluster) {
+        optionalClusterStaticLeaks.push({ cluster, ...entry });
+      }
+    },
+    { sourceText },
+  );
   return { inventory, optionalClusterStaticLeaks };
 }
 
@@ -227,7 +231,7 @@ async function collectCoreImports(parser: NativeTypeScriptParser) {
     }
     const source = await fs.readFile(filePath, "utf8");
     const sourceFile = parser.parseSourceFile(filePath, source);
-    const imports = collectFileImports(filePath, sourceFile);
+    const imports = collectFileImports(filePath, sourceFile, source);
     inventory.push(...imports.inventory);
     optionalClusterStaticLeaks.push(...imports.optionalClusterStaticLeaks);
   }

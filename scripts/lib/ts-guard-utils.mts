@@ -180,14 +180,15 @@ export function visitModuleSpecifiers(
     specifierNode: ts.StringLiteralLikeNode;
   }) => void,
   options: {
+    sourceText?: string;
     includeImportTypes?: boolean;
     includeCommonJs?: boolean;
     includeImportMetaUrl?: boolean;
   } = {},
 ) {
-  const text = sourceFile.text;
+  const text = options.sourceText;
   const containsModuleReference =
-    sourceFile.end === text.length
+    text !== undefined && sourceFile.end === text.length
       ? containsTrigger(text, /\b(?:import|export|require|URL)\b/gu)
       : undefined;
   function walk(node: ts.Node): void {

@@ -118,7 +118,7 @@ function isModuleSpecifierStringNode(node: ts.Node) {
   );
 }
 
-function collectChannelModuleViolations(sourceFile: ts.SourceFile) {
+function collectChannelModuleViolations(sourceFile: ts.SourceFile, sourceText?: string) {
   const violations = new Map<ts.Node, BoundaryViolation>();
   visitModuleSpecifiers(
     sourceFile,
@@ -139,14 +139,17 @@ function collectChannelModuleViolations(sourceFile: ts.SourceFile) {
         });
       }
     },
-    { includeCommonJs: true, includeImportMetaUrl: true, includeImportTypes: true },
+    { sourceText, includeCommonJs: true, includeImportMetaUrl: true, includeImportTypes: true },
   );
   return violations;
 }
 
-export function findChannelAgnosticBoundaryViolations(sourceFile: ts.SourceFile) {
+export function findChannelAgnosticBoundaryViolations(
+  sourceFile: ts.SourceFile,
+  sourceText?: string,
+) {
   const violations: BoundaryViolation[] = [];
-  const moduleViolations = collectChannelModuleViolations(sourceFile);
+  const moduleViolations = collectChannelModuleViolations(sourceFile, sourceText);
   const visit = (node: ts.Node): void => {
     const moduleViolation = moduleViolations.get(node);
     if (moduleViolation) {
@@ -203,8 +206,11 @@ export function findChannelAgnosticBoundaryViolations(sourceFile: ts.SourceFile)
   return violations;
 }
 
-export function findChannelCoreReverseDependencyViolations(sourceFile: ts.SourceFile) {
-  return [...collectChannelModuleViolations(sourceFile).values()];
+export function findChannelCoreReverseDependencyViolations(
+  sourceFile: ts.SourceFile,
+  sourceText?: string,
+) {
+  return [...collectChannelModuleViolations(sourceFile, sourceText).values()];
 }
 
 function stringLiteralBoundaryRule(matches: (text: string) => boolean, reason: string) {
@@ -259,7 +265,7 @@ export const findSystemMarkLiteralViolations = stringLiteralBoundaryRule(
 const boundaryRuleSets: Array<{
   id: string;
   sources: string[];
-  scan: (sourceFile: ts.SourceFile) => BoundaryViolation[];
+  scan: (sourceFile: ts.SourceFile, sourceText: string) => BoundaryViolation[];
   skip?: (relativeFile: string) => boolean;
 }> = [
   {
@@ -303,7 +309,7 @@ export async function main() {
       }
       const content = await fs.readFile(filePath, "utf8");
       const sourceFile = parser.parseSourceFile(filePath, content);
-      for (const violation of ruleSet.scan(sourceFile)) {
+      for (const violation of ruleSet.scan(sourceFile, content)) {
         violations.push(`${ruleSet.id} ${relativeFile}:${violation.line}: ${violation.reason}`);
       }
     }

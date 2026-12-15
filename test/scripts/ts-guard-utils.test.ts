@@ -39,9 +39,7 @@ describe("resolveRepoRoot", () => {
 describe("visitModuleSpecifiers", () => {
   it("skips unrelated syntax while preserving nested and escaped module references", () => {
     using parser = createNativeTypeScriptParser();
-    const sourceFile = parser.parseSourceFile(
-      "module.ts",
-      String.raw`
+    const sourceText = String.raw`
 function unrelated() {
   return [1, 2, 3].map((value) => ({ value: value * 2 }));
 }
@@ -54,20 +52,22 @@ async function nested() {
   const dynamic = await import("./dynamic.js");
   return new \u0055RL("./asset.wasm", import.meta.url);
 }
-`,
-    );
+`;
+    const sourceFile = parser.parseSourceFile("module.ts", sourceText);
     expect(parser.getSyntacticDiagnostics()).toEqual([]);
     const unrelated = sourceFile.statements[0];
     if (!unrelated || !ts.isFunctionDeclaration(unrelated) || !unrelated.body) {
       throw new Error("Missing unrelated function fixture");
     }
     const descend = vi.spyOn(unrelated.body, "forEachChild");
+    const readText = vi.spyOn(sourceFile, "text", "get");
     try {
       const references: string[] = [];
       visitModuleSpecifiers(
         sourceFile,
         ({ kind, specifier }) => references.push(`${kind}:${specifier}`),
         {
+          sourceText,
           includeCommonJs: true,
           includeImportTypes: true,
           includeImportMetaUrl: true,
@@ -83,8 +83,10 @@ async function nested() {
         "import-meta-url:./asset.wasm",
       ]);
       const defaultReferences: string[] = [];
-      visitModuleSpecifiers(sourceFile, ({ kind, specifier }) =>
-        defaultReferences.push(`${kind}:${specifier}`),
+      visitModuleSpecifiers(
+        sourceFile,
+        ({ kind, specifier }) => defaultReferences.push(`${kind}:${specifier}`),
+        { sourceText },
       );
       expect(defaultReferences).toEqual([
         "import:./static.js",
@@ -92,23 +94,35 @@ async function nested() {
         "dynamic-import:./dynamic.js",
       ]);
       expect(descend).not.toHaveBeenCalled();
+      expect(readText).not.toHaveBeenCalled();
     } finally {
       descend.mockRestore();
+      readText.mockRestore();
     }
   });
 });
 
-it("preserves imports when the standalone parser strips a leading BOM from text", () => {
-  const api = new API({
-    cwd: process.cwd(),
-    tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
-  });
-  try {
-    using parsed = api.createSourceFile("bom.ts", "\ufeff;import './dep.js';");
-    const references: string[] = [];
-    visitModuleSpecifiers(parsed.sourceFile, ({ specifier }) => references.push(specifier));
-    expect(references).toEqual(["./dep.js"]);
-  } finally {
-    api.close();
-  }
-});
+it.each(["original", "decoded", "AST-only"])(
+  "preserves BOM-prefixed imports with %s input",
+  (textSource) => {
+    const api = new API({
+      cwd: process.cwd(),
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    });
+    try {
+      const original = "\ufeff;import './dep.js';";
+      using parsed = api.createSourceFile("bom.ts", original);
+      const references: string[] = [];
+      visitModuleSpecifiers(
+        parsed.sourceFile,
+        ({ specifier }) => references.push(specifier),
+        textSource === "AST-only"
+          ? undefined
+          : { sourceText: textSource === "original" ? original : parsed.sourceFile.text },
+      );
+      expect(references).toEqual(["./dep.js"]);
+    } finally {
+      api.close();
+    }
+  },
+);
