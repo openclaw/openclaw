@@ -1,0 +1,277 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  generateModelProfileModules,
+  type ProfileSource,
+} from "../../scripts/generate-model-profile-base.mjs";
+
+const files = vi.hoisted(() => new Map<string, string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) =>
+      files.get(String(args[0])) ?? actual.readFileSync(...args),
+  };
+});
+
+const root = new URL("../../", import.meta.url);
+const baseSource = "src/agents/model-profiles/base.yml";
+const manifestSource = "extensions/synthetic/openclaw.plugin.json";
+const cacheSource = "extensions/synthetic/model-profiles/cache.yml";
+const thinkingSource = "extensions/synthetic/model-profiles/thinking.yml";
+const provider = "synthetic-chat";
+const cacheClass = "openclaw:synthetic-cache";
+const thinkingClass = "openclaw:synthetic-thinking";
+const cache = [
+  "FAST",
+  cacheSource,
+  { provider, classId: cacheClass, fallback: "cacheRetention" },
+] as const satisfies ProfileSource;
+const thinking = [
+  "DEEP",
+  thinkingSource,
+  { provider, classId: thinkingClass, fallback: "defaultThinkingLevel" },
+] as const satisfies ProfileSource;
+
+function put(path: string, value: unknown) {
+  files.set(new URL(path, root).href, JSON.stringify(value));
+}
+
+function resource(name: string) {
+  return {
+    apiVersion: "agentprofiles.io/v2",
+    kind: "AgentProfile",
+    metadata: { namespace: "openclaw", name },
+  };
+}
+
+function common(defaults: Record<string, unknown>) {
+  return { behavior: { chat: { defaults } } };
+}
+
+function leaf(name: string, classId: string, defaults: Record<string, unknown>) {
+  return {
+    ...resource(name),
+    extends: "openclaw/base",
+    appliesTo: {
+      providers: [provider],
+      runtimes: ["embedded"],
+      tasks: ["chat"],
+      classes: [classId],
+    },
+    spec: { common: common(defaults) },
+  };
+}
+
+const baseSpec = {
+  "openclaw.ai": {
+    schemaVersion: 1,
+    embedded: { chat: { defaults: { tools: { toolSearch: { enabled: true, mode: "tools" } } } } },
+  },
+};
+const manifest = { id: "synthetic", providers: ["other", provider] };
+const cacheLeaf = leaf("synthetic-cache", cacheClass, { cache: { retention: "short" } });
+const thinkingLeaf = leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "high" } });
+
+beforeEach(() => {
+  put(baseSource, { ...resource("base"), spec: baseSpec });
+  put(manifestSource, manifest);
+  put(cacheSource, cacheLeaf);
+  put(thinkingSource, thinkingLeaf);
+});
+afterEach(() => files.clear());
+
+it.each([
+  ["short", "high"],
+  ["long", "xhigh"],
+  ["none", "off"],
+])("publishes %s and %s to host and plugin without manifest rows", async (retention, level) => {
+  const cached = leaf("synthetic-cache", cacheClass, { cache: { retention } });
+  const reasoned = leaf("synthetic-thinking", thinkingClass, { reasoning: { level } });
+  put(cacheSource, cached);
+  put(thinkingSource, reasoned);
+  const outputs = await generateModelProfileModules([cache, thinking]);
+  expect([...outputs.keys()].toSorted()).toEqual([
+    "extensions/synthetic/model-profiles/cache.generated.ts",
+    "extensions/synthetic/model-profiles/thinking.generated.ts",
+    "src/agents/model-profiles/base.generated.ts",
+    "src/agents/model-profiles/synthetic-cache.generated.ts",
+    "src/agents/model-profiles/synthetic-thinking.generated.ts",
+    "src/plugins/provider-manifest-defaults.generated.ts",
+  ]);
+  const hostCache = outputs.get("src/agents/model-profiles/synthetic-cache.generated.ts");
+  const hostThinking = outputs.get("src/agents/model-profiles/synthetic-thinking.generated.ts");
+  expect(hostCache).toContain("export const FAST_MODEL_PROFILE = JSON.parse(");
+  expect(hostCache).toContain(JSON.stringify(cached));
+  expect(hostThinking).toContain("export const DEEP_MODEL_PROFILE = JSON.parse(");
+  expect(hostThinking).toContain(JSON.stringify(reasoned));
+  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
+    `export const FAST_CACHE_RETENTION = "${retention}" as const;`,
+  );
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    `export const DEEP_DEFAULT_THINKING_LEVEL = "${level}" as const;`,
+  );
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
+it("keeps an unassociated chat profile host-only", async () => {
+  const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
+  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
+  expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
+});
+
+it("requires a scoped leaf from the owning plugin", async () => {
+  put(cacheSource, { ...cacheLeaf, appliesTo: undefined });
+  await expect(generateModelProfileModules([cache])).rejects.toThrow("profile fallback");
+  const outside = "src/agents/model-profiles/cache.yml";
+  put(outside, cacheLeaf);
+  await expect(generateModelProfileModules([[cache[0], outside, cache[2]]])).rejects.toThrow(
+    "profile fallback",
+  );
+});
+
+it.each([
+  { providers: undefined },
+  { providers: ["other"] },
+  { providers: [provider, "other"] },
+  { runtimes: undefined },
+  { runtimes: ["native"] },
+  { runtimes: ["embedded", "native"] },
+  { tasks: undefined },
+  { tasks: ["speech-synthesis"] },
+  { tasks: ["chat", "realtime"] },
+  { classes: undefined },
+  { classes: [thinkingClass] },
+  { classes: [cacheClass, thinkingClass] },
+  { modelIds: [{ exact: "one-model" }] },
+])("rejects a class scope that disagrees with its fallback consumer (%j)", async (changes) => {
+  put(cacheSource, { ...cacheLeaf, appliesTo: { ...cacheLeaf.appliesTo, ...changes } });
+  await expect(generateModelProfileModules([cache])).rejects.toThrow("profile fallback");
+});
+
+it.each([
+  { id: provider },
+  { providers: undefined },
+  { providers: ["other"] },
+  { providers: provider },
+])("rejects a plugin that does not own the provider (%j)", async (changes) => {
+  put(manifestSource, { ...manifest, ...changes });
+  await expect(generateModelProfileModules([thinking])).rejects.toThrow("profile fallback");
+});
+
+it.each([
+  { field: "cache retention", source: cache, profile: cacheLeaf },
+  { field: "thinking level", source: thinking, profile: thinkingLeaf },
+])("requires the leaf itself to declare $field", async ({ source, profile }) => {
+  put(source[1], { ...profile, spec: { common: common({}) } });
+  await expect(generateModelProfileModules([source])).rejects.toThrow("profile fallback");
+  put(baseSource, { ...resource("base"), spec: { ...baseSpec, common: profile.spec.common } });
+  await expect(generateModelProfileModules([source])).rejects.toThrow("profile fallback");
+});
+
+it.each([
+  { cache: { retention: "short" }, reasoning: { level: "high" } },
+  { cache: { retention: "short" }, generation: { temperature: 0 } },
+  { reasoning: { level: "high" } },
+])("rejects extraneous or substituted chat defaults (%j)", async (defaults) => {
+  put(cacheSource, leaf("synthetic-cache", cacheClass, defaults));
+  await expect(generateModelProfileModules([cache])).rejects.toThrow("profile fallback");
+});
+
+it.each([
+  { common: { behavior: { ...cacheLeaf.spec.common.behavior, synthesis: { voice: "ember" } } } },
+  { ...cacheLeaf.spec, "example.org": { schemaVersion: 1 } },
+])("rejects unrelated behavior or owner sections (%j)", async (spec) => {
+  put(cacheSource, { ...cacheLeaf, spec });
+  await expect(generateModelProfileModules([cache])).rejects.toThrow("profile fallback");
+});
+
+it("rejects an unconsumed reasoning budget", async () => {
+  put(
+    thinkingSource,
+    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "high", budgetTokens: 64 } }),
+  );
+  await expect(generateModelProfileModules([thinking])).rejects.toThrow("profile fallback");
+});
+
+it("validates both scalar values with the canonical schema", async () => {
+  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "forever" } }));
+  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "turbo" } }));
+  await expect(generateModelProfileModules([cache])).rejects.toThrow();
+  await expect(generateModelProfileModules([thinking])).rejects.toThrow();
+});
+
+it("requires direct inheritance even when an intermediate profile resolves", async () => {
+  put(cacheSource, { ...cacheLeaf, extends: undefined });
+  await expect(generateModelProfileModules([cache])).rejects.toThrow("profile fallback");
+  const parent = "extensions/synthetic/model-profiles/parent.yml";
+  put(parent, { ...resource("parent"), extends: "openclaw/base", spec: { common: common({}) } });
+  put(cacheSource, { ...cacheLeaf, extends: "openclaw/parent" });
+  await expect(generateModelProfileModules([["PARENT", parent], cache])).rejects.toThrow(
+    "profile fallback",
+  );
+});
+
+it("rejects a fallback that would overwrite another host profile", async () => {
+  put(thinkingSource, {
+    ...thinkingLeaf,
+    metadata: { namespace: "other", name: "synthetic-cache" },
+  });
+  await expect(generateModelProfileModules([cache, thinking])).rejects.toThrow();
+});
+
+it("publishes a defaults-named fallback beside a manifest binding", async () => {
+  const scalar = "extensions/synthetic/model-profiles/defaults.yml";
+  put(scalar, cacheLeaf);
+  const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
+  put(manifestSource, {
+    ...plugin,
+    modelCatalog: { providers: { [provider]: { models: [{ id: "example" }] } } },
+  });
+  const outputs = await generateModelProfileModules([
+    [cache[0], scalar, cache[2]],
+    ["DEEP", thinkingSource, { provider, model: "example" }],
+  ]);
+  const fallback = "extensions/synthetic/model-profiles/defaults.generated.ts";
+  const table = "src/plugins/provider-manifest-defaults.generated.ts";
+  expect([...outputs.keys()].toSorted()).toEqual([
+    fallback,
+    manifestSource,
+    "src/agents/model-profiles/base.generated.ts",
+    "src/agents/model-profiles/synthetic-cache.generated.ts",
+    "src/agents/model-profiles/synthetic-thinking.generated.ts",
+    table,
+  ]);
+  expect(outputs.get(fallback)).toBe(
+    `// Generated by node scripts/generate-model-profile-base.mjs.
+export const FAST_CACHE_RETENTION = "short" as const;
+`,
+  );
+  expect(JSON.parse(expectDefined(outputs.get(manifestSource), "synthetic manifest"))).toEqual({
+    ...plugin,
+    modelCatalog: {
+      providers: {
+        [provider]: {
+          models: [{ id: "example", compat: { defaultThinkingLevel: "high" } }],
+        },
+      },
+    },
+  });
+  expect(outputs.get(table)).toBe(
+    `// Generated by node scripts/generate-model-profile-base.mjs.
+export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
+  {
+    profileId: "openclaw/synthetic-thinking",
+    pluginId: "synthetic",
+    providerCatalogEntry: "./catalog.ts",
+    provider: "synthetic-chat",
+    model: "example",
+    defaultThinkingLevel: "high",
+  },
+] as const;
+`,
+  );
+});
