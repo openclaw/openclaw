@@ -311,6 +311,15 @@ suite.define(() => {
       expect(occurrences(transcript, followUpReply)).toBe(1);
       expect([aborts().length, provider.requests() - firstTurn.index + 1]).toEqual([1, 2]);
       expect(provider.failures).toEqual([]);
+      console.info(
+        "[proof:chat/reconnect-continuity]",
+        JSON.stringify({
+          aborts: aborts().length,
+          providerCalls: provider.requests() - firstTurn.index + 1,
+          partialCopies: occurrences(transcript, offlineTail),
+          followUpCopies: occurrences(transcript, followUpReply),
+        }),
+      );
     });
   }, 120_000);
 

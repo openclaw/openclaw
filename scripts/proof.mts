@@ -12,7 +12,7 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const scenario = "chat/stop-reconnect";
 const file = "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts";
 const handoff = "ui/src/pages/chat/chat-send-settings.test.ts";
-const usage = `Usage: pnpm proof ${scenario}\n  Automatic first-turn handoff: ${handoff}\n  Offline Stop → reconnect → Retry one → Resume the rest → reload: ${file}`;
+const usage = `Usage: pnpm proof ${scenario}\n  Automatic first-turn handoff: ${handoff}\n  Stream recovery and offline Stop → reconnect → Retry one → Resume the rest → reload: ${file}`;
 
 async function main() {
   const [name, ...extra] = process.argv.slice(2);
@@ -42,10 +42,10 @@ async function main() {
     );
     await prepareWorkerDarwinNativeAssets(process.cwd(), resolveFsSafePackageManifest());
   }
-  let verified = false;
+  const missing = new Set(["chat/reconnect-continuity", scenario]);
   for (const pnpmArgs of [
     ["test", handoff, "--maxWorkers=1"],
-    ["test:ui:e2e", file, "-t", scenario, "--reporter=verbose"],
+    ["test:ui:e2e", file, "--reporter=verbose"],
   ]) {
     const spec = createPnpmRunnerSpawnSpec({
       pnpmArgs,
@@ -64,7 +64,11 @@ async function main() {
           if (source) {
             source.pipe(target, { end: false });
             createInterface({ input: source }).on("line", (line) => {
-              verified ||= line.includes(`[proof:${scenario}]`);
+              for (const id of missing) {
+                if (line.includes(`[proof:${id}]`)) {
+                  missing.delete(id);
+                }
+              }
             });
           }
         }
@@ -74,9 +78,9 @@ async function main() {
       return code;
     }
   }
-  if (!verified) {
+  if (missing.size) {
     throw new Error(
-      "No completed Stop/reconnect scenario. Check test selection and Chromium availability.",
+      `Missing proof for ${[...missing].join(", ")}. Check test selection and Chromium availability.`,
     );
   }
   if (dir) {
