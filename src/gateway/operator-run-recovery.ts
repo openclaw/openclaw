@@ -58,6 +58,7 @@ export function isDefiniteRecoveryRefusal(error: unknown): boolean {
   if (
     error.refusal === "requester-source-unavailable" ||
     error.refusal === "owner-removed" ||
+    error.refusal === "channel-access-ended" ||
     error.refusal === "agent-not-in-role" ||
     error.refusal === "invitation-ended" ||
     error.refusal === "role-denies"

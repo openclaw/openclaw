@@ -11,7 +11,10 @@ import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identi
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
-import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import {
+  isDefiniteRecoveryRefusal,
+  restoreGatewayQueuedOperatorRecovery,
+} from "./operator-run-recovery.js";
 
 it.each(["unlink", "reassign"] as const)(
   "refuses persisted channel member recovery after %s",
@@ -49,7 +52,7 @@ it.each(["unlink", "reassign"] as const)(
           const other = expectDefined(admins[1], "replacement owner");
           await changeCanonicalUserChannelIdentity("link", other.profile.id, member.identity);
         }
-        await expect(restore()).rejects.toThrow();
+        await expect(restore()).rejects.toSatisfy(isDefiniteRecoveryRefusal);
       } finally {
         restored.release();
       }

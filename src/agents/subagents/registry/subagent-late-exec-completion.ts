@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
+import { readSessionSubmittedInput } from "../../../config/sessions/session-pending-input-source.js";
+import { discardSessionPendingInput } from "../../../config/sessions/session-pending-input-withdrawal.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -437,12 +439,39 @@ export async function deliverLateExecCompletion(
       runs: subagentRuns,
       context,
       isCurrent,
-      write: () =>
-        updateLateExecCompletion(
+      write: async () => {
+        const { requesterAgentId, completionRequesterSessionId } = observed;
+        if (
+          !controllerInput &&
+          correction?.pendingMessage &&
+          requesterAgentId &&
+          completionRequesterSessionId
+        ) {
+          const target = {
+            agentId: requesterAgentId,
+            sessionKey: observed.requesterSessionKey,
+            sessionId: completionRequesterSessionId,
+            storePath: observed.requesterStorePath,
+          };
+          const runId = subagentLateExecCompletionRunId(observed)!;
+          const input = await readSessionSubmittedInput(target, `${runId}:user`, {
+            includeSource: true,
+          });
+          if (
+            input?.state === "queued" &&
+            input.message.provenance?.kind === "inter_session" &&
+            input.message.provenance.sourceTool === "subagent_settle" &&
+            input.message.provenance.sourceSessionKey === observed.childSessionKey
+          ) {
+            await discardSessionPendingInput(target, runId, assertCurrent);
+          }
+        }
+        return updateLateExecCompletion(
           observed,
           () => ({ runId: correction!.runId, settled: true }),
           assertCurrent,
-        ),
+        );
+      },
     });
   try {
     assertCurrent();

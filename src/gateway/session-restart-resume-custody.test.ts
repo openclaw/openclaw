@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
@@ -14,6 +15,7 @@ import { appendSessionTranscriptReport } from "../config/sessions/session-access
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
+import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -118,7 +120,7 @@ it.each([
           runId: "queued-child",
           childSessionKey: "agent:main:subagent:queued-child",
           childAgentId: "main",
-          childSessionIdentity: { sessionId: "queued-child" },
+          childSessionIdentity: { sessionId: "queued-child", lifecycleRevision: "child-revision" },
           requesterSessionKey: target.sessionKey,
           requesterAgentId: target.agentId,
           requesterStorePath: target.storePath,
@@ -165,6 +167,12 @@ it.each([
               }
             : {}),
         };
+        if (correction) {
+          replaceSessionEntrySync(
+            { ...target, sessionKey: storedChild.childSessionKey },
+            { ...storedChild.childSessionIdentity, updatedAt: 1 },
+          );
+        }
         runOpenClawStateWriteTransaction((database) =>
           writeSubagentRunValuesInDatabase(
             database,
@@ -278,11 +286,34 @@ it.each([
           const transcriptAfter = await loadSessionTranscriptEvents(target);
           expect(transcriptAfter).toEqual(expect.arrayContaining(transcriptBefore));
           expect(JSON.stringify(transcriptAfter)).not.toContain(raw);
-          if (correction) {
-            expect(child.execution).toEqual(storedChild.execution);
-            expect(child.delivery).toEqual(storedChild.delivery);
-            subagentRuns.set(child.runId, {
-              ...child,
+          if (correction && current) {
+            current.setConfig({
+              gateway: {
+                roles: {
+                  default: "reader",
+                  definitions: {
+                    reader: {
+                      scopes: ["operator.read"],
+                      agents: "*",
+                      sessions: { others: "none" },
+                    },
+                  },
+                },
+              },
+            });
+            await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
+            const discard = vi
+              .spyOn(withdrawal, "discardSessionPendingInput")
+              .mockRejectedValueOnce(new Error("Session store temporarily unavailable"));
+            try {
+              await deliverLateExecCompletion(child, () => context);
+            } finally {
+              discard.mockRestore();
+            }
+            expect((await readSessionQueuedInputPage(target)).rows).toEqual([]);
+            expect(subagentRuns.get(child.runId)).toMatchObject({
+              execution: storedChild.execution,
+              delivery: storedChild.delivery,
               lateExecCompletion: { runId: "command-result", settled: true },
             });
             expect(custody.ownsInput(row, target.agentId)).toBe(false);

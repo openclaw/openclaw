@@ -248,6 +248,9 @@ export async function prepareOperatorAdmission(
             policy: resolveUserChannelAuthorizationPolicy(readConfig().gateway),
           })
         : undefined;
+    if (facts.kind === "channel" && !native) {
+      throw new OperatorRefusalError("channel-access-ended");
+    }
     const channelIdentity = native?.linked.identity;
     const link =
       native && channelIdentity
