@@ -365,6 +365,10 @@ it("retries only the tab list from the warning above a live preview", async () =
         throw new Error("List unavailable");
       }
     }
+    if (path === "/act" && reads === 6) {
+      return metrics("https://managed.example/", "Recovered");
+    }
+    return undefined;
   });
   const panel = await mountPanel(gateway.client);
   await waitForTitle(panel, "managed");
@@ -382,7 +386,8 @@ it("retries only the tab list from the warning above a live preview", async () =
   await waitForSolid(() => expect(reads).toBe(5));
   await waitForSolid(() => expect(retry()).toBeTruthy());
   retry().click();
-  await waitForSolid(() => expect(ui.queryByRole("alert")).toBeNull());
+  await waitForTitle(panel, "Recovered");
+  expect(ui.queryByRole("alert")).toBeNull();
   expect(reads).toBe(6);
   expect(requests(gateway).filter(({ method }) => method === "DELETE")).toHaveLength(1);
   expect(requests(gateway).map(({ path }) => path)).not.toContain("/start");
