@@ -630,24 +630,26 @@ export const usersHandlers: GatewayRequestHandlers = {
       const { assertCurrent, requesterProfileId } = access;
       const audit = context.getRuntimeConfig().logging?.audit;
       let recorded: Promise<void> | undefined;
-      const { profile } = await setCanonicalUserProfileDisplayName(
-        params.profileId,
-        params.displayName,
-        {
+      const onDisplayNameChanged =
+        audit?.enabled !== false && audit?.profileChanges === true
+          ? (profileId: string) => {
+              recorded = recordProfileDisplayNameChange(
+                profileId,
+                requesterProfileId,
+                context.logGateway,
+              );
+            }
+          : undefined;
+      let result;
+      try {
+        result = await setCanonicalUserProfileDisplayName(params.profileId, params.displayName, {
           assertCurrent,
-          ...(audit?.enabled !== false && audit?.profileChanges === true
-            ? {
-                onDisplayNameChanged: (profileId: string) => {
-                  recorded = recordProfileDisplayNameChange(
-                    profileId,
-                    requesterProfileId,
-                    context.logGateway,
-                  );
-                },
-              }
-            : {}),
-        },
-      ).finally(() => recorded);
+          onDisplayNameChanged,
+        });
+      } finally {
+        await recorded;
+      }
+      const { profile } = result;
       assertCurrent();
       refreshConnectedProfile(context, profile.id);
       respond(true, { profile });

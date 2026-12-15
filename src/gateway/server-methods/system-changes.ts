@@ -96,7 +96,6 @@ export async function recordProfileDisplayNameChange(
   log: Pick<SubsystemLogger, "warn">,
 ): Promise<void> {
   try {
-    // Self-service edits must not consume the role/configuration history budget.
     await createSqliteAuditRecordWriter<ProfileChangeAuditEntry>({
       scope: PROFILE_CHANGE_AUDIT_SCOPE,
       maxEntries: PROFILE_CHANGE_AUDIT_MAX_ENTRIES,
@@ -461,8 +460,8 @@ function consumePendingCollapse(pending: PendingCollapse[], candidate: ChangeCan
   return true;
 }
 
-async function initialBefore<T>(latest: AuditStore<T>["latest"]): Promise<number> {
-  const sequence = (await latest({ limit: 1 }))[0]?.sequence;
+async function initialBefore<T>(store: AuditStore<T>): Promise<number> {
+  const sequence = (await store.latest({ limit: 1 }))[0]?.sequence;
   return sequence === undefined ? 0 : sequence + 1;
 }
 
@@ -488,9 +487,9 @@ export async function listSystemChanges(
         version: 1 as const,
         // Freeze the journal heads before scanning so page two cannot admit a
         // record inserted into the untouched scope after page one was read.
-        systemAgentBefore: await initialBefore(systemStore.latest),
-        configBefore: await initialBefore(configStore.latest),
-        profileBefore: await initialBefore(profileStore.latest),
+        systemAgentBefore: await initialBefore(systemStore),
+        configBefore: await initialBefore(configStore),
+        profileBefore: await initialBefore(profileStore),
       };
   const limit = Math.min(MAX_CHANGE_LIMIT, Math.max(1, params.limit ?? DEFAULT_CHANGE_LIMIT));
   const target = limit + 1;
@@ -607,7 +606,6 @@ export async function listSystemChanges(
     configBefore: hasBufferedConfigEntries
       ? (configBefore ?? cursor.configBefore)
       : configScan.nextBeforeSequence,
-    // At most `limit` of the `limit + 1` loaded profile entries can be consumed.
     profileBefore: hasBufferedProfileEntries
       ? (profileCandidates[profileIndex - 1]?.position.sequence ?? profileCursorBefore)
       : 0,
