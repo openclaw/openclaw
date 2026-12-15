@@ -486,6 +486,22 @@ describe("Code Mode swarm host bridge", () => {
     },
   );
 
+  it("warns for a discarded collector result without relaunching on replay", async () => {
+    const harness = createSwarmHarness();
+    const code = 'await agents.run("Research");';
+    const first = await runSwarmCode(harness, code);
+    swarmMocks.resolveSwarmLaunchReplay.mockResolvedValue({ ...acceptedCollector });
+    const replay = await runSwarmCode(harness, code);
+    expect(harness.spawnTool.execute).toHaveBeenCalledTimes(1);
+    expect(swarmMocks.waitForCollectorCompletion).toHaveBeenCalledTimes(2);
+    for (const result of [first, replay]) {
+      expect(result).toMatchObject({
+        status: "completed",
+        warnings: [expect.stringContaining("Check for effects before retrying")],
+      });
+    }
+  });
+
   it("validates the ordinary field in joined input after preparation", async () => {
     const harness = createSwarmHarness();
     harness.spawnTool.prepareBeforeToolCallParams = async () => ({ task: 42, collect: true });
