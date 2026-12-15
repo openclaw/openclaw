@@ -1222,6 +1222,7 @@ extension OpenClawChatView {
             if let source = self.viewModel.forwardedSource(for: msg) {
                 ChatForwardedAttributionLine(
                     source: source,
+                    sharingChanges: self.viewModel.forwardedSharingChanges,
                     showsAssistantAvatar: isAssistant && self.showsAssistantAvatars)
             }
             #endif
