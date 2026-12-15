@@ -6,6 +6,7 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import { profileIdentity } from "../../lib/model-account-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -24,6 +25,8 @@ import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
 import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
+
+export { profileIdentity };
 
 export function showProfileActionError(error: unknown): void {
   showToast({
@@ -142,36 +145,6 @@ function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>
   });
 }
 
-const PROFILE_KIND_KEYS = {
-  api_key: "modelProviders.profiles.kindApiKey",
-  token: "modelProviders.profiles.kindToken",
-  oauth: "modelProviders.profiles.kindOauth",
-} as const;
-
-export function profileIdentity(
-  profile: ProviderProfile,
-  profiles: readonly ProviderProfile[],
-  displayName = profile.displayName,
-): string {
-  const named = displayName || profile.email;
-  if (named) {
-    return named;
-  }
-  const kind = t(PROFILE_KIND_KEYS[profile.type]);
-  const sameKind = profiles.filter(
-    (candidate) =>
-      candidate.type === profile.type &&
-      !candidate.email &&
-      !(candidate === profile ? displayName : candidate.displayName),
-  );
-  return sameKind.length > 1
-    ? t("modelProviders.profiles.kindNumbered", {
-        kind,
-        number: String(sameKind.indexOf(profile) + 1),
-      })
-    : kind;
-}
-
 function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
   const meta = () => profileMeta(props.profile);
   return (
@@ -183,7 +156,7 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
       </Show>
       <div class="model-providers__profile-copy">
         <div class="filters">
-          <strong title={props.profile.profileId}>{props.identity}</strong>
+          <strong>{props.identity}</strong>
           <Show when={props.profile.planLabel}>
             {(label) => <span class="chip">{label()}</span>}
           </Show>

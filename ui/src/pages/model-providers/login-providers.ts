@@ -1,10 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
-import type {
-  ModelAuthStatusProfile,
-  ModelAuthStatusResult,
-  ProviderLoginOption,
-} from "../../api/types.ts";
+import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
 import {
   formatRawProviderLabel,
   providerDisplayLabel,
@@ -12,6 +8,7 @@ import {
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
+import { modelAccountLabel } from "../../lib/model-account-label.ts";
 import { canonicalModelAuthProviderId, needsAccountReconnect } from "../../lib/model-auth.ts";
 import { buildModelProviderCards } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
@@ -119,7 +116,7 @@ export function buildLoginProviders({
 
 type ModelConnectionIntent = Pick<
   import("./route.ts").ModelProvidersRouteData,
-  "connect" | "pluginId" | "provider" | "keyProfile"
+  "connect" | "pluginId" | "provider" | "connectProfile"
 >;
 
 export function pendingModelConnection<T extends ModelConnectionIntent>(
@@ -129,7 +126,7 @@ export function pendingModelConnection<T extends ModelConnectionIntent>(
 ): T | null {
   return next.connect !== previous?.connect ||
     next.pluginId !== previous?.pluginId ||
-    next.keyProfile !== previous?.keyProfile ||
+    next.connectProfile !== previous?.connectProfile ||
     next.provider !== previous?.provider
     ? next.connect
       ? next
@@ -142,32 +139,40 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
-  openApiKey: (provider: string, profile: ModelAuthStatusProfile) => void,
+  openApiKey: (provider: string, profile: { id: string; label: string }) => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
   }
-  const { pluginId, provider: providerId } = intent;
-  if (intent.keyProfile !== undefined) {
+  const { pluginId, provider: providerId, connectProfile } = intent;
+  let account: string | undefined;
+  if (connectProfile !== undefined) {
     if (login.busy || !authStatus || authStatus.unavailable) {
       return undefined;
     }
-    for (const provider of authStatus.providers) {
-      if (canonicalModelAuthProviderId(provider.provider) !== providerId) {
+    const providers = authStatus.providers.filter(
+      (entry) => canonicalModelAuthProviderId(entry.provider) === providerId,
+    );
+    for (const provider of providers) {
+      const profile = provider.profiles.find((entry) => entry.profileId === connectProfile);
+      if (!profile || !needsAccountReconnect(profile)) {
         continue;
       }
-      const profile = provider.profiles.find((entry) => entry.profileId === intent.keyProfile);
-      if (
-        profile?.type === "api_key" &&
-        profile.logoutSupported &&
-        needsAccountReconnect(profile)
-      ) {
-        return () => openApiKey(provider.provider, profile);
+      const label = modelAccountLabel(
+        profile,
+        providers.flatMap((entry) => entry.profiles),
+      );
+      if (profile.type !== "api_key") {
+        account = label;
+      } else if (profile.logoutSupported) {
+        return () => openApiKey(provider.provider, { id: profile.profileId, label });
       }
+      break;
     }
   } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });
-  } else if (providerId) {
+  }
+  if (providerId && (connectProfile === undefined || account)) {
     const provider = canonicalModelAuthProviderId(providerId);
     const groups = buildLoginProviders({ authStatus, allowQuickApiKey: true });
     const group =
@@ -179,7 +184,7 @@ export function connectAction(
     if (group) {
       return login.busy
         ? undefined
-        : () => void login.open(group.authProviders, { select: group.id });
+        : () => void login.open(group.authProviders, { select: group.id, account });
     }
   }
   if (search) {

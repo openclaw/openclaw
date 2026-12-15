@@ -1,14 +1,14 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
+import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
-import { canonicalModelAuthProviderId, modelAccountLabel } from "../../lib/model-auth.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
   projectGateway,
@@ -244,11 +244,8 @@ export function createModelProviders(
       }
     },
   });
-  function openApiKey(provider: string, profile?: ModelAuthStatusProfile) {
-    state.addProvider = {
-      provider,
-      profile: profile && { id: profile.profileId, label: modelAccountLabel(profile) },
-    };
+  function openApiKey(provider: string, profile?: { id: string; label: string }) {
+    state.addProvider = { provider, profile };
     state.addProviderKey = "";
     state.addStartChat = null;
     setMessage("add", null);
@@ -343,7 +340,7 @@ export function createModelProviders(
       }
       syncConfig();
       if (
-        pendingConnection?.keyProfile &&
+        pendingConnection?.connectProfile &&
         (pendingConnection.agentId !== state.selectedAgentId ||
           !gateway.isRouteDataCurrent(pendingConnection))
       ) {
@@ -363,8 +360,8 @@ export function createModelProviders(
         const query = new URLSearchParams(search);
         if (query.get("connect") === "1" && query.has("provider")) {
           query.delete("connect");
-          query.delete("keyProfile");
-          query.delete("keyAgent");
+          query.delete("connectProfile");
+          query.delete("connectAgent");
           context.replace("model-providers", { search: `?${query}`, hash });
         }
       }

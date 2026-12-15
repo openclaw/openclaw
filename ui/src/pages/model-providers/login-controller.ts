@@ -51,6 +51,7 @@ export function createModelProviderLogin(options: {
   let currentPicker: {
     providers?: string[];
     pluginId?: string;
+    account?: string;
     allowSetup: boolean;
     isCurrent: () => boolean;
     inventory: { value: ModelAuthStatusResult | Promise<ModelAuthStatusResult | null> };
@@ -210,7 +211,7 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { pluginId, select }: { pluginId?: string; select?: string } = {},
+    { pluginId, select, account }: { pluginId?: string; select?: string; account?: string } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
@@ -220,7 +221,7 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
-    const allowSetup = !pluginId && !selection().modelRef;
+    const allowSetup = !account && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
       controller: new AbortController(),
@@ -240,6 +241,7 @@ export function createModelProviderLogin(options: {
     const picker = {
       providers,
       pluginId,
+      account,
       isCurrent,
       allowSetup,
       inventory: { value: scope.authStatus ?? request.result.promise },
@@ -369,7 +371,9 @@ export function createModelProviderLogin(options: {
       "https://docs.openclaw.ai/concepts/model-providers";
     const missing = selection().missing;
     const recovery =
-      missing && accounts.some((card) => card.id === missing.provider) ? missing : null;
+      !picker.account && missing && accounts.some((card) => card.id === missing.provider)
+        ? missing
+        : null;
     const matches = filterLoginProviders(groups, query());
 
     return {
@@ -386,13 +390,16 @@ export function createModelProviderLogin(options: {
       showDiscover: !picker.providers && !picker.pluginId && Boolean(options.onDiscover),
       showBack: !picker.providers,
       discoverDisabled: !picker.isCurrent(),
-      description: recovery
-        ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
-        : picker.allowSetup
-          ? t("modelProviders.login.setupDescription")
-          : provider?.choices.some((choice) => choice.requiresSetup)
-            ? t("modelProviders.login.nativeDescription")
-            : t("modelProviders.login.description"),
+      reconnectAccount: picker.account,
+      description: picker.account
+        ? t("modelProviders.profiles.signInAgainFor", { account: picker.account })
+        : recovery
+          ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
+          : picker.allowSetup
+            ? t("modelProviders.login.setupDescription")
+            : provider?.choices.some((choice) => choice.requiresSetup)
+              ? t("modelProviders.login.nativeDescription")
+              : t("modelProviders.login.description"),
       onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);

@@ -3,9 +3,9 @@ import { routeSearch } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { clampText, formatTimeAgo } from "../lib/format.ts";
+import { modelAccountLabel } from "../lib/model-account-label.ts";
 import {
   hasRoutineOAuthExpiry,
-  modelAccountLabel,
   needsAccountReconnect,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
@@ -43,8 +43,7 @@ export function buildSidebarAttentionEntries(params: {
     shared?: ModelAuthStatusProfile,
     previousSignature?: string,
   ) => {
-    const key = shared?.type === "api_key" ? shared : undefined;
-    const canConnect = !key || key.logoutSupported;
+    const canConnect = shared?.type !== "api_key" || shared.logoutSupported;
     const { status, label: actionLabel } = accountRecovery(type);
     entries.push({
       type: "attention",
@@ -66,8 +65,8 @@ export function buildSidebarAttentionEntries(params: {
           ? routeSearch({
               provider,
               connect: canConnect ? "1" : undefined,
-              keyProfile: canConnect ? key?.profileId : undefined,
-              keyAgent: canConnect && key ? params.modelAuthAgentId : undefined,
+              connectProfile: canConnect ? shared.profileId : undefined,
+              connectAgent: canConnect ? params.modelAuthAgentId : undefined,
             })
           : routeSearch({ reconnect: provider }),
       },
@@ -98,43 +97,43 @@ export function buildSidebarAttentionEntries(params: {
       : provider.provider;
     const fact = `${provider.displayName}: ${provider.status}`;
     const profiles = [];
-    let reconnectShown = false;
+    const reconnects = [];
     for (const profile of provider.profiles) {
       if (profile.reasonCode === "setup_inactive") {
         continue;
       }
       if (needsAccountReconnect(profile)) {
-        reconnect(
-          provider.provider,
-          provider.displayName,
-          modelAccountLabel(profile),
-          profile.shared
-            ? sharedAccountScope(profile.profileId) + (profile.lastUsedAt ?? "")
-            : `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
-          profile.type,
-          profile,
-          provider.profiles.length === 1 &&
-            provider.status === "expired" &&
-            profile.status === "expired"
-            ? signature
-            : undefined,
-        );
-        reconnectShown = true;
+        reconnects.push(profile);
       } else {
         profiles.push(profile);
       }
     }
     const missing = profiles.find((profile) => profile.status === "missing");
+    for (const profile of reconnects) {
+      reconnect(
+        provider.provider,
+        provider.displayName,
+        modelAccountLabel(profile, provider.profiles),
+        profile.shared
+          ? sharedAccountScope(profile.profileId) + (profile.lastUsedAt ?? "")
+          : `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
+        profile.type,
+        profile,
+        reconnects.length === 1 && !missing && profile.status === "expired" ? signature : undefined,
+      );
+    }
     const actionable =
       provider.status === "missing" ||
       (provider.status === "expired" && !hasRoutineOAuthExpiry("expired", profiles));
-    if (reconnectShown ? !missing : !actionable) {
+    if (reconnects.length ? !missing : !actionable) {
       continue;
     }
     const failed = missing ?? profiles.find((profile) => profile.status === "expired");
     const profile =
       failed && profiles.every((candidate) => candidate.type === failed.type) ? failed : undefined;
-    const scope = profile?.profileId ?? params.modelAuthAgentId?.trim();
+    const scope = profile
+      ? modelAccountLabel(profile, provider.profiles)
+      : params.modelAuthAgentId?.trim();
     const { status, label: actionLabel } = accountRecovery(profile?.type);
     const expiredAt = provider.expiry?.at;
     const arrivedAtMs =

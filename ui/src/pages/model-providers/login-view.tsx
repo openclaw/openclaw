@@ -238,7 +238,9 @@ function PickerDialog(props: {
                     />
                   </Show>
                   <section class="model-provider-login__methods">
-                    <Show when={hasProviderAccounts(current().accounts)}>
+                    <Show
+                      when={!current().reconnectAccount && hasProviderAccounts(current().accounts)}
+                    >
                       <h3>{t("modelProviders.login.connectAccount")}</h3>
                     </Show>
                     <div

@@ -1,15 +1,10 @@
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
-import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
-import {
-  listEffectiveModelAuthProviders,
-  modelAccountLabel,
-  needsAccountReconnect,
-} from "../lib/model-auth.ts";
+import { modelAccountLabel } from "../lib/model-account-label.ts";
+import { listEffectiveModelAuthProviders, needsAccountReconnect } from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
-registerModelProviderAuthEnglish();
 registerSidebarAttentionEnglish();
 
 const WARNING_WINDOW_MS = 24 * 60 * 60_000;
@@ -33,7 +28,7 @@ export function planDeadlineItems(
         continue;
       }
       const signature = JSON.stringify([provider.provider, profile.profileId, deadline]);
-      const account = modelAccountLabel(profile);
+      const account = modelAccountLabel(profile, provider.profiles);
       const label = profile.planLabel || provider.displayName;
       entries.push({
         type: "attention",

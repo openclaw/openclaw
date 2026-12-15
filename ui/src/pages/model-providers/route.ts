@@ -12,7 +12,7 @@ export type ModelProvidersRouteData = {
   agentId: string | null;
   selectionIntentRevision: number;
   connect?: boolean;
-  keyProfile?: string;
+  connectProfile?: string;
   firstRun?: boolean;
   provider?: string;
   pluginId?: string;
@@ -41,15 +41,16 @@ async function loadModelProvidersRouteData(
   const gatewaySnapshot = gateway.snapshot;
   const selection = firstRun ? context.agentSelection : context.settingsAgentSelection;
   const selectionIntentRevision = selection.intentRevision;
-  const keyProfile = connect ? search.get("keyProfile") : null;
+  const connectProfile = connect ? search.get("connectProfile") : null;
   let agentId = selection.state.selectedId;
   const owner = () => ({
     gateway,
     gatewaySnapshot,
     selectionIntentRevision,
     connect:
-      connect && (keyProfile === null || (agentId !== null && search.get("keyAgent") === agentId)),
-    keyProfile: keyProfile ?? undefined,
+      connect &&
+      (connectProfile === null || (agentId !== null && search.get("connectAgent") === agentId)),
+    connectProfile: connectProfile ?? undefined,
     firstRun,
     provider,
     ...(pluginId ? { pluginId } : {}),

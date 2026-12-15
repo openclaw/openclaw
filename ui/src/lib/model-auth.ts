@@ -26,10 +26,6 @@ export function needsAccountReconnect(profile: ModelAuthStatusProfile): boolean 
   );
 }
 
-export function modelAccountLabel(profile: ModelAuthStatusProfile): string {
-  return profile.email || profile.displayName || profile.profileId;
-}
-
 export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],

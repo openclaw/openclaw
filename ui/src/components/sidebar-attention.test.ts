@@ -159,13 +159,13 @@ describe("model auth attention", () => {
     expect(item?.detail).toContain(status);
   });
   it.each([
-    ["setup_inactive", "refresh_failed", [["Sign in", "openai:z-login"]]],
+    ["setup_inactive", "refresh_failed", [["Sign in", "Signed-in account"]]],
     [
       undefined,
       "refresh_failed",
       [
-        ["Sign in", "openai:z-login"],
-        ["Update API key", "openai:a-key"],
+        ["Sign in", "Signed-in account"],
+        ["Update API key", "API key"],
       ],
     ],
     ["missing_credential", "expired", [["Review account", "main"]]],

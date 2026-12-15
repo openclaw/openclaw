@@ -283,7 +283,8 @@ describe("sidebar attention source publication", () => {
 
   it("dismisses only the broken account until it recovers", async () => {
     vi.stubGlobal("localStorage", createStorageMock());
-    let broken = ["work", "studio"];
+    let accounts = ["work", "studio"];
+    let studioFailed = true;
     let lastUsedAt = 1;
     let workStatus: "failed" | "local" | "healthy" = "failed";
     const deadline = Date.now() + 3_600_000;
@@ -293,15 +294,15 @@ describe("sidebar attention source publication", () => {
         {
           provider: "openai",
           displayName: "OpenAI",
-          status: broken.includes("work") && workStatus === "failed" ? "expired" : "ok",
-          profiles: broken.map((name) => ({
+          status: accounts.includes("work") && workStatus === "failed" ? "expired" : "ok",
+          profiles: accounts.map((name) => ({
             profileId: `openai:${name}`,
             email: `${name}@example.test`,
             type: name === "work" ? "oauth" : "api_key",
             status: name === "work" ? (workStatus === "failed" ? "expired" : "ok") : "static",
             shared: name === "work" && workStatus !== "local" ? true : undefined,
             refreshExpiresAt: name === "work" && workStatus === "failed" ? deadline : undefined,
-            reconnectRequired: name === "studio" ? true : undefined,
+            reconnectRequired: name === "studio" && studioFailed ? true : undefined,
             logoutSupported: true,
             lastUsedAt,
           })),
@@ -336,7 +337,7 @@ describe("sidebar attention source publication", () => {
         action: {
           kind: "navigate",
           routeId: "model-providers",
-          search: "?provider=openai&connect=1&keyProfile=openai%3Astudio&keyAgent=main",
+          search: "?provider=openai&connect=1&connectProfile=openai%3Astudio&connectAgent=main",
         },
       },
     ]);
@@ -351,11 +352,11 @@ describe("sidebar attention source publication", () => {
     refresh();
     await waitLabels("OpenAI", "OpenAI");
     store.dismiss(store.entries[0]!.dismissal!);
-    broken = ["studio"];
+    accounts = ["studio"];
     refresh();
     await settleRefresh();
     expect(dismissalState(harness).modelAuthExpired).toHaveLength(1);
-    broken.push("work");
+    accounts.push("work");
     workStatus = "healthy";
     refresh();
     await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());
@@ -364,7 +365,7 @@ describe("sidebar attention source publication", () => {
     await waitLabels("OpenAI", "OpenAI");
 
     store.dispose();
-    broken = ["work"];
+    studioFailed = false;
     dismissSidebarAttention(key, legacy);
     invalidateModelAuthStatusRequests(harness.gateway.snapshot.client!);
     store = activate(harness);
@@ -372,7 +373,7 @@ describe("sidebar attention source publication", () => {
       expect(loadDismissals(key).modelAuthExpired).not.toEqual([legacy.signature]),
     );
     expectLabels();
-    broken.push("studio");
+    studioFailed = true;
     refresh();
     await waitForFast(() =>
       expect(store?.entries).toMatchObject([{ meta: { context: "studio@example.test" } }]),
