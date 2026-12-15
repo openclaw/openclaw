@@ -419,7 +419,11 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
 
     const operator = path.join(env.HOME, "operator ");
     const preferred = path.join(operator, "openclaw");
-    await writeFile(preferred, "#!/bin/sh\necho operator\n", 0o755);
+    await writeFile(
+      preferred,
+      '#!/bin/sh\n[ "$1" != delegated ] || exit 1\nprintf "operator "\nexec openclaw delegated\n',
+      0o755,
+    );
     const sibling = path.join(path.dirname(cli.serviceBun), "openclaw");
     await writeFile(sibling, "#!/bin/sh\necho sibling\n", 0o755);
     await save(`${operator}:/usr/bin:/bin`, cli.serviceBun);
@@ -435,7 +439,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         return vi.fn();
       });
       ensureOpenClawCliOnPath();
-      expect(run()).toBe("operator");
+      expect(run()).toBe("operator sibling");
       await fs.unlink(preferred);
       expect(run()).toBe("sibling");
     });

@@ -123,7 +123,6 @@ function isolateGatewayCli(
     const script = `#!/bin/sh
 cli=${shellEscape(cli)}
 if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
-  PATH=${shellEscape(fallbackPath)}
   for dir in ${fallbackPath.split(path.delimiter).map(anchor).map(shellEscape).join(" ")}; do
     cli="$dir/openclaw"
     if [ -f "$cli" ] && [ -x "$cli" ]; then break; fi
@@ -131,6 +130,13 @@ if [ ! -f "$cli" ] || [ ! -x "$cli" ]; then
   [ -f "$cli" ] && [ -x "$cli" ] || exit 127
 fi
 ${macosAppCliDispatch(root, process.env, dirs)}
+entry=${shellEscape(`:${directory}:`)}
+search=:$PATH:
+while [ "\${search#*"$entry"}" != "$search" ]; do
+  search=\${search%%"$entry"*}:\${search#*"$entry"}
+done
+PATH=\${search#:}
+PATH=\${PATH%:}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });
