@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as authSnapshots from "../../../agents/auth-profiles/runtime-snapshots.js";
+import type { RuntimeAuthProfileStore } from "../../../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   assertSecretInputResolved,
@@ -137,6 +138,52 @@ describe("talk.catalog handler", () => {
         providers: [{ id: "openai", configured: true, selectionId: "openai-realtime" }],
       },
     });
+  });
+
+  it("tracks xAI auth aliases and expires a token without a store write", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const config = voiceCallConfig({ streaming: { provider: "xai" } });
+    const context = { getRuntimeConfig: () => config };
+    const expires = Date.now() + 10000;
+    let present = false;
+    const revision = vi
+      .spyOn(authSnapshots, "getRuntimeAuthProfileStoreSnapshotsRevision")
+      .mockReturnValue(0);
+    const reader = vi
+      .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
+      .mockImplementation(() => (): RuntimeAuthProfileStore => ({
+        version: 1,
+        profiles: present
+          ? { "x-ai:fixture": { provider: "x-ai", type: "token", token: "fixture", expires } }
+          : {},
+      }));
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "xai",
+        label: "xAI",
+        aliases: ["xai-realtime"],
+        isConfigured: () => present && Date.now() < expires,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    try {
+      const check = async (ready: boolean) => {
+        const respond = await invokeTalkHandler("talk.catalog", { config, context });
+        expect(mockCallArg(respond, 0, 1)).toMatchObject({ transcription: { ready } });
+      };
+      await check(false);
+      present = true;
+      revision.mockReturnValue(1);
+      await check(true);
+      vi.setSystemTime(expires);
+      await check(false);
+    } finally {
+      vi.useRealTimers();
+      reader.mockRestore();
+      revision.mockRestore();
+    }
   });
 
   it("refreshes dictation on the first read after adding or removing a provider key", async () => {

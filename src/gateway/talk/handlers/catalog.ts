@@ -21,6 +21,7 @@ import {
 } from "../../../agents/auth-profiles/runtime-snapshots.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../../../agents/auth-profiles/store-runtime.js";
 import { resolveLegacyInheritedAuthAgentId } from "../../../agents/legacy-inherited-auth-dir.js";
+import { resolveProviderIdForAuth } from "../../../agents/provider-auth-aliases.js";
 import { signInNeedsApiKeyForVoice } from "../../../agents/voice-sign-in-policy.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../../config/runtime-snapshot.js";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
@@ -97,7 +98,11 @@ const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
 const CATALOG_REFRESH_MS = 30_000;
 const CATALOG_REFRESH_DEADLINE_MS = 5_000;
 
-function dictationProviders(snapshot: TalkCatalogSnapshot, kind?: "streaming" | "media") {
+function dictationProviders(
+  snapshot: TalkCatalogSnapshot,
+  config: OpenClawConfig,
+  kind?: "streaming" | "media",
+) {
   const group = snapshot.transcription;
   const file = group.source === "media-understanding";
   const ids = new Set<string>();
@@ -105,14 +110,15 @@ function dictationProviders(snapshot: TalkCatalogSnapshot, kind?: "streaming" | 
     ...(kind === "media" ? [] : file ? (group.streamingProviders ?? []) : group.providers),
     ...(kind === "streaming" ? [] : file ? group.providers : (group.mediaProviders ?? [])),
   ]) {
-    ids.add(String(provider.id).toLowerCase());
+    ids.add(resolveProviderIdForAuth(String(provider.id), { config }));
     if ("aliases" in provider && Array.isArray(provider.aliases)) {
       for (const alias of provider.aliases) {
         ids.add(String(alias).toLowerCase());
       }
     }
   }
-  return (id: string) => ids.has(id.trim().toLowerCase());
+  return (id: string, storedCredential = false) =>
+    ids.has(resolveProviderIdForAuth(id, { config, storedCredential }));
 }
 
 function dictationOwners(config: OpenClawConfig, agentId: string) {
@@ -132,6 +138,7 @@ function watchDictationProfiles(
 ) {
   const group = snapshot.transcription;
   const file = group.source === "media-understanding";
+  let expiresAt = Infinity;
   const readers = (["streaming", "media"] as const).flatMap((kind) => {
     const dir = owners[kind];
     const rows =
@@ -145,7 +152,7 @@ function watchDictationProfiles(
     if (!dir || !rows?.length) {
       return [];
     }
-    const relevant = dictationProviders(snapshot, kind);
+    const relevant = dictationProviders(snapshot, config, kind);
     const read = prepareRuntimeAuthProfileStoreSnapshotReader(
       dir,
       () => owners.inherited,
@@ -160,18 +167,32 @@ function watchDictationProfiles(
         return [
           Object.entries(store.order ?? {}).filter(([id]) => relevant(id)),
           Object.entries(store.profiles)
-            .filter(([, profile]) => relevant(profile.provider))
-            .map(([profileId, profile]) => [
-              profileId,
-              profile.provider,
-              profile.type,
-              resolveAuthProfileEligibility({
-                cfg: config,
-                store,
-                provider: profile.provider,
+            .filter(([, profile]) => relevant(profile.provider, true))
+            .map(([profileId, profile]) => {
+              const deadline =
+                profile.type === "token"
+                  ? profile.expires
+                  : profile.type === "oauth"
+                    ? profile.refreshExpiresAt
+                    : undefined;
+              if (deadline !== undefined && deadline > Date.now()) {
+                expiresAt = Math.min(expiresAt, deadline);
+              }
+              return [
                 profileId,
-              }).eligible,
-            ]),
+                profile.provider,
+                profile.type,
+                resolveAuthProfileEligibility({
+                  cfg: config,
+                  store,
+                  provider: resolveProviderIdForAuth(profile.provider, {
+                    config,
+                    storedCredential: true,
+                  }),
+                  profileId,
+                }).eligible,
+              ];
+            }),
         ];
       },
     ];
@@ -183,10 +204,11 @@ function watchDictationProfiles(
   const original = readers.map((read) => read());
   return () => {
     const next = getRuntimeAuthProfileStoreSnapshotsRevision();
-    if (version === next) {
+    if (version === next && Date.now() < expiresAt) {
       return false;
     }
     version = next;
+    expiresAt = Infinity;
     return !isDeepStrictEqual(
       original,
       readers.map((read) => read()),
@@ -199,14 +221,18 @@ function dictationAuthChanged(entry: TalkCatalogEntry, config: OpenClawConfig) {
   if (!previous || previous === config || !entry.snapshot) {
     return false;
   }
-  const relevant = dictationProviders(entry.snapshot);
-  const settings = (cfg: OpenClawConfig) => [
-    Object.entries(cfg.auth?.order ?? {}).filter(([id]) => relevant(id)),
-    Object.entries(cfg.auth?.profiles ?? {}).filter(([, profile]) => relevant(profile.provider)),
-    Object.entries(cfg.models?.providers ?? {})
-      .filter(([id]) => relevant(id))
-      .map(([id, provider]) => [id, provider.apiKey, provider.auth]),
-  ];
+  const settings = (cfg: OpenClawConfig) => {
+    const relevant = dictationProviders(entry.snapshot!, cfg);
+    return [
+      Object.entries(cfg.auth?.order ?? {}).filter(([id]) => relevant(id)),
+      Object.entries(cfg.auth?.profiles ?? {}).filter(([, profile]) =>
+        relevant(profile.provider, true),
+      ),
+      Object.entries(cfg.models?.providers ?? {})
+        .filter(([id]) => relevant(id))
+        .map(([id, provider]) => [id, provider.apiKey, provider.auth]),
+    ];
+  };
   return !isDeepStrictEqual(settings(previous), settings(config));
 }
 
