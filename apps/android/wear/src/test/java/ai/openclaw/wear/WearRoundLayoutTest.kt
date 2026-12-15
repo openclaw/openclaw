@@ -62,6 +62,9 @@ class WearRoundLayoutTest {
   private var snapshot by mutableStateOf<WearConversationSnapshot?>(null)
   private var loading by mutableStateOf(true)
   private var refreshes = 0
+  private var backgroundTalk = false
+  private var backgroundTalkBlocked = false
+  private var notificationSettingsOpened = 0
   private var reduceMotion = false
   private var themeMode = WearThemeMode.Dark
   private var previousAnimationScale = 1f
@@ -135,6 +138,31 @@ class WearRoundLayoutTest {
     show(WearHomePage.Chat)
     compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.retry)).assertIsDisplayed().assertIsNotEnabled()
     capture("checking-german-initial")
+  }
+
+  @Test fun backgroundLiveNamesMissingNotificationsAndOffersSettings() {
+    snapshot = WearScreenshotFixture.snapshot
+    loading = false
+    backgroundTalk = true
+    backgroundTalkBlocked = true
+    show(WearHomePage.Controls)
+    val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+    list.performScrollToNode(hasText("Needs notifications"))
+    compose.onNodeWithText("Background Live", useUnmergedTree = true).assertIsDisplayed()
+    capture("controls-background-live-blocked")
+    list.performScrollToNode(hasText("Open notification settings"))
+    compose.onNodeWithText("Open notification settings").assertIsDisplayed().performClick()
+    assertEquals(1, notificationSettingsOpened)
+  }
+
+  @Test fun backgroundLiveWithAVisibleNotificationShowsNoHint() {
+    snapshot = WearScreenshotFixture.snapshot
+    loading = false
+    backgroundTalk = true
+    show(WearHomePage.Controls)
+    compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Background Live"))
+    compose.onNodeWithText("Needs notifications", useUnmergedTree = true).assertDoesNotExist()
+    compose.onNodeWithText("Open notification settings").assertDoesNotExist()
   }
 
   @Test fun removingSelectedPulseReturnsToChat() {
@@ -350,6 +378,8 @@ class WearRoundLayoutTest {
               canAbort = false,
               themeMode = themeMode,
               autoSpeak = false,
+              backgroundTalk = backgroundTalk,
+              backgroundTalkBlocked = backgroundTalkBlocked,
               notificationsGranted = true,
               initialPage = page,
               voiceSwipeHintEnabled = false,
@@ -365,7 +395,7 @@ class WearRoundLayoutTest {
               onThemeModeChange = {},
               onAutoSpeakChange = {},
               onRequestNotifications = {},
-              onOpenNotificationSettings = {},
+              onOpenNotificationSettings = { notificationSettingsOpened++ },
               onSpeakLatest = {},
               onStopSpeaking = {},
             )

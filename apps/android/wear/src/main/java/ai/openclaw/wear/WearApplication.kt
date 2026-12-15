@@ -20,6 +20,8 @@ class WearApplication : Application() {
 
   internal val notificationReplies by lazy { WearNotificationReplies(this) }
 
+  internal val backgroundTalk by lazy { WearBackgroundTalk(this) }
+
   override fun onCreate() {
     super.onCreate()
     // Android clears alarms on reboot or force-stop. Resume expiry when the process starts again.

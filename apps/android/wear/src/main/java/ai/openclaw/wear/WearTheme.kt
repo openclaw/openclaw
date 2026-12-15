@@ -26,6 +26,7 @@ internal enum class WearThemeMode(
 internal data class WearSettings(
   val themeMode: WearThemeMode,
   val autoSpeak: Boolean,
+  val backgroundTalk: Boolean,
 )
 
 internal class WearSettingsStore internal constructor(
@@ -43,6 +44,7 @@ internal class WearSettingsStore internal constructor(
     WearSettings(
       themeMode = WearThemeMode.fromRawValue(preferences.getString(THEME_MODE_KEY, null)),
       autoSpeak = preferences.getBoolean(AUTO_SPEAK_KEY, DEFAULT_AUTO_SPEAK),
+      backgroundTalk = preferences.getBoolean(BACKGROUND_TALK_KEY, DEFAULT_BACKGROUND_TALK),
     )
 
   fun writeThemeMode(mode: WearThemeMode) {
@@ -57,13 +59,21 @@ internal class WearSettingsStore internal constructor(
     }
   }
 
+  fun writeBackgroundTalk(enabled: Boolean) {
+    preferences.edit {
+      putBoolean(BACKGROUND_TALK_KEY, enabled)
+    }
+  }
+
   private companion object {
     // One Watch-owned store is the durable owner for local UI preferences. These
     // keys have not shipped in a tagged release, so defaults are the only upgrade path.
     const val DEFAULT_AUTO_SPEAK = false
+    const val DEFAULT_BACKGROUND_TALK = false
     const val PREFERENCES_NAME = "openclaw.wear.settings"
     const val THEME_MODE_KEY = "appearance.themeMode"
     const val AUTO_SPEAK_KEY = "conversation.autoSpeak"
+    const val BACKGROUND_TALK_KEY = "talk.background.enabled"
   }
 }
 

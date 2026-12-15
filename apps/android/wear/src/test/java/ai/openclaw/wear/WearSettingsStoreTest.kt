@@ -20,22 +20,25 @@ class WearSettingsStoreTest {
 
     assertEquals(WearThemeMode.Dark, settings.themeMode)
     assertFalse(settings.autoSpeak)
+    assertFalse("background Talk is opt-in", settings.backgroundTalk)
     assertTrue(preferences.all.isEmpty())
   }
 
   @Test
-  fun oneStoreOwnsThemeAndAutoSpeakAcrossProcessRestart() {
+  fun oneStoreOwnsThemeAutoSpeakAndBackgroundTalkAcrossProcessRestart() {
     val preferences = freshPreferences()
     WearSettingsStore(preferences).apply {
       writeThemeMode(WearThemeMode.Light)
       writeAutoSpeak(true)
+      writeBackgroundTalk(true)
     }
 
     val restored = WearSettingsStore(preferences).read()
 
     assertEquals(WearThemeMode.Light, restored.themeMode)
     assertTrue(restored.autoSpeak)
-    assertEquals(setOf("appearance.themeMode", "conversation.autoSpeak"), preferences.all.keys)
+    assertTrue(restored.backgroundTalk)
+    assertEquals(setOf("appearance.themeMode", "conversation.autoSpeak", "talk.background.enabled"), preferences.all.keys)
   }
 
   @Test
