@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  inspectManagedGatewayServiceBeforeUpdate,
+  inspectManagedGatewayServiceIdentity,
   observedSystemdManagerUid,
 } from "../cli/update-cli/update-command-service-plan.js";
 import { createSelectedManagedGatewayConsumer } from "../cli/update-cli/update-command-service-revalidation.js";
@@ -258,7 +258,7 @@ export async function findLiveSiblingManagedGatewayForSlot(params: {
             serviceEnv: selected.env,
             servicePid: selected.runtime?.pid,
             serviceManagerUid: observedSystemdManagerUid(selected),
-            serviceUpdateVerdict: await inspectManagedGatewayServiceBeforeUpdate({
+            serviceUpdateVerdict: await inspectManagedGatewayServiceIdentity({
               state: selected,
               root: params.resolvedRoot ?? params.slot,
               retainedCommand: true,

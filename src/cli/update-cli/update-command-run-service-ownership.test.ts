@@ -383,11 +383,18 @@ it.each([
   { platform: "linux", outcome: "unavailable" },
   { platform: "linux", outcome: "conflict" },
   { platform: "linux", outcome: "masked" },
+  { platform: "linux", outcome: "manual-start-refused" },
   { platform: "darwin", outcome: "conflict" },
   { platform: "darwin", outcome: "redirect" },
 ] as const)(
   "preserves service admission authority ($platform, $outcome)",
   async ({ platform, outcome }) => {
+    const startRefusal =
+      outcome === "masked"
+        ? maskedRefusal
+        : outcome === "manual-start-refused"
+          ? { reason: "refuse-manual-start" as const, message: "Unit has RefuseManualStart=yes." }
+          : undefined;
     const serviceNode = getNodeRuntimeFixture().execPath;
     vi.spyOn(updateRunLedger, "reconcileAbandonedUpdateRunsAsync").mockResolvedValue([]);
     const { home, callerState, serviceState, serviceOverrides } = admissionHome(
@@ -420,7 +427,7 @@ it.each([
               status: "running",
               systemd: {
                 managerUid: 2001,
-                ...(outcome === "masked" ? { startRefusal: maskedRefusal } : {}),
+                ...(startRefusal ? { startRefusal } : {}),
               },
             },
       readCommand: async () => ({
@@ -436,13 +443,13 @@ it.each([
       }),
     });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
-    if (outcome === "conflict" || outcome === "masked") {
+    if (outcome === "conflict" || startRefusal) {
       await expect(prepareUpdateCommand({ dryRun: true })).rejects.toBeInstanceOf(
         servicePlan.GatewayServiceUpdateOwnershipError,
       );
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-      const exit = await updateCommand({ dryRun: outcome !== "masked", json: true }).catch(
+      const exit = await updateCommand({ dryRun: !startRefusal, json: true }).catch(
         (error: unknown) => error,
       );
       expect(exit).toBeInstanceOf(ExitError);
@@ -453,8 +460,8 @@ it.each([
           reason: "managed-service-preflight",
         }),
       );
-      if (outcome === "masked") {
-        expect(JSON.stringify(output.mock.calls)).toContain(unmask);
+      if (startRefusal) {
+        expect(JSON.stringify(output.mock.calls)).toContain(startRefusal.message);
       }
       await expect(fs.promises.stat(callerState)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.promises.stat(serviceState)).rejects.toMatchObject({ code: "ENOENT" });

@@ -37,6 +37,7 @@ import {
 import { createCommandResult } from "../test-utils/process-result.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
+import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
@@ -757,12 +758,13 @@ it.each([
     vi.spyOn(nodeSqlite, "resolveImmutableSqliteFileUri").mockImplementation((file) =>
       immutableHostUri(file, sqliteHostPlatform),
     );
-    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
+    const native = createMockGatewayService();
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(native);
     vi.spyOn(targets, "resolveTarget").mockResolvedValue({
       kind: "package",
       version,
       spec:
-        scenario === "registry-current" || scenario === "live"
+        scenario === "registry-current" || scenario === "live" || scenario === "selected"
           ? `openclaw@${version}`
           : path.join(root, "target.tgz"),
       engines: {},
@@ -772,10 +774,13 @@ it.each([
       if (args[0] === npmBesideNode(node)) {
         return createCommandResult({ code: 0, stdout: "10.0.0\n" });
       }
-      if (args[0] === node && args[1] === "--version") {
+      if ((args[0] === node || args[0] === process.execPath) && args[1] === "--version") {
         return createCommandResult({ code: 0, stdout: "v24.22.1\n" });
       }
-      if (args[0] === node && (args.includes("check-release") || args.includes("plugins"))) {
+      if (
+        (args[0] === node || args[0] === process.execPath) &&
+        (args.includes("check-release") || args.includes("plugins"))
+      ) {
         return createCommandResult({
           code: 0,
           stdout: JSON.stringify(
@@ -895,6 +900,10 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
                     scope: sibling ? ("system" as const) : ("user" as const),
                     unit: "openclaw-gateway.service",
                     managerUid: 0,
+                    startRefusal: {
+                      reason: "refuse-manual-start",
+                      message: "systemd unit has RefuseManualStart=yes",
+                    },
                   },
                 }),
           },
@@ -937,6 +946,37 @@ process.send({type:'openclaw.ready',buildId:'candidate-build'});`,
           }),
         );
       };
+      if (platform === "linux" && scenario === "selected") {
+        const previousExit = process.exitCode;
+        process.exitCode = 0;
+        try {
+          await runReleaseUpdateCli({
+            runningRoot: slot,
+            storedChannel: "stable",
+            tag: version,
+            restart: false,
+            json: true,
+            yes: true,
+          });
+          expect(process.exitCode ?? 0).toBe(0);
+        } finally {
+          process.exitCode = previousExit;
+        }
+        expect(prepare).toHaveBeenCalledOnce();
+        expect(await readTrial()).toMatchObject({ phase: "pending", buildId: "candidate-build" });
+        expect(await fs.readlink(slot)).toBe(selectedTarget);
+        for (const method of [
+          "stage",
+          "install",
+          "uninstall",
+          "start",
+          "stop",
+          "restart",
+        ] as const) {
+          expect(native[method]).not.toHaveBeenCalled();
+        }
+        return;
+      }
       const outcome = await update();
       if (scenario === "selected" || scenario === "separate") {
         expect(outcome).toMatchObject({ status: "pending" });

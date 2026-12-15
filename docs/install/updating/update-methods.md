@@ -119,6 +119,9 @@ The Gateway's installation-change watcher can still restart it. If update Doctor
 maintenance stops the selected service, finalization restores the matching service
 and reports the maintenance restart, including with `--no-restart`. If its current
 identity cannot be inspected, recovery remains pending.
+This read-only consumer check does not require permission to start the selected
+service. Native start restrictions and installation-owner restrictions still apply
+when the updater manages the service.
 This is a check of observed consumers, not a lock against new service starts;
 unavailable inspection does not prove that the installation has no consumers.
 Already-running older updaters retain their own activation and finalization behavior.

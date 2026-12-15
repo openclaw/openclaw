@@ -219,17 +219,34 @@ export function observedSystemdManagerUid(state: GatewayServiceState): number | 
     : undefined;
 }
 
-export async function inspectManagedGatewayServiceBeforeUpdate(params: {
+type ManagedGatewayServiceInspectionParams = {
   root?: string;
   state: GatewayServiceState;
   updateInstallKind?: ManagedServiceStopParams["updateInstallKind"];
   retainedCommand?: boolean;
   allowIncompleteInspection?: boolean;
   allowInstallRootChange?: boolean;
-}): Promise<ManagedGatewayUpdateVerdict> {
+};
+
+export function inspectManagedGatewayServiceBeforeUpdate(
+  params: ManagedGatewayServiceInspectionParams,
+): Promise<ManagedGatewayUpdateVerdict> {
+  return inspectManagedGatewayService(params, "mutation");
+}
+
+export function inspectManagedGatewayServiceIdentity(
+  params: ManagedGatewayServiceInspectionParams,
+): Promise<ManagedGatewayUpdateVerdict> {
+  return inspectManagedGatewayService(params, "identity");
+}
+
+async function inspectManagedGatewayService(
+  params: ManagedGatewayServiceInspectionParams,
+  purpose: "identity" | "mutation",
+): Promise<ManagedGatewayUpdateVerdict> {
   const { state } = params;
   const refusal = state.runtime?.systemd?.startRefusal;
-  if (refusal) {
+  if (purpose === "mutation" && refusal) {
     throw new GatewayServiceUpdateOwnershipError(
       refusal.message,
       new ServiceStartRefusalError(refusal),
@@ -278,14 +295,16 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
     return unavailable();
   }
   const layout = await summarizeGatewayServiceLayout(command);
-  const installOwner = await readInstallOwner(layout?.packageRootReal ?? null);
-  if (installOwner) {
-    throw new GatewayServiceUpdateOwnershipError(
-      formatInstallOwnerMessage(installOwner),
-      undefined,
-      undefined,
-      "service-mutation-refused",
-    );
+  if (purpose === "mutation") {
+    const installOwner = await readInstallOwner(layout?.packageRootReal ?? null);
+    if (installOwner) {
+      throw new GatewayServiceUpdateOwnershipError(
+        formatInstallOwnerMessage(installOwner),
+        undefined,
+        undefined,
+        "service-mutation-refused",
+      );
+    }
   }
   const root = params.root ?? layout?.packageRootReal;
   if (!root) {

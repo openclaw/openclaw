@@ -44,6 +44,7 @@ import {
   GatewayServiceUpdateOwnershipError,
   GATEWAY_SERVICE_INSPECTION_WARNING,
   inspectManagedGatewayServiceBeforeUpdate,
+  inspectManagedGatewayServiceIdentity,
   observedSystemdManagerUid,
   tryRealpathOrResolve,
 } from "./update-command-service-plan.js";
@@ -241,7 +242,7 @@ export function createSelectedManagedGatewayConsumer(params: {
       }
       observed = selectedState;
     }
-    const inspection = await inspectManagedGatewayServiceBeforeUpdate({
+    const inspection = await inspectManagedGatewayServiceIdentity({
       state: observed,
       root: retained.root,
       retainedCommand: true,
