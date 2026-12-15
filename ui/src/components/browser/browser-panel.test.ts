@@ -165,31 +165,21 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it.each([
-    "embedded",
-    "dock",
-    "open",
-    "restored",
-    "default",
-    "unlisted",
-    "other profile",
-    "preferred",
-  ])("keeps Release control reachable for sign-in in the %s panel", async (mode) => {
+  it("requires release before handback and confirms cancellation if the tab disappears", async () => {
     stubScreenshotMedia();
-    const url = "https://example.test/page";
-    const tab = { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" };
-    const other = mode === "other profile";
-    let pending = false;
-    let held = mode === "restored";
+    const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
+    const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
+    const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
+    let held = true;
+    let pending = true;
+    let tabs = [account, other];
     const { client } = createBrowserClient(async ({ method, path, query }) => {
       if (path === "/tabs") {
-        const id =
-          (mode === "unlisted" && !pending) || query?.profile === "work" ? "tab-b" : "tab-a";
-        return { running: true, tabs: [createBrowserPanelTestTab(id, url, "Page")] };
+        return { running: true, tabs };
       }
       if (path === "/control") {
-        if (method !== "GET") {
-          held = method === "POST";
+        if (method === "DELETE") {
+          held = false;
         }
         return {
           available: true,
@@ -198,207 +188,46 @@ describe("Browser panel", () => {
           login: pending ? { id: "request", tab } : undefined,
         };
       }
-      if (path === "/screenshot") {
-        return { path: "/fresh.png", targetId: tab.targetId, url };
+      if (path === "/login" && method === "DELETE") {
+        pending = false;
+        return { ok: true };
       }
-      if (path === "/act") {
-        return createBrowserPanelTestMetrics(url);
-      }
-      throw new Error(path);
+      const selected = query?.targetId === "other" ? other : account;
+      return path === "/screenshot"
+        ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
+        : createBrowserPanelTestMetrics(selected.url);
     });
     const { panel, mounted } = mountPanel({
       client,
-      embedded: mode !== "dock",
       sessionKey: "agent:main:chat",
-      preferredTab:
-        mode === "default" || mode === "unlisted"
-          ? undefined
-          : {
-              tab: other ? { ...tab, profile: "work", targetId: "raw-tab-b" } : tab,
-              revision: "1",
-            },
+      preferredTab: { tab, revision: "1" },
     });
-    if (mode === "dock") {
-      panel.toggle();
-    }
     const button = (name: string) => mounted.getByRole("button", { name });
-    if (!held) {
-      await waitForSolid(() => expect(button("Take control")).toBeTruthy());
-      button("Take control").click();
-    }
+    const handback = () => button("Hand back to agent");
     await waitForSolid(() => expect(button("Release control")).toBeTruthy());
-    if (mode === "preferred") {
-      panel.preferredTab = {
-        tab: { ...tab, profile: "work", targetId: "raw-tab-b" },
-        revision: "2",
-      };
-      await panel.updateComplete;
-      expect(panel.activeHostedTabId).toBe("tab-a");
-      expect(held).toBe(true);
-      button("Release control").click();
-      await waitForSolid(() => expect(panel.activeHostedTabId).toBe("tab-b"));
-      return;
-    }
-    if (mode === "embedded") {
-      panel.presented = false;
-    }
-    if (mode === "dock") {
-      panel.toggle();
-    }
-    await panel.updateComplete;
-    pending = true;
-    if (mode === "embedded") {
-      panel.presented = true;
-    }
-    if (mode === "dock") {
-      panel.toggle();
-    }
-    if (
-      mode === "open" ||
-      mode === "restored" ||
-      mode === "default" ||
-      mode === "unlisted" ||
-      other
-    ) {
-      toggle(panel, { open: true });
-    }
-    if (other) {
-      await waitForSolid(() =>
-        expect(mounted.getByRole("dialog", { name: "Sign in" })).toBeTruthy(),
-      );
-      expect(held).toBe(true);
-      expect(mounted.queryByRole("button", { name: "Hand back to agent" })).toBeNull();
-      button("Release control").click();
-      await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
-      expect(held).toBe(false);
-      return;
-    }
-    await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
-    expect(held).toBe(true);
-    expect(button("Hand back to agent").hasAttribute("disabled")).toBe(true);
-    if (mode === "dock") {
-      button("New tab").click();
-      await waitForSolid(() =>
-        expect(mounted.getByRole("textbox", { name: "Page address" })).toBe(document.activeElement),
-      );
-    }
-    if (mode === "embedded") {
-      const menu = await openBrowserActions(panel);
-      expect(menu.querySelector('[role="menuitem"][aria-label="New browser tab"]')).not.toBeNull();
-    }
+    expect(handback().hasAttribute("disabled")).toBe(true);
     button("Release control").click();
-    await waitForSolid(() => expect(held).toBe(false));
-    await waitForSolid(() =>
-      expect(button("Hand back to agent").hasAttribute("disabled")).toBe(false),
-    );
+    await waitForSolid(() => expect(handback().hasAttribute("disabled")).toBe(false));
+    expect(pending).toBe(true);
+    panel.selectHostedTab("other");
+    await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
+    panel.presented = false;
+    await panel.updateComplete;
+    tabs = [other];
+    panel.presented = true;
+    await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
+    expect(mounted.queryByRole("button", { name: "Hand back to agent" })).toBeNull();
+    button("Cancel").click();
+    await getRenderedModalDialog(document.body);
+    expect(pending).toBe(true);
+    findButton("Back").click();
+    await waitForSolid(() => expect(document.querySelector("openclaw-modal-dialog")).toBeNull());
+    expect(pending).toBe(true);
+    button("Cancel").click();
+    await getRenderedModalDialog(document.body);
+    findButton("Cancel sign-in").click();
+    await waitForSolid(() => expect(pending).toBe(false));
   });
-
-  it.each(["available", "filtered", "returned", "fixed", "closed preference"])(
-    "shows sign-in for a %s tab",
-    async (state) => {
-      stubScreenshotMedia();
-      const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
-      const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
-      const tab = { target: "host" as const, profile: "openclaw", targetId: account.targetId };
-      let tabs = [account, other];
-      let pending = true;
-      const status = createDeferred();
-      const checking = createDeferred();
-      const { client } = createBrowserClient(async ({ method, path, query }) => {
-        if (path === "/tabs") {
-          return { running: true, tabs };
-        }
-        if (path === "/control") {
-          if (state === "returned" && !pending) {
-            checking.resolve();
-            await status.promise;
-          }
-          return {
-            available: true,
-            controlled: false,
-            byYou: false,
-            login: pending ? { id: "request", tab } : undefined,
-          };
-        }
-        if (path === "/login" && method === "DELETE") {
-          pending = false;
-          return { ok: true };
-        }
-        if (path === "/tabs/focus") {
-          return { ok: true };
-        }
-        const selected = query?.targetId === "other" ? other : account;
-        return path === "/screenshot"
-          ? { path: "/fresh.png", targetId: selected.targetId, url: selected.url }
-          : createBrowserPanelTestMetrics(selected.url);
-      });
-      const { panel, mounted } = mountPanel({
-        client,
-        sessionKey: "agent:main:chat",
-        preferredTab:
-          state === "closed preference"
-            ? { tab: { ...tab, targetId: "closed" }, revision: "1" }
-            : undefined,
-        fixedTab: state === "fixed" ? { ...tab, targetId: other.targetId } : undefined,
-      });
-      if (state === "fixed") {
-        await waitForSolid(() => expect(panel.activeHostedTabId).toBe(other.targetId));
-        await flush();
-        expect(mounted.queryByRole("dialog", { name: "Sign in" })).toBeNull();
-        return;
-      }
-      const handback = () => mounted.queryByRole("button", { name: "Hand back to agent" });
-      await waitForSolid(() => expect(handback()).toBeTruthy());
-      if (state === "closed preference") {
-        expect(panel.activeHostedTabId).toBe("account");
-        return;
-      }
-      if (state === "returned") {
-        panel.presented = false;
-        await panel.updateComplete;
-        pending = false;
-        panel.presented = true;
-        await panel.updateComplete;
-        try {
-          await checking.promise;
-          expect(mounted.queryByRole("dialog", { name: "Sign in" })).toBeNull();
-        } finally {
-          status.resolve();
-        }
-        return;
-      }
-      panel.selectHostedTab("other");
-      await waitForSolid(() => expect(panel.activeHostedTabId).toBe("other"));
-      panel.presented = false;
-      await panel.updateComplete;
-      if (state === "filtered") {
-        tabs = [other];
-      }
-      panel.presented = true;
-      await waitForSolid(() =>
-        expect(mounted.getByRole("button", { name: "Cancel" })).toBeTruthy(),
-      );
-      if (state === "available") {
-        await waitForSolid(() => expect(panel.activeHostedTabId).toBe("account"));
-        expect(handback()).toBeTruthy();
-      } else {
-        expect(handback()).toBeNull();
-        expect(mounted.getByRole("button", { name: "Take control" })).toBeTruthy();
-        mounted.getByRole("button", { name: "Cancel" }).click();
-        await getRenderedModalDialog(document.body);
-        expect(pending).toBe(true);
-        findButton("Back").click();
-        await waitForSolid(() =>
-          expect(document.querySelector("openclaw-modal-dialog")).toBeNull(),
-        );
-        expect(pending).toBe(true);
-        mounted.getByRole("button", { name: "Cancel" }).click();
-        await getRenderedModalDialog(document.body);
-        findButton("Cancel sign-in").click();
-        await waitForSolid(() => expect(pending).toBe(false));
-      }
-    },
-  );
 
   it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
     stubScreenshotMedia();

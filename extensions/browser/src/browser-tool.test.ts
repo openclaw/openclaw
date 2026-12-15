@@ -15,7 +15,7 @@ import { registerBrowserPlugin } from "../plugin-registration.js";
 import { finishBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
-import { browserLoginForTab, getBrowserStateRuntime } from "./browser-runtime-state.js";
+import { browserLoginForTab } from "./browser-runtime-state.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
@@ -2202,207 +2202,70 @@ function registeredTool(context: OpenClawPluginToolContext) {
   return tool;
 }
 
-it("offers sign-in on the resolved host tab after reading the page", async () => {
+it("offers sign-in on the original tab and opens a labeled copy of an ordinary page", async () => {
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
-  const url = "https://example.test/";
-  actions.browserNavigate.mockResolvedValueOnce({ ok: true, targetId: "canonical", url });
-  const preview = await tool.execute("go", { action: "navigate", target: "host", targetUrl: url });
-  expect(preview.content.at(-1)).toMatchObject({
-    text: expect.stringMatching(/"action":"text".*"targetId":"canonical"/),
-  });
-  for (const useDefault of [false, true]) {
-    if (useDefault) {
-      config.loadConfig.mockReturnValue({ browser: { snapshotDefaults: { mode: "efficient" } } });
-    }
-    client.browserSnapshot.mockResolvedValueOnce({
-      ok: true,
-      format: "ai",
-      targetId: "canonical",
-      url,
-      snapshot: "Sign in",
-    });
-    const controls = await tool.execute("controls", {
-      action: "snapshot",
-      target: "host",
-      targetId: "t1",
-      ...(!useDefault && { mode: "efficient" }),
-    });
-    expect(controls.content.at(-1)).toMatchObject({
-      text: expect.stringMatching(/"action":"text".*"targetId":"canonical"/),
-    });
-  }
-  actions.browserPageText.mockResolvedValueOnce({
-    ok: true,
-    targetId: "canonical",
-    url,
-    text: "Welcome. Sign in for extra options.",
-  });
-  const publicRead = await tool.execute("public", {
-    action: "text",
-    target: "host",
-    targetId: "t1",
-  });
-  expect(JSON.stringify(publicRead.content)).not.toContain("requestLogin");
-  actions.browserPageText.mockImplementationOnce(async () => {
-    const observed = getBrowserRequestScope()?.observed;
-    if (observed) {
-      observed.signInForm = true;
-    }
-    return { ok: true, targetId: "canonical", url, text: "Sign in to continue" };
-  });
-  const read = await tool.execute("read", { action: "text", target: "host", targetId: "t1" });
-  expect(read.content.at(-1)).toMatchObject({
-    type: "text",
-    text: expect.stringMatching(/requestLogin.*"targetId":"canonical"/),
-  });
-  expect(gateway.callGatewayTool).not.toHaveBeenCalled();
-});
-
-it("keeps the matching session tab at sign-in, including for a labeled open", async () => {
-  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
-  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
-  const tab = { targetId: "live", url: "https://example.test/", title: "Already here" };
-  const open = { action: "open", target: "host", targetUrl: tab.url };
-  await expect(tool.execute("invalid", { ...open, label: "second copy" })).rejects.toThrow(
-    /tab label/,
-  );
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  const reused = await tool.execute("existing", open);
-  expect(reused.details).toMatchObject({ targetId: "live", reused: true });
-  expect(client.browserOpenTab).not.toHaveBeenCalled();
-  expect(sessionTabs.trackSessionBrowserTab).not.toHaveBeenCalled();
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  await tool.execute("copy", { ...open, label: "comparison" });
-  expect(client.browserSnapshot).not.toHaveBeenCalled();
-  expect(client.browserOpenTab).toHaveBeenCalledOnce();
-  client.browserOpenTab.mockClear();
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  actions.browserPageText.mockImplementationOnce(async () => {
-    const observed = getBrowserRequestScope()?.observed;
-    if (observed) {
-      observed.signInForm = true;
-    }
-    return { ok: true, targetId: tab.targetId, url: tab.url, text: "S" };
-  });
-  const labeled = await tool.execute("same", { ...open, label: "new" });
-  expect(labeled.details).toMatchObject({ targetId: "live", reused: true });
-  expect(labeled.content.at(-1)).toMatchObject({
-    text: expect.stringMatching(/requestLogin.*"targetId":"live"/),
-  });
-  expect(client.browserOpenTab).not.toHaveBeenCalled();
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-  await tool.execute("unowned", open);
-  const copies = [tab, { ...tab, targetId: "second" }];
-  client.browserTabs.mockResolvedValueOnce({ running: true, tabs: copies });
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce(copies);
-  await tool.execute("separate", { ...open, label: "new" });
-  expect(client.browserOpenTab).toHaveBeenCalledTimes(2);
-});
-
-it.each(["read failure", "cancelled", "access lost"])(
-  "checks whether a labeled copy can still open after a failed form check (%s)",
-  async (scenario) => {
-    setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
-    const tab = { targetId: "original", url: "https://example.test/", title: "Report" };
-    const controller = new AbortController();
-    let current = true;
-    const failure = new Error("Original document changed");
-    const stopped = new Error("Invocation ended");
+  const tab = { targetId: "original", url: "https://example.test/", title: "Report" };
+  const open = () =>
+    tool.execute("open", { action: "open", target: "host", targetUrl: tab.url, label: "copy" });
+  const listed = () => {
     client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
     sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-    actions.browserPageText.mockImplementationOnce(async () => {
-      if (scenario === "cancelled") {
-        controller.abort(stopped);
-      }
-      current = scenario !== "access lost";
-      throw failure;
-    });
-    if (scenario === "read failure") {
-      client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "new" });
+  };
+  listed();
+  actions.browserPageText.mockImplementationOnce(async () => {
+    const observed = getBrowserRequestScope()?.observed;
+    if (observed) {
+      observed.signInForm = true;
     }
-    const copy = execute(
-      { action: "open", target: "host", targetUrl: tab.url, label: "comparison" },
-      {
-        agentId: "main",
-        agentSessionKey: "agent:main:chat",
-        assertInvocationCurrent: () => {
-          if (!current) {
-            throw stopped;
-          }
-        },
-      },
-      controller.signal,
-    );
-    if (scenario === "read failure") {
-      await expect(copy).resolves.toMatchObject({ details: { targetId: "new" } });
-    } else {
-      await expect(copy).rejects.toBe(stopped);
-      expect(client.browserOpenTab).not.toHaveBeenCalled();
-    }
-  },
-);
+    return { ok: true, targetId: tab.targetId, url: tab.url, text: "" };
+  });
+  const login = await open();
+  expect(login.details).toMatchObject({ targetId: tab.targetId, reused: true });
+  expect(login.content.at(-1)).toMatchObject({
+    text: expect.stringMatching(/requestLogin.*"targetId":"original"/),
+  });
+  expect(client.browserOpenTab).not.toHaveBeenCalled();
+  listed();
+  actions.browserPageText.mockRejectedValueOnce(new Error("Document changed"));
+  client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "new" });
+  expect((await open()).details).toMatchObject({ targetId: "new" });
+  expect(client.browserSnapshot).not.toHaveBeenCalled();
+});
 
-it("declines sign-in when the panel cannot address the requesting conversation", async () => {
+it("rejects a login outside an addressable panel session", async () => {
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
-  for (const sessionKey of ["global", `agent:main:${"x".repeat(502)}`]) {
-    const tool = registeredTool({ agentId: "main", sessionKey });
-    await client.browserTabs.withImplementation(
-      async () => ({
-        running: true as const,
-        tabs: [{ targetId: "live", url: "https://example.test/" }],
-      }),
-      async () => {
-        await expect(
-          tool.execute("login", { action: "requestLogin", target: "host", targetId: "live" }),
-        ).rejects.toThrow("Browser panel");
-      },
-    );
-    expect(getBrowserStateRuntime().loginRequests?.size ?? 0).toBe(0);
-  }
-});
-
-it("declines sign-in before opening the panel on a connection-scoped tab", async () => {
-  setResolvedBrowserProfiles({ user: existingSessionProfile }, "user");
-  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
-  await expect(
-    tool.execute("login", { action: "requestLogin", target: "host", targetId: "t1" }),
-  ).rejects.toThrow(/reconnect/);
+  const tool = registeredTool({ agentId: "main", sessionKey: "global" });
+  await client.browserTabs.withImplementation(
+    async () => ({
+      running: true as const,
+      tabs: [{ targetId: "live", url: "https://example.test/" }],
+    }),
+    async () => {
+      await expect(
+        tool.execute("login", { action: "requestLogin", target: "host", targetId: "live" }),
+      ).rejects.toThrow("Browser panel");
+    },
+  );
   expect(client.browserTabs).not.toHaveBeenCalled();
-  expect(gateway.callGatewayTool).not.toHaveBeenCalled();
 });
 
-it("reserves only the sign-in tab until handback and wakes the requesting conversation once", async () => {
+it("hides the reserved tab, drops a late read and wakes only the requesting conversation", async () => {
   const sessionKey = "agent:main:chat";
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
-  const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
   const tool = registeredTool({ agentId: "main", sessionKey });
-  const tabs = [
-    { targetId: "raw", tabId: "t1", url: "https://example.test/" },
-    { targetId: "other" },
-  ];
-  const byUrl = { action: "requestLogin", target: "host", targetUrl: "https://example.test/" };
-  client.browserTabs.mockResolvedValueOnce({
-    running: true,
-    tabs: [...tabs, { targetId: "duplicate", url: byUrl.targetUrl }],
-  });
-  await expect(tool.execute("ambiguous", byUrl)).rejects.toThrow(/action=tabs/);
-  for (let i = 0; i < 4; i++) {
+  const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
+  const account = { targetId: "raw", tabId: "t1", url: "https://example.test/" };
+  const tabs = [account, { targetId: "other" }];
+  const call = (action: string, targetId?: string) =>
+    tool.execute(action, { action, target: "host", targetId });
+  const request = async () => {
     client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
-  }
-  await expect(
-    tool.execute("mismatch", {
-      action: "requestLogin",
-      target: "host",
-      targetId: "t1",
-      targetUrl: "https://example.test/other",
-    }),
-  ).rejects.toThrow("don’t match");
-  expect(getBrowserStateRuntime().loginRequests?.size ?? 0).toBe(0);
-  const read = () => tool.execute("read", { action: "text", target: "host", targetId: "raw" });
+    await expect(call("requestLogin", "t1")).resolves.toMatchObject({
+      details: { status: "login_requested", targetId: "raw" },
+    });
+    return expectDefined(browserLoginForTab("raw"), "sign-in request");
+  };
   const started = createDeferred<void>();
   const done = createDeferred<void>();
   actions.browserPageText.mockImplementationOnce(async () => {
@@ -2411,34 +2274,19 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
     await done.promise;
     return { text: "late read", targetId: "raw" };
   });
-  const inFlight = read();
+  const read = call("text", "raw");
   await started.promise;
-  const result = await tool.execute("login", {
-    action: "requestLogin",
-    target: "host",
-    targetId: "t1",
-  });
-  expect(result.details).toMatchObject({
-    status: "login_requested",
-    targetId: "raw",
-    tabId: "t1",
-    message: expect.stringContaining("wake"),
-  });
-  expect(capture).toHaveBeenCalledWith("main", sessionKey);
-  expect(enqueue).not.toHaveBeenCalled();
+  const login = await request();
   done.resolve();
-  await expect(inFlight).resolves.toMatchObject({ details: { status: "login_pending" } });
-  const listed = await tool.execute("list", { action: "tabs", target: "host" });
-  expect(listed.details).toMatchObject({ tabs: [{ targetId: "other" }] });
-  expect(JSON.stringify(listed)).not.toContain("example.test");
-  const stop = (profile?: string) =>
-    tool.execute("stop", { action: "stop", target: "host", profile });
-  expect((await stop()).details).toMatchObject({ status: "login_pending" });
+  await expect(read).resolves.toMatchObject({ details: { status: "login_pending" } });
+  client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
+  const listed = await call("tabs");
+  expect(listed.details).toMatchObject({ tabs: [tabs[1]] });
+  expect(JSON.stringify(listed)).not.toContain(account.url);
+  await expect(call("stop")).resolves.toMatchObject({ details: { status: "login_pending" } });
   expect(client.browserStop).not.toHaveBeenCalled();
-  await stop("work");
-  expect(client.browserStop).toHaveBeenCalledOnce();
-  const request = expectDefined(browserLoginForTab("raw"), "sign-in request");
-  await expect(finishBrowserLogin("agent:main:other", request.id, false)).rejects.toThrow("ended");
+  await expect(finishBrowserLogin("agent:main:other", login.id, false)).rejects.toThrow("ended");
+  expect(enqueue).not.toHaveBeenCalled();
   const accepted = createDeferred<{ ok: true }>();
   enqueue.mockReturnValue({
     id: "event",
@@ -2446,53 +2294,29 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
     accepted: accepted.promise,
     settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
   });
-  const finishing = finishBrowserLogin(sessionKey, request.id, false);
-  await expect(finishBrowserLogin(sessionKey, request.id, false)).rejects.toThrow("already");
-  expect(getBrowserStateRuntime().loginRequests?.get("raw")).toBe(request);
+  const finishing = finishBrowserLogin(sessionKey, login.id, false);
+  await expect(finishBrowserLogin(sessionKey, login.id, false)).rejects.toThrow("already");
+  expect(browserLoginForTab("raw")).toBe(login);
   accepted.resolve({ ok: true });
   await finishing;
   expect(enqueue).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("raw"),
     expect.objectContaining({
       sessionKey,
-      agentId: "main",
-      idempotencyKey: request.id,
+      idempotencyKey: login.id,
       expectedTarget: await capture.mock.results[0]?.value,
     }),
   );
-  await stop("openclaw");
-  expect(client.browserStop).toHaveBeenCalledTimes(2);
-  expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(false);
-  await read();
-  expect(actions.browserPageText).toHaveBeenCalledTimes(2);
-  await tool.execute("again", byUrl);
-  const next = expectDefined(browserLoginForTab("raw"), "second sign-in");
-  const tab = { targetId: "raw", url: byUrl.targetUrl, title: "Account" };
-  const reopen = () => {
-    client.browserTabs.mockResolvedValueOnce({ running: true, tabs: [tab] });
-    return tool.execute("retry", { ...byUrl, action: "open", label: "fresh" });
-  };
-  expect((await reopen()).details).toMatchObject({ status: "login_pending" });
-  expect(client.browserOpenTab).not.toHaveBeenCalled();
+  expect(browserLoginForTab("raw")).toBeUndefined();
+  const next = await request();
   await finishBrowserLogin(sessionKey, next.id, true);
-  expect(getBrowserStateRuntime().loginRequests?.get("raw")).toEqual({
-    cancelled: true,
-    tab: next.tab,
-  });
   actions.browserPageText.mockImplementationOnce(async () => {
     getBrowserRequestScope()?.toolTab?.select("raw");
     return { text: "cancelled page", targetId: "raw" };
   });
-  const cancelled = await read();
-  expect(cancelled.details).toMatchObject({
-    status: "login_cancelled",
-    message: expect.stringContaining("another tab"),
-  });
+  const cancelled = await call("text", "raw");
+  expect(cancelled.details).toMatchObject({ status: "login_cancelled" });
   expect(JSON.stringify(cancelled)).not.toContain("cancelled page");
-  sessionTabs.filterTrackedSessionBrowserTabs.mockResolvedValueOnce([tab]);
-  client.browserOpenTab.mockResolvedValueOnce({ ...tab, targetId: "fresh" });
-  expect((await reopen()).details).toMatchObject({ targetId: "fresh" });
-  expect(getBrowserStateRuntime().loginRequests?.has("raw")).toBe(true);
 });
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];

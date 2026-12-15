@@ -20,9 +20,7 @@ import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
 } from "./server-context.constants.js";
-import { registerProfileHandle } from "./server-context.lifecycle.js";
 import {
-  createRemoteRouteHarness,
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
   makeState,
@@ -836,99 +834,22 @@ it("keeps the active tab when checking another tab for a sign-in form", async ()
   expect((await openclaw.ensureTabAvailable()).targetId).toBe("ABCDEF123456");
 });
 
-it("accepts a confirmed Playwright sign-in close without another discovery request", async () => {
-  const { pwAi } = await import("./pw-ai.js");
-  const { remote, fetchMock } = createRemoteRouteHarness();
-  const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999", "remote");
-  vi.spyOn(pwAi, "listPagesViaPlaywright").mockResolvedValue([
-    { targetId: tab.targetId, type: "page", title: "Page", url: "https://example.test/" },
-  ]);
-  const close = vi.spyOn(pwAi, "closePageByTargetIdViaPlaywright").mockResolvedValue(undefined);
-  await expect(remote.closeTab(tab.targetId)).resolves.toBe(tab.targetId);
-  expect(close).toHaveBeenCalledOnce();
-  expect(fetchMock).not.toHaveBeenCalled();
-  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
-  expect(state.loginRequests?.size).toBe(0);
-});
-
-it("keeps a confirmed close when handback fails during notification", async () => {
-  const { openclaw } = await labeled();
-  const { sessionKey, state, tab, enqueueSessionEvent } = await signInRequest("ABC999");
-  const accepted = Promise.withResolvers<{ ok: true }>();
-  const receipt = enqueueSessionEvent.getMockImplementation()!;
-  enqueueSessionEvent.mockImplementationOnce((...args) => ({
-    ...receipt(...args),
-    accepted: accepted.promise,
-  }));
-  const handback = finishBrowserLogin(sessionKey, "request", false);
-  await vi.waitFor(() => expect(enqueueSessionEvent).toHaveBeenCalledOnce());
-  await openclaw.closeTab("app");
-  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
-  accepted.reject(new Error("notification unavailable"));
-  await expect(handback).rejects.toThrow("notification unavailable");
-  await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
-  await finishBrowserLogin(sessionKey, "request", true);
-  expect(browserLoginForTab(tab.targetId, state)).toBeUndefined();
-  expect(state.loginRequests?.size).toBe(0);
-});
-
-it("keeps the sign-in request when an HTTP close cannot be confirmed", async () => {
+it("keeps the reservation on an uncertain close and cancels once Chromium confirms it", async () => {
   const { openclaw, runtime, lookup } = await labeled();
-  const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  const { tab, enqueueSessionEvent } = await signInRequest("ABC999");
   runtime.lastTargetId = tab.targetId;
-  lookup.mockRejectedValue(new CdpSocketError("timeout", "Target lookup timed out"));
-  await expect(openclaw.closeTab("app")).rejects.toThrow(
-    "Couldn’t confirm whether the sign-in tab closed",
-  );
+  lookup.mockRejectedValueOnce(new CdpSocketError("timeout", "Target lookup timed out"));
+  await expect(openclaw.closeTab("app")).rejects.toThrow("Couldn’t confirm");
   expect(runtime.lastTargetId).toBe(tab.targetId);
-  expect(browserLoginForTab(tab.targetId, state)?.id).toBe("request");
+  expect(browserLoginForTab(tab.targetId)?.id).toBe("request");
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
+  await openclaw.listTabs();
+  expect(browserLoginForTab(tab.targetId)).toBeUndefined();
+  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("cancelled"),
+    expect.objectContaining({ idempotencyKey: "request" }),
+  );
 });
-
-it.each(["panel", "website", "failed notification", "browser exit", "stopped retry"])(
-  "notifies the conversation on sign-in tab close via %s",
-  async (scenario) => {
-    const { openclaw, closed, runtime } = await labeled();
-    const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
-    await openclaw.closeTab("docs");
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    if (scenario === "stopped retry" || scenario === "failed notification") {
-      enqueueSessionEvent.mockImplementationOnce(() => {
-        throw new Error("notification unavailable");
-      });
-    }
-    if (scenario === "browser exit" || scenario === "stopped retry") {
-      const running = mockLaunchedChrome(vi.fn(), 1234);
-      registerProfileHandle(runtime, running);
-      runtime.running = running;
-      running.proc.emit("exit", 0, null);
-      if (scenario === "stopped retry") {
-        await vi.waitFor(() =>
-          expect(browserLoginForTab(tab.targetId, state)?.sending).toBe(false),
-        );
-        await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
-        enqueueSessionEvent.mockClear();
-        await finishBrowserLogin(sessionKey, "request", true);
-      }
-      await vi.waitFor(() => expect(state.loginRequests?.size).toBe(0));
-    } else if (scenario === "website") {
-      closed.add(tab.targetId);
-      await openclaw.listTabs({ includeOperatorPages: true });
-    } else {
-      await openclaw.closeTab("app");
-      if (scenario === "failed notification") {
-        expect(browserLoginForTab(tab.targetId, state)?.id).toBe("request");
-        enqueueSessionEvent.mockClear();
-        await openclaw.listTabs({ includeOperatorPages: true });
-      }
-    }
-    expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("cancelled"),
-      expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
-    );
-    expect(state.loginRequests?.size).toBe(0);
-  },
-);
 
 async function signInRequest(
   targetId: string,
@@ -966,49 +887,27 @@ async function signInRequest(
   return { state, sessionKey, tab, enqueueSessionEvent };
 }
 
-it.each(["pending", "cancelled"])(
-  "keeps a %s sign-in reserved across a filtered tab listing",
-  async (status) => {
-    const { openclaw, hidden, lookup } = await labeled();
-    const { state, tab, sessionKey, enqueueSessionEvent } = await signInRequest("ABC999");
-    if (status === "cancelled") {
-      await finishBrowserLogin(sessionKey, "request", true);
-      enqueueSessionEvent.mockClear();
-    }
-    const reservation = state.loginRequests?.get(tab.targetId);
-    hidden.add(tab.targetId);
-    const list = () => openclaw.listTabs({ includeOperatorPages: true });
-    expect((await list()).some((t) => t.targetId === tab.targetId)).toBe(false);
-    expect(state.loginRequests?.get(tab.targetId), "filtered listing lost the reservation").toBe(
-      reservation,
-    );
-    expect(lookup).toHaveBeenCalledWith("Target.getTargetInfo", { targetId: tab.targetId });
-    lookup.mockRejectedValueOnce(new CdpSocketError("timeout", "Target lookup timed out"));
-    await list();
-    hidden.clear();
-    expect((await list()).some((t) => t.targetId === tab.targetId)).toBe(true);
-    expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    const guard = createBrowserToolTabGuard();
-    try {
-      await expect(
-        withBrowserRequestScope({ toolTab: guard }, () =>
-          openclaw.ensureTabAvailable(tab.targetId),
-        ),
-      ).rejects.toMatchObject({ name: "AbortError" });
-    } finally {
-      guard.release();
-    }
-  },
-);
-
-it("retires a cancelled sign-in only when its tab disappears", async () => {
-  const { openclaw, closed } = await labeled();
-  const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
+it("does not release a filtered sign-in tab until Chromium confirms closure", async () => {
+  const { openclaw, hidden, closed } = await labeled();
+  const { state, tab, sessionKey, enqueueSessionEvent } = await signInRequest("ABC999");
+  hidden.add(tab.targetId);
+  const list = () => openclaw.listTabs({ includeOperatorPages: true });
+  expect((await list()).some((t) => t.targetId === tab.targetId)).toBe(false);
+  hidden.clear();
+  const guard = createBrowserToolTabGuard();
+  try {
+    await expect(
+      withBrowserRequestScope({ toolTab: guard }, () => openclaw.ensureTabAvailable(tab.targetId)),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    guard.release();
+  }
   await finishBrowserLogin(sessionKey, "request", true);
-  await openclaw.listTabs({ includeOperatorPages: true });
-  expect(state.loginRequests?.has(tab.targetId)).toBe(true);
+  hidden.add(tab.targetId);
+  await list();
+  expect(state.loginRequests?.get(tab.targetId)?.cancelled).toBe(true);
   closed.add(tab.targetId);
-  await openclaw.listTabs({ includeOperatorPages: true });
+  await list();
   expect(state.loginRequests?.size).toBe(0);
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
 });

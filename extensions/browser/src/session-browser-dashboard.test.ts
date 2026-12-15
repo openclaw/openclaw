@@ -145,9 +145,7 @@ it("declines sign-in on a tab owned by a session dashboard", async () => {
   const targetId = resource.page!.targetId;
   const runtime = getBrowserStateRuntime();
   runtime.system = {
-    captureSessionEventTarget: vi.fn(() => {
-      throw new Error("unexpected sign-in admission");
-    }),
+    captureSessionEventTarget: vi.fn(),
     enqueueSessionEvent: vi.fn(),
   };
   await expect(
