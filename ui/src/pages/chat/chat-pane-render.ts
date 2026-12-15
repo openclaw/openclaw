@@ -65,7 +65,7 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { activeChatInputRecall } from "./input-history.ts";
+import { activeChatInputRecall, cancelPendingRecall } from "./input-history.ts";
 import {
   chatFailureRunId,
   dismissChatRunError,
@@ -656,11 +656,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       recallError: recall?.pending?.failed
         ? {
             retry: this.messageRecallRetry(state),
-            dismiss: () => {
-              if (state.chatInputRecall === recall) {
-                state.chatInputRecall = { ...recall, pending: undefined };
-              }
-            },
+            dismiss: () => cancelPendingRecall(state, recall),
           }
         : undefined,
       onDismissError: () => dismissChatError(state),

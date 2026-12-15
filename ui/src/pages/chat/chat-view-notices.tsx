@@ -73,12 +73,11 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         {(notice) => (
           <InlineAlert
             tone="danger"
-            class="chat-request-error"
             action={
               <Show when={notice().retry}>
                 <button
                   type="button"
-                  class="btn btn--sm chat-error__retry"
+                  class="btn btn--sm"
                   aria-label={t("chat.composer.retryRecall")}
                   onClick={() => notice().retry?.()}
                 >

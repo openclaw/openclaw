@@ -455,7 +455,8 @@ openclaw-pending-session-create {
   > .sidebar-region__header:has(.chat-pane__connection)
   ~ :where(.sidebar-region__primary)
   :is(.chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices) {
-  padding-top: 38px;
+  --chat-connection-height: 38px;
+  padding-top: var(--chat-connection-height);
 }
 
 .chat-topbar-notices:empty {
@@ -464,21 +465,19 @@ openclaw-pending-session-create {
 
 @scope (.chat-main__conversation-column) {
   :scope {
-    --chat-notice-height: 4rem;
+    --chat-notice-space: min(6.75rem, 30cqh);
   }
 
-  .chat-thread-viewport {
-    margin-block-start: min(var(--chat-notice-height), 25cqh);
-  }
-
+  .chat-thread-viewport,
   .chat-thread {
-    --chat-thread-padding-top: 6px;
+    --chat-thread-padding-top: var(--chat-notice-space);
   }
 
   .chat-topbar-notices {
     width: min(60rem, calc(100% - 28px));
     max-width: none;
-    max-height: min(calc(var(--chat-notice-height, 4rem) - 10px), 23cqh);
+    max-height: calc(var(--chat-notice-space) - 10px - var(--chat-connection-height, 0px));
+    align-items: safe center;
     justify-content: safe center;
     overflow: auto;
   }
@@ -499,11 +498,6 @@ openclaw-pending-session-create {
   }
 
   @container (max-width: 760px) {
-    .chat-thread-viewport,
-    .chat-topbar-notices {
-      --chat-notice-height: 6.25rem;
-    }
-
     .chat-topbar-notices {
       flex-direction: column;
       gap: 3px;

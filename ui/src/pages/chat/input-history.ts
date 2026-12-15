@@ -51,6 +51,12 @@ export function activeChatInputRecall(state: ChatDraftWithRecall) {
   return recall?.sessionKey === state.sessionKey && text === state.chatMessage ? recall : undefined;
 }
 
+export function cancelPendingRecall(state: ChatDraftWithRecall, recall: ChatInputRecall) {
+  if (state.chatInputRecall === recall) {
+    state.chatInputRecall = recall.index === -1 ? undefined : { ...recall, pending: undefined };
+  }
+}
+
 export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
   return activeChatInputRecall(state)?.draft ?? state;
 }
@@ -154,7 +160,7 @@ export function handleChatInputHistoryKey(
     if (up) {
       return recall.pending.request;
     }
-    state.chatInputRecall = recall.index === -1 ? undefined : { ...recall, pending: undefined };
+    cancelPendingRecall(state, recall);
     return true;
   }
   const round: ChatInputRecall = recall ?? {

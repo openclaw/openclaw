@@ -28,7 +28,8 @@ export function ChatLazyBoundary(props: {
           active = false;
           stopAuthRestored();
         });
-        const retry = () => (stale() ? void retryStaleChunkReloadWhenReachable() : reset());
+        const retry = () =>
+          stale() ? void retryStaleChunkReloadWhenReachable({ canReload: () => active }) : reset();
         if (props.renderError) {
           return props.renderError(retry, stale());
         }

@@ -66,7 +66,7 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
-import { activeChatInputRecall } from "./input-history.ts";
+import { activeChatInputRecall, cancelPendingRecall } from "./input-history.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -626,19 +626,16 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         void this.loadCatalogSession(catalogRouteKey, false);
         return;
       }
-      const pending = activeChatInputRecall(state)?.pending;
+      const recall = activeChatInputRecall(state);
+      const pending = recall?.pending;
       if (pending) {
         pending.resume = () => {
           pending.resume = undefined;
           if (!clientIsCurrent()) {
             return;
           }
-          if (pending.failed || !state.lastError) {
-            this.messageRecallRetry(state)?.();
-          }
-          if (state.chatInputRecall?.pending === pending) {
-            state.chatInputRecall = { ...state.chatInputRecall, pending: undefined };
-          }
+          this.messageRecallRetry(state)?.();
+          cancelPendingRecall(state, recall);
         };
       }
       const historyRefresh = refreshPageChat(state, {

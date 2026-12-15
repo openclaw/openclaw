@@ -381,7 +381,7 @@ describe("chat pane connection lifecycle", () => {
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
 
-  it.each(["failed", "interrupted", "edited", "other error", "other owner", "retry"])(
+  it.each(["failed", "interrupted", "edited", "dismiss", "other owner", "retry"])(
     "resumes only the requested full message after reconnect: %s",
     async (action) => {
       const preview = {
@@ -409,10 +409,24 @@ describe("chat pane connection lifecycle", () => {
       const lookup = press("ArrowUp");
       expect(load).toHaveBeenCalledTimes(1);
       expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(true);
-      const interrupted = action === "interrupted" || action === "other error";
+      const interrupted = action === "interrupted";
       if (!interrupted) {
+        if (action === "dismiss") {
+          state.lastError = "Another request failed";
+        }
         first.resolve({ ok: false });
         expect(await lookup).toBe(false);
+        if (action === "dismiss") {
+          expect(state.lastError).toBe("Another request failed");
+          state.lastError = null;
+          const chat = pane.render().layout!.primary.chat;
+          expect(chat.isRecallPending?.()).toBe(true);
+          chat.recallError!.dismiss();
+          state.chatMessages = [preview, { role: "user", content: "Newer prompt" }];
+          await press("ArrowUp");
+          expect(state.chatMessage).toBe("Newer prompt");
+          return;
+        }
       }
       disconnect(pane);
       if (interrupted) {
@@ -422,8 +436,6 @@ describe("chat pane connection lifecycle", () => {
       }
       if (action === "edited") {
         state.handleChatDraftChange("New text");
-      } else if (action === "other error") {
-        state.lastError = "Another request failed";
       } else if (action === "failed") {
         expect(await press("ArrowUp")).toBe(false);
       }
@@ -453,9 +465,8 @@ describe("chat pane connection lifecycle", () => {
         expect(load).toHaveBeenCalledTimes(1);
         await pane.render().layout!.primary.chat.onRefresh();
       }
-      if (action === "edited" || action === "other error" || action === "other owner") {
+      if (action === "edited" || action === "other owner") {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
-        expect(state.lastError).toBe(action === "other error" ? "Another request failed" : null);
         expect(load).toHaveBeenCalledTimes(1);
         expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(false);
         return;
