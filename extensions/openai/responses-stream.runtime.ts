@@ -26,13 +26,13 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       })
     : undefined;
   const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
-  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
-    const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
+  const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
+  if (tierPolicy && raw !== undefined) {
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
-        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+        ...(tierPolicy.enforceDeclaredTiers && !fastAllowed
           ? {
               serviceTier:
                 ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? "default",
@@ -40,16 +40,10 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           : {}),
         fastMode: () => {
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
-          if (tierPolicy.enforceDeclaredTiers) {
-            return requested === true ? false : requested;
+          if (requested === "ultrafast" && tierPolicy.tiers.includes("ultrafast")) {
+            return requested;
           }
-          if (requested === undefined) {
-            return undefined;
-          }
-          if (!fastAllowed) {
-            return false;
-          }
-          return requested === "ultrafast" ? true : requested;
+          return requested === true || requested === "ultrafast" ? fastAllowed : requested;
         },
       },
     };
@@ -79,8 +73,11 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                   (tier === "ultrafast" || tier === "priority") &&
                   !tierPolicy.tiers.includes(tier)
                 ) {
-                  throw new Error(
-                    `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                  throw Object.assign(
+                    new Error(
+                      `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                    ),
+                    { type: "invalid_request_error" },
                   );
                 }
                 return transformed;
@@ -170,9 +167,12 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                 request.service_tier != null &&
                 !SIWC_SERVICE_TIERS.some((tier) => tier === request.service_tier)
               ) {
-                throw new Error(
-                  "Sign in with ChatGPT does not support this service tier. " +
-                    `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
+                throw Object.assign(
+                  new Error(
+                    "Sign in with ChatGPT does not support this service tier. " +
+                      `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
+                  ),
+                  { type: "invalid_request_error" },
                 );
               }
               request.store = false;

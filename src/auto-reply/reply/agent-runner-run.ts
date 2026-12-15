@@ -18,6 +18,7 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -26,7 +27,10 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
-import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
+import {
+  isReplyOperationCleanupExhausted,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -361,6 +365,14 @@ export async function runReplyAgent(
       });
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
+      if (
+        replyOperationRunState &&
+        queuedOperationOwner &&
+        isReplyOperationCleanupExhausted(queuedOperationOwner)
+      ) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+        markSessionControllerInputQueuedBehindStuckRun(controllerInput);
+      }
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,

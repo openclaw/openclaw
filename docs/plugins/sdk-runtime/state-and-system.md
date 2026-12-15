@@ -101,7 +101,27 @@ keep the existing synchronous fallback.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
-    `createIfMissing: true`. Use `createIfMissing` only for authorized fresh
+    `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
+
+    **Check host support before enqueueing.** Older hosts, including the
+    `2026.12.10` release, can accept the call while ignoring `presentation`
+    and `idempotencyKey`, making the event visible and allowing duplicate runs.
+    If your plugin requires internal events, set the enforced [package compatibility
+    floors](/plugins/manifest/package-json) `openclaw.compat.pluginApi` and
+    `openclaw.install.minHostVersion` to the first host release that ships internal
+    presentation or later. If you support older hosts, skip the event when support
+    is absent or uncertain. Do not probe by sending it or fall back to an ordinary
+    event. The presence of `enqueueSessionEvent` alone does not establish support.
+
+    To review a result in the original session without posting the event or the
+    agent's automatic response to chat, set `presentation: "internal"` with a
+    captured `expectedTarget` and a stable `idempotencyKey`. Omit `deliveryContext`
+    and `createIfMissing`. The turn retains its normal tool permissions. The input
+    and successful execution messages remain in the transcript for inspection.
+    This is a display policy, not a confidentiality boundary. Explicit sends and
+    approval requests are separate effects. Check `settled` for failure.
+
+    Use `createIfMissing` only for authorized fresh
     ingress, not a completion bound to an earlier target. The runtime fixes the
     source to the plugin; callers cannot supply internal automation or operator
     authority. `receipt.cancel()` requests cancellation through the same owner.
@@ -314,7 +334,7 @@ keep the existing synchronous fallback.
 
     For a terminal failure, a queue with metadata cleanup support accepts `queue.fail(claim, { reason, omitMetadataKeys })` to remove selected top-level recovery fields in the same write. Set `omitMetadataKeysOnFailure` on the drain to supply the keys for every terminal claim failure. This requires a current claim, not just an event ID. Retry releases preserve the checkpoint. WhatsApp removes the saved group context and batch IDs on permanent failure while retaining the event and diagnostics. Older hosts do not guarantee this cleanup.
 
-    For queued group turns, `GetReplyOptions.pendingGroupHistory.capture` receives a bounded, data-only snapshot of sender-tagged rows and omission information. The channel owns its checkpoint Promise and joins it before history consumption and turn adoption. A retained-row edit callback can return a Promise; the channel awaits it before settling the edit receipt so a required checkpoint failure keeps that receipt retryable. For editable rows, `pendingGroupHistory.parts` supplies original message IDs and text parts that share one row budget. Rebuild eligible `pendingGroupHistory.restored` entries from that snapshot and register them with the same sender map and edit handler as live rows. The renderer applies the current sender filter and history limit before including any rows; a zero limit renders no history. Ownership symbols and filter callbacks remain process-local.
+    For queued group turns, `GetReplyOptions.pendingGroupHistory.capture` receives a bounded, data-only snapshot of sender-tagged rows and omission information. The channel owns its checkpoint Promise and joins it before history consumption and turn adoption. A retained-row edit callback can return a Promise; the channel awaits it before settling the edit receipt so a required checkpoint failure keeps that receipt retryable. For editable rows, `pendingGroupHistory.parts` supplies original message IDs and text parts that share one row budget. Rebuild eligible inbound history from that snapshot with the current sender filter and history limit. Register it with the same sender map and edit handler as live rows. Set `pendingGroupHistory.truncated` if earlier rows were omitted. A zero limit renders no history. Ownership symbols and filter callbacks remain process-local.
 
     Sources with revocable per-event authority require `queue.enqueueAuthorized(id, payload, { assertCurrent, receivedAt?, laneKey?, metadata? })`. Its synchronous assertion is composed with the queue owner at transaction and final commit admission; the callback never crosses into stored JSON. The method is optional only for existing external queue implementations. A source requiring it must refuse when it is absent, not fall back to unguarded `enqueue`. Revoking one source does not retire the shared account queue.
 

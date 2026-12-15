@@ -66,6 +66,16 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(ordered, "The first image must sit below its caption and above the next caption")
     }
 
+    func testMarkdownImageOpensThePhotoViewer() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "markdown-image")
+        self.launchApp(for: target, appearance: "light", additionalArguments: ["--openclaw-markdown-image-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let photo = app.buttons["Mountain view"]
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        photo.tap()
+        XCTAssertTrue(app.buttons["chat-image-viewer-close"].waitForExistence(timeout: 5))
+    }
+
     func testUserImagesStillAppearAsAnAlbum() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "user-images")
         self.launchApp(for: target, appearance: "light", additionalArguments: ["--openclaw-photo-album-fixture", "5"])

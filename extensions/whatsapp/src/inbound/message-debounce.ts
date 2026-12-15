@@ -75,17 +75,60 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return `${admission.accountId}:${admission.conversation.id}`;
   };
   const isHistoryOnlyEdit = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    msg.event.isEdit === true && msg.wasMentioned === false;
+    Boolean(msg.event.revision) && msg.wasMentioned === false;
   const matchesBufferedEdit = (
     original: WhatsAppQueuedInboundMessage,
     edit: WhatsAppQueuedInboundMessage,
   ): boolean =>
-    original.event.isEdit !== true &&
+    !original.event.revision &&
     Boolean(edit.event.id) &&
     original.event.id === edit.event.id &&
     identitiesOverlap(original.platform.sender, edit.platform.sender);
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
-    msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
+    Boolean(msg.event.revision) || (options.shouldDebounce?.(msg) ?? true);
+
+  const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
+    const messages: WhatsAppQueuedInboundMessage[] = [];
+    for (const entry of entries) {
+      if (!entry.event.revision) {
+        messages.push(entry);
+        continue;
+      }
+      const id = entry.event.id;
+      const index = messages.findIndex((msg) => matchesBufferedEdit(msg, entry));
+      const original = messages[index];
+      if (original && id && entry.admission.ingress.admission === "dispatch") {
+        if (entry.event.revision === "revoke") {
+          messages.splice(index, 1);
+          cacheInboundMessageEdit(
+            original.admission.accountId,
+            original.platform.chatJid,
+            id,
+            null,
+          );
+          continue;
+        }
+        original.payload = entry.payload;
+        original.quote = entry.quote;
+        if (original.admission.conversation.kind === "group") {
+          original.group = {
+            ...original.group,
+            mentions: entry.group?.mentions,
+            mentionText: isHistoryOnlyEdit(entry)
+              ? ""
+              : (entry.payload.commandBody ?? entry.payload.body),
+          };
+        }
+        cacheInboundMessageEdit(original.admission.accountId, original.platform.chatJid, id, {
+          body: entry.payload.body,
+          participant: entry.platform.senderJid,
+        });
+      } else if (entry.admission.conversation.kind === "group") {
+        await options.onMessage(entry);
+      }
+    }
+    return messages;
+  };
 
   const senderKey = (message: WhatsAppQueuedInboundMessage): string =>
     message.admission.conversation.kind === "group"
@@ -103,21 +146,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     const turns: BufferedMessage[][] = [];
     const turn: BufferedMessage[] = [];
     for (const entry of orderDeliveries(entries)) {
-      if (entry.event.isEdit) {
-        const original = turn.find((msg) => matchesBufferedEdit(msg, entry));
-        if (!original || entry.admission.ingress.admission !== "dispatch") {
-          turns.push([entry]);
-          continue;
-        }
-        original.payload = entry.payload;
-        original.quote = entry.quote;
-        original.group = {
-          ...original.group,
-          mentions: entry.group?.mentions,
-          mentionText: isHistoryOnlyEdit(entry)
-            ? ""
-            : (entry.payload.commandBody ?? entry.payload.body),
-        };
+      if (
+        entry.event.revision &&
+        entry.admission.conversation.kind === "group" &&
+        !turn.some((msg) => matchesBufferedEdit(msg, entry))
+      ) {
+        turns.push([entry]);
+        continue;
       }
       turn.push(entry);
     }
@@ -189,7 +224,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
       !entry.replayId &&
-      entry.event.isEdit &&
+      entry.event.revision &&
       (!pending ||
         (!isHistoryOnlyEdit(entry) && !pending.some((msg) => matchesBufferedEdit(msg, entry))))
         ? 0
@@ -221,24 +256,16 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               return;
             }
             const orderedEntries =
-              deliveries.length === 1
-                ? deliveries
-                : deliveries.filter((entry) => {
-                    if (!entry.event.isEdit || !entry.event.id) {
-                      return true;
-                    }
-                    cacheInboundMessageEdit(
-                      entry.admission.accountId,
-                      entry.platform.chatJid,
-                      entry.event.id,
-                      {
-                        body: entry.payload.body,
-                        participant: entry.platform.senderJid,
-                      },
-                    );
-                    return false;
-                  });
-            const last = orderedEntries.at(-1)!;
+              deliveries.some((entry) => entry.event.revision) &&
+              (deliveries.length > 1 || deliveries[0]?.admission.conversation.kind === "direct")
+                ? await applyBufferedEdits(deliveries)
+                : deliveries;
+            const last = orderedEntries.at(-1);
+            if (!last) {
+              await settle();
+              await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
+              return;
+            }
             const turnLifecycle: WhatsAppIngressLifecycle = {
               ...admissionLifecycle,
               onCancelled: lifecycle?.onCancelled,
@@ -355,7 +382,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     if (
       pending &&
       (pending.replayId !== replayId ||
-        (!replayId && !message.event.isEdit && pending.senderKey !== senderKey(message)))
+        (!replayId && !message.event.revision && pending.senderKey !== senderKey(message)))
     ) {
       await debouncer.flushKey(key);
       pending = pendingKeys.get(key);

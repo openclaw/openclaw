@@ -227,17 +227,22 @@ export function createWebOnMessageHandler(params: {
 
       return { self, inboundPolicy };
     };
-    const editId = msg.event.isEdit ? msg.event.id : undefined;
+    const revision = msg.event.revision ?? (msg.event.isEdit ? "edit" : undefined);
+    const revisionId = revision ? msg.event.id : undefined;
     let groupConfig = cfg;
-    if (msg.event.isEdit) {
-      if (!editId || conversationKind !== "group" || admission.ingress.admission !== "dispatch") {
+    if (revision) {
+      if (
+        !revisionId ||
+        conversationKind !== "group" ||
+        admission.ingress.admission !== "dispatch"
+      ) {
         return;
       }
       const access =
         (await resolveWhatsAppAdmissionChannelIngress(admission, {
           agentId: route.agentId,
           sessionKey: route.sessionKey,
-          messageId: editId,
+          messageId: revisionId,
           inboundEventKind: "user_request",
         })) ?? admission.channelIngress;
       if ((access?.ingress ?? admission.ingress).admission !== "dispatch") {
@@ -276,14 +281,15 @@ export function createWebOnMessageHandler(params: {
         : resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId });
     let recoveredBroadcast: ReturnType<typeof resolveBroadcast>;
     let edit: Awaited<ReturnType<typeof editGroupHistory>>;
-    if (editId) {
+    if (revisionId) {
+      const revoked = revision === "revoke";
       edit = await editGroupHistory(
         params.groupHistories,
         groupHistoryKey,
         account.authDir,
         getSenderIdentity(msg, account.authDir),
-        editId,
-        groupText(msg.payload),
+        revisionId,
+        revoked ? null : groupText(msg.payload),
       );
       if (!edit) {
         const history = resolveWhatsAppIngressLifecycle(msg)?.groupHistory;
@@ -302,11 +308,18 @@ export function createWebOnMessageHandler(params: {
           return;
         }
       }
-      cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
-        body: msg.payload.body,
-        participant: msg.platform.senderJid,
-      });
-      if (msg.wasMentioned === false) {
+      cacheInboundMessageEdit(
+        admission.accountId,
+        msg.platform.chatJid,
+        revisionId,
+        revoked
+          ? null
+          : {
+              body: msg.payload.body,
+              participant: msg.platform.senderJid,
+            },
+      );
+      if (revoked || msg.wasMentioned === false) {
         return;
       }
     }
@@ -424,7 +437,7 @@ export function createWebOnMessageHandler(params: {
 
       function skipGroupMessageAndStoreHistory(verboseMessage: string, body?: string) {
         logVerbose(verboseMessage);
-        if (msg.event.isEdit) {
+        if (revision) {
           return { shouldProcess: false } as const;
         }
         const senderIdentity = groupSender;

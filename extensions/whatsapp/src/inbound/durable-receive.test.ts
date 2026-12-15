@@ -548,7 +548,12 @@ describe("WhatsApp durable receive", () => {
             : undefined;
       await debouncer.enqueue({
         ...createTestWebInboundMessage({
-          event: { id: target ?? id, isEdit: Boolean(target), timestamp: timestamps.get(id) ?? 1 },
+          event: {
+            id: target ?? id,
+            revision: target ? "edit" : undefined,
+            isEdit: Boolean(target),
+            timestamp: timestamps.get(id) ?? 1,
+          },
           payload: { body: id, channelStructuredContext: id === "revision" ? [ad] : undefined },
           platform: {
             sender: {

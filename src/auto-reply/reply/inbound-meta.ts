@@ -238,6 +238,7 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
 function formatChatWindowMessage(
   value: unknown,
   envelope?: EnvelopeFormatOptions,
+  preserveEmpty = false,
 ): string | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -258,10 +259,10 @@ function formatChatWindowMessage(
   ].filter(Boolean);
   const media = mediaType ? `[${mediaType}${mediaLocator ? ` ${mediaLocator}` : ""}]` : undefined;
   const content = [body, media].filter(Boolean).join(" ");
-  if (!content) {
+  if (!content && !preserveEmpty) {
     return undefined;
   }
-  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}: ${content}`;
+  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}${content ? `: ${content}` : ""}`;
 }
 
 function isChatWindowStructuredContext(
@@ -529,15 +530,36 @@ export function buildInboundUserContext(
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  let replyTarget: QueuedGroupHistory["replyTarget"];
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
   } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply target of current user message:", {
+    const label = markInboundContextLabel("Reply target of current user message:");
+    const metadata = {
       message_id: replyToId,
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
-      body: replyToBody || undefined,
-    });
+    };
+    const formatReply = (body?: string) =>
+      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
+    const original = formatReply(replyToBody);
+    blocks.push(original);
+    const target = pending?.replyTarget;
+    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+      replyTarget = {
+        entry: target.entry,
+        original,
+        renderEdit() {
+          const edited = target.readNewerCaption();
+          if (!edited) {
+            return undefined;
+          }
+          const rawBody = sanitizePromptBody(edited.body);
+          const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+          return { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
+        },
+      };
+    }
   }
 
   const forwardedFrom = normalizePromptMetadataString(ctx.ForwardedFrom);
@@ -623,24 +645,27 @@ export function buildInboundUserContext(
   const restoredTruncated = pendingGroupHistory?.ownTruncated && pending?.truncated;
   if ((boundedHistory.length > 0 || restoredTruncated) && !chatWindowCoversHistory) {
     const historyLines = boundedHistory.flatMap((entry, index) => {
-      const mediaTypes = [
-        ...new Set(
-          entry.media?.flatMap((media) => {
-            const contentType = normalizePromptMetadataString(media.contentType);
-            return contentType ? [contentType] : [];
-          }) ?? [],
-        ),
-      ];
-      const formatLine = (body: string) => {
+      const mediaType = () =>
+        [
+          ...new Set(
+            entry.media?.flatMap((media) => {
+              const contentType = normalizePromptMetadataString(media.contentType);
+              return contentType ? [contentType] : [];
+            }) ?? [],
+          ),
+        ].join(", ");
+      const formatLine = (body: string, captionInQuote?: boolean) => {
         const line = formatChatWindowMessage(
           {
             message_id: entry.messageId,
             sender: entry.sender,
             timestamp_ms: entry.timestamp,
             body,
-            media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
+            media_type: mediaType() || undefined,
+            is_reply_target: captionInQuote,
           },
           envelope,
+          Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
         );
         if (!line || !entry.structuredContext?.length) {
           return line;
@@ -670,7 +695,7 @@ export function buildInboundUserContext(
             senderIds,
             sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
             timestamp: entry.timestamp,
-            mediaType: sanitizeTranscriptText(mediaTypes.join(", ")),
+            mediaType: sanitizeTranscriptText(mediaType()),
             parts: snapshotHistoryParts(
               pending.parts?.(entry) ?? [
                 {
@@ -696,6 +721,13 @@ export function buildInboundUserContext(
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
+        const replyEntry = replyTarget?.entry;
+        if (
+          replyEntry &&
+          pendingGroupHistory.own.some((row) => row.editable?.entry === replyEntry)
+        ) {
+          pendingGroupHistory.replyTarget = replyTarget;
+        }
       }
       hasHistory = true;
     }

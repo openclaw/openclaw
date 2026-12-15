@@ -97,6 +97,15 @@ export type ProviderCacheTtlEligibilityContext = {
   supportsPromptCacheKey?: boolean;
 };
 
+export type ProviderPromptCacheLifetimeContext = {
+  provider: string;
+  modelId: string;
+  modelApi?: string;
+  baseUrl?: string;
+  /** The retention the session's requests send; `undefined` means the transport default. */
+  cacheRetention?: "short" | "long";
+};
+
 export type ProviderBuildMissingAuthMessageContext = {
   config?: OpenClawConfig;
   agentDir?: string;
