@@ -7,6 +7,10 @@ import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+  readClawHubSkillsLockfileStatusSync,
+} from "../lifecycle/clawhub-store.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
@@ -33,6 +37,7 @@ export type CandidateSkillDir = {
   skillDirRealPath: string;
   name: string;
   skillFileStat?: fs.Stats;
+  fileName?: string;
 };
 
 type PluginSkillCandidate = {
@@ -420,6 +425,7 @@ export function discoverSkillCandidates(params: {
     skillDirRealPath: string,
     name?: string,
     skillFileStat?: fs.Stats,
+    fileName?: string,
   ): CandidateSkillDir | undefined => {
     const { source, onDiagnostic } = params;
     const candidate = {
@@ -427,8 +433,9 @@ export function discoverSkillCandidates(params: {
       skillDirRealPath,
       name: name ?? path.basename(skillDir),
       skillFileStat,
+      ...(fileName && { fileName }),
     };
-    const candidatePath = path.join(skillDir, "SKILL.md");
+    const candidatePath = path.join(skillDir, fileName ?? "SKILL.md");
     if (
       source === "openclaw-extra" &&
       process.platform !== "win32" &&
@@ -512,6 +519,8 @@ export function discoverSkillCandidates(params: {
   reportTruncatedScan(childDirScan);
 
   const skillCandidates: CandidateSkillDir[] = [];
+  const legacy = new Map<string, CandidateSkillDir>();
+  let tracking: ReturnType<typeof readClawHubSkillsLockfileStatusSync> | undefined;
   const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
     (name) => ({
       skillDir: path.join(baseDir, name),
@@ -534,10 +543,34 @@ export function discoverSkillCandidates(params: {
       const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name, file?.stat);
       if (found) {
         skillCandidates.push(found);
+        if (legacy.size) {
+          legacy.delete(candidate.name.split("/", 1)[0]!);
+        }
       }
       continue;
     }
 
+    if (
+      (params.source === "openclaw-managed" || params.source === "openclaw-workspace") &&
+      path.dirname(candidate.skillDir) === rootDir
+    ) {
+      tracking ??= readClawHubSkillsLockfileStatusSync(path.dirname(rootDir));
+      const tracked =
+        tracking.kind === "found" && tracking.lock.skills[candidate.name]?.skillFile?.path;
+      const marker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => name === tracked);
+      if (marker && marker !== "SKILL.md") {
+        const found = readCandidate(
+          candidate.skillDir,
+          skillDirRealPath,
+          candidate.name,
+          undefined,
+          marker,
+        );
+        if (found) {
+          legacy.set(candidate.name, found);
+        }
+      }
+    }
     const candidatePath = path.resolve(candidate.skillDir);
     const maxGroupedDepth =
       params.source === "openclaw-extra" &&
@@ -584,8 +617,12 @@ export function discoverSkillCandidates(params: {
     });
   }
 
+  const candidates = skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name));
+  for (const fallback of legacy.values()) {
+    candidates.push(fallback);
+  }
   return {
-    candidates: skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name)),
+    candidates,
     rootIsSkill: false,
     configuredRootCandidate,
   };
