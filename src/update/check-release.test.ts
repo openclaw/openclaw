@@ -10,8 +10,8 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { checkRelease } from "./check-release.js";
-import { startupStateCheckWarning } from "./state-check-advisory.js";
 
 let root: string;
 let env: NodeJS.ProcessEnv;
@@ -134,17 +134,17 @@ it("forecasts a foreground state check based on the candidate's schema and the s
     bytes: (await fs.stat(file)).size,
     fullCheck: true,
   });
-  expect(startupStateCheckWarning(result.stateDatabase!)).toBeUndefined();
+  expect(forecastStateDatabaseCheck(result.stateDatabase)).toBeUndefined();
   const target = { ...result.stateDatabase!, schema: "0".repeat(64) };
-  expect(startupStateCheckWarning(target)).toEqual({
+  expect(forecastStateDatabaseCheck(target)).toEqual({
     code: "startup-state-database-check",
     message: expect.stringContaining("run a full check"),
   });
-  expect(startupStateCheckWarning({ ...target, additivePredecessor: schema })).toEqual({
+  expect(forecastStateDatabaseCheck({ ...target, additivePredecessor: schema })).toEqual({
     code: "startup-state-database-check",
     message: expect.stringContaining("If OpenClaw cannot reuse the clean-close seal"),
   });
-  expect(startupStateCheckWarning({ ...result.stateDatabase!, fullCheck: false })).toEqual({
+  expect(forecastStateDatabaseCheck({ ...result.stateDatabase!, fullCheck: false })).toEqual({
     code: "startup-state-database-check",
     message: expect.stringContaining("will run a check"),
   });
