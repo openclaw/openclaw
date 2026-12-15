@@ -202,11 +202,11 @@ describe("prepared reply routing", () => {
         captionRemainder: "ults",
       });
     } else if (mode === "conflicting first") {
-      expect(delivery).toMatchObject({ route: undefined, mediaRoutes: ["rejected", undefined] });
+      expect(delivery).toMatchObject({ route: undefined, mediaRoutes: ["rejected", "rejected"] });
     } else {
       const routes: (typeof room | "rejected" | undefined)[] =
         mode === "caption" ? [] : [room, ...files.slice(1).map(() => undefined)];
-      if (mode === "permanent" || mode === "conflicting progress") {
+      if (mode === "decline" || mode === "permanent" || mode === "conflicting progress") {
         routes[1] = "rejected";
       }
       expect(delivery).toMatchObject({ route: room, mediaRoutes: routes });
@@ -643,6 +643,116 @@ describe("prepared reply routing", () => {
                 : chunks.at(-1)?.trim(),
     });
   });
+
+  it.each(["block", "final", "group", "declined file", "ambiguous", "refused"] as const)(
+    "recovers missing parts through the session-event caller (%s)",
+    async (mode) => {
+      const group = mode === "group";
+      const declined = mode === "declined file";
+      const calls: { to: string; text: string; files: string[] }[] = [];
+      const finish = async (
+        onDeliveryResult: Parameters<
+          NonNullable<ChannelOutboundAdapter["sendMedia"]>
+        >[0]["onDeliveryResult"],
+      ) => {
+        if (calls.length > 1) {
+          return message("retry");
+        }
+        const results = [
+          message("file"),
+          { ...message("first"), content: "A" },
+          { ...message("last"), content: "C" },
+        ];
+        const receipt = createMessageReceiptFromOutboundResults({ results, kind: "text" });
+        receipt.parts[0]!.kind = "media";
+        for (const r of results) {
+          await onDeliveryResult?.(r);
+        }
+        throw createChannelPartialDeliveryError(
+          mode === "ambiguous" ? new Error("outcome unknown") : refused(mode !== "refused"),
+          {
+            visibleReplySent: true,
+            receipt,
+            content: "AC",
+            mediaProgress: {
+              accepted: 1,
+              attempted: group ? 2 : 1,
+              captionPages: [true, false, true].map((sent) => ({ length: 1, accepted: sent })),
+            },
+          },
+        );
+      };
+      fixtures.register({
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async ({ text, to }) => {
+          calls.push({ to, text, files: [] });
+          return message("retry");
+        },
+        sendMedia: async ({ text, to, mediaUrl, onDeliveryResult }) => {
+          calls.push({ to, text, files: mediaUrl ? [mediaUrl] : [] });
+          if (declined) {
+            if (mediaUrl === two) {
+              return { channel: "matrix", messageId: "", outcome: "not_sent" };
+            }
+            if (calls.length === 3) {
+              throw refused();
+            }
+            return message(String(calls.length));
+          }
+          return finish(onDeliveryResult);
+        },
+        sendPayload: declined
+          ? undefined
+          : async ({ payload, to, onDeliveryResult }) => {
+              calls.push({
+                to,
+                text: payload.text ?? "",
+                files: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+              });
+              return finish(onDeliveryResult);
+            },
+      });
+      const scope = { sessionKey: "agent:main:matrix:direct:report", agentId: "main" };
+      setRuntimeConfigSnapshot({});
+      try {
+        const delivery = createSessionEventReplyDelivery({
+          ...scope,
+          options: { ...scope, source: "session", deliveryContext: room },
+          signal: new AbortController().signal,
+          target: () => undefined,
+          route: () => room,
+          prepareCurrent: async () => {},
+          assertCurrent: () => {},
+          assertEffectCurrent: () => {},
+          sourceReplyDelivered: () => false,
+        });
+        const mediaUrls = declined ? [one, two, three] : group ? [one, two] : [one];
+        const sent = delivery.deliver(
+          { text: "ABC", mediaUrls },
+          mode === "block" ? "block" : "final",
+        );
+        const retry = mode !== "ambiguous" && mode !== "refused";
+        const failed = await sent.then(
+          () => false,
+          () => true,
+        );
+        if (declined) {
+          expect(calls.flatMap((call) => call.files)).toEqual([one, two, three, three]);
+          expect(failed).toBe(false);
+          return;
+        }
+        expect(calls).toEqual([
+          { to: room.to, text: "ABC", files: mediaUrls },
+          ...(retry ? [{ to: room.to, text: "B", files: group ? [two] : [] }] : []),
+        ]);
+        expect(failed).toBe(!retry);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
 
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({

@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -15,6 +16,7 @@ type SessionEventDeliveryParams = Pick<
   | "payload"
   | "replyKind"
   | "abortSignal"
+  | "onFinalDelivery"
   | "beforeDeliver"
   | "assertCurrent"
 >;
@@ -125,19 +127,54 @@ export function createSessionEventReplyDelivery(params: {
             { replyToIdExplicit: true },
           )
         : payload;
-      const result = await deliverReply({
-        cfg: getSessionEventRuntimeConfig(),
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        payload: deliveryPayload,
-        replyKind: kind,
-        abortSignal: params.signal,
-        beforeDeliver: async () => {
-          await params.options.scheduledAutomation?.beforeDeliver?.();
-          assertDeliveryCurrent();
-        },
-        assertCurrent: assertDeliveryCurrent,
-      });
+      const send = (part: ReplyPayload, onFinalDelivery?: RouteReplyParams["onFinalDelivery"]) =>
+        deliverReply({
+          cfg: getSessionEventRuntimeConfig(),
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          payload: part,
+          replyKind: kind,
+          onFinalDelivery,
+          abortSignal: params.signal,
+          beforeDeliver: async () => {
+            await params.options.scheduledAutomation?.beforeDeliver?.();
+            assertDeliveryCurrent();
+          },
+          assertCurrent: assertDeliveryCurrent,
+        });
+      let remaining: ReplyPayload | undefined;
+      const observe: RouteReplyParams["onFinalDelivery"] = (outcome) => {
+        if (outcome.status !== "pending" || !outcome.mediaRoutes) {
+          return;
+        }
+        const { mediaUrls, text } = resolveSendableOutboundReplyParts(deliveryPayload);
+        const routes = outcome.mediaRoutes;
+        const files = routes.length ? mediaUrls.filter((_, i) => routes[i] === undefined) : [];
+        const caption = outcome.captionRemainder ?? (outcome.route ? "" : text);
+        if ((files.length || caption) && (files.length < mediaUrls.length || caption !== text)) {
+          remaining = {
+            text: caption,
+            mediaUrls: files,
+            replyToId: deliveryPayload.replyToId,
+            ...(files.length && deliveryPayload.audioAsVoice ? { audioAsVoice: true } : {}),
+          };
+        }
+      };
+      const recover =
+        !params.options.scheduledAutomation &&
+        kind !== "tool" &&
+        Boolean(deliveryPayload.mediaUrl || deliveryPayload.mediaUrls?.length);
+      let result = await send(deliveryPayload, recover ? observe : undefined);
+      if (
+        remaining &&
+        !result.ok &&
+        !result.ambiguous &&
+        (result.delivered || result.queueCustody !== "held")
+      ) {
+        assertDeliveryCurrent();
+        state.delivered ||= result.delivered;
+        result = await send(remaining);
+      }
       state.delivered ||= result.delivered;
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
