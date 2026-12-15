@@ -187,6 +187,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   const changes = new Map<string, string>();
+  let checkpoint: string[] | undefined;
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
     const entries = bodies.map((captured) => ({
       sender: "Room",
@@ -204,6 +205,11 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
+        capture: async ({ entries: rows }) => {
+          if (senderId === "Bob") {
+            checkpoint = rows.flatMap((row) => row.parts.map((part) => part.body));
+          }
+        },
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         ...((senderId === "Alice" || editable) && {
           retainQueuedRows: () => (entry: { body: string }) => entry.body,
@@ -245,6 +251,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     handoffCompletedSourceReply(operation, evicted);
     expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
+    expect(checkpoint).toEqual(["quiet", "newest"]);
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor);

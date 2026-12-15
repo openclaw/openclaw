@@ -29,6 +29,7 @@ const trialFile = path.join(prefix, "releases", ".trial");
 const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
+const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
 const args = process.argv.slice(2);
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
@@ -141,6 +142,7 @@ if (!gatewayRun) {
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
+  const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;
   let killTimer;
@@ -148,8 +150,8 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
-  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt;
+  // Monotonic marks; a reload restores the exit relative to its own time origin: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt = exitedAgo === undefined ? undefined : -Number(exitedAgo);
   let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
@@ -188,6 +190,8 @@ if (!gatewayRun) {
   }
 
   async function start() {
+    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
+    catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
@@ -343,16 +347,13 @@ const unsignedLauncherDigests = new Set([
   "125bd8313876215a5ca0d6a328cfd80b28e1d918aec912c87d59c9cbf73feb42", // 2026.12.15-beta.1
 ]);
 
-function resolveLauncherPath(prefix: string): string {
-  return path.resolve(prefix, "openclaw-launcher.mjs");
-}
-
 export async function isManagedReleaseLauncher(
   entry: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const { hasReleaseUpdateOwner, resolvePrefix } = await import("./store.js");
-  if (entry !== resolveLauncherPath(resolvePrefix(env)) || !(await hasReleaseUpdateOwner(env))) {
+  const launcher = path.resolve(resolvePrefix(env), "openclaw-launcher.mjs");
+  if (entry !== launcher || !(await hasReleaseUpdateOwner(env))) {
     return false;
   }
   const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
@@ -369,7 +370,7 @@ export async function isManagedReleaseLauncher(
 }
 
 export async function writeLauncher(prefix: string): Promise<string> {
-  const launcher = resolveLauncherPath(prefix);
+  const launcher = path.resolve(prefix, "openclaw-launcher.mjs");
   const current = await fs.readFile(launcher, "utf8").catch(ignoreMissingPath);
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
   if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {

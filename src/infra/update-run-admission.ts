@@ -1,5 +1,6 @@
 import { ensureStatePostgresFragment, isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
+import { assertStateDatabaseIntegrityOnce } from "../state/openclaw-state-db-integrity-admission.js";
 import {
   runOpenClawStateWriteTransaction,
   withOpenClawStateStartupMigrationCheckpointDatabase,
@@ -8,7 +9,7 @@ import { isOpenClawStateWriteContentionError } from "../state/openclaw-state-own
 import { formatErrorMessage } from "./errors.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
-import { assertSqliteIntegrity, SqliteRepairableForeignKeyError } from "./sqlite-integrity.js";
+import { SqliteRepairableForeignKeyError } from "./sqlite-integrity.js";
 import type { UpdateRunLedgerOptions } from "./update-run-codec.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import { updateRunLedgerSchema } from "./update-run-write.js";
@@ -36,7 +37,7 @@ export function runUpdateRunAdmission<T>(
       return { repairable: undefined };
     }
     try {
-      assertSqliteIntegrity(db, path);
+      assertStateDatabaseIntegrityOnce(db, path);
       return { repairable: undefined };
     } catch (error) {
       if (!(error instanceof SqliteRepairableForeignKeyError)) {

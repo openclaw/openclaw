@@ -677,6 +677,15 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     try {
       await waitForSteerGate(options, deadline);
+      const inbound:
+        | (NonNullable<typeof options>["currentInboundContext"] & {
+            refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+          })
+        | undefined = options?.currentInboundContext;
+      const edit =
+        canSteer() && inbound?.refreshQueuedMessage
+          ? await inbound.refreshQueuedMessage(steerText)
+          : undefined;
       await prepareCurrent?.();
       deadline?.throwIfAborted();
       if (!steerTurn || !canSteer()) {
@@ -687,10 +696,8 @@ export async function runAcpHarnessAttempt(params: {
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
         text: buildCurrentInboundPrompt({
-          context:
-            options?.currentInboundContext?.consumeForSubmission?.() ??
-            options?.currentInboundContext,
-          prompt: steerText,
+          context: inbound?.consumeForSubmission?.() ?? inbound,
+          prompt: edit?.prompt ?? steerText,
         }),
         signal,
         assertActive: () => {
