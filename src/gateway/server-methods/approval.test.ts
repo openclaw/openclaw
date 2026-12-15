@@ -22,6 +22,7 @@ import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
 import { insertOperatorApproval } from "../operator-approval-store.js";
 import * as operatorApprovalStore from "../operator-approval-store.js";
+import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { publishAppliedApprovalResolution } from "./approval-publication.js";
 import {
   cancelAgentRuntimeBoundApprovals,
@@ -46,6 +47,7 @@ import {
   createContext,
   deleteDurableApproval,
 } from "./approval.test-support.js";
+import { authorizeGatewayMethod } from "./method-authorization.js";
 import { createPluginApprovalHandlers } from "./plugin-approval.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -337,6 +339,87 @@ describe("unified approval handlers", () => {
       expect(lookup.filter?.(creator, lookup.record)).toBe(true);
       expect(lookup.filter?.(reviewer, lookup.record)).toBe(false);
     }
+  });
+
+  it("lets a session-scoped creator, and only them, review a participant request's full arguments", async () => {
+    const fixture = createHandlerFixture();
+    vi.stubEnv(
+      "OPENCLAW_STATE_DIR",
+      expectDefined(fixture.databaseOptions.env?.OPENCLAW_STATE_DIR, "state dir"),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const creatorId = ensureProfileForEmail("creator@example.test").id;
+    const participantId = ensureProfileForEmail("participant@example.test").id;
+    const reviewerId = ensureProfileForEmail("reviewer@example.test").id;
+    onTestFinished((await prepareUserProfileCatalog()).release);
+    const full = JSON.stringify({ path: "notes.txt", content: `SECRET${"x".repeat(20_000)}` });
+    const record = fixture.managers.plugin.create(
+      {
+        title: "Allow Carol to use write?",
+        description: "Carol is a participant in this session.",
+        detail: `${full.slice(0, 64)}…[truncated]`,
+        severity: "warning",
+        pluginId: null,
+        toolName: "write",
+        agentId: "main",
+        sessionKey: "agent:main:child",
+      },
+      600_000,
+      "plugin:scoped-creator",
+    );
+    record.participation = {
+      creatorProfileId: creatorId,
+      creatorOnly: true,
+      participantProfileId: participantId,
+      sessionKey: "agent:main:child",
+    };
+    record.approvalReviewerDeviceIds = ["reviewer"];
+    record.pluginReviewEvidence = full;
+    await fixture.managers.plugin.register(record, 600_000);
+    const handlers = createHandlers(fixture.managers, fixture.databaseOptions);
+    const context = {
+      ...createContext(),
+      execApprovalManager: fixture.managers.exec,
+      pluginApprovalManager: fixture.managers.plugin,
+    };
+    const registry = createRequestGatewayMethodRegistry(handlers);
+    const body = { id: record.id, includeReviewEvidence: true };
+    const review = async (client: ReturnType<typeof createProfileClient>) => {
+      const admission = authorizeGatewayMethod("approval.get", client, body, registry, context);
+      return admission.error
+        ? { ok: false, result: undefined, error: admission.error }
+        : await createApprovalInvocation({
+            handlers,
+            method: "approval.get",
+            body,
+            client,
+            context,
+          }).invoke();
+    };
+    const sessionScopes = ["operator.read", "operator.write"];
+    const creator = await review(
+      createProfileClient({ deviceId: "creator", profileId: creatorId, scopes: sessionScopes }),
+    );
+    expect(creator.ok).toBe(true);
+    expect(creator.result).toMatchObject({ reviewEvidence: full });
+    for (const profileId of [participantId, reviewerId]) {
+      const other = await review(
+        createProfileClient({ deviceId: "creator", profileId, scopes: sessionScopes }),
+      );
+      expect(other.ok).toBe(false);
+      expect(JSON.stringify(other)).not.toContain("SECRET");
+    }
+    const scopedReviewer = await review(
+      createProfileClient({ deviceId: "reviewer", profileId: reviewerId }),
+    );
+    expect(scopedReviewer.result).toMatchObject({
+      approval: {
+        presentation: { detail: "Only the session creator can see the arguments of this call." },
+      },
+    });
+    expect(scopedReviewer.result).not.toHaveProperty("reviewEvidence");
   });
 
   it("returns mapped terminal history with attribution and a next cursor", async () => {

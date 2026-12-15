@@ -149,9 +149,6 @@ function createApprovalPage(
     equality: "revision",
   });
   const hasGatewayConnection = (current = state) => current.connected && Boolean(clientOwner);
-  const hasApprovalAccess = (current = state) =>
-    current.approvalsAccess &&
-    readGatewayOperatorAccess(context.gateway.snapshot).canReviewApprovals;
   const hasApprovalGrantAccess = (current = state) =>
     current.approvalGrantAccess &&
     readGatewayOperatorAccess(context.gateway.snapshot).canGrantApprovals;
@@ -177,7 +174,7 @@ function createApprovalPage(
       state.resolvingDecision = null;
       state.requestError = id ? null : "unavailable";
       state.resolutionOrigin = "observed";
-      if (id && state.connected && clientOwner && hasApprovalAccess()) {
+      if (id && state.connected && clientOwner) {
         const generation = operationGeneration;
         queueMicrotask(() => {
           if (operationGeneration === generation) {
@@ -216,7 +213,7 @@ function createApprovalPage(
         state.systemAgentEvidence = null;
         state.systemAgentEvidenceUnavailable = false;
       }
-      if (!state.approvalsAccess) {
+      if (approvalAccessChanged && !state.approvalsAccess) {
         state.approval = null;
       }
       if (snapshot.phase !== "connected" || !snapshot.client) {
@@ -225,11 +222,6 @@ function createApprovalPage(
           state.requestError =
             !state.approval || state.approval.status === "pending" ? "connection" : null;
         }
-        return;
-      }
-      if (!state.approvalsAccess) {
-        completion.resolve();
-        state.requestError = null;
         return;
       }
       if (!approvalId()) {
@@ -250,7 +242,6 @@ function createApprovalPage(
   function isCurrentOperation(client: GatewayBrowserClient, generation: number, id: string) {
     return (
       hasGatewayConnection() &&
-      hasApprovalAccess() &&
       clientOwner === client &&
       approvalId() === id &&
       operationGeneration === generation
@@ -260,7 +251,7 @@ function createApprovalPage(
   async function loadApproval(options: { background?: boolean; id?: string } = {}) {
     const client = clientOwner;
     const id = options.id ?? approvalId();
-    if (!client || !state.connected || !id || !hasApprovalAccess()) {
+    if (!client || !state.connected || !id) {
       return;
     }
     if (
@@ -486,7 +477,6 @@ function createApprovalPage(
     const approval = state.approval;
     if (
       !hasGatewayConnection() ||
-      !hasApprovalAccess() ||
       state.resolvingDecision !== null ||
       state.requestError === "unavailable" ||
       approval?.status !== "pending" ||
@@ -513,7 +503,6 @@ function createApprovalPage(
     if (
       state.approval?.status === "pending" &&
       hasGatewayConnection() &&
-      hasApprovalAccess() &&
       state.resolvingDecision === null
     ) {
       void loadApproval({ background: true });
@@ -540,7 +529,7 @@ function createApprovalPage(
   createDocumentTitle(() => {
     const current = view.read();
     const pageTitle =
-      current.connected && !current.approvalsAccess
+      current.connected && !current.approvalsAccess && !current.approval
         ? t("approvalPage.accessRequiredTitle")
         : current.requestError === "unavailable"
           ? t("approvalPage.unavailableTitle")
@@ -556,7 +545,6 @@ function createApprovalPage(
     resolvingDecision: () => optimisticDecision() ?? view.read().resolvingDecision,
     request,
     hasGatewayConnection: () => hasGatewayConnection(view.read()),
-    hasApprovalAccess: () => hasApprovalAccess(view.read()),
     hasApprovalGrantAccess: () => hasApprovalGrantAccess(view.read()),
     loadApproval,
     resolveApproval,
@@ -594,7 +582,8 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
         const approval = read().approval;
         return approval ? [approval] : [];
       };
-      const missingScope = () => read().connected && !read().approvalsAccess;
+      const missingScope = () =>
+        read().connected && !read().approvalsAccess && !read().approval && !props.loading;
       const disconnected = () => read().requestError === "connection" && !read().approval;
       const unavailable = () =>
         !missingScope() &&
@@ -614,7 +603,7 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
         <button
           type="button"
           class={className}
-          disabled={!page.hasGatewayConnection() || !page.hasApprovalAccess() || props.loading}
+          disabled={!page.hasGatewayConnection() || props.loading}
           onClick={() => void page.loadApproval()}
         >
           {t("approvalPage.retry")}

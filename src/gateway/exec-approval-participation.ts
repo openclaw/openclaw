@@ -132,6 +132,14 @@ export function authorizeParticipationExecApprovalMethod(params: {
       ? true
       : undefined;
   }
+  if (params.method === "approval.get") {
+    const id = isRecord(params.params) ? params.params.id : undefined;
+    const record =
+      typeof id === "string"
+        ? (params.manager?.getLiveSnapshot(id) ?? params.pluginManager?.getLiveSnapshot(id))
+        : undefined;
+    return canResolveParticipationExecApproval(record, params.client) === true ? true : undefined;
+  }
   if (
     params.method !== "exec.approval.resolve" &&
     params.method !== "plugin.approval.resolve" &&

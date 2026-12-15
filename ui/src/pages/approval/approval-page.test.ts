@@ -8,6 +8,7 @@ import type {
   PendingApprovalSnapshot,
   ExecApprovalPresentation,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
@@ -68,6 +69,8 @@ const get = (approval: ApprovalGetResult["approval"] = pendingApproval()): Appro
 const allowed = (): ApprovalResolveResult => ({ applied: true, approval: terminal() });
 const lookupRequest = (approval: ApprovalGetResult["approval"] = pendingApproval()) =>
   vi.fn(async () => get(approval));
+const missingApprovalsScope = () =>
+  new GatewayRequestError({ code: "FORBIDDEN", message: "missing scope: operator.approvals" });
 function decisionRequest(
   result: ApprovalResolveResult | Promise<ApprovalResolveResult>,
   pending = pendingApproval(),
@@ -172,6 +175,30 @@ function fullSystemRecord(description: string, overrides: Record<string, unknown
     ...overrides,
   };
 }
+
+it("lets a session-scoped creator read the full arguments of their participant's request", async () => {
+  const id = "plugin:participant-write";
+  const full = JSON.stringify({ path: "notes.txt", content: `BEGIN${"x".repeat(20_000)}END` });
+  const pending = pendingApproval({
+    id,
+    presentation: {
+      kind: "plugin",
+      title: "Allow Carol to use write?",
+      description: "Carol is a participant in this session.",
+      detail: `${full.slice(0, 64)}…[truncated]`,
+      severity: "warning",
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  });
+  const request = vi.fn<GatewayRequestHandler>(async () => ({
+    ...get(pending),
+    reviewEvidence: full,
+  }));
+  const { page } = await createPage(request, operator(["operator.write"]), id);
+  await waitForSolid(() => expect(text(page, "[data-plugin-review-evidence]")).toBe(full));
+  expect(page.querySelector(".approval-page")?.getAttribute("data-state")).toBe("pending");
+  expect(request.mock.calls[0]).toEqual(["approval.get", { id, includeReviewEvidence: true }]);
+});
 
 it("renders complete plugin evidence from the same canonical request and retains ordinary actions", async () => {
   const id = "plugin:complete";
@@ -461,7 +488,11 @@ it.each(["id", "client", "access", "grant", "disconnect", "decision"] as const)(
   async (change) => {
     const held = Promise.withResolvers<unknown>();
     let listCalls = 0;
+    let scoped = true;
     const request = vi.fn<GatewayRequestHandler>(async (method, params) => {
+      if (!scoped && method !== "approval.resolve") {
+        throw missingApprovalsScope();
+      }
       if (method === "approval.get") {
         return get(
           isRecord(params) && params.id === systemId ? systemPending() : pendingApproval(),
@@ -495,6 +526,7 @@ it.each(["id", "client", "access", "grant", "disconnect", "decision"] as const)(
         client: createTestGatewayClient(async () => get(pendingApproval({ id: systemId }))),
       });
     } else if (change === "access") {
+      scoped = false;
       source.update({ hello: operator([]) });
     } else if (change === "grant") {
       source.update({ hello: null });
@@ -752,7 +784,13 @@ it.each(["expired", "cancelled"] as const)(
 it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
   "enforces approval visibility and decision authority for %s",
   async (access) => {
-    const request = lookupRequest();
+    let scoped = access !== "ungranted";
+    const request = vi.fn(async () => {
+      if (!scoped) {
+        throw missingApprovalsScope();
+      }
+      return get();
+    });
     const { page, source } = await createPage(
       request,
       access === "anonymous" ? null : operator(access === "ungranted" ? [] : undefined),
@@ -761,6 +799,7 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
       const action = decision(page);
       expect(text(page, ".approval-page__preview")).toBe("printf safe");
       if (access !== "anonymous") {
+        scoped = access === "disconnected";
         source.update(
           access === "disconnected"
             ? { phase: "stopped", client: null, hello: operator(["operator.read"]) }
@@ -779,17 +818,18 @@ it.each(["anonymous", "ungranted", "revoked", "disconnected"])(
         expect(text(page, '[role="alert"]')).toContain("operator.approvals");
       }
     }
-    expect(request.mock.calls).toEqual(
-      access === "ungranted"
-        ? []
-        : [["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }]],
-    );
+    const lookup = ["approval.get", { id: "exec:approval-1", includeReviewEvidence: true }];
+    expect(request.mock.calls).toEqual(access === "revoked" ? [lookup, lookup] : [lookup]);
   },
 );
 
 it.each(["access", "connection"])("rejects stale lookups after %s is restored", async (change) => {
   const stale = Promise.withResolvers<ApprovalGetResult>();
-  const request = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce(get(terminal()));
+  const request = vi.fn().mockReturnValueOnce(stale.promise);
+  if (change === "access") {
+    request.mockRejectedValueOnce(missingApprovalsScope());
+  }
+  request.mockResolvedValueOnce(get(terminal()));
   const { page, source } = await createPage(request, operator());
   if (change === "access") {
     source.update({ hello: operator(["operator.read"]) });
@@ -801,7 +841,7 @@ it.each(["access", "connection"])("rejects stale lookups after %s is restored", 
   await waitForSolid(() => expect(text(page, "h1")).toBe("Approved"));
   stale.resolve(get());
   await settle(page);
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(change === "access" ? 3 : 2);
   expect(text(page, "h1")).toBe("Approved");
   expect(page.querySelectorAll("[data-decision]")).toHaveLength(0);
 });
