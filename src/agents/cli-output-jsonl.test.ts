@@ -13,6 +13,7 @@ import {
   createGeminiBackend,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
+import { deriveSessionTotalTokens } from "./usage.js";
 
 type ParseCliOutputParams = Parameters<typeof parseCliOutput>[0];
 
@@ -372,6 +373,37 @@ describe("parseCliJsonl", () => {
         if (expected === undefined) {
           expect(parser.getDiagnosticUsage()?.usageReport?.state).toBe("unavailable");
         }
+      },
+    );
+
+    it.each(["none", "custom", "native-custom"] as const)(
+      "preserves explicit-zero custom context after %s progress",
+      (prior) => {
+        const parser = createClaudeParser({
+          parseJsonlEvent: (line) => {
+            const decoded: unknown = JSON.parse(line);
+            return Array.isArray(decoded) ? decoded : null;
+          },
+        });
+        if (prior === "native-custom") {
+          parser.push(joinJsonlFrames(measuredCall("native context", positive), ""));
+        }
+        if (prior !== "none") {
+          parser.push(
+            JSON.stringify([{ kind: "result", text: "earlier", usage: { total: 30, output: 0 } }]) +
+              "\n",
+          );
+        }
+        parser.push(
+          JSON.stringify([{ kind: "result", text: "final", usage: { total: 120, output: 0 } }]) +
+            "\n",
+        );
+        parser.finish();
+        const output = parser.getOutput();
+        expect(output?.text).toBe("final");
+        expect(output?.usage).toMatchObject({ total: 120, output: 0 });
+        expect(deriveSessionTotalTokens({ lastCallUsage: output?.usage })).toBe(120);
+        expect(settled(output!)).toBe(prior === "none" ? 120 : 150);
       },
     );
 

@@ -187,6 +187,7 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   let missingClosedUsage = false;
   let awaitingFinal = false;
   let settledDiagnostic: NormalizedUsage | undefined;
+  let queryContext: CliUsage | undefined;
 
   function diagnosticUsage() {
     if (!awaitingFinal) {
@@ -246,6 +247,7 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
       hasClosedQuery = true;
       calls.clear();
       streamId = undefined;
+      queryContext = undefined;
       const observed = diagnosticUsage() ?? report;
       if (observed) {
         params.onUsage?.(observed, !awaitingFinal);
@@ -292,11 +294,18 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
         const tokens = deriveSessionTotalTokens({ lastCallUsage: context });
         if (context && tokens !== undefined) {
           params.onContextTokens?.(tokens);
+          queryContext = context;
           return context;
         }
       }
     }
     return usage;
   }
-  return { observe, diagnosticUsage };
+  function observeCustomResult(resultUsage: CliUsage | undefined, fallback: CliUsage | undefined) {
+    const context = queryContext;
+    observe({ type: "result", usage: resultUsage }, fallback);
+    return context ?? resultUsage ?? fallback;
+  }
+
+  return { observe, observeCustomResult, diagnosticUsage };
 }

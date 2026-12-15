@@ -298,8 +298,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ({ assistantText, customThinkingText, sessionId, usage, output, sawCustomJsonlEvent } =
         state);
       if (claudeStreamJson && event.kind === "result") {
-        usage =
-          usageObserver.observe({ type: "result", usage: event.usage }, previousUsage) ?? usage;
+        usage = usageObserver.observeCustomResult(event.usage, previousUsage);
         if (output) {
           output = { ...output, usage };
         }
