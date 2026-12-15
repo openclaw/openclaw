@@ -100,7 +100,7 @@ describe("update command admission with fresh state", () => {
     downgradeRisk: null,
     actions: [],
   };
-  const runExternalDryRun = async (opts: { tag?: string } = {}) => {
+  const runExternalDryRun = async (opts: { channel?: string; sha?: string; tag?: string } = {}) => {
     vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
     vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
@@ -147,15 +147,19 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
-  it.each(["2026.12.9-beta.1", null] as const)(
-    "uses the serving Gateway version for supervised Git release-pin previews (%s)",
-    async (servingVersion) => {
+  it.each([
+    [{ tag: "v2026.12.7" }, "2026.12.9-beta.1"],
+    [{ tag: "v2026.12.7" }, null],
+    [{ sha: "0123456789abcdef0123456789abcdef01234567" }, "2026.12.9-beta.1"],
+  ] as const)(
+    "uses the serving Gateway version for supervised Git pin previews (%j -> %s)",
+    async (pinOpts, servingVersion) => {
       execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
       vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
         root: fixture.root,
         version: servingVersion,
       });
-      await runExternalDryRun({ tag: "v2026.12.7" });
+      await runExternalDryRun(pinOpts);
       expectJson({
         ...externalPreview,
         installKind: "git",
@@ -168,6 +172,24 @@ describe("update command admission with fresh state", () => {
       expect(fs.existsSync(fixture.databasePath)).toBe(false);
     },
   );
+
+  it("keeps package-channel tags out of Git pin parsing in supervised Git previews", async () => {
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+    const readPin = vi.spyOn(installationIdentity, "readGitPinInstallation");
+    await runExternalDryRun({ channel: "stable", tag: "2026.12.x" });
+    expect(readPin).not.toHaveBeenCalled();
+    expectJson({
+      ...externalPreview,
+      installKind: "git",
+      mode: "git",
+      requestedChannel: "stable",
+      switchToGit: false,
+      switchToPackage: false,
+      restart: false,
+      currentVersion: "2026.9.3",
+    });
+    expect(fs.existsSync(fixture.databasePath)).toBe(false);
+  });
 
   it("stops package-manager probes when an external preview is interrupted", async () => {
     writeStoredChannel("dev");

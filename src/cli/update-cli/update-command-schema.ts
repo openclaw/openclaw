@@ -77,6 +77,25 @@ type UpdateDryRunFailure = {
   failureFacts?: readonly UpdateFailureFact[];
 };
 
+async function resolveDryRunGitPin(params: {
+  eligible: boolean;
+  requestedChannel?: UpdateChannel | null;
+  shouldRestart: boolean;
+  opts: Pick<UpdateCommandOptions, "tag" | "sha">;
+}) {
+  if (!params.eligible) {
+    return {};
+  }
+  const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
+  const releaseTag = resolveGitReleaseTag(params.opts);
+  const sha = localGitCommit({
+    restart: params.shouldRestart,
+    channel: params.requestedChannel,
+    sha: params.opts.sha,
+  });
+  return { releaseTag, sha, gitPin: releaseTag ?? sha };
+}
+
 async function externalSupervisorPreview(
   prepared: Awaited<ReturnType<typeof prepareUpdateCommand>>,
   env: NodeJS.ProcessEnv,
@@ -101,17 +120,16 @@ async function externalSupervisorPreview(
   if (signal?.aborted) {
     return undefined;
   }
-  let gitPin: string | undefined;
-  if (installKind === "git") {
-    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
-    gitPin =
-      resolveGitReleaseTag(opts) ??
-      localGitCommit({
-        restart: prepared.shouldRestart,
-        channel: prepared.requestedChannel,
-        sha: opts.sha,
-      });
-  }
+  const switchToPackage =
+    installKind === "git" &&
+    prepared.requestedChannel !== null &&
+    prepared.requestedChannel !== "dev";
+  const { gitPin } = await resolveDryRunGitPin({
+    eligible: installKind === "git" && !switchToPackage,
+    requestedChannel: prepared.requestedChannel,
+    shouldRestart: prepared.shouldRestart,
+    opts,
+  });
   const serving = gitPin ? await readGitPinInstallation(root, env) : null;
   if (signal?.aborted) {
     return undefined;
@@ -481,18 +499,12 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
-  let releaseTag: string | undefined;
-  let sha: string | undefined;
-  if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
-    const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
-    releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
-  }
-  const gitPin = releaseTag ?? sha;
+  const { releaseTag, sha, gitPin } = await resolveDryRunGitPin({
+    eligible: Boolean(opts.dryRun && updateInstallKind === "git" && !switchToGit),
+    requestedChannel: params.requestedChannel,
+    shouldRestart,
+    opts,
+  });
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
