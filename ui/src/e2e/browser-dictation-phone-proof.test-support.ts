@@ -120,8 +120,20 @@ export async function captureVoiceProof(page: Page, artifactDir: string, name: s
 
 export const safariDevices = {
   iPhone: devices["iPhone 16 Pro"],
+  iPhone2x: devices["iPhone 8"],
   iPad: devices["iPad (gen 7)"],
 };
+
+export function desktopSafariOptions(device: keyof typeof safariDevices) {
+  const profile = safariDevices[device];
+  return {
+    ...profile,
+    screen: device === "iPhone" ? { width: 402, height: 874 } : profile.viewport,
+    viewport: device === "iPhone2x" ? profile.viewport : { width: 402, height: 874 },
+    colorScheme: phone.colorScheme,
+    userAgent: desktopSafari,
+  };
+}
 
 export async function emulateDesktopSafariTouch(page: Page) {
   await page.addInitScript(() => {
