@@ -12,7 +12,6 @@ const RUN_FAILURE_CAUSE_CODES = [
   "api_key_expired",
   "free_tier_client_restricted",
   "item_conflict",
-  "openclaw_unsupported_service_tier",
 ] as const;
 
 export type RunFailureCause = {

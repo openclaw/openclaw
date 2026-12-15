@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readProviderRunFailurePresentation } from "../../../../../src/shared/provider-run-failure-presentation.js";
 import {
   readRunFailureCause,
   type RunFailureCause,
@@ -169,6 +170,10 @@ it("points a local unsupported speed at the existing speed control, not a reset"
           failoverReason: "format",
           providerErrorCode: "openclaw_unsupported_service_tier",
         }),
+        presentation: readProviderRunFailurePresentation({
+          provider: "openai",
+          providerErrorCode: "openclaw_unsupported_service_tier",
+        }),
       },
     },
     { failureActionsRunId: "run-a", onStartNewSession: reset },
@@ -177,6 +182,28 @@ it("points a local unsupported speed at the existing speed control, not a reset"
   expect(part("description")?.textContent).toContain("speed control");
   expect(container.textContent).not.toContain("Start a new session");
   expect(reset).not.toHaveBeenCalled();
+});
+
+it("keeps host no-recovery guidance when a stored cause has only the general format reason", () => {
+  const item = failure("Local speed validation failed");
+  const reset = vi.fn();
+  drawNotice(
+    {
+      ...item,
+      runError: {
+        ...item.runError,
+        cause: { provider: "openai", model: "fixture", failoverReason: "format" },
+        presentation: readProviderRunFailurePresentation({
+          provider: "openai",
+          providerErrorCode: "openclaw_unsupported_service_tier",
+        }),
+      },
+    },
+    { failureActionsRunId: "run-a", onStartNewSession: reset },
+  );
+  expect(part("title")?.textContent).toBe("Speed not supported");
+  expect(part("description")?.textContent).toContain("speed control");
+  expect(container.textContent).not.toContain("Start a new session");
 });
 
 it.each(
