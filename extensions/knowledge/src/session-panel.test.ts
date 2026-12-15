@@ -3,12 +3,24 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel(
+function mountPanel({ activityFails = false } = {}) {
+  const sessionKey = "agent:main:main";
+  return mountSessionPanel({ sessionKey, activityFails });
+}
+
+function mountSessionPanel({
+  activityFails = false,
   cold = false,
-  pending?: Promise<void>,
+  pending,
   sessionKey = "agent:main:review",
-  agentId: string | null = "main",
-) {
+  agentId = "main",
+}: {
+  activityFails?: boolean;
+  cold?: boolean;
+  pending?: Promise<void>;
+  sessionKey?: string;
+  agentId?: string | null;
+}) {
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
     sequence,
@@ -29,7 +41,9 @@ function mountPanel(
       case "status":
         return { ok: true, result: { store: "ready", vault: "test" } };
       case "session_activity":
-        return { ok: true, result: { items: events, upper: 3, nextBefore: null } };
+        return activityFails
+          ? { ok: false, error: "Synthetic activity read failure" }
+          : { ok: true, result: { items: events, upper: 3, nextBefore: null } };
       case "record_detail":
         return { ok: true, result: await detail.promise };
       default:
@@ -102,7 +116,7 @@ const preview = () => document.querySelector<HTMLElement>(".knowledge-session-pr
 const back = () => preview().querySelector<HTMLButtonElement>("button")!;
 
 it("loads the exact chat even when newer substring matches fill the search window", async () => {
-  const { row, observe, request } = mountPanel(true);
+  const { row, observe, request } = mountSessionPanel({ cold: true });
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
   expect(observe).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledWith(
@@ -121,7 +135,7 @@ it("loads the exact chat even when newer substring matches fill the search windo
 });
 
 it("follows same-key resets and deletion without a navigation roster", async () => {
-  const { onEvent, request, row } = mountPanel(true);
+  const { onEvent, request, row } = mountSessionPanel({ cold: true });
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
   const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
   request.mockClear();
@@ -152,7 +166,7 @@ it("follows same-key resets and deletion without a navigation roster", async () 
 });
 
 it("refreshes a cached description when a change has no current session snapshot", async () => {
-  const { onEvent, request, row } = mountPanel(true);
+  const { onEvent, request, row } = mountSessionPanel({ cold: true });
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
   const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
   request.mockClear();
@@ -173,7 +187,7 @@ it("refreshes a cached description when a change has no current session snapshot
 });
 
 it("keeps the preview open when another agent resets its global session", async () => {
-  const { onEvent, request } = mountPanel(true, undefined, "global");
+  const { onEvent, request } = mountSessionPanel({ cold: true, sessionKey: "global" });
   await vi.waitFor(() => expect(cards()).toHaveLength(3));
   cards()[0]!.click();
   expect(preview().hidden).toBe(false);
@@ -186,7 +200,12 @@ it("keeps the preview open when another agent resets its global session", async 
 
 it("resolves the global session owner before using a snapshot from another agent", async () => {
   const pending = Promise.withResolvers<void>();
-  const { onEvent, request, row } = mountPanel(true, pending.promise, "global", null);
+  const { onEvent, request, row } = mountSessionPanel({
+    cold: true,
+    pending: pending.promise,
+    sessionKey: "global",
+    agentId: null,
+  });
   const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
   changed({
     sessionKey: row.key,
@@ -214,7 +233,7 @@ it.each(["session", "replacement"])(
   "uses the current %s snapshot without waiting for a stale description",
   async (id) => {
     const pending = Promise.withResolvers<void>();
-    const { onEvent, request, row } = mountPanel(true, pending.promise);
+    const { onEvent, request, row } = mountSessionPanel({ cold: true, pending: pending.promise });
     const initialRead = request.mock.results[0]!.value;
     const changed = onEvent.mock.calls.find(([name]) => name === "sessions.changed")![1];
     row.sessionId = id;
@@ -246,7 +265,7 @@ it.each(["session", "replacement"])(
 
 it("ignores an exact lookup that finishes while the panel is hidden", async () => {
   const pending = Promise.withResolvers<void>();
-  const { view, context, request } = mountPanel(true, pending.promise);
+  const { view, context, request } = mountSessionPanel({ cold: true, pending: pending.promise });
   view?.update?.({ ...context, presented: false });
   pending.resolve();
   await Promise.all(request.mock.results.map((result) => result.value));
