@@ -149,7 +149,7 @@ function listCrabboxCatalogOperatingSystems(
     });
 }
 
-export function createCrabboxMachineCatalogResolver(
+function createCrabboxMachineCatalogResolver(
   dependencies: CrabboxMachineOptionsResolverDependencies,
 ) {
   const machineShapesByBinary = new Map<string, Promise<CrabboxMachineShapes>>();
