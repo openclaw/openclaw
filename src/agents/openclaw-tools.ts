@@ -15,6 +15,7 @@ import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { hasMultipleSessionSharingIdentitiesNative } from "../state/user-profile-list.native.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { hasConfiguredWebSearchProvider } from "../web-search/runtime.js";
+import { runHasNoLaterTurn } from "./accepted-session-spawn.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -63,6 +64,7 @@ import {
 } from "./tool-construction-preparation.js";
 import { listsFixedToolSet } from "./tool-search-config.js";
 import { createAgentsListTool } from "./tools/agents-list-tool.js";
+import { collectRunSubagents } from "./tools/agents-wait-tool.js";
 import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -479,6 +481,7 @@ function* createOpenClawToolsSteps(
     requesterAgentIdOverride: sessionAgentId,
     requesterRunId: options?.runId,
     workspaceDir: spawnWorkspaceDir,
+    runHasNoLaterTurn: runHasNoLaterTurn(options),
   };
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
@@ -700,6 +703,19 @@ function* createOpenClawToolsSteps(
         requesterSessionKey,
         requesterTurnRunId: options?.runId,
       }),
+      collectRunSubagents: sessionsSpawnToolOptions.runHasNoLaterTurn
+        ? async (signal) =>
+            await collectRunSubagents({
+              currentSessionKeys: new Set(
+                [options?.runSessionKey, options?.agentSessionKey].filter((key): key is string =>
+                  Boolean(key?.trim()),
+                ),
+              ),
+              currentAgentId: sessionAgentId,
+              config: sessionConfig ?? getRuntimeConfig(),
+              signal,
+            })
+        : undefined,
     }),
     createSubagentsTool({
       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,

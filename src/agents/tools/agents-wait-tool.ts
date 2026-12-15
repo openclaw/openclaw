@@ -19,7 +19,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
+import {
+  listUncollectedRunSubagents,
+  retireAcceptedSessionSpawnCollectionForRun,
+} from "../accepted-session-spawn.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
 import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
@@ -501,6 +504,13 @@ export function createAgentsWaitTool(opts: {
     timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 },
   });
   return tool;
+}
+
+export async function collectRunSubagents(params: CollectorOwnerScope & { signal?: AbortSignal }) {
+  const ids = listUncollectedRunSubagents(getGatewayToolCallerIdentity()?.operationalRunInstance);
+  return ids.length > 0
+    ? await collectNativeSubagentResults({ ...params, ids, awaitResults: true })
+    : undefined;
 }
 
 async function collectNativeSubagentResults(

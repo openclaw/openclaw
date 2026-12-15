@@ -5,6 +5,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import { listUncollectedRunSubagents, runHasNoLaterTurn } from "../accepted-session-spawn.js";
 import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -105,8 +106,36 @@ export async function runPreparedEmbeddedLoop(
       }),
     { config: params.config },
   );
+  const runParams = params;
   await using _ = {
-    [Symbol.asyncDispose]: () => preparedRuntime.releaseTransport(),
+    [Symbol.asyncDispose]: async () => {
+      try {
+        const run = preparedRuntime.admittedRunContext.operationalRunInstance;
+        if (
+          runHasNoLaterTurn(runParams) &&
+          runParams.sessionKey &&
+          listUncollectedRunSubagents(run).length > 0
+        ) {
+          const { abortControlledSubagents } = await import("../subagents/cancel-descendants.js");
+          const stopped = await abortControlledSubagents({
+            cfg: runParams.config ?? (await import("../../config/config.js")).getRuntimeConfig(),
+            sessionKey: runParams.sessionKey,
+            agentId: runParams.agentId,
+            requesterTurnRunId: runParams.runId,
+            sessionId: runParams.sessionId,
+          });
+          if (stopped?.killed) {
+            log.warn(
+              `Cancelled subagents this run started that were still running when it ended: ${stopped.labels.join(", ")}`,
+            );
+          }
+        }
+      } catch (error) {
+        log.warn(`Could not cancel subagents this run started: ${String(error)}`);
+      } finally {
+        await preparedRuntime.releaseTransport();
+      }
+    },
   };
   const abortSignal = input.laneController.abortSignal;
   params = { ...params, admittedRunContext: preparedRuntime.admittedRunContext, abortSignal };

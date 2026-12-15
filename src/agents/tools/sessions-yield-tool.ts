@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultAcknowledgement,
+  copyInternalToolResultState,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
@@ -16,6 +19,9 @@ const WAIT_FOR_NOT_APPLIED_NOTE =
 
 const ACKNOWLEDGMENT_REQUIRED_NOTE =
   "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
+
+const SETTLED_IN_TURN_MESSAGE =
+  "This run ends when it answers, so this call waited for the subagents it started instead of ending your turn. Their results are below; use them and continue.";
 
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
@@ -129,6 +135,7 @@ export function createSessionsYieldTool(opts?: {
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
   claimAcknowledgmentGate?: () => "required" | "already_requested" | undefined;
   onYield?: SessionsYieldCallback;
+  collectRunSubagents?: (signal?: AbortSignal) => Promise<object | undefined>;
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
     label: "Yield",
@@ -138,7 +145,7 @@ export function createSessionsYieldTool(opts?: {
     description:
       'End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions. Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session. For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.',
     parameters: SessionsYieldToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const message = readToolStringParam(params, "message") || "Turn yielded.";
       const acknowledgment = readToolStringParam(params, "acknowledgment") || undefined;
@@ -158,6 +165,13 @@ export function createSessionsYieldTool(opts?: {
           message:
             "Earlier async tool results from this response arrive with this result. Use them, then yield again only if external work still requires waiting.",
         });
+      }
+      const settled = await opts.collectRunSubagents?.(signal);
+      if (settled) {
+        return copyInternalToolResultState(
+          settled,
+          jsonResult({ status: "settled_in_turn", message: SETTLED_IN_TURN_MESSAGE, ...settled }),
+        );
       }
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,

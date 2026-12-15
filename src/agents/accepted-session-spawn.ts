@@ -1,7 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
+
+export function runHasNoLaterTurn(run?: {
+  oneShotCliRun?: boolean;
+  clientCaps?: readonly string[];
+}): boolean {
+  return (
+    run?.oneShotCliRun === true ||
+    run?.clientCaps?.includes(GATEWAY_CLIENT_CAPS.ONE_SHOT_RUN) === true
+  );
+}
 
 export type AcceptedSessionSpawn = {
   runId: string;
@@ -17,6 +28,13 @@ const acceptedSpawnsByRun = resolveGlobalSingleton(
   Symbol.for("openclaw.acceptedSessionSpawnsByRun"),
   () => new WeakMap<OperationalRunInstanceRef, Map<string, AcceptedSessionSpawn>>(),
 );
+
+export function listUncollectedRunSubagents(instance?: OperationalRunInstanceRef): string[] {
+  const receipts = instance ? acceptedSpawnsByRun.get(instance) : undefined;
+  return [...(receipts?.values() ?? [])]
+    .filter((spawn) => spawn.collector)
+    .map((spawn) => spawn.runId);
+}
 
 export function mergeAcceptedSessionSpawnsForRun(
   instance: OperationalRunInstanceRef,

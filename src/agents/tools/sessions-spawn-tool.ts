@@ -86,6 +86,10 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "replyTo",
   "reply_to",
 ] as const;
+const RUN_COLLECTS_SPAWN_ERROR =
+  'This run ends when it answers, so it can only start hidden runtime="subagent" children in mode="run" whose results it collects before it ends (requires tools.swarm.enabled). Thread, visible, session-mode, ACP and completionTarget children need a later turn: start that work from a chat session or a cron job instead.';
+const RUN_COLLECTS_SPAWN_NOTE =
+  "This run ends when it answers: call sessions_yield to wait for this subagent's result in this turn. Subagents still running when the run ends are cancelled.";
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
@@ -224,10 +228,23 @@ export function createSessionsSpawnTool(
           );
         }
         const hasCollectParam = Object.hasOwn(params, "collect");
-        const collect = params.collect === true;
-        const assertActive = collect
-          ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
-          : assertSourceActive;
+        const runCollects = opts?.runHasNoLaterTurn === true;
+        if (
+          runCollects &&
+          (params.thread === true ||
+            params.visible === true ||
+            params.mode === "session" ||
+            params.runtime === "acp" ||
+            params.completionTarget !== undefined ||
+            !swarmConfig.enabled)
+        ) {
+          return jsonResult({ status: "forbidden", error: RUN_COLLECTS_SPAWN_ERROR });
+        }
+        const collect = params.collect === true || runCollects;
+        const assertActive =
+          params.collect === true
+            ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
+            : assertSourceActive;
         assertActive();
         const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
         if (participationError) {
@@ -502,7 +519,7 @@ export function createSessionsSpawnTool(
             worktree: params.worktree === true,
             worktreeName: readToolStringParam(checkoutParams, "worktreeName"),
             worktreeBaseRef: readToolStringParam(checkoutParams, "worktreeBaseRef"),
-            collect: hasCollectParam ? collect : undefined,
+            collect: hasCollectParam || runCollects ? collect : undefined,
             outputSchema:
               params.outputSchema && typeof params.outputSchema === "object"
                 ? (params.outputSchema as Record<string, unknown>)
@@ -555,7 +572,11 @@ export function createSessionsSpawnTool(
         );
 
         recordAcceptedSessionSpawn(result, result.context, collect);
-        return spawnResult(result);
+        return spawnResult(
+          runCollects && result.status === "accepted"
+            ? { ...result, note: RUN_COLLECTS_SPAWN_NOTE }
+            : result,
+        );
       }),
     ),
   };
