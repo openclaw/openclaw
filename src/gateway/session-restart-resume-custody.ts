@@ -238,7 +238,7 @@ export function selectPendingRequesterCompletionRuns(
           child.cleanupCompletedAt === undefined &&
           (continuationEnabled ||
             child.continuationBracketPresence === "present" ||
-            child.continuationCustodyArmed === true)) ||
+            child.continuationCustodyArmed !== false)) ||
         child.requesterSettleWake !== undefined ||
         child.delivery?.status === "pending" ||
         child.delivery?.status === "in_progress" ||

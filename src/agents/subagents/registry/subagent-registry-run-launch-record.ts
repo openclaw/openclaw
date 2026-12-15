@@ -144,9 +144,8 @@ export function createSubagentRegistrationRecord(
             registerParams.completionRequesterContinuationChainId,
         }
       : {}),
-    ...(getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true
-      ? { continuationCustodyArmed: true as const }
-      : {}),
+    continuationCustodyArmed:
+      getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true,
     spawnMode: registerParams.spawnMode === "session" ? "session" : "run",
     label: registerParams.label,
     model: registerParams.model,

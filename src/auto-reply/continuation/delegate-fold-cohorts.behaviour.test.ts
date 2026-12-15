@@ -415,5 +415,11 @@ describe("chain-cost folds charged by cohort", () => {
 
     expect(spawnedTasks()).toEqual([]);
     expect(chainTokens(sessionKey)).toBe(BASE_TOKENS);
+    const { listContinuationFoldCohorts } = await import("./custody/custody-store.js");
+    const heldCohorts = (await listContinuationFoldCohorts({ states: ["held"] })).filter(
+      (cohort) => cohort.ownerSessionKey === sessionKey,
+    );
+    expect(heldCohorts).toHaveLength(2);
+    expect(heldCohorts.map((cohort) => cohort.amount)).toEqual([500, 500]);
   });
 });

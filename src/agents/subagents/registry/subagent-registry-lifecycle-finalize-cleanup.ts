@@ -96,7 +96,7 @@ export function isContinuationCustodyApplicable(
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
     entry.continuationElectionPending === true ||
     entry.continuationBracketPresence === "present" ||
-    entry.continuationCustodyArmed === true
+    entry.continuationCustodyArmed !== false
   );
 }
 

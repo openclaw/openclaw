@@ -3595,6 +3595,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
         ...unavailEmptyEntry,
         continuationBracketPresence: undefined,
         continuationElectionPending: undefined,
+        continuationCustodyArmed: undefined,
         execution: {
           ...unavailEmptyEntry.execution,
           status: "terminal",

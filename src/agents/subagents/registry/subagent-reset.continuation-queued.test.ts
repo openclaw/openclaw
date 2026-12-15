@@ -362,6 +362,45 @@ it("a claim the reset kept and a crash left unresolved never spawns, never redir
   });
 });
 
+it("reset adoption advances only children whose saved requester revision matches mark.fromRevision", async () => {
+  const { markContinuationRunsRetainedByReset, settleContinuationResetRetentions } =
+    await import("./subagent-continuation-reset-retention.js");
+  await writeSession(parentKey, "parent", "r1");
+  await addChild("older-r0", true);
+  await addChild("pred-r1", true);
+  const older = subagentRuns.get("older-r0")!;
+  const pred = subagentRuns.get("pred-r1")!;
+  subagentRuns.set("older-r0", {
+    ...older,
+    completionRequesterSessionId: "parent",
+    completionRequesterLifecycleRevision: "r0",
+  });
+  subagentRuns.set("pred-r1", {
+    ...pred,
+    completionRequesterSessionId: "parent",
+    completionRequesterLifecycleRevision: "r1",
+  });
+
+  const marked = await markContinuationRunsRetainedByReset({
+    cfg: getRuntimeConfig(),
+    reset: { resetId: "reset-r1-to-r2", sessionKey: parentKey, agentId: "main" },
+    fromRevision: "r1",
+    toRevision: "r2",
+  });
+  expect(marked).toEqual(expect.arrayContaining(["older-r0", "pred-r1"]));
+
+  await settleContinuationResetRetentions(
+    new Map([
+      ["older-r0", { expected: subagentRuns.get("older-r0")!, state: "adopted" }],
+      ["pred-r1", { expected: subagentRuns.get("pred-r1")!, state: "adopted" }],
+    ]),
+  );
+
+  // Only the proved immediate predecessor (r1) transfers to r2; older r0 stays at r0 so it holds.
+  expect(subagentRuns.get("pred-r1")?.completionRequesterLifecycleRevision).toBe("r2");
+  expect(subagentRuns.get("older-r0")?.completionRequesterLifecycleRevision).toBe("r0");
+});
+
 it.each(["chat", "rpc"] as const)(
   "%s reset of an intermediate node delivers every result and the wake to its successor, redoing nothing",
   async (boundary) => {

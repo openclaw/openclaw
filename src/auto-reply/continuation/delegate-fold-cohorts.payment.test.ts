@@ -590,6 +590,14 @@ describe("fold payment across the state and agent databases", () => {
       expect(warnings("[continuation:fold-cohort-held]").length).toBeGreaterThanOrEqual(1);
       if (oldBuildFold === 0) {
         expect(warnings("[continuation:fold-unidentified]")).toHaveLength(0);
+      } else {
+        const heldScalars = (await listContinuationFoldCohorts({ states: ["held"] })).filter(
+          (cohort) =>
+            cohort.ownerSessionKey === sessionKey &&
+            cohort.amount === oldBuildFold &&
+            cohort.payer === "requester-incarnation-unproven",
+        );
+        expect(heldScalars).toHaveLength(1);
       }
     },
   );

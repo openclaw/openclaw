@@ -1138,4 +1138,45 @@ describe("recoverPendingContinuationDelegates", () => {
     expect(settled).toMatchObject({ status: "failed" });
     expect(settled.failureReason).toContain("Tool delegate rejected");
   });
+
+  it("refuses to write a historical over-budget persistedChainState without expectedRequesterOccurrence onto a replacement requester", async () => {
+    const sessionKey = "agent:main:subagent:planned-over-budget-replaced";
+    const record = await enqueuePendingDelegate(sessionKey, { task: "stale over-budget task" });
+    const planned = await updateContinuationRecords(
+      [
+        {
+          recordId: record.recordId,
+          ownerSessionKey: sessionKey,
+          expectedRevision: record.revision,
+          patch: {
+            stateJson: JSON.stringify({
+              ...JSON.parse(record.stateJson),
+              persistedChainState: {
+                currentChainCount: 2,
+                chainStartedAt: 1_700_000_000_000,
+                accumulatedChainTokens: 600_000,
+                chainId: "chain-old-historical",
+              },
+            }),
+          },
+        },
+      ],
+      { now: Date.now() },
+    );
+    expect(planned).toMatchObject({ outcome: "applied" });
+    const replacementEntry: Record<string, unknown> = {
+      sessionId: "session-replacement",
+      lifecycleRevision: "rev-replacement",
+      continuationChainCount: 0,
+      continuationChainTokens: 0,
+    };
+    loadSessionStoreForRecoveryMock.mockReturnValue({ [sessionKey]: replacementEntry });
+
+    await recoverPendingContinuationDelegates({});
+
+    expect(spawnSubagentDirectMock).not.toHaveBeenCalled();
+    expect(replacementEntry.continuationChainId).toBeUndefined();
+    expect(replacementEntry.continuationChainCount).toBe(0);
+    expect(replacementEntry.continuationChainTokens).toBe(0);
+  });
 });

@@ -208,6 +208,7 @@ describe("subagent announce seam flow", () => {
         cleanup: "keep",
         createdAt: 1,
         cleanupCompletedAt: 3,
+        continuationCustodyArmed: false,
         execution: { status: "terminal", endedAt: 2, outcome: { status: "ok" } },
         delivery: { status: "delivered" },
         completion: { required: true, terminalReply: { disposition } },
@@ -378,6 +379,7 @@ describe("subagent announce seam flow", () => {
         startedAt,
         endedAt: startedAt + 60_000,
         outcome: { status: "ok" },
+        continuationCustodyArmed: false,
       });
 
       expect(

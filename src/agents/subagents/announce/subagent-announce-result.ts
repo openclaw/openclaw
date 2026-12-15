@@ -83,7 +83,7 @@ export async function readSubagentRunAnnounceResultUsing(
     getRuntimeConfigSnapshot()?.agents?.defaults?.continuation?.enabled === true ||
     child.continuationElectionPending === true ||
     child.continuationBracketPresence === "present" ||
-    child.continuationCustodyArmed === true;
+    child.continuationCustodyArmed !== false;
   const inspectRawReply =
     child.execution.outcome?.status === "ok" &&
     (terminalReply?.disposition === "visible" || continuationCustodyRequired);

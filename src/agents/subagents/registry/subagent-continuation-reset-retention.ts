@@ -4,6 +4,7 @@
 // flight (subagent-continuation-reset-active.ts). Results from a run whose mark is still pending
 // are held until the reset's successor is proven (adopted) or the reset is known not to have
 // committed (aborted). The mark never touches run identity (requester key, agent or store).
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import type {
@@ -157,9 +158,25 @@ export async function settleContinuationResetRetentions(
       ) {
         continue;
       }
+      const matchesProvedPredecessorRevision = Boolean(
+        state === "adopted" &&
+        mark.toRevision &&
+        mark.fromRevision &&
+        entry.completionRequesterLifecycleRevision &&
+        isSameSessionOccurrence(
+          {
+            sessionId: entry.completionRequesterSessionId ?? "reset-retention",
+            lifecycleRevision: entry.completionRequesterLifecycleRevision,
+          },
+          {
+            sessionId: entry.completionRequesterSessionId ?? "reset-retention",
+            lifecycleRevision: mark.fromRevision,
+          },
+        ),
+      );
       postimages.set(runId, {
         ...entry,
-        ...(state === "adopted" && mark.toRevision && entry.completionRequesterLifecycleRevision
+        ...(matchesProvedPredecessorRevision && mark.toRevision
           ? { completionRequesterLifecycleRevision: mark.toRevision }
           : {}),
         continuationResetRetention: { ...mark, state, resolvedAt },

@@ -37,6 +37,7 @@ import { withContinuationOwner } from "../auto-reply/continuation/system-event-o
 import type { PendingContinuationDelegate } from "../auto-reply/continuation/types.js";
 import { resolveAgentIdFromSessionKey, resolveSessionStorePathCore } from "../config/sessions.js";
 import { updateSessionEntry } from "../config/sessions/session-accessor.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   formatCurrentSpanContinuationTraceparent,
@@ -115,6 +116,10 @@ async function drainChildContinuationQueue(params: {
     const loadFreshChainState = () =>
       mergeContinuationChainStateFloor(loadContinuationChainState(childEntry), chainStateFloor);
     const expectedSessionId = childEntry?.sessionId;
+    const expectedOccurrence =
+      childEntry?.sessionId && childEntry?.lifecycleRevision
+        ? { sessionId: childEntry.sessionId, lifecycleRevision: childEntry.lifecycleRevision }
+        : undefined;
     const expectedChainId = childEntry?.continuationChainId;
     const persistAdvancedChainState = async (
       advanced: ContinuationChainState,
@@ -137,7 +142,10 @@ async function drainChildContinuationQueue(params: {
                 : Boolean(
                     entry.continuationChainId && entry.continuationChainId !== advanced.chainId,
                   ));
-            if (!expectedSessionId || entry.sessionId !== expectedSessionId || chainMismatch) {
+            const occurrenceMismatch = expectedOccurrence
+              ? !isSameSessionOccurrence(entry, expectedOccurrence)
+              : !expectedSessionId || entry.sessionId !== expectedSessionId;
+            if (occurrenceMismatch || chainMismatch) {
               targetMismatch = true;
               return null;
             }

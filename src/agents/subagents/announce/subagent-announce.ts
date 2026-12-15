@@ -117,7 +117,7 @@ async function runSubagentAnnounceFlowBound(
   const bracketCheckNeeded = () =>
     Boolean(params.hasPendingContinuationElection) ||
     initialChildRun?.continuationBracketPresence === "present" ||
-    initialChildRun?.continuationCustodyArmed === true ||
+    (initialChildRun !== undefined && initialChildRun.continuationCustodyArmed !== false) ||
     getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -352,7 +352,7 @@ async function runSubagentAnnounceFlowBound(
       cfg.agents?.defaults?.continuation?.enabled === true ||
       Boolean(params.hasPendingContinuationElection) ||
       initialChildRun?.continuationBracketPresence === "present" ||
-      initialChildRun?.continuationCustodyArmed === true;
+      (initialChildRun !== undefined && initialChildRun.continuationCustodyArmed !== false);
     const coordinatePreparedReply = async (
       prepared: Awaited<ReturnType<typeof prepareChildAnnounceReply>>,
     ) => {

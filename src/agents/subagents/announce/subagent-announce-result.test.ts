@@ -34,6 +34,7 @@ describe("exact-run announcement results", () => {
       task: "Return the complete report",
       cleanup: "delete",
       createdAt: 1,
+      continuationCustodyArmed: false,
       execution: {
         status: "terminal",
         outcome: { status: "ok" },

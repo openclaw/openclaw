@@ -493,10 +493,12 @@ export async function dispatchToolDelegates(
   };
   const persistTerminalFailure = (delegate: PendingContinuationDelegate) => {
     const baseState = terminalChainStateForDelegate(delegate);
-    const expectedOccurrence =
-      baseState.expectedRequesterOccurrence ??
-      interruptedClaimOccurrence(delegate) ??
-      params.freshSpawnRequesterOccurrence;
+    const isHistoricalPlan = delegate.persistedChainState !== undefined;
+    const expectedOccurrence = isHistoricalPlan
+      ? baseState.expectedRequesterOccurrence
+      : (baseState.expectedRequesterOccurrence ??
+        interruptedClaimOccurrence(delegate) ??
+        params.freshSpawnRequesterOccurrence);
     return persistTerminalChainState(
       delegate,
       expectedOccurrence && !baseState.expectedRequesterOccurrence
@@ -825,17 +827,21 @@ export async function dispatchToolDelegates(
           ? await readSubagentRunDurableWithRetry(justAcceptedRunId)
           : undefined;
         const freshOccurrence =
-          justAcceptedRun?.completionRequesterSessionId ||
-          justAcceptedRun?.completionRequesterLifecycleRevision
-            ? {
-                ...(justAcceptedRun.completionRequesterSessionId
-                  ? { sessionId: justAcceptedRun.completionRequesterSessionId }
-                  : {}),
-                ...(justAcceptedRun.completionRequesterLifecycleRevision
-                  ? { lifecycleRevision: justAcceptedRun.completionRequesterLifecycleRevision }
-                  : {}),
-              }
-            : params.freshSpawnRequesterOccurrence;
+          justAcceptedRun !== undefined
+            ? justAcceptedRun.completionRequesterSessionId ||
+              justAcceptedRun.completionRequesterLifecycleRevision
+              ? {
+                  ...(justAcceptedRun.completionRequesterSessionId
+                    ? { sessionId: justAcceptedRun.completionRequesterSessionId }
+                    : {}),
+                  ...(justAcceptedRun.completionRequesterLifecycleRevision
+                    ? { lifecycleRevision: justAcceptedRun.completionRequesterLifecycleRevision }
+                    : {}),
+                }
+              : undefined
+            : delegate.persistedChainState === undefined
+              ? params.freshSpawnRequesterOccurrence
+              : undefined;
         const acceptedTerminalChainState: ChainState = freshOccurrence
           ? {
               ...plannedTerminalChainState,
