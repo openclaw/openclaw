@@ -207,6 +207,13 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       return { ok: false, reason: "no_active_turn" };
     }
     if (talk.activeTurnId !== turnId) {
+      if (
+        !outcome.responseId &&
+        !responseOwnerId &&
+        bridge?.bridge.announcesResponseStart === false
+      ) {
+        responseOwnerTurnId = undefined;
+      }
       return { ok: false, reason: "stale_turn" };
     }
     talk.finishOutputAudio({
@@ -430,9 +437,6 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       });
       lastOutputAt = new Date().toISOString();
       const turnId = ensureTurn();
-      if (responseOwnerTurnId !== turnId && bridge?.bridge.announcesResponseStart === false) {
-        responseOwnerTurnId = turnId;
-      }
       talk.startOutputAudio({
         turnId,
         payload: params.talkPayloads.outputAudioStarted(),
