@@ -2,9 +2,14 @@
 import SwiftUI
 import UIKit
 
+enum ChatExcerptDestination {
+    case currentChat, newChat
+}
+
 @MainActor
 struct ChatSelectableTextSheet: View {
     let text: String
+    let onSelect: ((String, ChatExcerptDestination) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -20,7 +25,7 @@ struct ChatSelectableTextSheet: View {
 
     var body: some View {
         NavigationStack {
-            ChatSelectableTextView(text: self.text)
+            ChatSelectableTextView(text: self.text, onSelect: self.onSelect)
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -34,16 +39,47 @@ struct ChatSelectableTextSheet: View {
 @MainActor
 private struct ChatSelectableTextView: UIViewRepresentable {
     let text: String
+    let onSelect: ((String, ChatExcerptDestination) -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> UITextView {
         let textView = ChatSelectableTextViewFactory.makeConfiguredTextView()
+        textView.delegate = context.coordinator
         textView.text = self.text
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
+        context.coordinator.onSelect = self.onSelect
         if textView.text != self.text {
             textView.text = self.text
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onSelect: ((String, ChatExcerptDestination) -> Void)?
+
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextInRanges ranges: [NSValue],
+            suggestedActions: [UIMenuElement]) -> UIMenu?
+        {
+            guard let onSelect, ranges.count == 1, let range = ranges.first?.rangeValue,
+                  let span = Range(range, in: textView.text), !span.isEmpty else { return nil }
+            let excerpt = String(textView.text[span])
+            guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let actions = [
+                UIAction(title: String(localized: "Add to Chat")) { _ in onSelect(excerpt, .currentChat) },
+                UIAction(title: String(localized: "Ask in New Chat")) { _ in onSelect(excerpt, .newChat) },
+            ]
+            var children = suggestedActions
+            let standardEdit = children.firstIndex { ($0 as? UIMenu)?.identifier == .standardEdit }
+            children.insert(contentsOf: actions, at: standardEdit.map { $0 + 1 } ?? 0)
+            return UIMenu(children: children)
         }
     }
 }

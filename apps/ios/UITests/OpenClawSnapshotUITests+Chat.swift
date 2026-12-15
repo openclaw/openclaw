@@ -1880,6 +1880,39 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(text.hasSuffix("End of review."))
     }
 
+    func testSelectedTextStagesOnlyTheExcerptInCurrentAndNewChat() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone edit menu proof only")
+        for command in ["Add to Chat", "Ask in New Chat"] {
+            self.launchApp(for: Self.chatScreenshotTarget)
+            let app = try XCTUnwrap(self.app)
+            let reply = app.staticTexts[
+                "Ready when you are. I can check a project, coordinate an agent, or prepare the next step.",
+            ]
+            let cancel = app.buttons["chat-reply-pill-cancel"]
+            XCTAssertTrue(reply.waitForExistence(timeout: 8))
+            reply.press(forDuration: 0.8)
+            let select = app.buttons["Select Text"]
+            XCTAssertTrue(select.waitForExistence(timeout: 3))
+            select.tap()
+            let text = app.textViews["chat-selectable-text"]
+            XCTAssertTrue(text.waitForExistence(timeout: 3))
+            text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 42, dy: 26)).doubleTap()
+            XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 3))
+            if command == "Add to Chat" { self.attachScreenshot(named: "selection-menu") }
+            let action = app.menuItems[command]
+            if !action.exists, app.buttons["Next Page"].isHittable { app.buttons["Next Page"].tap() }
+            guard action.waitForExistence(timeout: 3) else { return XCTFail("Missing \(command)") }
+            action.tap()
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Ready"].exists)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["chat-agent-identity"].exists, command == "Add to Chat")
+            self.attachScreenshot(named: command == "Add to Chat" ? "selection-current" : "selection-new")
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 3))
+        }
+    }
+
     func testCodeBlockCopyButtonCopiesRawCode() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone code block copy proof only")
         self.launchApp(for: ScreenshotTarget(
