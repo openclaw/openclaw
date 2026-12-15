@@ -6,13 +6,12 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { readLiveAgentEvent } from "./chat-live-events.runtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
-import { handleAgentEvent } from "./tool-stream.ts";
+import { handleAgentEvent, readLiveAgentEvent } from "./tool-stream.ts";
 
 export function observeMovedTurn(
   context: ApplicationContext,

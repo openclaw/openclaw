@@ -588,7 +588,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? null
         : (state.lastError ??
           (selectedSession?.workflowResultUnavailable
-            ? t("chat.view.workflowResultUnavailable")
+            ? t("chat.toolCards.workflowResultUnavailable")
             : null)),
       errorDetail: state.lastErrorDetail,
       diskSpace: placementComposer.diskSpace,

@@ -385,7 +385,7 @@ function ActivityGroupBody(props: {
             type="button"
             onClick={() => move()()}
           >
-            {t("chat.view.runInBackground")}
+            {t("chat.toolCards.runInBackground")}
           </button>
         )}
       </Show>

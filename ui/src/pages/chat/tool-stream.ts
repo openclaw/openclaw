@@ -6,6 +6,7 @@ import {
   normalizeToolApprovalReview,
 } from "../../../../src/shared/tool-approval-reviews.js";
 import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatGuardianNotice, ToolApprovalReview } from "../../lib/chat/chat-types.ts";
 import { readContentBlockText } from "../../lib/chat/message-extract.ts";
 import {
@@ -382,6 +383,14 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       ? [...current.slice(-49), notice]
       : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
   return true;
+}
+
+export function readLiveAgentEvent(event: GatewayEventFrame) {
+  if (event.event !== "agent" && event.event !== "session.tool") {
+    return undefined;
+  }
+  // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
+  return event.payload as AgentEventPayload | undefined;
 }
 
 export function handleAgentEvent(
