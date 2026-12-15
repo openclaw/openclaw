@@ -20,6 +20,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -212,6 +213,78 @@ async function startDiscovery(fixture: RecoveryFixture, minimal = false) {
 it.each(["gateway_stop", "runtime-lifecycle"] as const)(
   "reopens a shared resource closed by %s after a setting changes without restarting its sibling",
   (cleanup) => verifySharedResourceReplacement(createRecoveryFixture, cleanup),
+);
+
+it.each([
+  "upgrade",
+  "same build",
+  "refused publication",
+  "still live",
+  "disable",
+  "other plugin",
+  "other package",
+  "disable failure",
+] as const)(
+  "settles a shared plugin singleton only on committed build retirement: %s",
+  async (scenario) => {
+    const pluginId = scenario === "other plugin" ? "other" : "codex";
+    const disable = scenario === "disable" || scenario === "disable failure";
+    const fails = scenario === "still live" || scenario === "disable failure";
+    const key = Symbol(`pool:${pluginId}`);
+    const pool = resolveGlobalSingleton(key, () => ({ closed: false }));
+    cleanups.push(async () => {
+      Reflect.deleteProperty(globalThis, key);
+    });
+    const retireBuild = vi.fn(async ({ packageVersion }: { packageVersion: string }) => {
+      expect(packageVersion).toBe("1.0.0");
+      if (fails) {
+        throw new Error("Writer is still live");
+      }
+      resolveGlobalSingleton(key, () => ({ closed: false })).closed = true;
+    });
+    let registrations = 0;
+    const fixture = await createRecoveryFixture({
+      primaryPluginId: pluginId,
+      abortOnCandidateStart: false,
+      registerFirst(api, record) {
+        record.origin = "global";
+        record.packageName =
+          scenario === "other package" && registrations > 0 ? "other" : `@fixture/${pluginId}`;
+        record.packageVersion =
+          ++registrations === 1 || scenario === "same build" ? "1.0.0" : "2.0.0";
+        if (registrations !== 1 || scenario !== "upgrade") {
+          api.lifecycle.registerRuntimeLifecycle({ id: "pool", retireBuild });
+        }
+      },
+      beforePublish: async () => {
+        expect(retireBuild).not.toHaveBeenCalled();
+        if (scenario === "refused publication") {
+          throw new Error("publication refused");
+        }
+      },
+    });
+    const reload = fixture.reload(
+      disable ? { plugins: { entries: { [pluginId]: { enabled: false } } } } : undefined,
+    );
+    if (scenario === "refused publication") {
+      await expect(reload).rejects.toMatchObject({ details: { committed: false } });
+    } else if (fails) {
+      await expect(reload).rejects.toMatchObject({
+        details: { committed: true },
+        message: expect.stringContaining("Restart the Gateway"),
+      });
+      expect(fixture.firstStart).toHaveBeenCalledOnce();
+    } else {
+      await expect(reload).resolves.toMatchObject({ runtime: { pluginIds: [pluginId] } });
+    }
+    const retained =
+      scenario === "same build" ||
+      scenario === "refused publication" ||
+      scenario === "other package";
+    expect(retireBuild).toHaveBeenCalledTimes(retained ? 0 : 1);
+    expect(pool.closed).toBe(!retained && !fails);
+    expectSiblingRetained(fixture);
+  },
 );
 
 it("flushes failed candidate services before closing their shared resources", () =>

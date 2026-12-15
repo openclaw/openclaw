@@ -416,7 +416,6 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
-              log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
               channels.publish();
             },
             afterCommit: () => {
@@ -438,6 +437,19 @@ export async function reloadGatewayPlugins(
         }
         await runAfterPluginLifecycleCommit(async () => {
           if (facts.committed) {
+            if (
+              nextRegistry.runtimeLifecycles.some(
+                (entry) => changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild,
+              )
+            ) {
+              const { retirePluginBuilds } = await import("../plugins/host-hook-cleanup.js");
+              const retired = await retirePluginBuilds({
+                previous: previousRegistry,
+                next: nextRegistry,
+                pluginIds: changedPluginIds,
+              });
+              activationErrors.push(...retired.failures.map(({ error }) => error));
+            }
             await attempt(activationErrors, () =>
               services.resumeMemory(memoryReplacement, params.nextConfig),
             );
@@ -463,10 +475,16 @@ export async function reloadGatewayPlugins(
         });
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         facts.phase = "dispose";
-        recordCleanup(
-          await waitForPluginRegistryRetirement(previousRegistry, { deferConsumers: true }),
-        );
+        const retired = await waitForPluginRegistryRetirement(previousRegistry, {
+          deferConsumers: true,
+        });
+        recordCleanup(retired);
+        const buildErrors = retired.failures
+          .filter(({ blocksActivation }) => blocksActivation)
+          .map(({ error }) => error);
+        throwCollectedErrors(buildErrors, buildErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
+        log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
           activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
           runtime: createPluginRuntimeApplication({

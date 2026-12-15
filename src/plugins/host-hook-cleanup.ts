@@ -142,6 +142,54 @@ function collectAgentHarnessIds(
   return harnessIds;
 }
 
+export async function retirePluginBuilds(params: {
+  previous: PluginRegistry;
+  next?: PluginRegistry;
+  pluginIds: ReadonlySet<string>;
+}): Promise<PluginHostCleanupResult> {
+  const failures: PluginHostCleanupFailure[] = [];
+  let cleanupCount = 0;
+  for (const { pluginId, lifecycle } of (params.next ?? params.previous).runtimeLifecycles) {
+    if (!params.pluginIds.has(pluginId) || !lifecycle.retireBuild) {
+      continue;
+    }
+    const previous = params.previous.plugins.find(
+      (record) => record.id === pluginId && record.status === "loaded",
+    );
+    const packageVersion = previous?.packageVersion;
+    if (!packageVersion) {
+      continue;
+    }
+    if (params.next) {
+      const next = params.next.plugins.find(
+        (record) => record.id === pluginId && record.status === "loaded",
+      );
+      if (
+        !next?.packageVersion ||
+        next.packageName !== previous.packageName ||
+        next.packageVersion === packageVersion
+      ) {
+        continue;
+      }
+    }
+    const retire = lifecycle.retireBuild;
+    const hookId = `build:${lifecycle.id}`;
+    try {
+      await withPluginHostCleanupTimeout(hookId, () =>
+        runPluginCleanup(retire, () => retire({ packageVersion })),
+      );
+      cleanupCount++;
+    } catch (cause) {
+      const error = new Error(
+        `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`,
+        { cause },
+      );
+      failures.push({ pluginId, hookId, error, blocksActivation: true });
+    }
+  }
+  return { cleanupCount, failures };
+}
+
 export async function runPluginHostLifecycleCleanup(params: {
   registry: PluginRegistry;
   pluginId?: string;
@@ -181,6 +229,14 @@ export async function runPluginHostLifecycleCleanup(params: {
     } catch (error) {
       failures.push({ pluginId, hookId, error });
     }
+  }
+  if (params.reason === "disable" && params.pluginId && params.shouldCleanup?.() !== false) {
+    const builds = await retirePluginBuilds({
+      previous: params.registry,
+      pluginIds: new Set([params.pluginId]),
+    });
+    cleanupCount += builds.cleanupCount;
+    failures.push(...builds.failures);
   }
   return { cleanupCount, failures };
 }
