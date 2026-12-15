@@ -20,6 +20,7 @@ import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failur
 import { isLikelyContextOverflowError } from "./failover/classify.js";
 import type { FailoverReason } from "./failover/signal.js";
 import {
+  cachesAuthFailureSkip,
   getFallbackCandidateSkipReason,
   isFallbackCandidateSkipped,
   markFallbackCandidateSkipped,
@@ -616,12 +617,7 @@ async function runWithModelFallbackInternal<T>(
       throw err;
     }
 
-    if (
-      isKnownFailover &&
-      !isPrimary &&
-      params.sessionId &&
-      (normalized.reason === "auth" || normalized.reason === "auth_permanent")
-    ) {
+    if (isKnownFailover && !isPrimary && params.sessionId && cachesAuthFailureSkip(normalized)) {
       markFallbackCandidateSkipped({
         sessionId: params.sessionId,
         ...candidateRef,

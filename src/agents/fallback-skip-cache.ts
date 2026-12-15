@@ -67,6 +67,13 @@ function pruneAllExpired(now: number): void {
   }
 }
 
+export function cachesAuthFailureSkip(error: { reason: string; code?: string }): boolean {
+  return (
+    (error.reason === "auth" || error.reason === "auth_permanent") &&
+    error.code !== "selected_auth_profile_unavailable"
+  );
+}
+
 export function markFallbackCandidateSkipped(params: {
   sessionId: string | undefined;
   provider: string;
