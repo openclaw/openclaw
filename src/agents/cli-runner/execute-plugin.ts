@@ -292,6 +292,7 @@ export async function executePluginOwnedProcess(params: {
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
   onOutstandingWorkChange?: (active: boolean) => void;
+  onContinuationHoldChange?: (deadlineAtMs: number | undefined) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
   setOnCompactionActiveChange?: (listener: (() => void) | undefined) => void;
@@ -339,6 +340,8 @@ export async function executePluginOwnedProcess(params: {
     background: 0,
     observed: false,
     replayUnsafe: false,
+    answered: false,
+    awaitingContinuation: false,
   };
   const reportOutstandingWork = () => {
     const toolWork = outstanding.approvals > 0 || outstanding.background > 0;
@@ -404,12 +407,18 @@ export async function executePluginOwnedProcess(params: {
       activeToolCount: () => Math.max(params.activeToolCount?.() ?? 0, outstanding.approvals),
       backgroundTaskCount: () => outstanding.background,
       compactionActive: () => params.compactionActive?.() ?? false,
+      awaitingContinuation: () => outstanding.awaitingContinuation,
       hasObservedActivity: () => outstanding.observed,
       hasReplayUnsafeActivity: () => outstanding.replayUnsafe,
       onNoOutputTimeout: (error) => {
         termination.reason = "no-output-timeout";
         params.onNoOutputTimeout?.(error);
         controller.abort(error);
+      },
+      onOverallDeadlineChange: (deadlineAtMs) => {
+        if (outstanding.awaitingContinuation) {
+          params.onContinuationHoldChange?.(deadlineAtMs);
+        }
       },
       onOverallTimeout: () => {
         termination.reason = "overall-timeout";
@@ -448,6 +457,7 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
+    run.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(undefined);
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -540,6 +550,17 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      const awaitingContinuation =
+        typeof next.value.openclaw_continuation_wait === "boolean"
+          ? next.value.openclaw_continuation_wait
+          : outstanding.awaitingContinuation;
+      outstanding.answered ||= next.value.openclaw_interim_result === true;
+      if (awaitingContinuation !== outstanding.awaitingContinuation) {
+        outstanding.awaitingContinuation = awaitingContinuation;
+        params.onContinuationHoldChange?.(
+          awaitingContinuation ? watchdog.overallDeadlineAtMs() : undefined,
+        );
+      }
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
       outstanding.observed = true;
       if (
@@ -563,6 +584,12 @@ export async function executePluginOwnedProcess(params: {
         throw createCliAbortError(run.abortSignal);
       }
       termination.reason = "manual-cancel";
+    }
+    if (
+      outstanding.answered &&
+      (termination.reason === "no-output-timeout" || termination.reason === "overall-timeout")
+    ) {
+      params.onInterrupted?.("timeout");
     }
     if (termination.reason === "exit" && terminalResult !== "error") {
       if (
@@ -591,6 +618,7 @@ export async function executePluginOwnedProcess(params: {
     params.setOnActiveLoopbackAskUserDeadlineChange?.(undefined);
     params.setOnCompactionActiveChange?.(undefined);
     params.onOutstandingWorkChange?.(false);
+    params.onContinuationHoldChange?.(undefined);
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
     await closePluginIterator(iterator);
