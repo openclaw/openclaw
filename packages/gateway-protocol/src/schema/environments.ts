@@ -285,9 +285,16 @@ export const SuggestedWorkerProfileSummarySchema = closedObject({
   providerDisplayId: Type.Optional(
     Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}(?![\\s\\S])", maxLength: 64 }),
   ),
+  machines: Type.Optional(WorkerMachineOptionsSchema),
+  operatingSystems: Type.Optional(
+    Type.Array(WorkerOperatingSystemSchema, { minItems: 1, maxItems: 8 }),
+  ),
+  unavailableReason: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
 });
 
-export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({});
+export const EnvironmentsAdoptSuggestedProfileParamsSchema = closedObject({
+  id: Type.Optional(NonEmptyString),
+});
 export const EnvironmentsAdoptSuggestedProfileResultSchema = closedObject({
   profile: WorkerEnvironmentProfileSummarySchema,
 });
@@ -306,6 +313,9 @@ export const EnvironmentsListResultSchema = closedObject({
   profiles: Type.Optional(Type.Array(WorkerEnvironmentProfileSummarySchema)),
   dispatchableProfileIds: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   suggestedProfile: Type.Optional(SuggestedWorkerProfileSummarySchema),
+  suggestedProfiles: Type.Optional(
+    Type.Array(SuggestedWorkerProfileSummarySchema, { maxItems: 64 }),
+  ),
   preparedPool: Type.Optional(
     closedObject({
       maxTotal: Type.Integer({ minimum: 0 }),

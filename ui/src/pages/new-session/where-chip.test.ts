@@ -90,42 +90,51 @@ describe("Where chip", () => {
     expect(container.querySelector("#new-session-where-trigger")).toBe(trigger);
   });
 
-  it("offers the suggested Cloud profile with its provider icon before adoption", async () => {
-    const onAdoptSuggestedProfile = vi.fn();
-    const container = await renderPicker(
-      true,
-      undefined,
-      { cloudProfiles: [] },
-      {
-        suggestedProfile: { id: "cloud", providerId: "crabbox", providerDisplayId: "aws" },
-        onAdoptSuggestedProfile,
-      },
-    );
-    const item = option(container, "suggested-cloud");
-    expect(item?.textContent?.trim()).toBe("Cloud");
-    expect(item?.querySelector('[data-provider-icon="aws"]')).not.toBeNull();
-    expect(container.querySelector('[data-action="manage-cloud-workers"]')).toBeNull();
-    item?.click();
-    expect(onAdoptSuggestedProfile).toHaveBeenCalledOnce();
-  });
+  const crabboxBackends = [
+    { id: "aws", providerId: "crabbox", providerDisplayId: "aws" },
+    {
+      id: "daytona",
+      providerId: "crabbox",
+      providerDisplayId: "daytona",
+      unavailableReason: "Daytona snapshot is not active",
+    },
+  ];
 
-  it.each([
-    { isAdmin: false, profiles: [] },
-    { isAdmin: true, profiles: [{ id: "configured", providerId: "crabbox" }] },
-  ])(
-    "does not offer a suggestion without admin authority or beside configured profiles: %j",
-    async ({ isAdmin, profiles }) => {
+  it.each([{ profiles: [] }, { profiles: [{ id: "configured", providerId: "crabbox" }] }])(
+    "offers ready Crabbox backends and explains unavailable ones beside $profiles",
+    async ({ profiles }) => {
+      const onAdoptSuggestedProfile = vi.fn();
       const container = await renderPicker(
-        isAdmin,
+        true,
         undefined,
         { cloudProfiles: profiles },
-        {
-          suggestedProfile: { id: "cloud", providerId: "crabbox", providerDisplayId: "aws" },
-        },
+        { suggestedProfiles: crabboxBackends, onAdoptSuggestedProfile },
       );
-      expect(option(container, "suggested-cloud")).toBeNull();
+      const aws = option(container, "suggested-cloud:aws");
+      const daytona = option(container, "suggested-cloud:daytona");
+      expect(aws?.querySelector('[data-provider-icon="aws"]')).not.toBeNull();
+      expect(aws?.disabled).toBe(false);
+      expect(daytona?.getAttribute("aria-disabled")).toBe("true");
+      expect(container.textContent).toContain("Daytona snapshot is not active");
+      expect(container.textContent?.includes("Available through Crabbox")).toBe(
+        profiles.length > 0,
+      );
+      expect(container.querySelector('[data-action="manage-cloud-workers"]')).not.toBeNull();
+      daytona?.click();
+      aws?.click();
+      expect(onAdoptSuggestedProfile.mock.calls).toEqual([["aws"]]);
     },
   );
+
+  it("does not offer Crabbox backends without admin authority", async () => {
+    const container = await renderPicker(
+      false,
+      undefined,
+      { cloudProfiles: [] },
+      { suggestedProfiles: crabboxBackends },
+    );
+    expect(option(container, "suggested-cloud:aws")).toBeNull();
+  });
 
   it("keeps the trigger and focused search through a delayed first catalog read", async () => {
     const completion = createDeferred();

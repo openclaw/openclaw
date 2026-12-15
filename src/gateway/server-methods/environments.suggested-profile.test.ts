@@ -5,7 +5,7 @@ import { invalidateGatewayRuntimeConfigSchema } from "../../config/runtime-schem
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { writeRestartSentinel } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart } from "../../infra/restart.js";
-import { resolveSuggestedWorkerProfile } from "../../plugins/worker-profile-suggestions.js";
+import { resolveSuggestedWorkerProfiles } from "../../plugins/worker-profile-suggestions.js";
 import { invalidateConfigGetResponseCache } from "../config-get-response.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { resolveWorkerPlacementDestination } from "../worker-environments/placement-destination.js";
@@ -22,7 +22,7 @@ const configWriteMocks = vi.hoisted(() => ({
 }));
 vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
-  resolveSuggestedWorkerProfile: vi.fn(),
+  resolveSuggestedWorkerProfiles: vi.fn(),
 }));
 vi.mock("../../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/io.js")>()),
@@ -81,7 +81,7 @@ function expectDestination(config: OpenClawConfig, ok: boolean) {
 beforeEach(() => {
   storedConfig = {};
   storedHash = "base-hash";
-  vi.mocked(resolveSuggestedWorkerProfile).mockReset();
+  vi.mocked(resolveSuggestedWorkerProfiles).mockReset();
   configWriteMocks.readConfigFileSnapshotForWrite.mockImplementation(async () => {
     const result = createConfigWriteSnapshot(storedConfig);
     result.snapshot.hash = storedHash;
@@ -123,7 +123,8 @@ afterEach(() => {
 });
 
 const suggested = {
-  id: "cloud",
+  id: "aws",
+  providerDisplayId: "aws",
   profile: {
     provider: "crabbox",
     install: "bundle" as const,
@@ -164,7 +165,7 @@ it.each(profileScenarios)(
   "lists $profiles with suggestion=$suggested without admitting a destination",
   async ({ profiles, suggested: available }) => {
     storedConfig = { cloudWorkers: { profiles } };
-    vi.mocked(resolveSuggestedWorkerProfile).mockResolvedValue(available ? suggested : undefined);
+    vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue(available ? [suggested] : []);
     const { options, respond } = createConfigHandlerHarness({
       method: "environments.list",
       params: { projection: "profiles" },
@@ -173,15 +174,71 @@ it.each(profileScenarios)(
     await environmentsHandlers["environments.list"]!(options);
     expectRpcResult(respond, {
       environments: [],
-      ...(available ? { suggestedProfile: { id: "cloud", providerId: "crabbox" } } : {}),
+      ...(available
+        ? {
+            suggestedProfile: { id: "cloud", providerId: "crabbox", providerDisplayId: "aws" },
+            suggestedProfiles: [{ id: "aws", providerId: "crabbox", providerDisplayId: "aws" }],
+          }
+        : {}),
     });
     expectDestination(storedConfig, false);
     expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
-    if (profiles && "custom" in profiles) {
-      expect(resolveSuggestedWorkerProfile).not.toHaveBeenCalled();
-    }
   },
 );
+
+it("lists every suggested backend beside configured profiles with validated choices", async () => {
+  storedConfig = { cloudWorkers: { profiles: { custom: { provider: "static-ssh" } } } };
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    {
+      ...suggested,
+      machines: [
+        { id: "tiny", label: "tiny", cpu: 2, memoryGb: 8, os: "linux", default: true },
+        { id: "small", label: "small", cpu: 8, memoryGb: 16, os: "linux" },
+      ],
+      operatingSystems: [
+        { id: "linux", label: "Linux", default: true },
+        { id: "macos", label: "macOS" },
+      ],
+    },
+    {
+      id: "daytona",
+      providerDisplayId: "daytona",
+      profile: { provider: "crabbox", settings: { provider: "daytona" } },
+      machines: [{ id: " bad ", label: "bad" }],
+      unavailableReason: "  Daytona snapshot is not active  ",
+    },
+  ]);
+  const { options, respond } = createConfigHandlerHarness({
+    method: "environments.list",
+    params: { projection: "profiles" },
+    contextOverrides: { getRuntimeConfig: () => storedConfig },
+  });
+  await environmentsHandlers["environments.list"]!(options);
+  expectRpcResult(respond, {
+    environments: [],
+    suggestedProfiles: [
+      {
+        id: "aws",
+        providerId: "crabbox",
+        providerDisplayId: "aws",
+        machines: [
+          { id: "tiny", label: "tiny", cpu: 2, memoryGb: 8, os: "linux", default: true },
+          { id: "small", label: "small", cpu: 8, memoryGb: 16, os: "linux" },
+        ],
+        operatingSystems: [
+          { id: "linux", label: "Linux", default: true },
+          { id: "macos", label: "macOS" },
+        ],
+      },
+      {
+        id: "daytona",
+        providerId: "crabbox",
+        providerDisplayId: "daytona",
+        unavailableReason: "Daytona snapshot is not active",
+      },
+    ],
+  });
+});
 
 it("requires admin authority to adopt a profile", () => {
   expect(
@@ -195,10 +252,10 @@ it("requires admin authority to adopt a profile", () => {
 it("preserves an existing cloud profile without resolving or writing a suggestion", async () => {
   const existing = { provider: "static-ssh", settings: { host: "example.invalid" } };
   storedConfig = { cloudWorkers: { profiles: { cloud: existing } } };
-  vi.mocked(resolveSuggestedWorkerProfile).mockResolvedValue(suggested);
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggested]);
   const { options, respond } = adoptionHarness();
   await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
-  expect(resolveSuggestedWorkerProfile).not.toHaveBeenCalled();
+  expect(resolveSuggestedWorkerProfiles).not.toHaveBeenCalled();
   expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
   expect(storedConfig.cloudWorkers?.profiles?.cloud).toBe(existing);
   expectRpcResult(respond, { profile: { id: "cloud", providerId: "static-ssh" } });
@@ -207,7 +264,7 @@ it("preserves an existing cloud profile without resolving or writing a suggestio
 it("keeps a saved profile unavailable until the restart applies it", async () => {
   storedConfig = { gateway: { reload: { mode: "off" } } };
   let runtimeConfig = structuredClone(storedConfig);
-  vi.mocked(resolveSuggestedWorkerProfile).mockResolvedValue(suggested);
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggested]);
   const { options, respond } = adoptionHarness(() => runtimeConfig);
 
   expectDestination(runtimeConfig, false);
@@ -248,12 +305,12 @@ it("keeps a saved profile unavailable until the restart applies it", async () =>
 it.each(["unavailable", "conflict"] as const)(
   "refuses profile adoption after %s without overwriting config",
   async (reason) => {
-    vi.mocked(resolveSuggestedWorkerProfile).mockImplementation(async () => {
+    vi.mocked(resolveSuggestedWorkerProfiles).mockImplementation(async () => {
       if (reason === "conflict") {
         storedConfig = { cloudWorkers: { profiles: { custom: { provider: "static-ssh" } } } };
         storedHash = "competing-write";
       }
-      return reason === "unavailable" ? undefined : suggested;
+      return reason === "unavailable" ? [] : [suggested];
     });
     const { options, respond } = adoptionHarness();
     await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
@@ -273,3 +330,49 @@ it.each(["unavailable", "conflict"] as const)(
     );
   },
 );
+
+function adoptById(id: string) {
+  const harness = adoptionHarness();
+  return { ...harness, options: { ...harness.options, params: { id } } };
+}
+
+it("saves the chosen backend under its own profile id beside existing profiles", async () => {
+  const existing = { provider: "static-ssh", settings: { host: "example.invalid" } };
+  storedConfig = { cloudWorkers: { profiles: { custom: existing } } };
+  const hetzner = {
+    id: "hetzner",
+    profile: { provider: "crabbox", settings: { provider: "hetzner", class: "small" } },
+  };
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([suggested, hetzner]);
+  const { options, respond } = adoptById("hetzner");
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(storedConfig.cloudWorkers?.profiles).toEqual({
+    custom: existing,
+    hetzner: hetzner.profile,
+  });
+  expect(resolveSuggestedWorkerProfiles).toHaveBeenCalledWith(
+    expect.objectContaining({ refresh: true }),
+  );
+  expect(respond).toHaveBeenCalledWith(
+    true,
+    { profile: expect.objectContaining({ id: "hetzner", providerId: "crabbox" }) },
+    undefined,
+  );
+});
+
+it("refuses a backend Crabbox reports as not ready without writing config", async () => {
+  vi.mocked(resolveSuggestedWorkerProfiles).mockResolvedValue([
+    { ...suggested, unavailableReason: "Sign in to the coordinator with crabbox login." },
+  ]);
+  const { options, respond } = adoptById("aws");
+  await environmentsHandlers["environments.adoptSuggestedProfile"]!(options);
+  expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      code: "UNAVAILABLE",
+      message: "Sign in to the coordinator with crabbox login.",
+    }),
+  );
+});

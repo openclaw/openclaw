@@ -19,7 +19,8 @@ import {
   type SuggestedWorkerProfileSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
-import { resolveSuggestedWorkerProfile } from "../../plugins/worker-profile-suggestions.js";
+import type { SuggestedWorkerProfile } from "../../plugins/worker-profile-suggestion.types.js";
+import { resolveSuggestedWorkerProfiles } from "../../plugins/worker-profile-suggestions.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { DesktopCredentialsRequiredError } from "../desktop/host-source-errors.js";
@@ -45,12 +46,17 @@ import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-so
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
+import {
+  normalizeWorkerMachineOptions,
+  normalizeWorkerOperatingSystems,
+} from "../worker-environments/service-validation.js";
 import { unreadableWorkerEnvironmentMessage } from "../worker-environments/store-errors.js";
+import { resolveSuggestedProfileInstall } from "../worker-environments/suggested-profile-install.js";
 import { formatForLog } from "../ws-log.js";
 import {
   dispatchableWorkerProfileIds,
   listWorkerProfilesWithMachines,
-  requireActiveCloudProfile,
+  requireActiveWorkerProfile,
 } from "./environments.profiles.js";
 import { environmentsSessionExecHandlers } from "./environments.session-exec.js";
 import { environmentsSessionHandlers } from "./environments.session.js";
@@ -64,46 +70,86 @@ import type {
 } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
-async function listSuggestedWorkerProfile(
-  context: GatewayRequestContext,
-): Promise<SuggestedWorkerProfileSummary | undefined> {
-  const config = context.getRuntimeConfig();
-  if (Object.keys(config.cloudWorkers?.profiles ?? {}).length > 0) {
-    return undefined;
-  }
-  const suggestion = await resolveSuggestedWorkerProfile({ config });
-  if (!suggestion || context.getRuntimeConfig() !== config) {
-    return undefined;
-  }
+type SuggestedWorkerProfiles = {
+  suggestedProfile?: SuggestedWorkerProfileSummary;
+  suggestedProfiles: SuggestedWorkerProfileSummary[];
+};
+
+function summarizeSuggestedWorkerProfile(
+  suggestion: SuggestedWorkerProfile,
+): SuggestedWorkerProfileSummary {
+  const machines = normalizeWorkerMachineOptions(suggestion.machines);
+  const operatingSystems = normalizeWorkerOperatingSystems(suggestion.operatingSystems);
+  const unavailableReason = suggestion.unavailableReason?.trim().slice(0, 512);
   return {
     id: suggestion.id,
     providerId: suggestion.profile.provider,
     ...(suggestion.providerDisplayId ? { providerDisplayId: suggestion.providerDisplayId } : {}),
+    ...(machines && machines.length > 0 ? { machines: [...machines] } : {}),
+    ...(operatingSystems && operatingSystems.length > 1
+      ? { operatingSystems: [...operatingSystems] }
+      : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
   };
 }
+
+async function listSuggestedWorkerProfiles(
+  context: GatewayRequestContext,
+): Promise<SuggestedWorkerProfiles> {
+  const config = context.getRuntimeConfig();
+  const suggestions = await resolveSuggestedWorkerProfiles({ config });
+  if (context.getRuntimeConfig() !== config) {
+    return { suggestedProfiles: [] };
+  }
+  const suggestedProfiles = suggestions.map(summarizeSuggestedWorkerProfile);
+  const legacy =
+    Object.keys(config.cloudWorkers?.profiles ?? {}).length === 0
+      ? suggestedProfiles.find((suggestion) => !suggestion.unavailableReason)
+      : undefined;
+  return {
+    suggestedProfiles,
+    ...(legacy
+      ? {
+          suggestedProfile: {
+            id: LEGACY_SUGGESTED_PROFILE_ID,
+            providerId: legacy.providerId,
+            ...(legacy.providerDisplayId ? { providerDisplayId: legacy.providerDisplayId } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+const LEGACY_SUGGESTED_PROFILE_ID = "cloud";
 
 const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
   "environments.adoptSuggestedProfile",
   validateEnvironmentsAdoptSuggestedProfileParams,
   async (options) => {
-    const { context, respond } = options;
+    const { context, respond, params } = options;
     const authority = readGatewayRequestMutationAuthority(options);
     await respondUnavailableOnThrow(respond, async () => {
       const { snapshot } = await readConfigFileSnapshotForWrite();
       authority.assertCurrent();
-      const existing = snapshot.sourceConfig.cloudWorkers?.profiles?.cloud;
-      if (existing) {
-        const profile = await requireActiveCloudProfile(context);
+      const profileId = params.id ?? LEGACY_SUGGESTED_PROFILE_ID;
+      if (snapshot.sourceConfig.cloudWorkers?.profiles?.[profileId]) {
+        const profile = await requireActiveWorkerProfile(context, profileId);
         authority.assertCurrent();
         respond(true, { profile }, undefined);
         return;
       }
-      const suggestion = await resolveSuggestedWorkerProfile({
+      const suggestions = await resolveSuggestedWorkerProfiles({
         config: snapshot.config,
         refresh: true,
       });
       authority.assertCurrent();
-      if (!suggestion || suggestion.id !== "cloud") {
+      const suggestion =
+        params.id === undefined
+          ? Object.keys(snapshot.config.cloudWorkers?.profiles ?? {}).length === 0
+            ? suggestions.find((candidate) => !candidate.unavailableReason)
+            : undefined
+          : suggestions.find((candidate) => candidate.id === params.id);
+      if (!suggestion) {
         respond(
           false,
           undefined,
@@ -111,6 +157,15 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
         );
         return;
       }
+      if (suggestion.unavailableReason) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, suggestion.unavailableReason.trim().slice(0, 512)),
+        );
+        return;
+      }
+      const adoptedProfile = await resolveSuggestedProfileInstall(suggestion);
       const hash = resolveConfigSnapshotHash(snapshot);
       const { configHandlers } = await import("./config.js");
       authority.assertCurrent();
@@ -119,7 +174,9 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
         ...options,
         req: { ...options.req, method: "config.patch" },
         params: {
-          raw: JSON.stringify({ cloudWorkers: { profiles: { cloud: suggestion.profile } } }),
+          raw: JSON.stringify({
+            cloudWorkers: { profiles: { [profileId]: adoptedProfile } },
+          }),
           ...(hash ? { baseHash: context.configRevisionProjector.projectRawHash(hash) } : {}),
           response: "summary",
         },
@@ -135,7 +192,7 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       if (!saved) {
         return;
       }
-      const profile = await requireActiveCloudProfile(context);
+      const profile = await requireActiveWorkerProfile(context, profileId);
       authority.assertCurrent();
       respond(true, { profile }, undefined);
     });
@@ -502,8 +559,10 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       }
       const profiles =
         params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
-      const suggestedProfile =
-        params.includeProfiles === false ? undefined : await listSuggestedWorkerProfile(context);
+      const suggested =
+        params.includeProfiles === false
+          ? { suggestedProfiles: [] }
+          : await listSuggestedWorkerProfiles(context);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
       const includeCurrentPreparedDetails =
@@ -524,7 +583,10 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         {
           environments: [...environments, ...unreadable],
           ...(profiles.length > 0 ? { dispatchableProfileIds } : {}),
-          ...(suggestedProfile ? { suggestedProfile } : {}),
+          ...(suggested.suggestedProfile ? { suggestedProfile: suggested.suggestedProfile } : {}),
+          ...(suggested.suggestedProfiles.length > 0
+            ? { suggestedProfiles: suggested.suggestedProfiles }
+            : {}),
           ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile
             ? { requiredProfile: context.getRuntimeConfig().cloudWorkers?.requiredProfile }
             : {}),

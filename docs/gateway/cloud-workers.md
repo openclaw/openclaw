@@ -13,9 +13,13 @@ Cloud workers run a session's coding work on a disposable machine while its tran
 
 ## Quick start
 
-Open **New Session**, select a repository or **New workspace**, and choose **Cloud**. If no cloud profile exists, OpenClaw can suggest one from your configured Crabbox backend and save it when you select it. Viewing the suggestion does not install a CLI, save configuration, or allocate a machine. Saving requires administrator access; existing profiles take precedence.
+Sign in to Crabbox on the Gateway host (for example `crabbox login` for a hosted coordinator, or your backend's own credentials for direct access). Then open **New Session**, select a repository or **New workspace**, and open the environment picker. Under **Cloud**, OpenClaw lists every Crabbox backend you can use, such as AWS, Azure, Google Cloud, or Hetzner, beside any profiles you already configured.
 
-The suggested `cloud` profile uses Linux, the smallest advertised standard class, a 4-hour total lifetime, and 45-minute idle timeout and suspend. Warm images are enabled. Edit it later in **Settings → Connections → Cloud environments**. If config reload is disabled, saving schedules a Gateway restart; wait for the profile to become active and retry selection.
+Point at a backend to choose its operating system and machine size, with vCPU and memory as Crabbox reports them. Choosing a size saves a profile named after the backend (for example `aws`) and selects it with that size. A backend without size choices is saved when you select its row. Backends Crabbox reports as not ready stay visible but unavailable, with Crabbox's reason, such as missing sign-in or an inactive snapshot.
+
+Only administrators see and save these suggestions. Opening the picker does not install a CLI, save configuration, or allocate a machine. OpenClaw lists backends from `crabbox providers --json` and checks each one once with the read-only `crabbox doctor --provider <backend> --json`; it caches the result until an administrator adopts a backend, which rechecks it. A ready result does not prove allocation will succeed.
+
+A saved backend profile uses Linux, the smallest advertised standard class unless you chose another, a 4-hour total lifetime, and 45-minute idle timeout and suspend. Warm images are enabled. It uses `install: "bundle"` when the Gateway has [prepared runtime dependencies](/gateway/cloud-workers/setup-and-bundle-installation) for the worker's platform, and `install: "npm"` otherwise, for example on a macOS Gateway provisioning Linux workers. Edit it later in **Settings → Connections → Cloud environments**. If config reload is disabled, saving schedules a Gateway restart; wait for the profile to become active and retry selection.
 
 When editing an applied profile, **Device class** offers the provider’s advertised choices for the selected operating system when a matching catalog is available. Custom classes remain editable. Changing the backend, binary, or setup command keeps the draft but stops offering choices from the previous configuration until the updated profile is applied.
 

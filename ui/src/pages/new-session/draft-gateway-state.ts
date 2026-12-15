@@ -1,8 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  EnvironmentsListResult,
-  EnvironmentsAdoptSuggestedProfileResult,
-} from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import type { EnvironmentsAdoptSuggestedProfileResult } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
@@ -12,7 +9,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
-import { requestPlaceCatalog } from "./cloud-target.ts";
+import { type DraftSuggestedCloudProfiles, requestPlaceCatalog } from "./cloud-target.ts";
 import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 import { DraftEnvironmentInventory } from "./draft-environment-inventory.ts";
 import type { DraftGatewayCallbacks, DraftGatewaySnapshot } from "./draft-gateway-contract.ts";
@@ -42,7 +39,7 @@ export class DraftGatewayState {
   }
 
   #cloudProfilesValue: DraftCloudProfile[] = [];
-  #suggestedProfileValue: EnvironmentsListResult["suggestedProfile"];
+  #suggestedProfilesValue: DraftSuggestedCloudProfiles = [];
   #gatewayAuthorityValue = "";
   readonly inventory = new DraftEnvironmentInventory(
     () => {
@@ -187,13 +184,13 @@ export class DraftGatewayState {
             profiles: required?.providerId
               ? [{ ...required, providerId: required.providerId }]
               : [],
-            suggestedProfile: undefined,
+            suggestedProfiles: [],
           })
         : requestPlaceCatalog(client, undefined, { projection: "profiles" }).then(
             (placeCatalog) => ({
               ...placeCatalog,
               profiles: placeCatalog.profiles,
-              suggestedProfile: isAdmin ? placeCatalog.suggestedProfile : undefined,
+              suggestedProfiles: isAdmin ? placeCatalog.suggestedProfiles : [],
             }),
           );
     this.#cloudProfileComplete = result
@@ -204,8 +201,7 @@ export class DraftGatewayState {
         this.#cloudProfileStatus = "complete";
         this.#resetCloudProfileRetry();
         this.#applyCloudProfiles(placeCatalog.profiles);
-        this.#suggestedProfileValue =
-          placeCatalog.profiles.length === 0 ? placeCatalog.suggestedProfile : undefined;
+        this.#suggestedProfilesValue = placeCatalog.suggestedProfiles;
         this.#cloudProfilesReadyValue = true;
       })
       .catch(() => {
@@ -241,11 +237,11 @@ export class DraftGatewayState {
     return this.#cloudProfilesValue;
   }
 
-  get suggestedProfile(): EnvironmentsListResult["suggestedProfile"] {
-    return this.#suggestedProfileValue;
+  get suggestedProfiles(): DraftSuggestedCloudProfiles {
+    return this.#suggestedProfilesValue;
   }
 
-  async adoptSuggestedProfile(): Promise<string | undefined> {
+  async adoptSuggestedProfile(id: string): Promise<string | undefined> {
     const client = this.#gatewayClientValue;
     const epoch = this.#gatewayConnectionEpochValue;
     const scope = this.sessionCreateScope;
@@ -253,13 +249,15 @@ export class DraftGatewayState {
       !client ||
       !this.#gatewayConnectedValue ||
       !this.read().isAdmin ||
-      !this.#suggestedProfileValue
+      !this.#suggestedProfilesValue.some(
+        (suggestion) => suggestion.id === id && !suggestion.unavailableReason,
+      )
     ) {
       return undefined;
     }
     const { profile } = await client.request<EnvironmentsAdoptSuggestedProfileResult>(
       "environments.adoptSuggestedProfile",
-      {},
+      { id },
     );
     if (
       client !== this.#gatewayClientValue ||
@@ -270,9 +268,17 @@ export class DraftGatewayState {
     ) {
       return undefined;
     }
-    void this.#readCloudProfiles();
-    this.#applyCloudProfiles([profile]);
-    this.#suggestedProfileValue = undefined;
+    this.#cloudProfileRequest = {};
+    this.#cloudProfileStatus = "complete";
+    this.#cloudProfileComplete = Promise.resolve();
+    this.#cloudProfilesReadyValue = true;
+    this.#applyCloudProfiles([
+      ...this.#cloudProfilesValue.filter((existing) => existing.id !== profile.id),
+      profile,
+    ]);
+    this.#suggestedProfilesValue = this.#suggestedProfilesValue.filter(
+      (suggestion) => suggestion.id !== profile.id,
+    );
     this.callbacks.changed();
     return profile.id;
   }
@@ -477,7 +483,7 @@ export class DraftGatewayState {
     this.#cloudProfileRefresh = null;
     this.#retireCloudProfiles();
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(resetHostSelection);
     this.#resetCloudProfileRetry();
@@ -636,7 +642,7 @@ export class DraftGatewayState {
     this.#stopPreferences = undefined;
     this.#identityPreferences = undefined;
     this.#cloudProfilesValue = [];
-    this.#suggestedProfileValue = undefined;
+    this.#suggestedProfilesValue = [];
     this.#cloudProfilesReadyValue = false;
     this.inventory.retire(true);
     this.#cloudProfileRefresh = null;

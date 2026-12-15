@@ -52,8 +52,11 @@ type CloudProfileMenuItemsOptions = {
   selectedId: string;
   selectedOs?: string;
   selectedMachine?: string;
-  onSelectOs?: (osId: string) => void;
-  onSelectMachine?: (machineId: string) => void;
+  onSelectOs?: (osId: string, profileId: string) => void;
+  onSelectMachine?: (machineId: string, profileId: string) => void;
+  profileLabel?: (profile: DraftCloudProfile) => string;
+  selectOnChoice?: boolean;
+  valuePrefix?: string;
   submitting: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -294,8 +297,8 @@ function CloudProfileMenuItem(props: {
     <SessionMenuItem
       submitting={props.params.submitting}
       item={{
-        value: `cloud:${props.profile.id}`,
-        label: props.profile.id,
+        value: `${props.params.valuePrefix ?? "cloud"}:${props.profile.id}`,
+        label: props.params.profileLabel?.(props.profile) ?? props.profile.id,
         hasSubmenu: hasSubmenu(),
         selectedSummary: selected()
           ? [
@@ -350,16 +353,16 @@ function CloudProfileMenuItem(props: {
               selectedMachine={selected() ? (machine()?.id ?? "") : ""}
               submitting={props.params.submitting}
               onSelectOs={(id) => {
-                if (!selected()) {
+                if (!selected() && props.params.selectOnChoice !== false) {
                   props.params.onSelect(props.profile.id, true);
                 }
-                props.params.onSelectOs?.(id);
+                props.params.onSelectOs?.(id, props.profile.id);
               }}
               onSelectMachine={(id) => {
-                if (!selected()) {
+                if (!selected() && props.params.selectOnChoice !== false) {
                   props.params.onSelect(props.profile.id, true);
                 }
-                props.params.onSelectMachine?.(id);
+                props.params.onSelectMachine?.(id, props.profile.id);
               }}
             />
           </div>

@@ -15,6 +15,8 @@ import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 registerNewSessionSetupEnglish();
 registerSessionPlacementEnglish();
 
+export type DraftSuggestedCloudProfiles = NonNullable<EnvironmentsListResult["suggestedProfiles"]>;
+
 export async function requestPlaceCatalog(
   client: Pick<GatewayBrowserClient, "request">,
   runtimeId?: string,
@@ -22,7 +24,7 @@ export async function requestPlaceCatalog(
 ): Promise<{
   profiles: DraftCloudProfile[];
   environments: DraftEnvironment[];
-  suggestedProfile?: EnvironmentsListResult["suggestedProfile"];
+  suggestedProfiles: DraftSuggestedCloudProfiles;
 }> {
   const result = await client.request<EnvironmentsListResult>("environments.list", {
     ...(runtimeId ? { runtimeId } : {}),
@@ -32,7 +34,7 @@ export async function requestPlaceCatalog(
     profiles: (result.profiles ?? [])
       .filter((profile) => result.dispatchableProfileIds?.includes(profile.id) ?? true)
       .toSorted((left, right) => left.id.localeCompare(right.id)),
-    suggestedProfile: result.suggestedProfile,
+    suggestedProfiles: result.suggestedProfiles ?? [],
     environments: result.environments
       .filter((environment) => ["local", "node", "worker"].includes(environment.type))
       .toSorted((left, right) => left.id.localeCompare(right.id)),

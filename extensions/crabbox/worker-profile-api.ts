@@ -1,18 +1,18 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import type { WorkerProfileSuggestionDiscovery } from "openclaw/plugin-sdk/plugin-entry";
+import type { WorkerProfileSuggestionsDiscovery } from "openclaw/plugin-sdk/plugin-entry";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-import { createCrabboxProfileSuggestionDiscovery } from "./src/crabbox-worker-profile-suggestion.js";
+import { createCrabboxProfileSuggestionsDiscovery } from "./src/crabbox-worker-profile-suggestion.js";
 
-const discovery = createPluginRuntimeStore<WorkerProfileSuggestionDiscovery>({
+const discovery = createPluginRuntimeStore<WorkerProfileSuggestionsDiscovery>({
   key: "crabbox:worker-profile-discovery",
   errorMessage: "Crabbox profile discovery has not initialized",
 });
 
-export const discoverWorkerProfile: WorkerProfileSuggestionDiscovery = (params) => {
+export const discoverWorkerProfiles: WorkerProfileSuggestionsDiscovery = (params) => {
   let resolve = discovery.tryGetRuntime();
   if (!resolve) {
     const log = createSubsystemLogger("crabbox");
-    resolve = createCrabboxProfileSuggestionDiscovery({ warn: (message) => log.warn(message) });
+    resolve = createCrabboxProfileSuggestionsDiscovery({ warn: (message) => log.warn(message) });
     discovery.setRuntime(resolve);
   }
   return resolve(params);

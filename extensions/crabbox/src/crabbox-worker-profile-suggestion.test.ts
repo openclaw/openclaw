@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as binaryDiscovery from "./crabbox-binary.js";
 import * as processRunner from "./crabbox-process.js";
-import { createCrabboxProfileSuggestionDiscovery } from "./crabbox-worker-profile-suggestion.js";
+import { createCrabboxProfileSuggestionsDiscovery } from "./crabbox-worker-profile-suggestion.js";
 import { parseCrabboxProfile } from "./crabbox-worker-profile.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
 
@@ -13,69 +13,209 @@ const coordinatorConfig = {
   coordinator: "https://coordinator.example.test",
   brokerAuth: "configured",
 };
-const profiles = [
-  { class: "standard", target: "linux", architecture: "amd64", primary: { vcpu: 8 } },
-  { class: "tiny", target: "windows", architecture: "amd64", primary: { vcpu: 2 } },
-  { class: "small", target: "linux", architecture: "amd64", primary: { vcpu: 4 } },
-];
-function directConfig(state: string) {
-  const aws = { configuration: { state } };
-  return { provider: "aws", providerSelected: true, providerStatus: { providers: { aws } } };
+function directConfig(explicit: string[]) {
+  return {
+    provider: "aws",
+    providerSelected: true,
+    providerStatus: {
+      providers: Object.fromEntries(
+        ["aws", "hetzner", "daytona"].map((provider) => [
+          provider,
+          { configuration: { state: explicit.includes(provider) ? "explicit" : "defaults_only" } },
+        ]),
+      ),
+    },
+  };
 }
 
-function fixture(config: unknown = coordinatorConfig, targets = ["linux", "windows"]) {
-  const catalog = [{ provider: "aws", targets, classCatalog: { disposition: "mapped", profiles } }];
+function backend(provider: string, overrides: Record<string, unknown> = {}) {
+  return {
+    provider,
+    targets: ["linux"],
+    features: ["ssh", "fixed-lease-id"],
+    coordinator: "supported",
+    classCatalog: {
+      disposition: "mapped",
+      profiles: [
+        {
+          class: "standard",
+          target: "linux",
+          architecture: "amd64",
+          primary: { vcpu: 32, memory: { value: 64, unit: "GiB" } },
+        },
+        {
+          class: "small",
+          target: "linux",
+          architecture: "amd64",
+          primary: { vcpu: 8, memory: { value: 16, unit: "GiB" } },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+const catalog = [
+  backend("aws", { targets: ["linux", "macos"], aliases: ["amazon"] }),
+  backend("hetzner"),
+  backend("daytona"),
+  backend("apple-vm", { coordinator: "never" }),
+  backend("legacy", { features: ["ssh"] }),
+  backend("serve", { classCatalog: { disposition: "unmapped", profiles: [] } }),
+];
+
+const doctorReports: Record<string, unknown> = {
+  aws: { ok: true, checks: [{ status: "ok", check: "provider", message: "ready" }] },
+  hetzner: { ok: true, checks: [] },
+  daytona: {
+    ok: false,
+    checks: [
+      { status: "ok", check: "provider", message: "provider=daytona coordinator_secrets=ready" },
+      {
+        status: "failed",
+        check: "daytona-fallback",
+        message:
+          "daytona_readiness=failed mutation=false Daytona configured snapshot snap-1 is not active (state=inactive)",
+      },
+    ],
+  },
+};
+
+function fixture(config: unknown = coordinatorConfig) {
   const runCommand = vi.spyOn(processRunner, "runCrabboxProcess");
-  runCommand.mockImplementation(async (argv) =>
-    commandResult({ stdout: JSON.stringify(argv[1] === "config" ? config : catalog) }),
-  );
+  runCommand.mockImplementation(async (argv) => {
+    if (argv[1] === "config") {
+      return commandResult({ stdout: JSON.stringify(config) });
+    }
+    if (argv[1] === "doctor") {
+      const report = doctorReports[argv[3]!];
+      return commandResult({
+        stdout: `${JSON.stringify(report)}\n`,
+        code: isOk(report) ? 0 : 1,
+      });
+    }
+    return commandResult({ stdout: JSON.stringify(catalog) });
+  });
   const warn = vi.fn();
   vi.spyOn(binaryDiscovery, "findCrabboxBinary").mockReturnValue(
     config === null ? undefined : "/fixture/crabbox",
   );
-  const discover = createCrabboxProfileSuggestionDiscovery({ warn });
+  const discover = createCrabboxProfileSuggestionsDiscovery({ warn });
   return { discover, runCommand, warn };
 }
 
-it.each([coordinatorConfig, directConfig("explicit")])("suggests Linux: %j", async (config) => {
-  const { discover } = fixture(config);
-  const suggestion = await discover({});
-  const machine = { provider: "aws", class: "small", target: "linux" };
-  expect(suggestion).toEqual({
-    id: "cloud",
+function isOk(report: unknown) {
+  return typeof report === "object" && report !== null && "ok" in report && report.ok === true;
+}
+
+function doctorCalls(runCommand: ReturnType<typeof fixture>["runCommand"]) {
+  return runCommand.mock.calls.flatMap(([argv]) => (argv[1] === "doctor" ? [argv[3]] : []));
+}
+
+it("suggests every brokered backend with readiness and machine choices", async () => {
+  const { discover, runCommand } = fixture();
+  const suggestions = await discover({ profiles: {} });
+  expect(suggestions.map(({ id, unavailableReason }) => [id, unavailableReason])).toEqual([
+    ["aws", undefined],
+    ["hetzner", undefined],
+    ["daytona", "Daytona configured snapshot snap-1 is not active (state=inactive)"],
+  ]);
+  const aws = suggestions[0]!;
+  expect(aws).toMatchObject({
     providerDisplayId: "aws",
     profile: {
       provider: "crabbox",
       install: "bundle",
       suspendAfter: "45m",
-      settings: { ...machine, ttl: "4h", idleTimeout: "45m", warmImage: true },
+      settings: {
+        provider: "aws",
+        target: "linux",
+        class: "small",
+        ttl: "4h",
+        idleTimeout: "45m",
+        warmImage: true,
+      },
+    },
+    operatingSystems: [
+      { id: "linux", label: "Linux", default: true },
+      { id: "macos", label: "macOS" },
+    ],
+  });
+  expect(aws.machines).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "small", cpu: 8, memoryGb: 16, os: "linux", default: true }),
+      expect.objectContaining({ id: "standard", cpu: 32, memoryGb: 64, os: "linux" }),
+    ]),
+  );
+  expect(parseCrabboxProfile(aws.profile.settings!)).toMatchObject({
+    provider: "aws",
+    class: "small",
+    target: "linux",
+  });
+  expect(doctorCalls(runCommand).toSorted((left, right) => left.localeCompare(right))).toEqual([
+    "aws",
+    "daytona",
+    "hetzner",
+  ]);
+  expect(runCommand.mock.calls.some(([argv]) => argv[1] === "warmup" || argv[1] === "run")).toBe(
+    false,
+  );
+});
+
+it("uses explicitly configured backends without a coordinator", async () => {
+  const { discover } = fixture(directConfig(["hetzner"]));
+  expect((await discover({ profiles: {} })).map(({ id }) => id)).toEqual(["hetzner"]);
+});
+
+it.each([null, { ...coordinatorConfig, brokerAuth: "missing" }])(
+  "offers nothing without a usable Crabbox: %j",
+  async (config) => {
+    const { discover, runCommand } = fixture(config);
+    expect(await discover({ profiles: {} })).toEqual([]);
+    expect(doctorCalls(runCommand)).toEqual([]);
+    if (config === null) {
+      expect(runCommand).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("hides covered backends and avoids configured profile ids", async () => {
+  const { discover } = fixture();
+  const suggestions = await discover({
+    profiles: {
+      mine: { provider: "crabbox", settings: { provider: "amazon" } },
+      hetzner: { provider: "static-ssh" },
     },
   });
-  expect(parseCrabboxProfile(suggestion!.profile.settings!)).toMatchObject(machine);
+  expect(suggestions.map(({ id }) => id)).toEqual(["crabbox-hetzner", "daytona"]);
 });
 
-it.each([
-  [null, []],
-  [{ ...coordinatorConfig, providerSelected: false }, ["linux"]],
-  [{ ...coordinatorConfig, brokerAuth: "missing" }, ["linux"]],
-  [directConfig("defaults_only"), ["linux"]],
-  [coordinatorConfig, ["windows"]],
-])("rejects unusable configuration/catalog: %j %j", async (config, targets) => {
-  const { discover, runCommand } = fixture(config, targets);
-  expect(await discover({})).toBeUndefined();
-  if (config === null) {
-    expect(runCommand).not.toHaveBeenCalled();
-  }
+it("reports a stalled readiness check without hiding the backend", async () => {
+  const { discover, runCommand } = fixture();
+  runCommand.mockImplementation(async (argv) =>
+    argv[1] === "doctor"
+      ? { ...commandResult({ stdout: "" }), termination: "timeout" as const }
+      : argv[1] === "config"
+        ? commandResult({ stdout: JSON.stringify(coordinatorConfig) })
+        : commandResult({ stdout: JSON.stringify([backend("hetzner")]) }),
+  );
+  expect(await discover({ profiles: {} })).toEqual([
+    expect.objectContaining({
+      id: "hetzner",
+      unavailableReason: "Crabbox did not finish checking this backend. Refresh to try again.",
+    }),
+  ]);
 });
 
-it("caches failed discovery and refreshes only on explicit adoption", async () => {
+it("caches discovery, including failure, until an explicit refresh", async () => {
   const { discover, runCommand, warn } = fixture();
   runCommand.mockRejectedValueOnce(new Error("CLI unavailable"));
-  expect(await discover({})).toBeUndefined();
-  expect(await discover({})).toBeUndefined();
+  expect(await discover({ profiles: {} })).toEqual([]);
+  expect(await discover({ profiles: {} })).toEqual([]);
   expect(runCommand).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("CLI unavailable"));
-  expect(await discover({ refresh: true })).toMatchObject({ id: "cloud" });
-  expect(await discover({})).toMatchObject({ id: "cloud" });
-  expect(runCommand).toHaveBeenCalledTimes(3);
+  expect(await discover({ profiles: {}, refresh: true })).toHaveLength(3);
+  const calls = runCommand.mock.calls.length;
+  expect(await discover({ profiles: {} })).toHaveLength(3);
+  expect(runCommand).toHaveBeenCalledTimes(calls);
 });
