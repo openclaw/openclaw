@@ -189,6 +189,10 @@ suite.define(() => {
             claim,
             params,
             async () => {
+              const recorder = params.userTurnTranscriptRecorder;
+              if (recorder && !recorder.hasPersisted()) {
+                await recorder.persistApproved();
+              }
               launched.push(claim.runId);
               const text = `Worker reply ${launched.length}`;
               SessionManager.open(scope).appendMessage(

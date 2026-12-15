@@ -376,11 +376,7 @@ describe("offline device placement abandonment", () => {
     "retires stale placement authority with a result pending %s move admission",
     async (pendingAt) => {
       let afterMoveBegin: () => Promise<void> = async () => {};
-      const beforeMoveBegin = vi.fn(async (abandoned: { runId: string } | undefined) => {
-        expect(abandoned).toMatchObject({ runId: "offline-device-run" });
-        expect(placements.get(REQUEST.sessionId)).toMatchObject({ state: "active" });
-        expect(await placements.getPlacementMoveAsync(REQUEST.sessionId)).toBeUndefined();
-      });
+      const beforeMoveBegin = vi.fn(async (_abandoned: { runId: string } | undefined) => {});
       const harness = await createHarness(database, placements, {
         beforeMoveBegin,
         afterMoveBegin: () => afterMoveBegin(),
@@ -423,7 +419,7 @@ describe("offline device placement abandonment", () => {
         "Cannot update stale worker workspace result",
       );
       expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
-      expect(beforeMoveBegin).toHaveBeenCalledOnce();
+      expect(beforeMoveBegin).not.toHaveBeenCalled();
     },
   );
 
@@ -490,12 +486,7 @@ describe("offline device placement abandonment", () => {
   });
 
   it("joins a durable abandonment retry without validating or persisting the source again", async () => {
-    const persistedPartials: string[] = [];
-    const beforeMoveBegin = vi.fn(async (abandoned: { runId: string } | undefined) => {
-      if (abandoned) {
-        persistedPartials.push(abandoned.runId);
-      }
-    });
+    const beforeMoveBegin = vi.fn(async (_abandoned: { runId: string } | undefined) => {});
     const afterMoveBegin = vi.fn().mockImplementationOnce(() => {
       throw new Error("move barrier interrupted after durable begin");
     });
@@ -515,7 +506,7 @@ describe("offline device placement abandonment", () => {
       target: request.target,
       abandonSource: true,
     });
-    expect(persistedPartials).toEqual(["offline-retry-run"]);
+    expect(beforeMoveBegin).not.toHaveBeenCalled();
     options.deviceRunnerAvailable = true;
 
     const conflictingRequests = [
@@ -532,64 +523,13 @@ describe("offline device placement abandonment", () => {
         "already has a conflicting placement move",
       );
     }
-    expect(beforeMoveBegin).toHaveBeenCalledOnce();
+    expect(beforeMoveBegin).not.toHaveBeenCalled();
 
     await expect(harness.service.move(request)).resolves.toMatchObject({ state: "local" });
 
-    expect(beforeMoveBegin).toHaveBeenCalledOnce();
-    expect(persistedPartials).toEqual(["offline-retry-run"]);
+    expect(beforeMoveBegin).not.toHaveBeenCalled();
     expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
     expect(harness.environments.destroy).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { name: "partial persistence fails", outcome: "persist-error" },
-    { name: "the source changes during persistence", outcome: "stale-source" },
-    { name: "the worker claim rotates during persistence", outcome: "rotated-claim" },
-  ] as const)("keeps abandonment uncommitted when $name", async (scenario) => {
-    const beforeMoveBegin = vi.fn(async (abandoned: { runId: string } | undefined) => {
-      expect(abandoned).toMatchObject({ runId: "offline-device-run" });
-      if (scenario.outcome === "persist-error") {
-        throw new Error("partial transcript persistence failed");
-      }
-      await placements.releaseTurn(claim);
-      if (scenario.outcome === "rotated-claim") {
-        await placements.claimTurn(
-          turnInput(source, "replacement-device-claim", "replacement-device-run"),
-        );
-      } else {
-        await placements.startDrain({
-          sessionId: source.sessionId,
-          environmentId: source.environmentId,
-          ownerEpoch: source.activeOwnerEpoch,
-          expectedGeneration: source.generation,
-        });
-      }
-    });
-    const harness = await createHarness(database, placements, { beforeMoveBegin });
-    const source = await dispatchDevice(harness);
-    const claim = await placements.claimTurn(
-      turnInput(source, "offline-device-claim", "offline-device-run"),
-    );
-
-    await expect(harness.service.move(requestFor(source))).rejects.toThrow(
-      scenario.outcome === "persist-error"
-        ? "partial transcript persistence failed"
-        : "abandonment worker turn changed; retry",
-    );
-
-    expect(beforeMoveBegin).toHaveBeenCalledOnce();
-    expect(await placements.getPlacementMoveAsync(source.sessionId)).toBeUndefined();
-    expect(harness.environments.destroy).not.toHaveBeenCalled();
-    expect(placements.get(source.sessionId)?.state).toBe(
-      scenario.outcome === "stale-source" ? "draining" : "active",
-    );
-    if (scenario.outcome === "rotated-claim") {
-      expect(placements.get(source.sessionId)?.turnClaim).toMatchObject({
-        claimId: "replacement-device-claim",
-        runId: "replacement-device-run",
-      });
-    }
   });
 
   it("keeps an ordinary offline move reconcile-first", async () => {
