@@ -38,7 +38,7 @@ type SessionStateDeleteSnapshotDatabase = Pick<
 
 type SessionStateDeleteSnapshotRow = {
   acp_parent_stream_event_count: number | bigint | null;
-  generation: number | null;
+  generation: SessionStateDeleteSnapshot["generation"];
   last_seq: number | null;
   session_key: string | null;
   trajectory_last_seq: number | null;
@@ -69,12 +69,12 @@ function toSessionStateDeleteSnapshot(
   };
 }
 
-function selectDeleteSnapshotEventFacts<TB extends "target" | "window">(
-  eb: import("kysely").ExpressionBuilder<
-    SessionStateDeleteSnapshotDatabase & Record<TB, { session_id: string }>,
-    TB | "window" | "watermark"
-  >,
-  sessionIdRef: `${TB}.session_id`,
+function selectDeleteSnapshotEventFacts<
+  DB extends SessionStateDeleteSnapshotDatabase,
+  TB extends keyof DB & string,
+>(
+  eb: import("kysely").ExpressionBuilder<DB, TB>,
+  sessionIdRef: import("kysely").StringReference<DB, TB>,
 ) {
   return [
     eb
