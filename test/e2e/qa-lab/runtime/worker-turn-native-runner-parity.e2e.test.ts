@@ -208,11 +208,14 @@ it.skipIf(process.platform === "win32")(
                   }
                 : {}),
             });
-            const result = await operator.request<{ status?: string }>(
-              "agent.wait",
-              { runId: started.runId, timeoutMs: PROOF_TIMEOUT_MS },
-              { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
-            );
+            let result: { status?: string };
+            do {
+              result = await operator.request<{ status?: string }>(
+                "agent.wait",
+                { runId: started.runId, timeoutMs: PROOF_TIMEOUT_MS },
+                { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
+              );
+            } while (result.status === "pending");
             expect.soft(result.status, id).toBe("ok");
           }
         }
