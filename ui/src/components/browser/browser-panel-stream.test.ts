@@ -320,6 +320,7 @@ describe("Browser panel streaming", () => {
     tabs: [sibling, createBrowserPanelTestTab("tab-b", NEXT_URL, "Other")],
   };
   const remaining = { running: true, tabs: [sibling] };
+  const stopped = { running: false, tabs: [] };
 
   it.each(["recovered", "overlap", "stopped", "disconnected", "suspended"])(
     "rechecks an unconfirmed close without repeating it (%s)",
@@ -342,7 +343,7 @@ describe("Browser panel streaming", () => {
         if (reads === 2 || (overlap && reads === 3) || outcome === "disconnected") {
           throw new Error("Connection lost");
         }
-        return reads === 4 && recovers ? remaining : { running: false, tabs: [] };
+        return reads === 4 && recovers ? remaining : stopped;
       });
       await start(controller);
       const closing = controller.closeTab("tab-b");
@@ -368,18 +369,25 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  function setupUnconfirmedClose(...lists: unknown[]) {
+    return setup(async ({ method, path }) => {
+      if (method === "DELETE") {
+        throw new Error("Close not acknowledged");
+      }
+      return path === "/tabs" ? lists.shift() : undefined;
+    });
+  }
+
   it.each([false, true])(
     "only lets a running list finish recovery after the stream closes (running: %s)",
     async (running) => {
-      const stopped = { running: false, tabs: [] };
       const survivor = { running: true, tabs: [both.tabs[1]] };
-      const lists = [both, stopped, running ? survivor : stopped, survivor];
-      const { controller, calls } = setup(async ({ method, path }) => {
-        if (method === "DELETE") {
-          throw new Error("Close not acknowledged");
-        }
-        return path === "/tabs" ? lists.shift() : undefined;
-      });
+      const { controller, calls } = setupUnconfirmedClose(
+        both,
+        stopped,
+        running ? survivor : stopped,
+        survivor,
+      );
       const socket = await start(controller);
       const closing = controller.closeTab("tab-a");
       await flush();
@@ -400,13 +408,7 @@ describe("Browser panel streaming", () => {
 
   it("does not restore a closed tab from a list requested between retries", async () => {
     const stale = createDeferred<unknown>();
-    const lists = [both, { running: false, tabs: [] }, stale.promise, remaining];
-    const { controller } = setup(async ({ method, path }) => {
-      if (method === "DELETE") {
-        throw new Error("Close not acknowledged");
-      }
-      return path === "/tabs" ? lists.shift() : undefined;
-    });
+    const { controller } = setupUnconfirmedClose(both, stopped, stale.promise, remaining);
     await start(controller);
     const closing = controller.closeTab("tab-b");
     await flush();
@@ -418,13 +420,31 @@ describe("Browser panel streaming", () => {
     expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
   });
 
+  it("clears disconnected when a newer list arrives after the final check fails", async () => {
+    const last = createDeferred<unknown>();
+    const newer = createDeferred<unknown>();
+    const { controller } = setupUnconfirmedClose(
+      both,
+      stopped,
+      stopped,
+      last.promise,
+      newer.promise,
+    );
+    await start(controller);
+    const closing = controller.closeTab("tab-b");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const passive = controller.refreshAll();
+    last.reject(new Error("Connection lost"));
+    await closing;
+    expect(controller.errorText).toBe("Disconnected");
+    newer.resolve(remaining);
+    await passive;
+    expect(controller.errorText).toBeNull();
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  });
+
   it("keeps the tab when the first check confirms the close did not take effect", async () => {
-    const { controller, calls } = setup(async ({ method }) => {
-      if (method === "DELETE") {
-        throw new Error("Not delivered");
-      }
-      return undefined;
-    });
+    const { controller, calls } = setupUnconfirmedClose(remaining, remaining);
     await start(controller);
     expect(await controller.closeTab("tab-a")).toBe(false);
     expect(calls("/tabs")).toHaveLength(2);

@@ -247,7 +247,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!operations.acceptSnapshot(invocation, panel.activeTargetId, active?.id ?? null)) {
           return;
         }
-        if (afterClose && !errorFromAction) {
+        if (!errorFromAction) {
           panel.setState("errorText", null);
         }
         panel.setState("running", snapshot.running);
