@@ -18,7 +18,7 @@ suite.define(() => {
       const secondReason = "No new activity is ready to analyze.";
       const readFailure = "Logbook could not refresh.";
       const status = logbookStatus(day, { captureEnabled: false, pendingFrames: 2 });
-      await page.clock.setFixedTime(new Date(day + "T12:00:00Z"));
+      await page.clock.install({ time: new Date(day + "T12:00:00Z") });
       const gateway = await installMockGateway(page, {
         communityInvite: false,
         controlUiTabs: [{ group: "control", id: "logbook", label: "Logbook", pluginId: "logbook" }],
@@ -50,11 +50,19 @@ suite.define(() => {
 
       const firstRead = await gateway.deferNext(statusMethod);
       await gateway.rejectDeferred(analyzeMethod, { code: "UNAVAILABLE", message: reason });
-      await notice(reason).waitFor();
+      const outcome = page
+        .locator('openclaw-toast-host [role="alert"]')
+        .filter({ hasText: reason });
+      await outcome.waitFor();
+      expect(await outcome.textContent()).toContain("Couldn’t confirm that analysis started.");
+      expect(await notice(reason).count()).toBe(0);
       await gateway.waitForRequest(statusMethod, { after: firstRead });
       await gateway.resolveDeferred(statusMethod, { ...status, pendingFrames: 3 });
       await notice("3 frames queued").waitFor();
-      expect.soft(await notice(reason).isVisible()).toBe(true);
+      expect(await outcome.isVisible()).toBe(true);
+      await page.clock.runFor(10_600);
+      await outcome.waitFor({ state: "hidden" });
+      expect(await notice(reason).count()).toBe(0);
       expect(await buttonHasFocus()).toBe(true);
       expect(await notice("Notes for the morning handoff.").isVisible()).toBe(true);
 

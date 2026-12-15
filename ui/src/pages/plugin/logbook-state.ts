@@ -1,8 +1,10 @@
 import { onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { showToast } from "../../lib/toast.ts";
 import type {
   LogbookStatusPayload,
   LogbookTimelinePayload,
@@ -24,7 +26,10 @@ export function shiftDay(day: string, deltaDays: number): string {
   return localDayKey(base);
 }
 
-export function createLogbook(initialClient: GatewayBrowserClient | null) {
+export function createLogbook(
+  initialClient: GatewayBrowserClient | null,
+  getRetired?: () => Promise<void>,
+) {
   const state: LogbookUiState = {
     day: localDayKey(),
     status: null,
@@ -50,7 +55,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
   type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
-  let errorOwner: "load" | Exclude<PendingAction, "analysisPending"> = "load";
+  let errorOwner: "load" | "standupLoading" | "askLoading" = "load";
   function setError(error: string | null, owner: typeof errorOwner = "load") {
     state.error = error;
     errorOwner = owner;
@@ -188,7 +193,10 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     if (!current || state[pending]) {
       return undefined;
     }
-    const askDay = pending === "askLoading" ? dayLifetime : null;
+    const actionDay = dayLifetime;
+    const routeLifetime = getRetired?.();
+    const retainedStandup = state.standup !== null;
+    const askDay = pending === "askLoading" ? actionDay : null;
     const isCurrent = () => client === current && (askDay === null || askDay === dayLifetime);
     state[pending] = true;
     if (errorOwner === pending) {
@@ -200,11 +208,20 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
         await run(current, isCurrent);
       } catch (error) {
         if (isCurrent()) {
-          const message = formatUiError(error);
-          if (pending === "analysisPending") {
-            state.analysisError = message;
-          } else {
-            setError(message, pending);
+          if (pending === "askLoading" || (pending === "standupLoading" && retainedStandup)) {
+            setError(formatUiError(error), pending);
+          } else if (dayLifetime === actionDay && getRetired?.() === routeLifetime) {
+            const title =
+              pending === "capturePending"
+                ? "logbook.actions.captureUnconfirmed"
+                : pending === "analysisPending"
+                  ? "logbook.actions.analysisUnconfirmed"
+                  : "logbook.standup.unavailable";
+            showToast({
+              severity: "error",
+              message: t(title),
+              description: error == null ? undefined : formatUiError(error) || undefined,
+            });
           }
         }
       } finally {
